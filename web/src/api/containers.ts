@@ -4,7 +4,7 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
-import { readProblem } from "@/api/problem";
+import { isNoAnswer, isProblemBody, readProblem } from "@/api/problem";
 import { type ContainerFilters, ContainersLoadError, listKey } from "@/api/resources";
 import type { components } from "@/api/schema";
 
@@ -27,24 +27,25 @@ export class ActionRequestError extends Error {
   // The problem type the server named (confirmation_required, forbidden,
   // agent_policy_denied ...), when it answered with one.
   readonly type?: string;
-  constructor(status: number, type?: string) {
+  // Nothing is known of what the request did (isNoAnswer). answered says that the body was one
+  // of TierPlan's problems.
+  readonly lost: boolean;
+  constructor(status: number, type?: string, answered = type !== undefined) {
     super(`POST containers/actions failed (${status})`);
     this.name = "ActionRequestError";
     this.status = status;
     this.type = type;
+    this.lost = isNoAnswer(status, answered);
   }
 }
 
-// isNoAnswer says whether a request's status means nothing is known of what it did: the
-// connection dropped (no status), or a proxy stopped waiting for the server, which sees a sent
-// write through. That is not a failure.
-export function isNoAnswer(status: number): boolean {
-  return status === 0 || status === 504;
-}
-
-// ContainerActionAnswer is one target's answer. refused is the client's own: the target went in
-// a later request that came back with no result for it, and this says what that request came to.
-export type ContainerActionAnswer = ContainerActionResult & { refused?: ActionRequestError };
+// ContainerActionAnswer is one target's answer. refused and unsent are the client's own.
+// refused: the target's request came back with no result for it, and this says what it came to.
+// unsent: the target's request never went out.
+export type ContainerActionAnswer = ContainerActionResult & {
+  refused?: ActionRequestError;
+  unsent?: true;
+};
 
 // The most targets one request takes (the server refuses more with 422).
 export const BULK_CHUNK = 25;
@@ -82,7 +83,7 @@ async function post(
           });
     if (!res.data) {
       const problem = readProblem(res.error, res.response);
-      throw new ActionRequestError(problem.status, problem.type);
+      throw new ActionRequestError(problem.status, problem.type, isProblemBody(res.error));
     }
     return { bulkId: res.data.bulkId, results: res.data.results ?? [] };
   } catch (e) {
@@ -130,8 +131,9 @@ export async function postContainerAction(
 
 // The results of a bulk, one per target in the order asked. bulkId is the ID the
 // server grouped the audit rows of the operation under (D-14), when it made one:
-// a single target with none sent has no bulk.
-export type BulkResults = ContainerActionAnswer[] & { bulkId?: string };
+// a single target with none sent has no bulk. lost says the first request got no answer, after
+// which nothing more was sent.
+export type BulkResults = ContainerActionAnswer[] & { bulkId?: string; lost?: true };
 
 // runBulk runs one action (or a remove) on any number of containers. The server
 // takes 25 at a time, so a longer list goes out in chunks one after the other
@@ -142,7 +144,9 @@ export type BulkResults = ContainerActionAnswer[] & { bulkId?: string };
 // the server holds to the bulk rules (D-22). The results are merged in the order
 // asked. If the first chunk is refused as a whole, that is thrown; if a later
 // one is, its targets are answered as failed, with what the request came to, and
-// the earlier chunks stand.
+// the earlier chunks stand. One exception: a bulk remove (with a bulk ID of the
+// caller's own) whose first chunk gets no answer is not thrown. Its targets are
+// answered with that, the rest as unsent, and nothing more goes out.
 //
 // onProgress is told, after each request, how many targets are answered so far.
 //
@@ -194,7 +198,19 @@ async function runChunks(
   let bulkId = own;
   let first = true;
   let done = 0;
-  for (const chunk of chunksOf(body, targets.length, forced)) {
+  const chunks = chunksOf(body, targets.length, forced);
+  const unanswered = (i: number, mark: Partial<ContainerActionAnswer>): ContainerActionAnswer => {
+    const t = targets[i] as ContainerActionTarget;
+    return {
+      nodeId: t.nodeId,
+      id: t.id,
+      name: t.id,
+      result: "failed",
+      code: "action_failed",
+      ...mark,
+    };
+  };
+  for (const [c, chunk] of chunks.entries()) {
     const asked = chunk.at.map((i) => targets[i] as ContainerActionTarget);
     try {
       const answer = await post(envId, chunk.body, asked, bulkId);
@@ -204,20 +220,18 @@ async function runChunks(
         if (r) results[i] = r;
       });
     } catch (e) {
-      if (first) throw e;
       // post throws nothing else.
       const refused = e as ActionRequestError;
-      chunk.at.forEach((i, n) => {
-        const t = asked[n] as ContainerActionTarget;
-        results[i] = {
-          nodeId: t.nodeId,
-          id: t.id,
-          name: t.id,
-          result: "failed",
-          code: "action_failed",
-          refused,
-        };
-      });
+      const lost = first && refused.lost && body.kind === "remove" && own !== undefined;
+      if (first && !lost) throw e;
+      for (const i of chunk.at) results[i] = unanswered(i, { refused });
+      if (lost) {
+        for (const later of chunks.slice(c + 1)) {
+          for (const i of later.at) results[i] = unanswered(i, { unsent: true });
+        }
+        results.lost = true;
+        break;
+      }
     }
     first = false;
     done += chunk.at.length;

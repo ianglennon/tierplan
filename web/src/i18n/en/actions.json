@@ -50,6 +50,8 @@
       "partial": "{{verb}} {{done}}, {{failed}} failed",
       "someDone": "{{verb}} {{done}}",
       "noAnswer": "{{count}} with no answer",
+      "unsent_one": "{{count}} more was not sent.",
+      "unsent_other": "{{count}} more were not sent.",
       "skipped": "{{count}} skipped",
       "nothingRemoved_one": "Nothing was removed. {{count}} container was skipped.",
       "nothingRemoved_other": "Nothing was removed. {{count}} containers were skipped.",
@@ -81,6 +83,7 @@
       "lost": "The connection dropped before TierPlan answered. The list shows whether it happened.",
       "noAnswer": "No answer, so it may have been done. The list shows what happened.",
       "noAnswerRemove": "No answer, so it may have been removed. The list shows what happened.",
+      "unsent": "Not sent, because an earlier request got no answer.",
       "confirmation": "Type the container's name to confirm this.",
       "host_read_only": "This host is read-only. Changes are turned off on the host itself, so TierPlan can only read from it.",
       "container_running": "{{name}} is running. Tick Force to remove it.",
@@ -333,6 +336,7 @@
       "failed": "Failed",
       "skipped": "Skipped",
       "unknown": "No answer",
+      "unsent": "Not sent",
       "audit": "View in audit log",
       "close": "Close results"
     }

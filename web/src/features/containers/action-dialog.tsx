@@ -11,7 +11,6 @@ import {
   type BulkResults,
   type ContainerActionAnswer,
   type ContainerActionResult,
-  isNoAnswer,
   useBulkAction,
 } from "@/api/containers";
 import type { ContainerRow } from "@/api/resources";
@@ -42,7 +41,11 @@ import {
   removeReason,
   skipReason,
 } from "@/features/containers/bulk-remove";
-import type { BulkReport, BulkReportRow } from "@/features/containers/bulk-result-dialog";
+import {
+  type BulkReport,
+  type BulkReportRow,
+  noAnswerText,
+} from "@/features/containers/bulk-result-dialog";
 import { eligibleFor, needsForce, ownKind } from "@/features/containers/eligibility";
 import {
   type PendingVerb,
@@ -124,13 +127,14 @@ interface Failure {
   agentPolicy: boolean;
 }
 
-// isLostAnswer says whether a request got no answer at all: it was sent and the
-// connection dropped before the server replied, as a page does when Chromium
-// abandons every request on a change of the host's network. The server sees a
-// sent action through, so it may well have happened: it is not a server fault,
-// and the list (refreshed after every request) shows the outcome.
+// isLostAnswer says whether a request got no answer (isNoAnswer): it was sent and
+// the connection dropped before the server replied, as a page does when Chromium
+// abandons every request on a change of the host's network, or a proxy gave up on
+// it. The server sees a sent action through, so it may well have happened: it is
+// not a server fault, and the list (refreshed after every request) shows the
+// outcome.
 export function isLostAnswer(err: unknown): boolean {
-  return err instanceof ActionRequestError && err.status === 0;
+  return err instanceof ActionRequestError && err.lost;
 }
 
 function failureOf(t: Translate, err: unknown): Failure {
@@ -165,7 +169,7 @@ function lateOutcome(
   verb: PendingVerb,
   err: ActionRequestError,
 ): Pick<BulkReportRow, "result" | "reason" | "code"> {
-  if (isNoAnswer(err.status)) {
+  if (err.lost) {
     const key = verb === "remove" ? "noAnswerRemove" : "noAnswer";
     return { result: "unknown", reason: t(`actions.refusal.${key}`) };
   }
@@ -229,7 +233,7 @@ export function reportOf(
   verb: PendingVerb,
   rows: readonly ContainerRow[],
   sent: readonly ContainerRow[],
-  results: readonly ContainerActionAnswer[] & { bulkId?: string },
+  results: readonly ContainerActionAnswer[] & Pick<BulkResults, "bulkId" | "lost">,
 ): BulkReport {
   const answered = new Map<ContainerRow, ContainerActionAnswer | undefined>();
   sent.forEach((r, i) => {
@@ -238,6 +242,7 @@ export function reportOf(
   return {
     verb,
     bulkId: results.bulkId,
+    lost: results.lost,
     rows: rows.map((r): BulkReportRow => {
       if (!answered.has(r)) {
         return {
@@ -258,6 +263,14 @@ export function reportOf(
       }
       if (result.refused) {
         return { name: r.name, node: r.node, ...lateOutcome(t, verb, result.refused) };
+      }
+      if (result.unsent) {
+        return {
+          name: r.name,
+          node: r.node,
+          result: "unsent",
+          reason: t("actions.refusal.unsent"),
+        };
       }
       const own = verb === "remove" ? removeReason(t, r, result.code) : undefined;
       const outcome =
@@ -294,7 +307,9 @@ export function toastBulk(
   const unanswered = unknown > 0 ? t("actions.toast.noAnswer", { count: unknown }) : "";
   const list = (...parts: string[]) => parts.filter(Boolean).join(", ");
   let message: string;
-  if (failed > 0) {
+  if (report.lost) {
+    message = noAnswerText(t, "actions.refusal.noAnswerRemove", count("unsent"));
+  } else if (failed > 0) {
     message = list(t("actions.toast.partial", { verb, done, failed }), tail, unanswered);
   } else if (unknown > 0) {
     message = list(t("actions.toast.someDone", { verb, done }), unanswered, tail);

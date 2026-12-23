@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { environmentsQuery } from "@/api/environments";
-import type { ContainerRow } from "@/api/resources";
+import { type ContainerRow, listKey } from "@/api/resources";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ActionDialog } from "@/features/containers/action-dialog";
@@ -749,5 +749,84 @@ describe("bulk Remove: a later request without a result", () => {
   it("calls a server fault a server fault", async () => {
     const dialog = await removeBoth(problem(500));
     expect(cellsOfSecond(dialog)[1]).toContain("Something went wrong on the server.");
+  });
+});
+
+describe("bulk Remove: the first request gets no answer", () => {
+  const LOST = "No answer, so it may have been removed. The list shows what happened.";
+  const UNSENT = "Not sent, because an earlier request got no answer.";
+  const drop = () => Promise.reject(new TypeError("Failed to fetch"));
+  const many = (n: number) => Array.from({ length: n }, (_, i) => row(`c${i}`));
+  const results = () => screen.findByRole("dialog", { name: "Remove results" });
+  const cells = (dialog: HTMLElement, text: string) =>
+    within(dialog).queryAllByText(text, { selector: "td" });
+  const toast = async (text: string) =>
+    (await screen.findByText(text, { selector: "[data-title] span" })).closest(
+      "[data-sonner-toast]",
+    );
+
+  it.each([
+    ["the connection drops", drop],
+    ["a proxy gives up waiting", () => new Response("<html>504</html>", { status: 504 })],
+    ["a proxy cannot get through", () => new Response("<html>502</html>", { status: 502 })],
+    ["a proxy has no server to send to", () => new Response(null, { status: 503 })],
+  ])("says there was no answer to the only request when %s", async (_, reply) => {
+    answer = reply;
+    const release = vi.spyOn(api, "release");
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const { onClose, onDone } = mount(many(2));
+    press(await dialogOf("Remove 2 containers?"), "Remove 2 containers");
+    const report = await results();
+    expect(cells(report, "No answer")).toHaveLength(2);
+    expect(cells(report, LOST)).toHaveLength(2);
+    expect((await toast(LOST))?.getAttribute("data-type")).toBe("info");
+    expect(screen.queryByText(/went wrong|failed|connection dropped/i)).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
+    expect(release.mock.calls.flatMap((c) => c[0])).toHaveLength(2);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: listKey(ENV, "containers") });
+  });
+
+  it("sends nothing after it, and says the rest were not sent", async () => {
+    answer = drop;
+    const release = vi.spyOn(api, "release");
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    mount(many(60));
+    press(await dialogOf("Remove 60 containers?"), "Remove 60 containers");
+    const report = await results();
+    expect(cells(report, "No answer")).toHaveLength(25);
+    expect(cells(report, "Not sent")).toHaveLength(35);
+    expect(cells(report, UNSENT)).toHaveLength(35);
+    expect(await toast(`${LOST} 35 more were not sent.`)).toBeTruthy();
+    expect(posts()).toHaveLength(1);
+    expect(release.mock.calls.flatMap((c) => c[0])).toHaveLength(60);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: listKey(ENV, "containers") });
+  });
+
+  it("does not send the forced request after it either", async () => {
+    answer = drop;
+    mount([row("a"), running("b")]);
+    const dialog = await dialogOf("Remove 2 containers?");
+    fireEvent.click(forceBox(dialog) as HTMLElement);
+    press(dialog, "Remove 2 containers");
+    const report = await results();
+    expect(cells(report, "No answer")).toHaveLength(1);
+    expect(cells(report, "Not sent")).toHaveLength(1);
+    expect(await toast(`${LOST} 1 more was not sent.`)).toBeTruthy();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("keeps the dialog for a 503 that TierPlan itself answered", async () => {
+    answer = () => Response.json({ title: "Service Unavailable", status: 503 }, { status: 503 });
+    const { onClose } = mount(many(2));
+    const dialog = await dialogOf("Remove 2 containers?");
+    press(dialog, "Remove 2 containers");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "Something went wrong on the server.",
+    );
+    expect(screen.queryByText(LOST)).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 
 import { setCsrfToken } from "@/api/client";
 import { environmentsQuery } from "@/api/environments";
+import { listKey } from "@/api/resources";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { type BulkReport, BulkResultDialog } from "@/features/containers/bulk-result-dialog";
@@ -447,6 +448,63 @@ describe("DeleteImagesDialog", () => {
     expect(within(report).getAllByText(result, { selector: "td" })).toHaveLength(5);
     const notice = within(report).queryByRole("alert");
     expect(notice !== null).toBe(reason === "This host's agent needs an update");
+  });
+
+  const LOST = "No answer, so it may have been deleted. The list shows what happened.";
+  const UNSENT = "Not sent, because an earlier request got no answer.";
+  const drop = () => Promise.reject(new TypeError("Failed to fetch"));
+  const toastType = (title: HTMLElement) =>
+    title.closest("[data-sonner-toast]")?.getAttribute("data-type");
+
+  it.each([
+    ["the connection drops", drop],
+    ["a proxy gives up waiting", () => new Response(null, { status: 504 })],
+    ["a proxy cannot get through", () => new Response("<html>502</html>", { status: 502 })],
+    ["a proxy has no server to send to", () => new Response(null, { status: 503 })],
+  ])("says there was no answer to the only request when %s", async (_, reply) => {
+    answer = reply;
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const dialog = await mount(rowsOf(2));
+    confirm(dialog, "Delete 2 images");
+    const report = await results();
+    expect(within(report).getAllByText(LOST, { selector: "td" })).toHaveLength(2);
+    expect(within(report).getAllByText("No answer", { selector: "td" })).toHaveLength(2);
+    expect(toastType(screen.getByText(LOST, { selector: "[data-title] span" }))).toBe("info");
+    expect(screen.queryByText(/went wrong|failed|couldn't/i)).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(onDone).toHaveBeenCalledTimes(1);
+    expect(removes()).toHaveLength(1);
+    expect(released).toEqual(rowsOf(2).map((r) => r.rowKey));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: listKey(ENV, "images") });
+  });
+
+  it("sends nothing after a first request with no answer, and says the rest were not sent", async () => {
+    answer = drop;
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const dialog = await mount(rowsOf(30));
+    confirm(dialog, "Delete 30 images");
+    const report = await results();
+    expect(within(report).getAllByText(LOST, { selector: "td" })).toHaveLength(25);
+    expect(within(report).getAllByText("Not sent", { selector: "td" })).toHaveLength(5);
+    expect(within(report).getAllByText(UNSENT, { selector: "td" })).toHaveLength(5);
+    expect(
+      screen.getByText(`${LOST} 5 more were not sent.`, { selector: "[data-title] span" }),
+    ).toBeTruthy();
+    expect(removes()).toHaveLength(1);
+    expect(released).toHaveLength(30);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: listKey(ENV, "images") });
+  });
+
+  it("keeps the dialog for a 503 that TierPlan itself answered", async () => {
+    answer = () => Response.json({ title: "Service Unavailable", status: 503 }, { status: 503 });
+    const dialog = await mount(rowsOf(2));
+    confirm(dialog, "Delete 2 images");
+    expect((await within(dialog).findByRole("alert")).textContent).toContain(
+      "Something went wrong on the server.",
+    );
+    expect(screen.queryByText(LOST)).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("adds that names came off when none was deleted and a later chunk got no answer", async () => {

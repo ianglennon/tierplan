@@ -6,7 +6,7 @@ import { type QueryClient, queryOptions, useMutation, useQueryClient } from "@ta
 import { api } from "@/api/client";
 import { DETAIL_REFETCH_MS, detailRetry } from "@/api/container-detail";
 import { BULK_CHUNK } from "@/api/containers";
-import { type ProblemField, readProblem } from "@/api/problem";
+import { isNoAnswer, isProblemBody, type ProblemField, readProblem } from "@/api/problem";
 import { listKey } from "@/api/resources";
 import type { components } from "@/api/schema";
 
@@ -145,17 +145,19 @@ export type ImageRemoveCode = NonNullable<ImageRemoveResult["code"]>;
 
 // One target's answer. locked is the client's own: the target went in a later chunk that the
 // server refused because another operation holds the environment, so nothing was done to it.
-// refused is the client's own too: a later chunk came back with no result for it for any other
-// reason, or with none at all, and this says which.
+// refused is the client's own too: the target's chunk came back with no result for it for any
+// other reason, or with none at all, and this says which. unsent: its chunk never went out.
 export type ImageRemoveAnswer = ImageRemoveResult & {
   locked?: boolean;
   refused?: ImageRemoveError;
+  unsent?: true;
 };
 
 // The results of a remove, one per target in the order asked. bulkId is the ID the audit rows
 // of the operation are grouped under: the one sent, or the one the server made. A single target
-// with none sent has no bulk.
-export type ImageRemoveResults = ImageRemoveAnswer[] & { bulkId?: string };
+// with none sent has no bulk. lost says the first chunk got no answer, after which nothing
+// more was sent.
+export type ImageRemoveResults = ImageRemoveAnswer[] & { bulkId?: string; lost?: true };
 
 // ImageRemoveError is a remove or an untag the server refused as a whole (permission lost, a
 // server fault) or that got no answer. An image that failed is not this; it is a result. The
@@ -165,12 +167,21 @@ export class ImageRemoveError extends Error {
   // The problem type the server named (forbidden, agent_policy_denied, image_not_found ...).
   readonly type?: string;
   readonly fields: ProblemField[];
-  constructor(status: number, type?: string, fields: ProblemField[] = []) {
+  // Nothing is known of what the request did (isNoAnswer). answered says that the body was one
+  // of TierPlan's problems.
+  readonly lost: boolean;
+  constructor(
+    status: number,
+    type?: string,
+    fields: ProblemField[] = [],
+    answered = type !== undefined,
+  ) {
     super(`POST images remove failed (${status})`);
     this.name = "ImageRemoveError";
     this.status = status;
     this.type = type;
     this.fields = fields;
+    this.lost = isNoAnswer(status, answered);
   }
 
   // fieldOf is what the problem named at a location, empty when it named none.
@@ -219,7 +230,8 @@ async function postRemove(
     });
     if (!res.data) {
       const problem = readProblem(res.error, res.response);
-      throw new ImageRemoveError(problem.status, problem.type, problem.fields);
+      const answered = isProblemBody(res.error);
+      throw new ImageRemoveError(problem.status, problem.type, problem.fields, answered);
     }
     return { bulkId: res.data.bulkId, results: res.data.results ?? [] };
   } catch (e) {
@@ -244,8 +256,9 @@ export interface ImageRemoveOptions {
 // refused as a whole, that is thrown; if a later one is, its targets are answered as failed and
 // the earlier chunks stand. One refused by the environment's operation lock says so in locked
 // (each chunk takes the lock on its own), any other carries the error in refused. It never
-// retries: a remove whose answer was
-// lost may have happened (P2 D-42).
+// retries: a remove whose answer was lost may have happened (P2 D-42). One exception to the
+// first chunk: in a bulk delete (with a bulk ID of the caller's own) one with no answer is not
+// thrown. Its targets carry that in refused, the rest are unsent, and nothing more goes out.
 export async function removeImages(
   envId: string,
   targets: ImageRemoveTarget[],
@@ -260,12 +273,20 @@ export async function removeImages(
       bulkId ??= answer.bulkId;
       results.push(...answer.results);
     } catch (e) {
-      if (at === 0) throw e;
       // postRemove throws nothing else.
       const refused = e as ImageRemoveError;
+      const lost = at === 0 && refused.lost && options.bulkId !== undefined;
+      if (at === 0 && !lost) throw e;
       const why = refused.operationLocked ? { locked: true } : { refused };
       for (const t of chunk) {
         results.push({ ...t, result: "failed", code: "action_failed", ...why });
+      }
+      if (lost) {
+        for (const t of targets.slice(chunk.length)) {
+          results.push({ ...t, result: "failed", code: "action_failed", unsent: true });
+        }
+        results.lost = true;
+        break;
       }
     }
     options.onProgress?.(at + chunk.length);
@@ -317,7 +338,7 @@ export function useUntagImage(envId: string) {
         });
         if (!res.data) {
           const problem = readProblem(res.error, res.response);
-          throw new ImageRemoveError(problem.status, problem.type);
+          throw new ImageRemoveError(problem.status, problem.type, [], isProblemBody(res.error));
         }
         const results: ImageUntagResults = [...(res.data.results ?? [])];
         if (res.data.bulkId !== undefined) results.bulkId = res.data.bulkId;

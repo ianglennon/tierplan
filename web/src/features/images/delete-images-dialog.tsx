@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 
-import { BULK_CHUNK, isNoAnswer } from "@/api/containers";
+import { BULK_CHUNK } from "@/api/containers";
 import {
   type ImageRemoveAnswer,
   type ImageRemoveError,
@@ -26,7 +26,11 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import type { BulkReport, BulkReportRow } from "@/features/containers/bulk-result-dialog";
+import {
+  type BulkReport,
+  type BulkReportRow,
+  noAnswerText,
+} from "@/features/containers/bulk-result-dialog";
 import { usePendingApi } from "@/features/containers/pending";
 import { type Held, heldFull, heldNote } from "@/features/images/held-reason";
 import { reasonOf, requestFailure } from "@/features/images/remove-image-dialog";
@@ -85,7 +89,8 @@ interface Failure {
 // was left alone, so it is "skipped" and not an error.
 function outcomeOf(r: ImageRemoveAnswer | undefined): BulkReportRow["result"] {
   if (!r) return "failed";
-  if (r.refused) return isNoAnswer(r.refused.status) ? "unknown" : "failed";
+  if (r.unsent) return "unsent";
+  if (r.refused) return r.refused.lost ? "unknown" : "failed";
   if (r.result === "done") return "done";
   if (r.result === "skipped" || r.code === "image_in_use") return "skipped";
   return "failed";
@@ -173,6 +178,7 @@ export function DeleteImagesDialog({
       title: t("images.bulk.results.title"),
       itemLabel: t("images.bulk.results.image"),
       bulkId: results.bulkId,
+      lost: results.lost,
       rows: copies.map(({ row, node }): BulkReportRow => {
         const line = { name: nameOf(row), node: node.name };
         if (node.blocked) {
@@ -184,6 +190,7 @@ export function DeleteImagesDialog({
         let reason = "";
         let code: string | undefined = r?.code;
         if (!r) reason = t("images.remove.errors.generic");
+        else if (r.unsent) reason = t("actions.refusal.unsent");
         else if (r.refused) {
           if (result === "unknown") reason = t("images.bulk.noAnswer");
           else {
@@ -236,7 +243,9 @@ export function DeleteImagesDialog({
     const failed = of("failed");
     const skipped = of("skipped");
     const unknown = of("unknown");
-    let message = messageOf(of("done"), failed, skipped, unknown);
+    let message = report.lost
+      ? noAnswerText(t, "images.bulk.noAnswer", of("unsent"))
+      : messageOf(of("done"), failed, skipped, unknown);
     // With no image gone but names taken off, "nothing was deleted" would be untrue.
     const namesOnly = of("done") === 0 && results.some((r) => r.namesRemoved);
     if (namesOnly) {

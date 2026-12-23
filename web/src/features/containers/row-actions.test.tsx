@@ -318,6 +318,20 @@ describe("Stop", () => {
     expect(screen.queryByText(/Something went wrong on the server/)).toBeNull();
     expect(posts()).toHaveLength(1);
   });
+
+  // The same definition of no answer as for the bulk dialogs: a proxy's own 502 is not TierPlan's.
+  it("reads a proxy that cannot get through as no answer, not as a server fault", async () => {
+    answer = () => new Response("<html>502</html>", { status: 502 });
+    const dialog = await openStop();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Stop container" }));
+    expect(
+      await screen.findByText(
+        "The connection dropped before TierPlan answered the request to stop web. The list shows whether it happened.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Something went wrong on the server/)).toBeNull();
+    expect(posts()).toHaveLength(1);
+  });
 });
 
 describe("Start", () => {

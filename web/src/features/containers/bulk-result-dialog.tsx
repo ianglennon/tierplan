@@ -24,8 +24,9 @@ import { cn } from "@/lib/utils";
 export interface BulkReportRow {
   name: string;
   node: string;
-  // "unknown" got no answer: it may have been done, so it is neither done nor failed.
-  result: "done" | "failed" | "skipped" | "unknown";
+  // "unknown" got no answer: it may have been done, so it is neither done nor failed. "unsent"
+  // never went out, because the first request got no answer.
+  result: "done" | "failed" | "skipped" | "unknown" | "unsent";
   reason: string;
   // The code behind a failure, kept so the dialog can tell an agent that needs an
   // update from the rest.
@@ -47,7 +48,22 @@ export interface BulkReport {
   // The ID the audit rows of this operation share (D-14), when the server made
   // one; it is what the link to the audit log filters by.
   bulkId?: string | undefined;
+  // The first request got no answer, so nothing is known to have been done: the toast says that
+  // instead of counting.
+  lost?: true | undefined;
   rows: BulkReportRow[];
+}
+
+// noAnswerText is the toast of a bulk whose first request got no answer: the sentence its rows
+// carry, and how many were never sent.
+export function noAnswerText(
+  t: (key: string, options?: Record<string, unknown>) => string,
+  key: string,
+  unsent: number,
+): string {
+  return [t(key), unsent > 0 ? t("actions.toast.unsent", { count: unsent }) : ""]
+    .filter(Boolean)
+    .join(" ");
 }
 
 // The words of the table's headers, when a bulk is not about containers. target is the first
