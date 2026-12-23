@@ -399,6 +399,7 @@ type listedImage struct {
 	UsedByContainers int        `json:"usedByContainers"`
 	UsedByServices   int        `json:"usedByServices"`
 	Nodes            []listNode `json:"nodes"`
+	Unused           bool       `json:"unused"`
 }
 
 type imageList struct {
@@ -410,6 +411,8 @@ type imageList struct {
 	UnfilteredTotal int           `json:"unfilteredTotal"`
 	NodeRefs        []listNode    `json:"nodeRefs"`
 	NotReporting    []string      `json:"notReporting"`
+	UnusedCount     int           `json:"unusedCount"`
+	DeletableCount  int           `json:"deletableCount"`
 }
 
 var (
@@ -591,6 +594,158 @@ func TestImageListWithNoImagesIsEmptyNotNull(t *testing.T) {
 	got := decode[imageList](t, f.get(t, e, "images"))
 	if got.Items == nil || len(got.Items) != 0 || got.Total != 0 || got.UnfilteredTotal != 0 || got.NodeCount != 1 {
 		t.Errorf("empty = %+v", got)
+	}
+}
+
+// A client reads every match page by page: each row once, in the order of the first page (D-12).
+func TestImageListPagesPastTheCapWithEveryRowOnce(t *testing.T) {
+	t.Parallel()
+	const total = 1203
+	var imgs []dockertest.FakeImage
+	// Three images to each time, so the order within one time is by ID.
+	for i := range total {
+		imgs = append(imgs, dockertest.FakeImage{ID: fmt.Sprintf("sha256:%064x", i), Created: int64(1000 - i/3)})
+	}
+	f, e := dashEnv(t, dockertest.FakeConfig{Hostname: "node-1", Images: slices.Clone(imgs)})
+	awaitOnline(t, f.mon, e.ID)
+
+	var ids []string
+	for _, page := range []struct {
+		offset, rows int
+		truncated    bool
+	}{{0, 500, true}, {500, 500, true}, {1000, 203, false}, {1203, 0, false}, {5000, 0, false}} {
+		rec := f.get(t, e, fmt.Sprintf("images?offset=%d", page.offset))
+		got := decode[imageList](t, rec)
+		if len(got.Items) != page.rows || got.Total != total || got.Truncated != page.truncated || got.Items == nil {
+			t.Fatalf("offset %d: %d rows, total %d, truncated %v; want %d, %d, %v", page.offset, len(got.Items), got.Total, got.Truncated, page.rows, total, page.truncated)
+		}
+		for _, it := range got.Items {
+			ids = append(ids, it.ID)
+		}
+	}
+	// Newest first, ties by ID, which is the order they were made in.
+	want := make([]string, 0, total)
+	for _, i := range imgs {
+		want = append(want, i.ID)
+	}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("the pages hold %d IDs, not every one once in order", len(ids))
+	}
+	if rec := f.get(t, e, "images?offset=-1"); rec.code != http.StatusUnprocessableEntity {
+		t.Errorf("offset=-1: %d, want 422", rec.code)
+	}
+}
+
+// ids is the image IDs of the rows, each with a mark when the row says it is unused.
+func (l imageList) ids() []string {
+	out := []string{}
+	for _, it := range l.Items {
+		id := strings.TrimPrefix(it.ID, "sha256:")[:1]
+		if it.Unused {
+			id += " unused"
+		}
+		out = append(out, id)
+	}
+	return out
+}
+
+// The Unused filter and its counts (D-12): a tagged row with a copy a delete would remove.
+func TestImageListUnusedFilterAndCounts(t *testing.T) {
+	t.Parallel()
+	// Newest first: free (1), used (2), a dangling one that is free (3), one a container uses (4).
+	engine := dockertest.FakeConfig{
+		Hostname: "node-1", Version: "29.1.0",
+		Images: []dockertest.FakeImage{
+			{ID: hexID("1"), RepoTags: []string{"app:1"}, Created: 40},
+			{ID: hexID("2"), RepoTags: []string{"redis:8"}, Created: 30},
+			{ID: hexID("3"), Created: 20},
+			{ID: hexID("4"), Created: 10},
+		},
+		Containers: []dockertest.FakeContainer{
+			{ID: "c-2", Names: []string{"/cache"}, ImageID: hexID("2"), State: "exited"},
+			{ID: "c-4", Names: []string{"/old"}, ImageID: hexID("4"), State: "exited"},
+		},
+	}
+	f, e := unusedEnv(t, engine)
+	awaitOnline(t, f.mon, e.ID)
+	for _, tc := range []struct {
+		query             string
+		rows              []string
+		unused, deletable int
+	}{
+		{"", []string{"1 unused", "2", "3", "4"}, 1, 2},
+		{"?unused=1", []string{"1 unused"}, 1, 1},
+		{"?dangling=1", []string{"3", "4"}, 1, 1},
+		{"?unused=1&dangling=1", []string{"1 unused", "3", "4"}, 1, 2},
+		{"?q=redis", []string{"2"}, 1, 0},
+		{"?q=app", []string{"1 unused"}, 1, 1},
+		{"?q=redis&unused=1", []string{}, 1, 0},
+	} {
+		got := decode[imageList](t, f.get(t, e, "images"+tc.query))
+		if !slices.Equal(got.ids(), tc.rows) || got.Total != len(tc.rows) || got.UnusedCount != tc.unused || got.DeletableCount != tc.deletable {
+			t.Errorf("%q: rows %v total %d unused %d deletable %d; want %v, %d, %d", tc.query, got.ids(), got.Total, got.UnusedCount, got.DeletableCount, tc.rows, tc.unused, tc.deletable)
+		}
+		// What the filters do not change.
+		if got.DanglingCount != 2 || got.UnfilteredTotal != 4 {
+			t.Errorf("%q: dangling %d unfiltered %d, want 2 and 4", tc.query, got.DanglingCount, got.UnfilteredTotal)
+		}
+	}
+}
+
+// Nothing to delete is 0 and an empty list.
+func TestImageListWithNothingUnused(t *testing.T) {
+	t.Parallel()
+	f, e := unusedEnv(t, dockertest.FakeConfig{
+		Hostname: "node-1", Version: "29.1.0",
+		Images:     []dockertest.FakeImage{{ID: hexID("2"), RepoTags: []string{"redis:8"}, Created: 30}},
+		Containers: []dockertest.FakeContainer{{ID: "c-2", Names: []string{"/cache"}, ImageID: hexID("2"), State: "running"}},
+	})
+	awaitOnline(t, f.mon, e.ID)
+	rec := f.get(t, e, "images?unused=1")
+	got := decode[imageList](t, rec)
+	if got.UnusedCount != 0 || got.DeletableCount != 0 || got.Total != 0 {
+		t.Errorf("counts = %+v, want 0", got)
+	}
+	for _, want := range []string{`"items":[]`, `"unusedCount":0`, `"deletableCount":0`} {
+		if !strings.Contains(string(rec.body), want) {
+			t.Errorf("body lacks %s: %s", want, rec.body)
+		}
+	}
+}
+
+// A merged row counts once when any copy of it can go; the node filter narrows the copies it is
+// judged by, and the per-node view has a row for each.
+func TestImageListUnusedCountsFollowTheCopiesOfARow(t *testing.T) {
+	t.Parallel()
+	// One image on three nodes, which a container holds on mgr-1 only.
+	s, _ := unusedSwarm(t, nil)
+	s.awaitNodesProbed(t)
+	used := func(l imageList) (rows []string) {
+		for _, it := range l.Items {
+			if it.ID == rmUsed {
+				rows = append(rows, fmt.Sprintf("%s unused=%v", it.Node, it.Unused))
+			}
+		}
+		return rows
+	}
+	// busybox, app and redis are free somewhere; nginx a service names; the dangling one a container
+	// holds on mgr-1 and nowhere else.
+	merged := s.imageList(t, "?unused=1")
+	if merged.UnusedCount != 3 || merged.DeletableCount != 3 || !slices.Equal(used(merged), []string{" unused=true"}) {
+		t.Errorf("merged: unused %d deletable %d rows %v", merged.UnusedCount, merged.DeletableCount, used(merged))
+	}
+	if all := s.imageList(t, ""); all.UnusedCount != 3 || all.DeletableCount != 4 {
+		t.Errorf("merged, unfiltered: unused %d deletable %d, want 3 and the dangling row besides", all.UnusedCount, all.DeletableCount)
+	}
+	held := s.imageList(t, "?node=mgr-1&q=redis")
+	if held.UnusedCount != 2 || held.DeletableCount != 0 || !slices.Equal(used(held), []string{"mgr-1 unused=false"}) {
+		t.Errorf("on mgr-1: unused %d deletable %d rows %v, want the two others and no copy to delete", held.UnusedCount, held.DeletableCount, used(held))
+	}
+	perNode := s.imageList(t, "?view=node&unused=1&q=redis")
+	rows := used(perNode)
+	slices.Sort(rows)
+	if !slices.Equal(rows, []string{"mgr-2 unused=true", "wrk-1 unused=true"}) || perNode.DeletableCount != 2 {
+		t.Errorf("per node: rows %v deletable %d, want mgr-2 and wrk-1", rows, perNode.DeletableCount)
 	}
 }
 

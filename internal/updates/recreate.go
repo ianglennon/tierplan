@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -19,6 +20,47 @@ import (
 // shortIDLen is how many characters of its ID the engine uses as a container's default
 // hostname and as its automatic network alias.
 const shortIDLen = 12
+
+// OldNameMark and NewNameMark are in the names the update of a container gives the two containers of the swap, each
+// followed by the replaced container's short ID: the old one, which is kept as the way back, and the replacement. A
+// bulk remove of containers leaves both alone while an update runs (Phase 48, D-19).
+const (
+	OldNameMark = "-tierplan-old-"
+	NewNameMark = "-tierplan-new-"
+)
+
+// The engine's default masked and read-only paths, as its daemon/pkg/oci (before 29, oci) has them.
+// The read-only ones are the same from 24.0.0 on. The masked ones grew: every engine has those of
+// maskedAlways, and maskedLater came with 24.0.9 and 28. From 28 on an engine adds one for each CPU
+// that has it. 29 lists them in another order.
+var (
+	maskedAlways = []string{
+		"/proc/acpi", "/proc/asound", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/sched_debug",
+		"/proc/scsi", "/proc/timer_list", "/proc/timer_stats", "/sys/firmware",
+	}
+	maskedLater     = []string{"/proc/interrupts", "/sys/devices/virtual/powercap"}
+	maskedCPU       = regexp.MustCompile(`^/sys/devices/system/cpu/cpu[0-9]+/thermal_throttle$`)
+	readonlyDefault = []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
+)
+
+// isDefaultMasked reports whether paths are the masked paths some engine from 24 on gives a container
+// nobody chose any for. A default this does not know is taken as chosen and kept, so an agent refuses
+// it and nothing is loosened.
+func isDefaultMasked(paths []string) bool {
+	return containsAll(paths, maskedAlways) && !slices.ContainsFunc(paths, func(p string) bool {
+		return !slices.Contains(maskedAlways, p) && !slices.Contains(maskedLater, p) && !maskedCPU.MatchString(p)
+	})
+}
+
+// isDefaultReadonly reports whether paths are the engine's default read-only paths.
+func isDefaultReadonly(paths []string) bool {
+	return containsAll(paths, readonlyDefault) && containsAll(readonlyDefault, paths)
+}
+
+// containsAll reports whether every one of want is in have.
+func containsAll(have, want []string) bool {
+	return !slices.ContainsFunc(want, func(p string) bool { return !slices.Contains(have, p) })
+}
 
 // RecreateSpec derives the create document of a plain container's replacement from the inspect
 // of the container it replaces, with only Config.Image changed (D-07). It is pure: it reads
@@ -37,6 +79,16 @@ const shortIDLen = 12
 // to the old container's short ID is the engine's default, so it is reset and the replacement
 // gets its own; a hostname somebody set is kept. The old short ID is also taken off every
 // network alias, for the same reason.
+//
+// The masked and read-only paths are left out, each on its own, when they are the engine's defaults:
+// an inspect names those for every container, and a create that names any is one the agent's policy
+// refuses. The engine then applies its own defaults. Which masked paths a default has depends on the
+// engine's version and the host's CPUs, so any list of all of maskedAlways and nothing outside
+// maskedLater and the CPU paths is taken for one. A list somebody chose in that shape, for example to
+// unmask only /proc/interrupts, is therefore not kept: the replacement gets the engine's default,
+// which is usually stricter and may break the workload, and is looser only where that default lacks a
+// path the list had. Every other list somebody chose is kept, the empty ones of
+// systempaths=unconfined included.
 //
 // first is the endpoint of the one network the create may carry (Engine 24 takes only one):
 // the network the container's network mode names, or the first by name. more holds every other
@@ -61,6 +113,13 @@ func RecreateSpec(old container.InspectResponse, image string) (cfg *container.C
 	}
 	if shortID != "" && cfg.Hostname == shortID {
 		cfg.Hostname = ""
+	}
+
+	if isDefaultMasked(host.MaskedPaths) {
+		host.MaskedPaths = nil
+	}
+	if isDefaultReadonly(host.ReadonlyPaths) {
+		host.ReadonlyPaths = nil
 	}
 
 	reattachAnonymousVolumes(old, cfg, host)

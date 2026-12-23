@@ -2,10 +2,12 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { type FormEvent, useId, useState } from "react";
+import { Trans } from "react-i18next";
 
 import {
   JanitorRequestError,
   type TaskHistory,
+  useJanitorPolicy,
   useSaveTaskHistory,
   useTaskHistory,
 } from "@/api/janitor";
@@ -18,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { parseWhole } from "@/features/janitor/policy-diff";
+import { explainTaskHistory, type RuleSentence } from "@/features/janitor/task-history-rule";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastSuccess } from "@/lib/toast";
@@ -47,6 +50,82 @@ function refusalOf(error: unknown): Refusal {
     default:
       return "other";
   }
+}
+
+// The two exceptions that name a label or a setting, which are drawn as code.
+const WITH_CODE = new Set([
+  "janitorNodes.taskHistory.rule.exceptions.restarts",
+  "janitorNodes.taskHistory.rule.exceptions.keep",
+]);
+
+interface TaskHistoryRuleProps {
+  envId: string;
+  // The limit a manager reported; absent while it is not known.
+  limit?: number;
+  limitPending: boolean;
+  limitFailed: boolean;
+}
+
+// TaskHistoryRule says which exited task containers stay and why, with the saved numbers (CLEAN-04,
+// D-24). It has no control: every viewer reads it, and the keep count's row in the policy card links
+// to its heading. When the limit or the policy cannot be read it names no number.
+function TaskHistoryRule({ envId, limit, limitPending, limitFailed }: TaskHistoryRuleProps) {
+  const t = useT();
+  const policy = useJanitorPolicy(envId);
+  const pending = !limitFailed && !policy.isError && (limitPending || policy.isPending);
+  const saved = policy.isError ? undefined : policy.data;
+  const rule = explainTaskHistory({
+    limit: limitFailed ? undefined : limit,
+    policy: saved && {
+      enabled: saved.enabled.value,
+      keepN: saved.keepN.value,
+      graceHours: saved.graceHours.value,
+      nodesWithOwnSettings: (saved.nodes ?? []).filter(
+        (node) => node.keepN.overridden || node.enabled.overridden,
+      ).length,
+    },
+  });
+  const say = ({ key, values }: RuleSentence) => t(key, values);
+  const exception = (item: RuleSentence) => {
+    if (WITH_CODE.has(item.key)) {
+      return (
+        <Trans
+          i18nKey={item.key}
+          ns="janitorNodes"
+          components={{ code: <code className="font-mono text-xs text-foreground" /> }}
+        />
+      );
+    }
+    const hours = item.values?.hours;
+    return hours === undefined
+      ? say(item)
+      : t(item.key, { grace: t("janitor.age.hours", { count: hours }) });
+  };
+
+  return (
+    <div className="flex flex-col gap-2 border-t pt-4">
+      <h3 id="task-history-rule" tabIndex={-1} className="scroll-mt-4 text-sm font-semibold">
+        {t("janitorNodes.taskHistory.rule.heading")}
+      </h3>
+      {pending ? (
+        <>
+          <Skeleton className="h-5 w-full" aria-hidden="true" />
+          <Skeleton className="h-5 w-2/3" aria-hidden="true" />
+        </>
+      ) : (
+        <>
+          <p className="text-sm text-muted-foreground">{say(rule.lead)}</p>
+          <p className="text-sm text-muted-foreground">{say(rule.explanation)}</p>
+          {rule.larger ? <p className="text-sm text-muted-foreground">{say(rule.larger)}</p> : null}
+          <ul className="flex list-disc flex-col gap-0.5 ps-5 text-sm text-muted-foreground">
+            {rule.exceptions.map((item) => (
+              <li key={item.key}>{exception(item)}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
 }
 
 // TaskHistoryLimitCard is the swarm's task history limit (anchor #task-history, D-17): how many old
@@ -242,6 +321,12 @@ export function TaskHistoryLimitCard({ envId, envName }: TaskHistoryLimitCardPro
               </div>
             </form>
           )}
+          <TaskHistoryRule
+            envId={envId}
+            limit={live?.limit}
+            limitPending={history.isPending}
+            limitFailed={history.isError}
+          />
         </CardContent>
       </Card>
     </section>

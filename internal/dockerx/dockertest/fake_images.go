@@ -108,6 +108,8 @@ func (f *Fake) serveImageInspect(w http.ResponseWriter, r *http.Request, p strin
 		"Os": os, "Architecture": arch, "Size": fi.Size,
 		"Config": config,
 		"RootFS": map[string]any{"Type": "layers", "Layers": layers},
+		// As a daemon does: the zero time when it has no record of a tag.
+		"Metadata": map[string]any{"LastTagTime": fi.LastTagTime.UTC().Format(time.RFC3339Nano)},
 	}
 	if fi.Variant != "" {
 		doc["Variant"] = fi.Variant
@@ -485,13 +487,22 @@ func (f *Fake) serveImageRemove(w http.ResponseWriter, r *http.Request, p string
 		f.imgUntagged[fi.ID][normaliseImage(n)] = true
 		resp = append(resp, map[string]string{"Untagged": n})
 	}
-	if byID || len(names) <= 1 {
+	if byID || (len(names) <= 1 && !fi.KeepUnnamed) {
 		f.imgGone[fi.ID] = true
 		resp = append(resp, map[string]string{"Deleted": fi.ID})
 	}
 	f.mu.Unlock()
 	writeJSON(w, http.StatusOK, resp)
 	return true
+}
+
+// Restore brings back an image removed or untagged through the fake, under the names it is configured
+// with, as a new pull of it does.
+func (f *Fake) Restore(id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.imgGone, id)
+	delete(f.imgUntagged, id)
 }
 
 // imageUsers are the IDs of the containers created from an image, or one stand-in for a

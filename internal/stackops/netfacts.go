@@ -5,8 +5,11 @@ package stackops
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/stacks"
@@ -92,8 +95,9 @@ func (n NetFacts) externalsOf(ctx context.Context, s Stack, snap Snapshot) ([]st
 	return res.names, ok
 }
 
-// loadFacts reads what one snapshot of a stack declares: the networks it uses without owning, and whether its top
-// level says x-tierplan: {keep: true}. NetFacts and JanitorFacts both ask it, so a stack is parsed once for the two.
+// loadFacts reads what one snapshot of a stack declares: the networks it uses without owning, whether its top
+// level says x-tierplan: {keep: true}, and the images it names. NetFacts, JanitorFacts and ImageFacts all ask it,
+// so a snapshot is parsed once for the three.
 // The second answer is false when the stack did not load. check nil means stacks.Check.
 func loadFacts(ctx context.Context, check func(context.Context, stacks.CheckInput) stacks.CheckResult, s Stack, snap Snapshot) (factsResult, bool) {
 	key := factsKey{stackID: s.ID, snapshotID: snap.ID, version: snap.Version, baseSeq: snap.BaseSeq, draft: snap.IsDraft}
@@ -122,6 +126,8 @@ func loadFacts(ctx context.Context, check func(context.Context, stacks.CheckInpu
 			out.names = append(out.names, name)
 		}
 		out.declared = declaresKeep(res.Loaded.Project.Extensions)
+		out.images = namedImages(res.Loaded.Project)
+		out.imagesCertain = stacks.ImagesCertain(snap.Copy, res.Loaded.Project)
 	}
 	// A stack that did not load is not remembered: the check may only have run out of time, and
 	// a broken definition is quick to refuse again.
@@ -129,6 +135,24 @@ func loadFacts(ctx context.Context, check func(context.Context, stacks.CheckInpu
 		factsMemo.put(key, out)
 	}
 	return out, out.loaded
+}
+
+// namedImages is the images a project names, sorted and each once: the image of every service, those a profile leaves
+// out included (AllServices; Services does not hold them), and the image of every image mount.
+func namedImages(p *types.Project) []string {
+	var out []string
+	for _, svc := range p.AllServices() {
+		if svc.Image != "" {
+			out = append(out, svc.Image)
+		}
+		for _, v := range svc.Volumes {
+			if v.Type == types.VolumeTypeImage && v.Source != "" {
+				out = append(out, v.Source)
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // factsKey names one version of one stack's definition.
@@ -142,17 +166,29 @@ type factsResult struct {
 	names []string
 	// declared is true when the top level of the compose file says x-tierplan: {keep: true}.
 	declared bool
-	loaded   bool
+	// images are the images the snapshot names (namedImages), and imagesCertain is false when they could not all be
+	// worked out (stacks.ImagesCertain). They are interpolated and can hold a secret value. The slice is the memo's
+	// own: copy it, never change it.
+	images        []string
+	imagesCertain bool
+	loaded        bool
 }
 
-// maxFactsMemo bounds the memo: a stack keeps one entry, and a server that has seen this many
-// stacks starts again rather than grow without bound.
+// maxFactsMemo bounds the memo: a stack keeps at most two entries, one for its draft and one for its
+// revision, and a server that holds this many entries starts again rather than grow without bound.
 const maxFactsMemo = 4096
 
-// factsMemo remembers what each stack's latest definition declares: its external networks and whether it keeps itself
-// out of the janitor. Stack IDs are unique,
+// factsMemo remembers what each stack's latest draft and latest revision declare: their external networks, whether the
+// stack keeps itself out of the janitor, and the images they name. Stack IDs are unique,
 // so one memo for the process cannot mix environments.
-var factsMemo = &memoTable{m: map[string]memoEntry{}}
+var factsMemo = &memoTable{m: map[memoSlot]memoEntry{}}
+
+// memoSlot is where one stack's answer is kept. A draft and a revision have a slot each, so reading one does not
+// evict the other.
+type memoSlot struct {
+	stackID string
+	draft   bool
+}
 
 type memoEntry struct {
 	key factsKey
@@ -161,13 +197,13 @@ type memoEntry struct {
 
 type memoTable struct {
 	mu sync.Mutex
-	m  map[string]memoEntry
+	m  map[memoSlot]memoEntry
 }
 
 func (t *memoTable) get(k factsKey) (factsResult, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e, ok := t.m[k.stackID]
+	e, ok := t.m[memoSlot{stackID: k.stackID, draft: k.draft}]
 	if !ok || e.key != k {
 		return factsResult{}, false
 	}
@@ -180,5 +216,5 @@ func (t *memoTable) put(k factsKey, r factsResult) {
 	if len(t.m) >= maxFactsMemo {
 		clear(t.m)
 	}
-	t.m[k.stackID] = memoEntry{key: k, res: r}
+	t.m[memoSlot{stackID: k.stackID, draft: k.draft}] = memoEntry{key: k, res: r}
 }

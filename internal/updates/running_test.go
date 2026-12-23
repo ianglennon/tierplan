@@ -6,6 +6,7 @@ package updates_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,7 +17,9 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/updates"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // What a container runs, on either image store, and the verdict it gets (plan 12-06, IMG-05, D-02, D-03,
@@ -131,6 +134,36 @@ func TestContainerWorkloadsBothStores(t *testing.T) {
 }
 
 const labelSvcID = "com.docker.swarm.service.id"
+
+// The update helper's image follows TierPlan's own update, so it is not a workload and nothing is asked about it
+// (D-23). The name prefix and the role label together make it: a container with only one of them is a user's own
+// and is checked like any other.
+func TestContainerWorkloadsLeaveTheUpdateHelperOut(t *testing.T) {
+	t.Parallel()
+	role := map[string]string{scanwire.RoleLabel: updatehelper.Role}
+	// moved is a container whose tag moved, so its reference is only to be had from an inspect.
+	mk := func(id, name string, labels map[string]string) envs.ContainerRow {
+		c := ctr(id, dg('1'), dg('c'), labels)
+		c.Name = name
+		return c
+	}
+	agg := aggOf(nil,
+		mk("helper", updatehelper.NamePrefix+"7f3a", role),
+		mk("lookalike", "my-updater", role),
+		mk("named", updatehelper.NamePrefix+"mine", nil),
+	)
+	var got []string
+	for _, w := range updates.ContainerWorkloads(agg, nil) {
+		got = append(got, w.ID)
+	}
+	want := []string{"lookalike", "named"}
+	if !slices.Equal(got, want) {
+		t.Errorf("container workloads = %v, want %v: the helper is left out", got, want)
+	}
+	if ids := updates.ImageTextWanted(agg); !slices.Equal(ids, want) {
+		t.Errorf("image text wanted for %v, want %v: nothing is asked about the helper", ids, want)
+	}
+}
 
 // A stack's container whose tag moved on its own host: the store no longer lists the image it runs, and the
 // list shows only an ID, but the text it was created with still names the digest.

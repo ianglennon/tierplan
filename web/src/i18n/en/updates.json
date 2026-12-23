@@ -222,6 +222,7 @@
         "busyGitDeploy": "Waiting for an automatic deploy to finish. {{stack}} is deploying.",
         "busyJanitor": "Waiting for the janitor to finish cleaning {{environment}}.",
         "busyIngress": "Waiting for the ingress of {{environment}} to finish changing.",
+        "busyImageDelete": "Waiting for unused images in {{environment}} to be deleted.",
         "busyOther": "Waiting for another operation in {{environment}} to finish.",
         "updating": "An update is already running. Open the console.",
         "pinned_in_file": "The image reference in your compose file has a digest, so it never changes. Edit the file to move it.",
@@ -316,11 +317,13 @@
         "update": "{{workload}} is being updated on {{environment}}, started",
         "service": "Service {{workload}} is being changed on {{environment}}, started",
         "janitor": "The janitor is cleaning {{environment}}, started",
+        "imageDelete": "Unused images are being deleted on {{environment}}, started",
         "other": "Another operation is running on {{environment}}, started",
         "after": ".",
         "message": "Only one operation runs at a time. Try again when it finishes."
       },
       "lockedToast": "A deploy is running in {{environment}}. Try again when it finishes.",
+      "lockedToastImageDelete": "Unused images are being deleted on {{environment}}. Try again when it finishes.",
       "refusal": {
         "title": "Nothing to update",
         "nothing_to_update": "{{name}} already runs the newest version.",

@@ -197,6 +197,10 @@ type ServiceRef struct {
 	// Image is the image the service's spec names, as written: a tag, and a digest too once
 	// the swarm has pinned it. Empty for a spec with no container spec.
 	Image string
+	// PreviousImage is the image the service's previous spec (its rollback target) names, as written; empty when there
+	// is no previous spec or it runs no container. It is read only by the rule for unused images, and deliberately not
+	// by the used-by counts or the janitor, which keep counting current specs.
+	PreviousImage string
 	// Secrets and Configs are the secrets and configs the service's container spec references,
 	// whatever its tasks are doing. Never nil.
 	Secrets, Configs []ServiceObjectRef
@@ -563,6 +567,9 @@ func (c *Client) serviceRefsOf(ctx context.Context, cli *client.Client, services
 		ref.Networks = networkTargets(s.Spec.TaskTemplate.Networks, idOf)
 		if s.PreviousSpec != nil {
 			ref.PreviousNetworks = networkTargets(s.PreviousSpec.TaskTemplate.Networks, idOf)
+			if cs := s.PreviousSpec.TaskTemplate.ContainerSpec; cs != nil {
+				ref.PreviousImage = cs.Image
+			}
 		}
 		for _, v := range s.Endpoint.VirtualIPs {
 			if v.NetworkID != "" && !slices.Contains(ref.VIPNetworks, v.NetworkID) {

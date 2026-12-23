@@ -178,7 +178,7 @@ type ContainerItem struct {
 	Ports           []string `json:"ports" doc:"Ports as 0.0.0.0:8080->80/tcp, or 80/tcp when not published"`
 	IsSelf          bool     `json:"isSelf" doc:"True for the container TierPlan itself runs in (D-27)"`
 	Health          string   `json:"health" enum:"none,starting,healthy,unhealthy" doc:"The container's health: none when it has no healthcheck"`
-	SelfKind        string   `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect"`
+	SelfKind        string   `json:"selfKind" enum:",server,agent,ingress,ingress_vip,scanner,update_helper" doc:"server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), update_helper for the update helper TierPlan starts to finish an update (the name prefix tierplan-update-helper- and the role label tierplan.role=update-helper together; either alone is a user's own container), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect"`
 	IngressOwned    bool     `json:"ingressOwned" doc:"True for TierPlan's standalone ingress proxy container: read-only, every write is refused with ingress_owned. Switch ingress off to remove it"`
 	ReadOnly        bool     `json:"readOnly" doc:"True when the host of this container's node is read-only, so no change to it will be accepted"`
 	Project         string   `json:"project" doc:"The compose project (com.docker.compose.project); empty when the container has none"`
@@ -190,6 +190,11 @@ type ContainerItem struct {
 	RestartLoop *ContainerRestartLoopBody `json:"restartLoop,omitempty" doc:"Present while the container is in a restart loop: it died with a non-zero exit code the environment's threshold of times inside its window. Absent otherwise"`
 	// Update is the state of the container's image; absent when update checks are not wired.
 	Update *UpdateInfoBody `json:"update,omitempty" doc:"The image update state of the container, judged from the digest of the image it runs on its own node and the stored check of the tag it was created from. Absent when update checks are not wired"`
+	// The three flags are left out unless true, and optional in the schema, so that a row without them reads as
+	// false.
+	Kept             bool `json:"kept,omitempty" doc:"The container is labelled tierplan.keep=true or was kept from the Janitor page, so a bulk remove skips it. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again"`
+	StackStopped     bool `json:"stackStopped,omitempty" doc:"The container belongs to a standalone TierPlan stack that is marked stopped, whose start needs it, so a bulk remove skips it. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again"`
+	StackNeedsDeploy bool `json:"stackNeedsDeploy,omitempty" doc:"The container belongs to a standalone TierPlan stack that is not stopped: once it is removed the stack needs a deploy, a start cannot make it again. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read"`
 }
 
 // VolumeItem is one row of the volumes list.
@@ -247,13 +252,15 @@ type NetworkUsageBody struct {
 type ContainerListBody struct {
 	Items        []ContainerItem `json:"items" doc:"At most 500 rows"`
 	Total        int             `json:"total" doc:"How many match the search, whatever the cap"`
-	Truncated    bool            `json:"truncated" doc:"True when total is more than the rows returned"`
+	Truncated    bool            `json:"truncated" doc:"True when more rows match after this page"`
 	Nodes        []string        `json:"nodes" doc:"The nodes that answered, for the node filter; Cluster is listed too when swarm-wide networks are shown"`
 	NotReporting []string        `json:"notReporting" doc:"Nodes that should have answered and did not, so these rows are not the whole cluster"`
 	// UnfilteredTotal is the count after the node filter and before the search.
 	UnfilteredTotal int `json:"unfilteredTotal" doc:"How many containers there are before the search and the status filter are applied (after the node filter), so a page can say 3 of 600"`
 	// StatusCounts is counted before the search and the status filter.
 	StatusCounts StatusCountsBody `json:"statusCounts" doc:"How many containers each status chip counts, after the node filter and before the search and the status filter, so the numbers never shrink with what was typed"`
+	// StoppedCount is counted over every filter, before the cap.
+	StoppedCount int `json:"stoppedCount" doc:"How many of the matching containers are stopped, which is state exited or dead, and are not TierPlan's own (selfKind empty): counted after the node filter, the search, the status and updates filters and before the cap. created is left out, because a deploy may be about to start such a container"`
 }
 
 // VolumeListBody is a capped list of volumes.
@@ -295,6 +302,7 @@ type NetworkListOutput struct {
 // ContainerListInput is the containers list: the node filter and the search.
 type ContainerListInput struct {
 	NodeFilterInput
+	Offset  int    `query:"offset" minimum:"0" default:"0" doc:"How many matching rows to pass over, in the list's order, after every filter. Read 0, 500, 1000 and so on to get every match while the containers do not change"`
 	Q       string `query:"q" maxLength:"128" doc:"Search: a case-insensitive substring of the name, image, compose project, stack, service or any label key or value. Applied before the 500-row cap"`
 	Status  string `query:"status" maxLength:"64" doc:"Only containers with one of these statuses, comma separated: running, exited, paused, restarting or unhealthy (a health, not a state). Applied before the 500-row cap; any other value is refused 422 invalid_status"`
 	Updates string `query:"updates" enum:",available" doc:"available: only containers whose image has an update available. Applied before the 500-row cap. Answers 503 when the checks cannot be read, never an empty list"`
@@ -358,13 +366,20 @@ func clusterNode(rows []envs.NetworkRow) []string {
 
 // capRows converts at most maxListRows rows and reports the full total.
 func capRows[R, T any](rows []R, conv func(R) T) (items []T, total int, truncated bool) {
+	return pageRows(rows, 0, conv)
+}
+
+// pageRows converts at most maxListRows rows from offset on, reports the full total, and says
+// truncated when rows remain after those. An offset at or past the end gives none.
+func pageRows[R, T any](rows []R, offset int, conv func(R) T) (items []T, total int, truncated bool) {
 	total = len(rows)
-	n := min(total, maxListRows)
-	items = make([]T, 0, n)
-	for _, r := range rows[:n] {
+	start := min(max(offset, 0), total)
+	end := start + min(total-start, maxListRows)
+	items = make([]T, 0, end-start)
+	for _, r := range rows[start:end] {
 		items = append(items, conv(r))
 	}
-	return items, total, total > n
+	return items, total, end < total
 }
 
 // problemResponses documents the two problems on the OpenAPI operation, with
@@ -493,7 +508,7 @@ func RegisterDashboard(r *httpx.Router, d DashboardDeps) {
 	httpx.Register(r, op("listContainers", "/api/env/{envId}/containers",
 		"List the containers of an environment",
 		"Every container, stopped ones included, by name. On a swarm: those of every node that answered, each with its node, so a name used on two nodes is two rows; the nodes that did not answer are named in notReporting. "+
-			"Read-only rows: no variables or mounts, and of the labels only the compose project, stack and service. Optionally only one node's (node) and a search (q) and a status filter (status). Both run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal the number before the search and the filter, and statusCounts the chip numbers, counted before them too. Each row carries its health, selfKind (server, agent or ingress for TierPlan's own containers) and readOnly (its host refuses changes), and its update object (what is known about its image, from the stored checks; updates=available keeps only the containers with an update available, before the cap)."),
+			"Read-only rows: no variables or mounts, and of the labels only the compose project, stack and service. Optionally only one node's (node) and a search (q) and a status filter (status). Both run on the server before the 500-row cap, so at most 500 rows come back after them, from offset on, with total the number that matched, stoppedCount the number of those that are stopped and not TierPlan's own, unfilteredTotal the number before the search and the filter, and statusCounts the chip numbers, counted before them too. Each row carries its health, selfKind (server, agent, ingress and so on for TierPlan's own containers, update_helper for the update helper) and readOnly (its host refuses changes), and its update object (what is known about its image, from the stored checks; updates=available keeps only the containers with an update available, before the cap). kept, stackStopped and stackNeedsDeploy, each left out unless true, say what a bulk remove would leave alone and which stacks would need a deploy afterwards."),
 		need(rbac.PermContainersRead),
 		func(ctx context.Context, in *ContainerListInput) (*ContainerListOutput, error) {
 			agg, _, err := read(ctx, in.EnvID)
@@ -521,12 +536,16 @@ func RegisterDashboard(r *httpx.Router, d DashboardDeps) {
 			}
 			loops, _ := containerLoopsOf(d.Clusters, in.EnvID)
 			known := loadStackIDs(ctx, d.Store, in.EnvID, d.Log)
-			items, total, truncated := capRows(rows, func(c envs.ContainerRow) ContainerItem {
+			facts := readBulkFacts(ctx, d.Store, in.EnvID, d.Log)
+			stopped := countStopped(rows, isSelf)
+			items, total, truncated := pageRows(rows, in.Offset, func(c envs.ContainerRow) ContainerItem {
 				var loop *ContainerRestartLoopBody
 				if l, flagged := loops[envs.ContainerLoopKey(c.NodeID, c.Name)]; flagged {
 					loop = containerRestartLoopBody(l)
 				}
+				kept, stackStopped, stackNeedsDeploy := facts.rowFlags(c.NodeID, c.ID, c.Labels)
 				return ContainerItem{
+					Kept: kept, StackStopped: stackStopped, StackNeedsDeploy: stackNeedsDeploy,
 					RestartLoop: loop,
 					Node:        c.Node, NodeID: c.NodeID, ID: c.ID, Name: c.Name, State: c.State, Status: c.Status, Image: c.Image,
 					Created: rfc3339(c.Created), Ports: c.Ports, IsSelf: isSelf(c.ID),
@@ -538,7 +557,7 @@ func RegisterDashboard(r *httpx.Router, d DashboardDeps) {
 			})
 			return &ContainerListOutput{CacheControl: "no-store", Body: ContainerListBody{
 				Items: items, Total: total, Truncated: truncated, Nodes: reportingNodes(agg), NotReporting: agg.NotReporting,
-				UnfilteredTotal: len(onNode), StatusCounts: statusCounts(onNode),
+				UnfilteredTotal: len(onNode), StatusCounts: statusCounts(onNode), StoppedCount: stopped,
 			}}, nil
 		})
 

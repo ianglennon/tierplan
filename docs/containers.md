@@ -35,7 +35,8 @@ host did not answer, and you look at the host before you try again.
   type in the search box. On a swarm there is also a node filter and a note when some nodes
   are not reporting.
 - **Large hosts.** The list shows at most 500 rows and says so under the table. Narrow it
-  with the search or a filter to see the rest.
+  with the search or a filter to see the rest. [Select all stopped](#select-all-stopped) still
+  covers every match.
 - **Live updates.** Rows change in place when Docker reports a change. While a menu or
   dialog is open or rows are selected, the list holds still, and a **changes waiting**
   pill applies them when you are ready.
@@ -84,6 +85,45 @@ A Viewer sees the buttons disabled, with the reason ("Needs Operator").
 Tick rows (Shift selects a range, and a group checkbox selects the group) and use the bar
 that appears. Start, stop, restart, kill, pause, unpause and remove all work in bulk.
 
+#### Select all stopped
+
+**Select all stopped**, at the end of the status chips, ticks every stopped container that
+matches the search and the filters, with its number on the button. Stopped means **exited**
+or **dead**. It covers the matches past the 500 rows shown and those in folded groups, and
+adds them to what you had ticked. A **created** container is left out, because a deploy may be
+about to start it; you can tick it by hand. TierPlan's own containers are never ticked.
+
+#### Removing in bulk
+
+**Remove** from the bulk bar lists every ticked container with its stack or project and
+Docker's status, such as "Exited (137) 2 hours ago". It follows the bulk rules even when you
+ticked only one. These are left alone, and the dialog or its results say why:
+
+| Left alone | Why |
+|------------|-----|
+| [TierPlan's own containers](#tierplans-own-containers), the update helper included | Removing one can cut TierPlan off from the host |
+| A container with the label `tierplan.keep=true`, or kept on the [Janitor](janitor.md) page | You asked for it to be kept. You can still remove it on its own |
+| A container of a standalone TierPlan stack that is stopped, or being stopped | Start needs the container and can't make it again |
+| The containers of an image update that is running or has not finished, the old one included | The old one is the update's way back |
+| A container TierPlan could not check (its records, keeps or stacks could not be read) | What can't be read is kept |
+| A container that is running, unless you tick **Force** | As for a single remove |
+
+- **Force (stop if running)** is offered only when a ticked container is running, paused or
+  restarting. It applies to those alone: the others are sent without it, so a container that
+  was stopped in the list and has started since is left running.
+- **A stack [kept from the janitor as a whole](janitor.md#keeping-a-whole-stack)**, by its
+  janitor switch or `x-tierplan: {keep: true}`, is not looked at: a bulk remove takes its
+  containers unless a rule above holds them.
+- **Volumes are kept.** Named volumes are never removed. Anonymous volumes are removed only if
+  you tick **Also remove anonymous volumes**.
+- **A standalone stack that is not stopped** can lose containers in a bulk remove. The dialog
+  says it then needs a **Deploy**: Start can't bring back a removed container.
+- **Scripts.** `POST /api/env/{envId}/containers/remove` follows the same rules when the
+  request has more than one target or sends a `bulkId`. See
+  [api.md](api.md#calls-that-answer-when-they-are-done).
+
+#### What happens to a bulk action
+
 - Selections of more than 25 are sent in chunks of 25 that share one **bulk ID**. The server
   runs up to 16 targets at once and no more than 4 per node.
 - A container that fails or is refused never stops the others. Each row shows its
@@ -108,7 +148,10 @@ that appears. Start, stop, restart, kill, pause, unpause and remove all work in 
 
 TierPlan will not make it easy to cut itself off from a host. The TierPlan server's container
 and every TierPlan agent container (found by the agent's labels, confirmed by a fresh
-inspect at the moment of the request, never by the cached list) are treated specially:
+inspect at the moment of the request, never by the cached list) are treated specially. So is
+TierPlan's **update helper**, a container that has both the label
+`tierplan.role=update-helper` and a name that starts `tierplan-update-helper-`; one of the two
+alone does not make a container TierPlan's.
 
 - A lock badge marks them in the list.
 - **Stop, kill, restart, pause and remove** need you to **type the container's name**. The
@@ -369,6 +412,56 @@ limit: the process the person left running keeps running.
   node that does not answer shows a dash with the reason. Nothing else asks for sizes.
 - **The volume page** has Overview (details, the **Used by** list with the mount point and
   whether it is read-only, labels and the options) and Inspect.
+
+## Images: deleting in bulk
+
+On the Images page you can tick any image that nothing uses, tagged or not, and **Remove** the
+ticked ones together. The **Unused** chip shows the tagged images that can be deleted now, and
+**Dangling** those with no name. Select all covers every match of the current search and
+filters, also past the 500 rows shown.
+
+An image is **not** deleted in bulk while any of these holds it, and its row says which:
+
+- a container on its node, running or stopped, that was made from it or mounts it
+  (`--mount type=image`), or a vulnerability scan that is reading it;
+- a swarm service anywhere in the cluster, by its current version or the one it would roll
+  back to;
+- a stack of the environment, by its draft or its last good revision;
+- the label `tierplan.keep=true`, or a keep made on the Janitor page;
+- it was tagged, or TierPlan first saw it on the node, less than an hour ago;
+- TierPlan can't tell, because services, containers, stacks, keeps or scans could not be read. A notice
+  above the list names a stack that blocks every delete.
+
+The hour counts from when the node's engine last tagged the image, where the engine says, and
+otherwise from when TierPlan first saw it there, so a pull that brings a new image is covered. A
+pull of an image the node already has is covered on the containerd image store, which counts it
+as a new tag. On Docker's classic image store it is **not**, whether the pull is made from
+TierPlan's **Pull** page or anywhere else: an image that has been on the node for over an hour can
+be deleted right after such a pull.
+
+The time an image was tagged is written by its node's clock, so the delete also keeps an image of a
+node whose clock is more than five minutes from TierPlan's, or cannot be read. The list does not
+check the clock, so it can still offer such an image; the log names the node.
+
+One name in use keeps every name of an image. Deleting removes the names you saw, and the image
+goes with its last one; an image that gains a name meanwhile is kept under it. Every image is
+checked again on its node just before it is removed, and nothing is removed with force. A
+removal can still stop after some names came off, for example when a container starts from one of
+the others or the node is lost: the result then says that names are gone, and the audit log records
+the image as untagged, not removed. Once an image's removal has begun, closing the page does not
+stop it. TierPlan
+can't see anything else that expects an image, such as a `docker run` in a cron job: check the
+names in the dialog. A removed image has to be pulled again, and one that was built on the
+host can't be.
+
+While a deploy, an update, a janitor run or another such delete is running on the environment,
+the delete is refused and the dialog says what is running. Removing a single image from its own
+page is unchanged.
+
+Docker itself removes a mounted image when asked by ID, and after a restart the mount is empty, so
+TierPlan counts a mount as a use, here and when a single image is removed. Docker reports a mount
+only as it was written. One written as a name that has since been taken off the image or moved to
+another can't be traced to it, so it does not count.
 
 ## Events
 

@@ -87,6 +87,23 @@ func (q *Queries) DeleteImageDanglingSeen(ctx context.Context, arg DeleteImageDa
 	return err
 }
 
+const deleteImageFirstSeen = `-- name: DeleteImageFirstSeen :exec
+DELETE FROM image_first_seen
+WHERE env_id = ? AND node_id = ? AND image_id = ?
+`
+
+type DeleteImageFirstSeenParams struct {
+	EnvID   string
+	NodeID  string
+	ImageID string
+}
+
+// An image that is gone from its node: its time is forgotten, so one pulled again starts a new hour.
+func (q *Queries) DeleteImageFirstSeen(ctx context.Context, arg DeleteImageFirstSeenParams) error {
+	_, err := q.db.ExecContext(ctx, deleteImageFirstSeen, arg.EnvID, arg.NodeID, arg.ImageID)
+	return err
+}
+
 const deleteJanitorKeep = `-- name: DeleteJanitorKeep :execrows
 DELETE FROM janitor_keeps
 WHERE env_id = ? AND kind = ? AND node_id = ? AND ref = ?
@@ -364,6 +381,30 @@ func (q *Queries) InsertImageDanglingSeen(ctx context.Context, arg InsertImageDa
 	return err
 }
 
+const insertImageFirstSeen = `-- name: InsertImageFirstSeen :exec
+INSERT INTO image_first_seen (env_id, node_id, image_id, first_seen_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (env_id, node_id, image_id) DO NOTHING
+`
+
+type InsertImageFirstSeenParams struct {
+	EnvID       string
+	NodeID      string
+	ImageID     string
+	FirstSeenAt int64
+}
+
+// An image seen on a node for the first time: its clock starts, and one already running is kept.
+func (q *Queries) InsertImageFirstSeen(ctx context.Context, arg InsertImageFirstSeenParams) error {
+	_, err := q.db.ExecContext(ctx, insertImageFirstSeen,
+		arg.EnvID,
+		arg.NodeID,
+		arg.ImageID,
+		arg.FirstSeenAt,
+	)
+	return err
+}
+
 const insertJanitorEnvPolicy = `-- name: InsertJanitorEnvPolicy :execrows
 INSERT INTO janitor_env_policy (env_id, enabled, schedule, schedule_preset, keep_n, grace_hours,
                                 remove_unused_networks, remove_stopped_containers, version, updated_by, updated_at)
@@ -576,6 +617,42 @@ func (q *Queries) ListImageDanglingSeen(ctx context.Context, envID string) ([]Li
 	var items []ListImageDanglingSeenRow
 	for rows.Next() {
 		var i ListImageDanglingSeenRow
+		if err := rows.Scan(&i.NodeID, &i.ImageID, &i.FirstSeenAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listImageFirstSeen = `-- name: ListImageFirstSeen :many
+SELECT node_id, image_id, first_seen_at FROM image_first_seen
+WHERE env_id = ?
+ORDER BY node_id, image_id
+`
+
+type ListImageFirstSeenRow struct {
+	NodeID      string
+	ImageID     string
+	FirstSeenAt int64
+}
+
+// When TierPlan first saw each image of one environment on each node (Phase 48, D-04).
+func (q *Queries) ListImageFirstSeen(ctx context.Context, envID string) ([]ListImageFirstSeenRow, error) {
+	rows, err := q.db.QueryContext(ctx, listImageFirstSeen, envID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListImageFirstSeenRow
+	for rows.Next() {
+		var i ListImageFirstSeenRow
 		if err := rows.Scan(&i.NodeID, &i.ImageID, &i.FirstSeenAt); err != nil {
 			return nil, err
 		}

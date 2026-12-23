@@ -20,8 +20,10 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/internal/tunnel/tunneltest"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
@@ -1170,5 +1172,211 @@ func TestListNetworksAddressesUsed(t *testing.T) {
 	// An unmeasured value is left out of the JSON, never written as zeros.
 	if n := strings.Count(string(rec.body), `"addressesUsed"`); n != 1 {
 		t.Errorf("body has %d addressesUsed members, want only the measured overlay's: %s", n, rec.body)
+	}
+}
+
+// stoppedRow is a containers list row with the three flags that word a bulk remove (Phase 48).
+type stoppedRow struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	State            string `json:"state"`
+	Kept             bool   `json:"kept"`
+	StackStopped     bool   `json:"stackStopped"`
+	StackNeedsDeploy bool   `json:"stackNeedsDeploy"`
+}
+
+type stoppedList struct {
+	Items        []stoppedRow `json:"items"`
+	Total        int          `json:"total"`
+	Truncated    bool         `json:"truncated"`
+	StoppedCount int          `json:"stoppedCount"`
+}
+
+func (f *envFix) stopped(t *testing.T, e envBody, query string) stoppedList {
+	t.Helper()
+	rec := f.get(t, e, "containers"+query)
+	if rec.code != http.StatusOK {
+		t.Fatalf("containers%s = %d %s\n%s", query, rec.code, rec.body, f.logs)
+	}
+	return decode[stoppedList](t, rec)
+}
+
+// manyStopped is 600 exited containers, 3 dead, 2 created and 4 running, and TierPlan's scanner and update helper,
+// both exited.
+func manyStopped() dockertest.FakeConfig {
+	var cs []dockertest.FakeContainer
+	add := func(state, prefix string, n int) {
+		for i := range n {
+			name := fmt.Sprintf("%s-%04d", prefix, i)
+			cs = append(cs, dockertest.FakeContainer{ID: name, Names: []string{"/" + name}, State: state})
+		}
+	}
+	add("exited", "exited", 600)
+	add("dead", "dead", 3)
+	add("created", "created", 2)
+	add("running", "running", 4)
+	cs = append(cs,
+		exited("own-scanner", "tierplan-scanner", map[string]string{scanwire.RoleLabel: scanwire.RoleScanner}),
+		exited(helperID, helperName, helperLabels()),
+	)
+	return hostEngine(cs...)
+}
+
+func TestContainerListCountsTheStoppedOnes(t *testing.T) {
+	t.Parallel()
+	f, e := dashEnv(t, manyStopped())
+	for _, tc := range []struct {
+		query          string
+		total, stopped int
+	}{
+		// Created is not stopped, since a deploy may be about to start it, and TierPlan's own are not counted.
+		{"", 611, 603},
+		{"?node=node-1", 611, 603},
+		{"?node=nobody", 0, 0},
+		{"?q=dead-", 3, 3},
+		{"?q=created-", 2, 0},
+		{"?status=running", 4, 0},
+		{"?status=exited", 602, 600},
+		{"?q=nothing-is-called-this", 0, 0},
+	} {
+		got := f.stopped(t, e, tc.query)
+		if got.Total != tc.total || got.StoppedCount != tc.stopped {
+			t.Errorf("containers%s: total %d stoppedCount %d, want %d and %d", tc.query, got.Total, got.StoppedCount, tc.total, tc.stopped)
+		}
+	}
+	f2, e2 := dashEnv(t, hostEngine(dockertest.FakeContainer{ID: "web", Names: []string{"/web"}, State: "running"}))
+	if rec := f2.get(t, e2, "containers"); !strings.Contains(string(rec.body), `"stoppedCount":0`) {
+		t.Errorf("no stopped container: %s, want stoppedCount 0 in the answer", rec.body)
+	}
+}
+
+func TestContainerListPagesWithAnOffset(t *testing.T) {
+	t.Parallel()
+	f, e := dashEnv(t, manyStopped())
+	first, second := f.stopped(t, e, ""), f.stopped(t, e, "?offset=500")
+	if len(first.Items) != 500 || !first.Truncated || len(second.Items) != 111 || second.Truncated {
+		t.Fatalf("pages of %d (truncated %v) and %d (truncated %v), want 500 true and 111 false",
+			len(first.Items), first.Truncated, len(second.Items), second.Truncated)
+	}
+	seen := map[string]bool{}
+	names := make([]string, 0, 611)
+	for _, r := range append(first.Items, second.Items...) {
+		if seen[r.ID] {
+			t.Errorf("%s is on both pages", r.ID)
+		}
+		seen[r.ID] = true
+		names = append(names, r.Name)
+	}
+	if len(seen) != 611 || !slices.IsSorted(names) {
+		t.Errorf("%d rows over two pages, sorted %v, want every one of 611 in the list's order", len(seen), slices.IsSorted(names))
+	}
+	past := f.stopped(t, e, "?offset=10000")
+	if len(past.Items) != 0 || past.Truncated || past.Total != 611 || past.StoppedCount != 603 || second.StoppedCount != 603 {
+		t.Errorf("past the end: %d rows, truncated %v, total %d, stoppedCount %d and %d on the second page",
+			len(past.Items), past.Truncated, past.Total, past.StoppedCount, second.StoppedCount)
+	}
+	if rec := f.get(t, e, "containers?offset=-1"); rec.code != http.StatusUnprocessableEntity {
+		t.Errorf("offset=-1: %d, want 422", rec.code)
+	}
+}
+
+// flagEngine holds a container of each kind the three flags tell apart.
+func flagEngine() dockertest.FakeConfig {
+	task := projectLabels("shop", stoppedID)
+	task["com.docker.swarm.service.id"] = "svc-1"
+	keptStopped := projectLabels("shop", stoppedID)
+	keptStopped[stacks.LabelKeep] = "true"
+	return hostEngine(
+		exited("kept-label", "kept-label", map[string]string{stacks.LabelKeep: "true"}),
+		exited("kept-row", "kept-row", nil),
+		exited("kept-before", "kept-before-the-agent-enrolled-again", nil),
+		exited("of-stopped", "shop-web-1", projectLabels("shop", stoppedID)),
+		exited("kept-of-stopped", "shop-web-2", keptStopped),
+		exited("of-running", "blog-web-1", projectLabels("blog", "the-blog-id")),
+		exited("task", "shop_web.1.abc", task),
+		exited("foreign", "wiki-web-1", projectLabels("wiki", "")),
+		exited("plain", "plain", nil),
+	)
+}
+
+// flagFix is flagEngine with its keep rows, the stopped stack shop and the stack blog, which is not stopped.
+func flagFix(t *testing.T) (*envFix, envBody) {
+	t.Helper()
+	cfg := flagEngine()
+	f, e := dashEnv(t, cfg)
+	shop := f.addStack(t, e, "shop", stacks.TargetStandalone, true)
+	blog := f.addStack(t, e, "blog", stacks.TargetStandalone, false)
+	for _, c := range cfg.Containers {
+		if c.ID == "of-running" {
+			c.Labels[stacks.LabelStackID] = blog
+		}
+	}
+	f.labelWith(cfg, shop)
+	f.keepContainer(t, e, e.ID, "kept-row")
+	f.keepContainer(t, e, "a-node-id-from-before", "kept-before")
+	return f, e
+}
+
+func TestContainerListFlagsWhatABulkRemoveWouldSkip(t *testing.T) {
+	t.Parallel()
+	f, e := flagFix(t)
+	want := map[string]stoppedRow{
+		"kept-label":      {Kept: true},
+		"kept-row":        {Kept: true},
+		"kept-before":     {Kept: true},
+		"of-stopped":      {StackStopped: true},
+		"kept-of-stopped": {Kept: true, StackStopped: true},
+		"of-running":      {StackNeedsDeploy: true},
+		"task":            {},
+		"foreign":         {},
+		"plain":           {},
+	}
+	list := f.stopped(t, e, "")
+	if len(list.Items) != len(want) {
+		t.Fatalf("rows = %+v", list.Items)
+	}
+	for _, r := range list.Items {
+		w := want[r.ID]
+		if r.Kept != w.Kept || r.StackStopped != w.StackStopped || r.StackNeedsDeploy != w.StackNeedsDeploy {
+			t.Errorf("%s: kept %v stackStopped %v stackNeedsDeploy %v, want %v %v %v",
+				r.ID, r.Kept, r.StackStopped, r.StackNeedsDeploy, w.Kept, w.StackStopped, w.StackNeedsDeploy)
+		}
+		// The detail page opens the same dialog, so it says the same of the two stack flags.
+		rec := f.get(t, e, "containers/"+r.ID)
+		if rec.code != http.StatusOK {
+			t.Fatalf("detail of %s: %d %s", r.ID, rec.code, rec.body)
+		}
+		d := decode[stoppedRow](t, rec)
+		if d.StackStopped != w.StackStopped || d.StackNeedsDeploy != w.StackNeedsDeploy {
+			t.Errorf("detail of %s: stackStopped %v stackNeedsDeploy %v, want %v %v", r.ID, d.StackStopped, d.StackNeedsDeploy, w.StackStopped, w.StackNeedsDeploy)
+		}
+		for _, flag := range []string{"kept", "stackStopped", "stackNeedsDeploy"} {
+			if strings.Contains(string(rec.body), `"`+flag+`":false`) {
+				t.Errorf("detail of %s carries %s false, want it left out", r.ID, flag)
+			}
+		}
+	}
+}
+
+func TestContainerListStillAnswersWhenTheFlagsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	for _, table := range []string{"stacks", "janitor_keeps"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			f, e := flagFix(t)
+			f.breakTable(t, table)
+			list := f.stopped(t, e, "")
+			if list.Total != 9 || list.StoppedCount != 9 {
+				t.Errorf("total %d stoppedCount %d, want the list as it is", list.Total, list.StoppedCount)
+			}
+			for _, r := range list.Items {
+				if r.Kept || r.StackStopped || r.StackNeedsDeploy {
+					t.Errorf("%s carries a flag although %s cannot be read: %+v", r.ID, table, r)
+				}
+			}
+			if n := strings.Count(f.logs.String(), "a source of the bulk remove rules could not be read"); n != 1 {
+				t.Errorf("the failure was logged %d times, want once for the request", n)
+			}
+		})
 	}
 }

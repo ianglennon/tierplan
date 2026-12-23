@@ -35,10 +35,10 @@ const (
 	tmOverviewSection = "API tokens and service accounts at a glance"
 
 	// tmLastRisk is the highest number the page must reach. A later phase adds its own and the test follows.
-	tmLastRisk = 106
+	tmLastRisk = 107
 )
 
-// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41 and 45 wrote (D-33). Text under a heading
+// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45 and 48 wrote (D-33). Text under a heading
 // may be corrected when a later phase makes it stale; the heading and the number stay, so a link, an audit note or a
 // review comment that says "risk 94" keeps meaning the same thing.
 var tmPinnedHeadings = map[int]string{
@@ -57,6 +57,7 @@ var tmPinnedHeadings = map[int]string{
 	104: "**The unified job route shows a job to anyone who can see its environment, including jobs that the route of their kind hides (accepted; T-43-31, T-43-07).**",
 	105: "**The removal of dead tokens after 90 days trusts the server's clock (accepted; AR-44-03).**",
 	106: "**Homepage sends its token to whatever answers at TierPlan's address (accepted; T-45-20).**",
+	107: "**An image that only something outside TierPlan expects can be deleted (accepted).**",
 }
 
 // tmCorrected are the corrections that Phase 44 made necessary, kept under their old numbers (D-33): since
@@ -160,8 +161,8 @@ func hasItem(items []tmRisk, n int, letter string) bool {
 }
 
 // TestDocsThreatModelRisks: the numbered items of "Residual risks" are one sequence from 1 with no gap and no
-// repeat (68a after 68 the one exception), risks 92 to 106 keep the headings written here, and the last number is
-// 106 or more. Each way of breaking it is tried on a copy of the page and must be seen.
+// repeat (68a after 68 the one exception), risks 92 to 107 keep the headings written here, and the last number is
+// 107 or more. Each way of breaking it is tried on a copy of the page and must be seen.
 func TestDocsThreatModelRisks(t *testing.T) {
 	t.Parallel()
 	doc := docText(t, threatModelDoc)

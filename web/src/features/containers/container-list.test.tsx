@@ -622,7 +622,9 @@ describe("container list: caption", () => {
     mount();
     await screen.findByText("shop-web");
     expect(
-      screen.getByText("Showing the first 500 of 612. Narrow the search to see the rest."),
+      screen.getByText(
+        "Showing the first 500 of 612. Narrow the search to see the rest. Select all stopped still covers every match.",
+      ),
     ).toBeTruthy();
     expect(screen.getByText("612 containers")).toBeTruthy();
   });
@@ -1274,10 +1276,89 @@ describe("container list: every bulk action", () => {
     expect(confirm.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Force (stop if running)" }));
     fireEvent.click(confirm);
-    await waitFor(() => expect(actionPosts).toHaveLength(1));
-    expect(actionPosts[0]?.path).toBe(`/api/env/${ENV}/containers/remove`);
-    expect(actionPosts[0]?.body).toMatchObject({ force: true, removeVolumes: false });
+    await waitFor(() => expect(actionPosts).toHaveLength(2));
+    expect(actionPosts.map((p) => p.path)).toEqual(
+      Array(2).fill(`/api/env/${ENV}/containers/remove`),
+    );
+    // The stopped one goes without Force, the running one with it.
+    expect(actionPosts[0]?.body).toMatchObject({ force: false, removeVolumes: false });
+    expect(actionPosts[1]?.body).toMatchObject({ force: true, removeVolumes: false });
     expect(await screen.findByText("Removed 2 containers.")).toBeTruthy();
+  });
+
+  it("opens the bulk Remove for one chosen container and sends a bulk ID of its own", async () => {
+    await mountFlat();
+    fireEvent.click(box("shop-db"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove 1 container?" });
+    expect(within(dialog).getAllByRole("row")).toHaveLength(2);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove 1 container" }));
+    await waitFor(() => expect(actionPosts).toHaveLength(1));
+    expect(actionPosts[0]?.body).toMatchObject({ force: false, bulkId: expect.any(String) });
+  });
+
+  it("keeps the row menu's Remove a single one, with no bulk ID", async () => {
+    await mountFlat();
+    await openRowMenu("shop-db");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove shop-db?" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove container" }));
+    await waitFor(() => expect(actionPosts).toHaveLength(1));
+    expect(actionPosts[0]?.body).not.toHaveProperty("bulkId");
+  });
+
+  it("makes Remove… unavailable when every chosen container is on a read-only host", async () => {
+    answer = () =>
+      Response.json(body([row("a", { readOnly: true }), row("b", { readOnly: true }), row("c")]));
+    mount({ group: "none" });
+    await screen.findByRole("checkbox", { name: "Select a" });
+    fireEvent.click(box("a"));
+    fireEvent.click(box("b"));
+    const remove = () => screen.getByRole("button", { name: "Remove…" });
+    expect(remove().getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(remove());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getAllByText("This host is read-only (set on the host)").length).toBeGreaterThan(
+      0,
+    );
+    // One chosen row that can be written to is enough.
+    fireEvent.click(box("c"));
+    expect(remove().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("opens the Remove dialog for a selection nothing can be removed from, which gives the reasons", async () => {
+    answer = () => Response.json(body([row("a", { state: "exited", kept: true })]));
+    mount({ group: "none" });
+    await screen.findByRole("checkbox", { name: "Select a" });
+    fireEvent.click(box("a"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Nothing to remove" });
+    expect(dialog.textContent).toContain("Skipped: kept");
+    expect(actionPosts).toEqual([]);
+  });
+
+  it("opens the results of a bulk Remove by itself when a sent container was skipped", async () => {
+    actionAnswer = (req) =>
+      Response.json({
+        results: req.body.targets.map((t) => ({
+          nodeId: "n1",
+          id: t.id,
+          name: t.id.replace("id-", ""),
+          result: "skipped",
+          code: "cannot_tell",
+        })),
+      });
+    await mountFlat();
+    fireEvent.click(box("shop-db"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove 1 container" }));
+    const results = await screen.findByRole("dialog", { name: "Remove results" });
+    // On a narrow screen the row is one column: the name, the node and result, the reason.
+    const cell = (within(results).getAllByRole("row")[1] as HTMLTableRowElement).cells[0];
+    expect(cell?.textContent).toContain("node-1 · Skipped");
+    expect(cell?.textContent).toContain(
+      "TierPlan couldn't check whether it can go, so it was kept. Try again.",
+    );
   });
 
   it("opens the results from a partial toast, with the agent update notice for an agent that refused", async () => {
@@ -1306,7 +1387,8 @@ describe("container list: every bulk action", () => {
       within(results)
         .getAllByRole("row")
         .slice(1)
-        .map((r) => (r as HTMLTableRowElement).cells[0]?.textContent),
+        // The name alone: the cell also holds the lines a narrow screen shows under it.
+        .map((r) => (r as HTMLTableRowElement).cells[0]?.childNodes[0]?.textContent),
     ).toEqual(["loose", "shop-web"]);
   });
 });

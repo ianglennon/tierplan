@@ -104,13 +104,19 @@ func queryAudits(t *testing.T, db *sql.DB, actions ...string) []auditRowFull {
 // an image route (remove or untag) as them. It waits for the monitor's first probe.
 func (f *envFix) imageDeleter(t *testing.T, e envBody, user, role string) func(route, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	f.addUser(t, user, false)
-	f.addEnvRole(t, user, e.ID, role)
-	awaitOnline(t, f.mon, e.ID)
-	cookie, csrf := f.signIn(t, user, false)
+	cookie, csrf := f.signInAs(t, e, user, role)
 	return func(route, body string) *httptest.ResponseRecorder {
 		return f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + e.ID + "/images/" + route, body: body, cookie: cookie, csrf: csrf})
 	}
+}
+
+// signInAs adds a user with the role on the environment, waits for it to be online and signs in.
+func (f *envFix) signInAs(t *testing.T, e envBody, user, role string) (cookie, csrf string) {
+	t.Helper()
+	f.addUser(t, user, false)
+	f.addEnvRole(t, user, e.ID, role)
+	awaitOnline(t, f.mon, e.ID)
+	return f.signIn(t, user, false)
 }
 
 func (f *envFix) imageAudits(t *testing.T) []auditRowFull {

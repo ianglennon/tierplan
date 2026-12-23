@@ -204,6 +204,11 @@ var Tables = map[string]Class{
 	// which can only delay a removal by one grace period, never bring one forward.
 	"image_dangling_seen": Excluded,
 
+	// When TierPlan first saw each image on each node (Phase 48, D-04), which a bulk delete of unused images goes
+	// by where the engine has no time of its own. It is derived from what the engines show: a restored instance
+	// starts every hour again, which can only delay a bulk delete.
+	"image_first_seen": Excluded,
+
 	// The janitor's record (Phase 11): each run and every item it removed or failed to remove, so
 	// what was cleaned up and by whom survives a restore. Both belong to their environment and hold
 	// no secret.

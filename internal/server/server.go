@@ -162,6 +162,11 @@ type Server struct {
 	tunnel *tunnel.Hub
 	// scanSrc is where the tunnel hub, the mirror's scheduler and the bell read an environment's scan setting.
 	scanSrc tunnel.ScanSettingSource
+	// scans is the scan service with its loops; the images routes are told what it is exporting.
+	scans *vulnScan
+	// opLocks is each environment's operation lock, which stack operations, updates and the janitor take and a bulk
+	// remove of containers reads.
+	opLocks *stackops.Locks
 	agents  *agents.Service
 	updater *agents.Updater
 	router  *httpx.Router
@@ -1584,7 +1589,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Configs:          api.ConfigsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
 		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Log: log},
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
-		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Log: log},
+		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
 		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
 		Stacks:           stacksDeps,
@@ -1594,7 +1599,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Git:              gitDeps,
 		GitHooks:         api.GitHookDeps{Repo: stackops.Repo{Store: st, Vault: vlt}, Sync: gitDeps.Sync, Access: accessSvc, Audit: aud, Log: log},
 		Tags:             api.TagsDeps{Resolver: resolver, Tags: registry.NewTagService(registryClients, registryEgress, buildinfo.Get().Version, log), Checker: checker, Aggregator: aggregator, Envs: envSvc, Audit: aud, Log: log},
-		Containers:       api.ContainersDeps{Aggregator: aggregator, Audit: aud, Checker: checker, SelfContainerID: selfID, Clusters: clusters, Store: st, Updates: updateService, Log: log},
+		Containers:       api.ContainersDeps{Aggregator: aggregator, Audit: aud, Checker: checker, SelfContainerID: selfID, Clusters: clusters, Store: st, Updates: updateService, Locks: stackLocks, Log: log},
 		Events:           api.EventsDeps{Aggregator: aggregator, Log: log},
 		Logs:             api.LogsDeps{Aggregator: aggregator, Audit: aud, Checker: checker, Log: log},
 		ServiceLogs:      api.ServiceLogsDeps{Clusters: clusters, Audit: aud, Checker: checker, Log: log},
@@ -1710,6 +1715,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		resolver:   resolver,
 		tunnel:     tunnelHub,
 		scanSrc:    scanSrc,
+		scans:      vulnScanSvc,
+		opLocks:    stackLocks,
 		vulnDB:     vdb,
 		agents:     agentSvc,
 		updater:    updater,

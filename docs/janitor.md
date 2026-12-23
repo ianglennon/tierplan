@@ -71,7 +71,7 @@ The janitor decides this on the server, from a fresh read of every node. The pag
 
 **No catch-up.** If the server was down at the scheduled time, the run is not made up when it comes back. The next run is at the next slot. A run that was in progress when the server stopped is marked failed with the reason that the server restarted.
 
-**Waiting for a deploy.** A scheduled run that finds the environment's lock held by a deploy waits up to 10 minutes for it. If the lock is still held it ends as skipped with the reason "deploy in progress" and tries again at the next slot. Clean now, which a person starts, is refused at once with "operation locked" instead of waiting.
+**Waiting for a deploy.** A scheduled run that finds the environment's lock held by a deploy waits up to 10 minutes for it. If the lock is still held it ends as skipped with the reason "deploy in progress" and tries again at the next slot. A [bulk delete of unused images](containers.md#images-deleting-in-bulk) takes the same lock, and a run that waits behind one the whole 10 minutes ends with the same reason. Clean now, which a person starts, is refused at once with "operation locked" instead of waiting.
 
 ## Policy levels
 
@@ -168,9 +168,26 @@ Containers that exited with code 0 have no evidence saved.
 
 ## The swarm task history limit
 
-Docker's swarm keeps a number of finished tasks for each slot (5 unless someone changed it). That limit decides how many task records the manager keeps, and the containers on the nodes go with the records Docker removes. The janitor's keep-N is a different number: it is how many exited containers the janitor leaves on a node. The two are not tied together, and TierPlan never changes the limit on its own.
+For each slot of a replicated service (for each node, for a global service) Docker's swarm keeps as many task records as its task history limit, **counting the current one**. The limit is 5 unless someone changed it, so 5 leaves 4 old containers and 1 or 0 leaves none. A container goes when Docker removes its task record. The janitor's keep count is a separate number: how many exited containers the janitor leaves in each slot. When the janitor is on, the smaller of the two wins once the grace period has passed: the old containers Docker keeps (the limit less the current task) or the keep count. TierPlan never changes the limit on its own.
 
-On a swarm environment the Janitor page shows the limit as the manager reports it and lets a person with `janitor.run` change it, from 0 to 1000. Setting it to 0 means Docker keeps no finished task; a limit of -1, which keeps every task forever, is shown but cannot be set from TierPlan. A change reads the swarm's settings and version from a manager, changes only that one setting, and sends one update through the manager's agent. It never rotates a join token or the unlock key and never retries: if the swarm changed in between, you are asked to try again. A change is audited with the old and the new value.
+With the janitor on and the grace period passed:
+
+| Task history limit | Keep count | Old containers that stay per slot |
+| --- | --- | --- |
+| 5 | 2 | 2 |
+| 2 | 2 | 1 |
+| 1 or 0 | 2 | 0 |
+| -1 | 2 | 2 |
+
+With the janitor off, only Docker's limit applies; **Clean now** still keeps the newest containers up to the keep count. These change the answer:
+
+- A service with a restart `max_attempts` keeps `max_attempts + 1` task records whatever the limit is, even -1.
+- Within the grace period more containers than the keep count can be present, though never more than Docker keeps.
+- A node can have its own keep count, or be switched off.
+- The label `tierplan.keep=true`, like **Keep**, stops only the janitor. Docker still removes the container with its task record.
+- A removed service's containers all go.
+
+On a swarm environment the Janitor page shows the limit as the manager reports it, explains below it which exited task containers stay with that environment's saved numbers, and lets a person with `janitor.run` change the limit, from 0 to 1000. With 0, as with 1, no replaced task is kept; a finished task that nothing has replaced (one of a service that never restarts, say) is still the current one and stays. A limit of -1, under which Docker keeps every task record (apart from the `max_attempts` rule above), is shown but cannot be set from TierPlan. A change reads the swarm's settings and version from a manager, changes only that one setting, and sends one update through the manager's agent. It never rotates a join token or the unlock key and never retries: if the swarm changed in between, you are asked to try again. A change is audited with the old and the new value.
 
 **Agents must be updated to change it.** The agent only forwards this call from the version that introduced it. Reading the limit works with an older agent, but saving a change through one answers that the agent on a manager must be updated first; see [agent.md](agent.md).
 

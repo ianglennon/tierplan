@@ -700,6 +700,7 @@ func TestHolderKinds(t *testing.T) {
 		{"an adoption", stackops.Holder{Kind: "adopt", StackName: "shop", By: "ann"}, updates.HolderDeploy},
 		{"an ingress job", stackops.Holder{Kind: stackops.HolderKindIngress, JobID: "job-1", By: "ann"}, updates.HolderIngress},
 		{"a Services-page create or edit", stackops.Holder{Kind: stackops.HolderKindServiceWrite, Workload: "web", By: "ann"}, updates.HolderService},
+		{"a bulk delete of unused images", stackops.Holder{Kind: stackops.HolderKindImageDelete, By: "ann"}, updates.HolderImageDelete},
 	} {
 		if got := updates.HolderKind(tc.h); got != tc.want {
 			t.Errorf("%s: kind = %q, want %q", tc.name, got, tc.want)

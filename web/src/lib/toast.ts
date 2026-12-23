@@ -45,6 +45,15 @@ export function toastErrorWithAction(message: string, label: string, onClick: ()
   });
 }
 
+// toastInfoWithAction is a neutral toast with one button, such as "Details" on a bulk action
+// some of which got no answer.
+export function toastInfoWithAction(message: string, label: string, onClick: () => void): void {
+  toast.info(createElement("span", { role: "status", className: CLAMP }, message), {
+    duration: ERROR_TOAST_MS,
+    action: { label, onClick },
+  });
+}
+
 // toastInfo is a neutral message the person needs time to read, such as why an
 // action is unavailable (D-19). It stays as long as an error does unless the
 // caller gives a shorter time, as a notice that needs no decision does.

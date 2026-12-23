@@ -156,7 +156,9 @@
       "filter": {
         "label": "Filter images",
         "dangling": "Dangling",
-        "danglingCount": "Dangling {{count, number}}"
+        "danglingCount": "Dangling {{count, number}}",
+        "unused": "Unused",
+        "unusedCount": "Unused {{count, number}}"
       },
       "view": {
         "label": "Group by node",
@@ -192,9 +194,25 @@
           "title": "No dangling images",
           "body": "Untagged images with nothing using them show up here."
         },
+        "unused": {
+          "title": "No unused images",
+          "body": "Only tagged images that can be deleted show here. One that a container, service or stack holds, that is kept, or that is too new isn't listed. Clear the filter to see why each one is held."
+        },
+        "both": {
+          "title": "No dangling or unused images"
+        },
         "node": "No images on {{node}}."
       },
-      "untagged": "Untagged"
+      "untagged": "Untagged",
+      "heldOn": "On {{node}}: {{reason}}",
+      "cap": "Showing the first 500 of {{total, number}}. Narrow the search to see the rest. Select all still covers every match.",
+      "someCopies": "{{free, number}} of {{total, number}} can be deleted",
+      "notice": {
+        "stacks_one": "TierPlan can't work out which images stack {{name}} names, so it can't tell which images are unused. No image can be bulk-deleted until you fix it.",
+        "stacks_other": "TierPlan can't work out which images {{count, number}} stacks name ({{names}}), so it can't tell which images are unused. No image can be bulk-deleted until you fix them.",
+        "open": "Open stack {{name}}",
+        "services": "No swarm manager has answered, so TierPlan can't tell which images services use. No image can be bulk-deleted until one does."
+      }
     },
     "remove": {
       "action": "Remove…",
@@ -256,32 +274,96 @@
     "menu": {
       "pull": "Pull again…"
     },
+    "held": {
+      "short": {
+        "container": "Used by a container",
+        "service": "Used by a service",
+        "previousService_one": "Previous version of service {{name}}",
+        "previousService_other": "Previous version of service {{name}} +{{more}}",
+        "scan": "Being scanned",
+        "stack_one": "Named by stack {{name}}",
+        "stack_other": "Named by stack {{name}} +{{more}}",
+        "kept": "Kept",
+        "recent": "Deletable after {{time}}",
+        "recentNoTime": "Too new to delete",
+        "cannotTell": "Can't tell if it's used",
+        "inUse": "In use"
+      },
+      "full": {
+        "container_one": "Used by container {{name}}. Remove the container first.",
+        "container_other": "Used by container {{name}} and {{more}} more. Remove them first.",
+        "service_one": "Used by service {{name}}. Change or remove the service first.",
+        "service_other": "Used by service {{name}} and {{more}} more. Change or remove them first.",
+        "previousService_one": "Service {{name}} needs it to roll back. It's freed when the service is updated again.",
+        "previousService_other": "Service {{name}} and {{more}} more need it to roll back. It's freed when they are updated again.",
+        "scan": "A vulnerability scan is reading it. Try again when the scan finishes.",
+        "stack_one": "Stack {{name}} names it. Take it out of the stack and deploy to free it.",
+        "stack_other": "Stack {{name}} and {{more}} more name it. Take it out of them and deploy to free it.",
+        "keptLabel": "Kept by the label tierplan.keep=true. You can still remove it on its own.",
+        "keptJanitor": "Kept on the Janitor page. Choose Stop keeping there to free it.",
+        "keptRecords": "Kept for a rollback, so it wasn't deleted.",
+        "recent": "Pulled, tagged or first seen under an hour ago. Deletable after {{time}}.",
+        "recentNoTime": "TierPlan has only just seen it. Try again in an hour.",
+        "cannotTellStack_one": "Can't tell: the images of stack {{name}} can't be worked out. Fix it, then try again.",
+        "cannotTellStack_other": "Can't tell: the images of stack {{name}} and {{more}} more can't be worked out. Fix them, then try again.",
+        "cannotTellServices": "Can't tell which services use it, because no swarm manager has answered. Try again when one is connected.",
+        "cannotTellContainers": "Can't tell: TierPlan couldn't read the containers on {{node}}. Try again when it's back.",
+        "cannotTellRecords": "TierPlan couldn't check whether it can go, so it was kept. Try again.",
+        "inUse": "Something is using it, so it was kept.",
+        "nameAdded": "It got a new name while being deleted, so it was kept. Some older names may already be gone.",
+        "notFound": "It's already gone."
+      },
+      "note": "Skipped: {{reason}}"
+    },
     "bulk": {
       "remove": "Remove…",
-      "selectAll": "Select all dangling images",
-      "notDangling": "Only dangling images can be deleted in bulk. Open an image to remove it.",
-      "inUse": "In use, so it can't be removed.",
+      "selectAll": "Select all unused images",
       "title_one": "Delete {{count}} image?",
       "title_other": "Delete {{count}} images?",
       "body": "Dangling images have no name. Ones you built here can't be pulled again.",
-      "label": "Images to delete",
+      "bodyTagged": "A deleted image must be pulled again before anything can use it. An image built on the host can't be pulled. Every name listed is removed.",
+      "cantSee": "TierPlan checks containers, services and stacks. It can't see anything else that expects an image, such as a scheduled docker run.",
+      "perNode": "Each node's copy is counted and deleted separately.",
+      "nothingTitle": "Nothing to remove",
+      "nothingBody": "None of the selected images can be deleted in bulk. Each one says why below.",
+      "sections": {
+        "tagged_one": "Tagged and unused ({{count}})",
+        "tagged_other": "Tagged and unused ({{count}})",
+        "dangling_one": "Dangling ({{count}})",
+        "dangling_other": "Dangling ({{count}})"
+      },
+      "phrase_one": "delete {{count}} image",
+      "phrase_other": "delete {{count}} images",
       "column": "Image",
       "cancel": "Cancel",
       "confirm_one": "Delete {{count}} image",
       "confirm_other": "Delete {{count}} images",
       "pending": "Deleting…",
+      "progress": "Deleting… {{done}} of {{total}}",
+      "lockRefused": "Nothing was deleted. Try again when the other operation finishes.",
+      "lockedLater": "Not deleted: another operation started on {{env}}. Try again when it finishes.",
       "done_one": "Deleted {{count}} image.",
       "done_other": "Deleted {{count}} images.",
-      "partial": "Removed {{done}}, {{failed}} failed",
-      "partialSkipped": "Removed {{done}}, {{failed}} failed, {{skipped}} skipped",
       "skippedOnly": "Deleted {{done}}, {{skipped}} skipped",
-      "skippedNote": "In use, skipped",
-      "skipped": "{{name}} is in use or has a name, so it was skipped. Open the image to see why.",
-      "gone": "{{name}} is already gone.",
+      "allSkipped_one": "Nothing was deleted. {{count}} image was skipped.",
+      "allSkipped_other": "Nothing was deleted. {{count}} images were skipped.",
+      "partial": "Deleted {{done}}, {{failed}} failed",
+      "someDone": "Deleted {{done}}",
+      "failedPart": "{{count}} failed",
+      "noAnswer": "No answer, so it may have been deleted. The list shows what happened.",
+      "namesOnly": "No image was deleted. Some names were removed.",
+      "someNames": "Some names were removed.",
+      "namesRemoved_one": "{{count}} of its names was removed.",
+      "namesRemoved_other": "{{count}} of its names were removed.",
+      "partialSkipped": "Deleted {{done}}, {{failed}} failed, {{skipped}} skipped",
+      "allFailed_one": "Couldn't delete {{count}} image.",
+      "allFailed_other": "Couldn't delete {{count}} images.",
       "changes_one": "{{count}} change waiting",
       "changes_other": "{{count}} changes waiting",
       "showChanges": "Show changes",
-      "selectEvery": "Couldn't read the dangling images. Try again.",
+      "selectEvery": "Couldn't read every image, so no more were selected. Try again.",
+      "readAgain": "Couldn't read the selected images again, so nothing was opened. Try again.",
+      "gone": "The selected images are already gone.",
       "results": {
         "title": "Delete results",
         "image": "Image"

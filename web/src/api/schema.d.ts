@@ -789,7 +789,7 @@ export interface paths {
         };
         /**
          * List the containers of an environment
-         * @description Every container, stopped ones included, by name. On a swarm: those of every node that answered, each with its node, so a name used on two nodes is two rows; the nodes that did not answer are named in notReporting. Read-only rows: no variables or mounts, and of the labels only the compose project, stack and service. Optionally only one node's (node) and a search (q) and a status filter (status). Both run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal the number before the search and the filter, and statusCounts the chip numbers, counted before them too. Each row carries its health, selfKind (server, agent or ingress for TierPlan's own containers) and readOnly (its host refuses changes), and its update object (what is known about its image, from the stored checks; updates=available keeps only the containers with an update available, before the cap). 503 environment_offline (with the state, a reason code and since) when the environment cannot be read: no agent has enrolled, the server is waiting for its agents, they are all revoked or offline, or the swarm was re-initialised; 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied (the detail names the endpoint) when the agent refuses a read by its own policy.
+         * @description Every container, stopped ones included, by name. On a swarm: those of every node that answered, each with its node, so a name used on two nodes is two rows; the nodes that did not answer are named in notReporting. Read-only rows: no variables or mounts, and of the labels only the compose project, stack and service. Optionally only one node's (node) and a search (q) and a status filter (status). Both run on the server before the 500-row cap, so at most 500 rows come back after them, from offset on, with total the number that matched, stoppedCount the number of those that are stopped and not TierPlan's own, unfilteredTotal the number before the search and the filter, and statusCounts the chip numbers, counted before them too. Each row carries its health, selfKind (server, agent, ingress and so on for TierPlan's own containers, update_helper for the update helper) and readOnly (its host refuses changes), and its update object (what is known about its image, from the stored checks; updates=available keeps only the containers with an update available, before the cap). kept, stackStopped and stackNeedsDeploy, each left out unless true, say what a bulk remove would leave alone and which stacks would need a deploy afterwards. 503 environment_offline (with the state, a reason code and since) when the environment cannot be read: no agent has enrolled, the server is waiting for its agents, they are all revoked or offline, or the swarm was re-initialised; 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied (the detail names the endpoint) when the agent refuses a read by its own policy.
          */
         get: operations["listContainers"];
         put?: never;
@@ -811,7 +811,7 @@ export interface paths {
         put?: never;
         /**
          * Start, stop, restart, kill, pause or unpause containers
-         * @description Does one action to up to 25 containers, each named by its node ID and container ID, and answers one result per target in request order. The actions are start, stop, restart, kill, pause and unpause. A stop or restart uses the container's own stop timeout and signal and a kill sends SIGKILL; a request with exactly one target may set timeout or signal, and a request with more is refused 422 options_single_only. Starting a running container or stopping a stopped one is answered done, and a container removed meanwhile is not_found, so repeating an action is safe. A target is routed by node ID, never by display name. A target that fails never stops the others, and nothing is retried. At most 4 calls run at once on one node and 16 targets at once overall. With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. TierPlan's own server container and any agent container are protected: to stop, kill, restart or pause one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); in a request with more than one target such a container is skipped with code own_container and never acted on. Start and unpause need no confirm. An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. A node whose agent runs read-only (TIERPLAN_AGENT_READ_ONLY) is refused with host_read_only before any call; an agent that refuses by its own policy, such as one older than the server, is agent_policy_denied. Each target is audited as container.started, container.stopped, container.restarted, container.killed, container.paused or container.unpaused, with result failure and the code when it failed. Needs containers.control (Operator) on the environment.
+         * @description Does one action to up to 25 containers, each named by its node ID and container ID, and answers one result per target in request order. The actions are start, stop, restart, kill, pause and unpause. A stop or restart uses the container's own stop timeout and signal and a kill sends SIGKILL; a request with exactly one target may set timeout or signal, and a request with more is refused 422 options_single_only. Starting a running container or stopping a stopped one is answered done, and a container removed meanwhile is not_found, so repeating an action is safe. A target is routed by node ID, never by display name. A target that fails never stops the others, and nothing is retried. At most 4 calls run at once on one node and 16 targets at once overall. With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. TierPlan's own server container, any agent container and the update helper are protected: to stop, kill, restart or pause one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); in a request with more than one target such a container is skipped with code own_container and never acted on. Start and unpause need no confirm. An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. A node whose agent runs read-only (TIERPLAN_AGENT_READ_ONLY) is refused with host_read_only before any call; an agent that refuses by its own policy, such as one older than the server, is agent_policy_denied. Each target is audited as container.started, container.stopped, container.restarted, container.killed, container.paused or container.unpaused, with result failure and the code when it failed. Needs containers.control (Operator) on the environment.
          */
         post: operations["actOnContainers"];
         delete?: never;
@@ -831,7 +831,7 @@ export interface paths {
         put?: never;
         /**
          * Remove containers
-         * @description Removes up to 25 containers, each named by its node ID and container ID, and answers one result per target in request order, as the actions route does. A running container is refused with container_running unless force is true, and nothing is sent for it. Named volumes are never removed. removeVolumes also removes the container's anonymous volumes, and needs the delete volumes permission on top of containers.remove: a caller without it is refused 403 before any call and the refusal is audited as permission.denied. TierPlan's own server container and any agent container are protected: to remove one, send a single-target request whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); in a request with more than one target such a container is skipped with code own_container and never acted on. Start and unpause need no confirm. An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. Each target is audited as container.removed with its force and volumes choices. Needs containers.remove (Operator) on the environment.
+         * @description Removes up to 25 containers, each named by its node ID and container ID, and answers one result per target in request order, as the actions route does. A running container is refused with container_running unless force is true, and nothing is sent for it. Named volumes are never removed. removeVolumes also removes the container's anonymous volumes, and needs the delete volumes permission on top of containers.remove: a caller without it is refused 403 before any call and the refusal is audited as permission.denied. A request is a bulk when it has more than one target or a bulkId, and confirm is then refused 422 options_single_only. A client that sends one target with a bulkId gets the bulk rules. TierPlan's own server container, any agent container and the update helper are protected: to remove one, send a single-target request with no bulkId whose confirm is the container's name (else 422 confirmation_required, and nothing is sent); in a bulk such a container is skipped with code own_container and never acted on. A bulk also leaves what must not go with the rest, each answered skipped with the first of these that holds: own_container; kept (the label tierplan.keep=true, or kept from the Janitor page); stack_stopped (a container of a standalone TierPlan stack that is marked stopped, or whose stop is running, because a start cannot make it again; never a swarm task container); update_in_progress (while an image update holds the environment's operation lock or is recorded as unfinished, queued or running, as one interrupted by a restart is until recovery has ended it: the containers named with -tierplan-old- or -tierplan-new-, the one the update replaces and the one it names). When the keeps, the stacks or the update records cannot be read, what they would have decided is skipped with cannot_tell. Removing one container on its own is judged by none of these three. The remove reads that lock and never takes it, so it is not refused while something else runs. An action on one of them is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call is answered done with code connection_lost and audited as stage connection_lost with result success. Each target is audited as container.removed with its force and volumes choices. Needs containers.remove (Operator) on the environment.
          */
         post: operations["removeContainers"];
         delete?: never;
@@ -935,7 +935,7 @@ export interface paths {
         put?: never;
         /**
          * Open a shell in a container
-         * @description Starts an interactive TTY process in a running container and returns a pending session the browser attaches to over a WebSocket within 30 seconds, at wsPath. The session is single use and bound to the caller and the caller's sign-in; the upgrade is accepted only from the instance's public origin. The container lives on one node, named by nodeId, with the same rules and problems as the container detail route (422 node_required, 404 container_not_found, 503 node_unavailable). 422 invalid_shell when a custom command cannot be read. Refused before any exec is made: 429 shell_limit_reached when the caller already holds as many shells as the instance allows (the limit is the errors entry located at limit), 409 host_read_only on a read-only host, 409 own_container for TierPlan's own server, an agent's container, an ingress proxy task or a task of the virtual IP service, and 409 ingress_owned for TierPlan's standalone ingress proxy container, even when it is stopped (each decided from a fresh inspect), 409 container_not_running, 502 agent_policy_denied when the node's agent is too old to run an exec, 409 no_shell when the engine cannot find the command, 503 stream_busy when the host's agent serves as many logs and shells as it can. What is typed and printed is never recorded: the start is audited as shell.opened and the end as shell.closed. Needs containers.exec on the environment (an extra permission: Operator only when granted; Admin always).
+         * @description Starts an interactive TTY process in a running container and returns a pending session the browser attaches to over a WebSocket within 30 seconds, at wsPath. The session is single use and bound to the caller and the caller's sign-in; the upgrade is accepted only from the instance's public origin. The container lives on one node, named by nodeId, with the same rules and problems as the container detail route (422 node_required, 404 container_not_found, 503 node_unavailable). 422 invalid_shell when a custom command cannot be read. Refused before any exec is made: 429 shell_limit_reached when the caller already holds as many shells as the instance allows (the limit is the errors entry located at limit), 409 host_read_only on a read-only host, 409 own_container for TierPlan's own server, an agent's container, an ingress proxy task, a task of the virtual IP service or the update helper, and 409 ingress_owned for TierPlan's standalone ingress proxy container, even when it is stopped (each decided from a fresh inspect), 409 container_not_running, 502 agent_policy_denied when the node's agent is too old to run an exec, 409 no_shell when the engine cannot find the command, 503 stream_busy when the host's agent serves as many logs and shells as it can. What is typed and printed is never recorded: the start is audited as shell.opened and the end as shell.closed. Needs containers.exec on the environment (an extra permission: Operator only when granted; Admin always).
          */
         post: operations["openShell"];
         delete?: never;
@@ -1217,7 +1217,7 @@ export interface paths {
         };
         /**
          * List the images of an environment
-         * @description Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID) and only untagged images (dangling=1). The node, the search and the Dangling filter run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal and danglingCount the numbers before the search and the Dangling filter. Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). 503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. Needs images.read (Viewer) on the environment. Reads are not audited.
+         * @description Newest first, ties by image ID. An untagged image is listed as <none> and marked dangling. view=merged (the default) lists one row per image ID with the nodes that hold it, so two nodes with the same ID are one row while the same tag under different IDs stays two rows and a drifted node shows; view=node lists one row per copy on a node. Optionally only one node's (node), a search (q: a tag or repository, or the start of an ID), only untagged images (dangling=1) and only unused ones (unused=1); both of the last two keep the rows that are either. The node, the search and the filters run on the server before the 500-row cap, so at most 500 rows come back after them, with total the number that matched, unfilteredTotal, danglingCount and unusedCount the numbers before the search and the filters, and deletableCount how many of the matches a bulk delete of unused images would take something from. offset skips that many matching rows, so every match can be read page by page. Each row says what uses it: usedByContainers (containers on its node, stopped ones included, created from its ID) and usedByServices (swarm services whose spec names it, by pinned digest, else by repository and tag, even with no task). Each node's copy says in blocked why a bulk delete with scope unused would keep it, and has no blocked when the delete would remove it: what that delete would answer now, by the same rules (see POST images/remove). The delete checks again, so a row is advice and not a promise. servicesUnread and unreadableStacks say when a whole environment's images cannot be told to be unused. Reading the list starts TierPlan's first-seen time of every image of every node that answered, which the grace of one hour is measured by where the engine has no tag time; to learn that time the server inspects the images nothing else holds, a few at once, and an image it has not reached is cannot_tell until a later read. 503 environment_offline (with the state, a reason code and since) when the environment cannot be read, 409 environment_unsupported (with the engine) when it is not one TierPlan manages, 502 agent_policy_denied when the agent refuses a read by its own policy. Needs images.read (Viewer) on the environment. Reads are not audited.
          */
         get: operations["listImages"];
         put?: never;
@@ -1279,7 +1279,7 @@ export interface paths {
         put?: never;
         /**
          * Remove images
-         * @description Removes up to 25 image copies, each named by its node ID and image ID, and answers one result per target in request order. An image with several names has each name untagged first and is then deleted by ID, so the engine's must-be-forced refusal never stops a removal; force is never sent. An image that any container on its node, running or stopped, references is never removed there, and an image that any swarm service spec references, even with no task, is never removed on any node, because Swarm would pull it again: the result is failed with code image_in_use and the detail names up to 5 users. The containers are read again from the node just before each removal and the service specs from a manager, and a container that starts between the check and the call makes the engine refuse and is answered image_in_use too. On a swarm whose services cannot be read nothing is removed and the target is node_unreachable. An image the node does not have is failed with code not_found and writes no audit row. One that fails never stops the others. A request that names more than one image, or sends a bulkId, is a bulk delete of dangling images: a target whose image has a name is skipped with code not_dangling, nothing is sent for it and it writes no audit row, whatever the browser sent. One image, on one or several nodes, is removed whatever its names. Needs images.delete (Operator) on the environment. With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. Every attempt on an image the node has is audited as image.removed, failures included.
+         * @description Removes up to 25 image copies, each named by its node ID and image ID, and answers one result per target in request order. With scope dangling, the default, an image with several names has each name untagged first and is then deleted by ID, so the engine's must-be-forced refusal never stops a removal. Force is never sent, with either scope. An image that any container on its node, running or stopped, was made from or mounts is never removed there, and an image that any swarm service spec references, even with no task, is never removed on any node, because Swarm would pull it again: the code is image_in_use, with result failed for scope dangling and skipped for scope unused, and the detail names up to 5 users. The containers are read again from the node just before each removal and the service specs from a manager, and a container that starts between the check and the call makes the engine refuse and is answered image_in_use too. With scope dangling, on a swarm whose services cannot be read nothing is removed and the target is node_unreachable. An image the node does not have is failed with code not_found and writes no audit row. One that fails never stops the others. With scope dangling, the default, a request that names more than one image, or sends a bulkId, is a bulk delete of dangling images: a target whose image has a name is skipped with code not_dangling, nothing is sent for it and it writes no audit row, whatever the browser sent. One image, on one or several nodes, is removed whatever its names. With scope unused every target, even a single one, is removed only when nothing is found to use it, judged again on its node just before the removal on the names and labels the engine reports then; a target that something holds is skipped with a code that says what and writes no audit row. What may hold an image, in the order that decides which is answered: a container on its node, running or not, or a vulnerability scan reading it; a swarm service, by its current spec or the one it would roll back to; a stack of the environment, by its draft, its latest good revision or that revision's pins; the tierplan.keep=true label or a keep from the Janitor page; and a grace of one hour since the engine last tagged the image, or since TierPlan first saw it on the node where the engine has no such time. A pull of an image the node already has starts that hour again on the containerd image store, which counts it as a tag, and not on the classic one. A delete never starts that clock. A time the engine has is its own node's clock, so before a removal that clock is read, and an image of a node whose clock is more than five minutes from the server's, or cannot be read, is cannot_tell; the images list does not make this check. The services, stacks, keeps and first-seen times are read once per request; each image's names, labels and containers are read again on its node. A source that cannot be read keeps every image it could have held: cannot_tell, with the source. A skipped result names what held the image in users, userCount, source and until. An image that has names is removed by untagging the names that were checked, tags before digests, and goes with its last one: it is never deleted by ID, so a name added meanwhile keeps it (name_added), and what had been taken off it by then is audited as image.untagged. That holds however a removal stops after some names came off, a refusal by the engine or a lost connection included: the image was not removed, namesRemoved says how many names are gone and the audit row is image.untagged. Once the removal of an image has begun it is seen through even when the caller goes away; an image not yet begun is left alone. The request holds the environment's operation lock: while a deploy, an update, a janitor run or another such delete holds it, the whole request is refused with 409 operation_locked, nothing is read from a node, sent or audited, and it is never queued. A client that sends a long delete in several requests takes and frees the lock once per request. Needs images.delete (Operator) on the environment. With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. Every attempt on an image the node has is audited as image.removed, failures included.
          */
         post: operations["removeImages"];
         delete?: never;
@@ -2347,7 +2347,7 @@ export interface paths {
         put?: never;
         /**
          * Connect a container to a network
-         * @description Connects one container to one network, once and never retried, with an optional alias and fixed addresses. The call goes to the node the container is on, named by nodeId. A local-scope network takes only containers of its own node (422 node_mismatch); a swarm overlay must be attachable (422 network_not_attachable); an address that is not an IPv4 or IPv6 address, or that the network does not accept, is 422 address_invalid; a container already on the network is 409 already_connected. A worker that has not learned an overlay network yet answers 409 network_unavailable_on_node with the engine's own words. TierPlan's own server container and any agent container are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent; such a connect is audited before the call (stage initiated) and after it (stage completed). 404 network_not_found or container_not_found, 409 host_read_only on a read-only host, 503 node_unavailable when the node is not connected. Needs networks.connect (Operator) on the environment. Every attempt on a network and container that exist is audited as network.connected, with result failure and the code when it was refused.
+         * @description Connects one container to one network, once and never retried, with an optional alias and fixed addresses. The call goes to the node the container is on, named by nodeId. A local-scope network takes only containers of its own node (422 node_mismatch); a swarm overlay must be attachable (422 network_not_attachable); an address that is not an IPv4 or IPv6 address, or that the network does not accept, is 422 address_invalid; a container already on the network is 409 already_connected. A worker that has not learned an overlay network yet answers 409 network_unavailable_on_node with the engine's own words. TierPlan's own server container, any agent container and the update helper are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent; such a connect is audited before the call (stage initiated) and after it (stage completed). 404 network_not_found or container_not_found, 409 host_read_only on a read-only host, 503 node_unavailable when the node is not connected. Needs networks.connect (Operator) on the environment. Every attempt on a network and container that exist is audited as network.connected, with result failure and the code when it was refused.
          */
         post: operations["connectContainer"];
         delete?: never;
@@ -2367,7 +2367,7 @@ export interface paths {
         put?: never;
         /**
          * Disconnect a container from a network
-         * @description Disconnects one container from one network, once, never retried and never forced. The call goes to the node the container is on, named by nodeId. A container that is not on the network is 409 not_connected; 404 network_not_found or container_not_found, TierPlan's own server container and any agent container are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent. Such a disconnect is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call, which is what cutting TierPlan off its own network does, is answered 204 and audited as stage connection_lost with result success. 409 host_read_only on a read-only host, 503 node_unavailable when the node is not connected. Needs networks.connect (Operator) on the environment. Every attempt on a network and container that exist is audited as network.disconnected, with result failure and the code when it was refused.
+         * @description Disconnects one container from one network, once, never retried and never forced. The call goes to the node the container is on, named by nodeId. A container that is not on the network is 409 not_connected; 404 network_not_found or container_not_found, TierPlan's own server container, any agent container and the update helper are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent. Such a disconnect is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call, which is what cutting TierPlan off its own network does, is answered 204 and audited as stage connection_lost with result success. 409 host_read_only on a read-only host, 503 node_unavailable when the node is not connected. Needs networks.connect (Operator) on the environment. Every attempt on a network and container that exist is audited as network.disconnected, with result failure and the code when it was refused.
          */
         post: operations["disconnectContainer"];
         delete?: never;
@@ -8308,10 +8308,10 @@ export interface components {
         };
         ContainerActionResult: {
             /**
-             * @description Why a target failed. ingress_owned: the container is TierPlan's standalone ingress proxy, which only switching ingress off removes; with result failed for a single target and skipped in a bulk, and nothing is sent. own_container (with result skipped): TierPlan's own server, an agent container, or a task container of the ingress proxy or the virtual IP service, in a request with more than one target, which is never acted on in a bulk; one is acted on alone with its name typed. connection_lost (with result done): the call to one of TierPlan's own containers ended because the connection dropped, which is what stopping it does; the action is taken as accepted, so refresh to see. node_unreachable: the node is not a connected node of this environment, or its engine did not answer; nothing was sent. not_found: the engine has no such container. container_running: a remove of a running container without force; nothing was sent. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent, so TierPlan refused before sending anything. agent_policy_denied: the node's agent refused the call by its own policy, which is what an agent older than this server does for a call it does not know. action_failed: the engine refused it; detail has its message
+             * @description Why a target failed or was skipped. ingress_owned: the container is TierPlan's standalone ingress proxy, which only switching ingress off removes; with result failed for a single target and skipped in a bulk, and nothing is sent. own_container (with result skipped): TierPlan's own server, an agent container, the update helper, or a task container of the ingress proxy or the virtual IP service, in a bulk, which never acts on one; one is acted on alone with its name typed. connection_lost (with result done): the call to one of TierPlan's own containers ended because the connection dropped, which is what stopping it does; the action is taken as accepted, so refresh to see. node_unreachable: the node is not a connected node of this environment, or its engine did not answer; nothing was sent. not_found: the engine has no such container. container_running: a remove of a running container without force; nothing was sent. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent, so TierPlan refused before sending anything. agent_policy_denied: the node's agent refused the call by its own policy, which is what an agent older than this server does for a call it does not know. action_failed: the engine refused it; detail has its message. kept (with result skipped, remove route, bulk only): the container is labelled tierplan.keep=true or was kept from the Janitor page. stack_stopped (with result skipped, remove route, bulk only): it belongs to a standalone TierPlan stack that is stopped or being stopped, whose start needs it; detail names the stack. update_in_progress (with result skipped, remove route, bulk only): an image update of the environment has not ended and the container is one it works on, which includes the one it keeps as its way back. cannot_tell (with result skipped, remove route, bulk only): the keeps, the stacks or the update records could not be read, so it was kept
              * @enum {string}
              */
-            code?: "own_container" | "ingress_owned" | "node_unreachable" | "not_found" | "host_read_only" | "agent_policy_denied" | "container_running" | "connection_lost" | "action_failed";
+            code?: "own_container" | "ingress_owned" | "node_unreachable" | "not_found" | "host_read_only" | "agent_policy_denied" | "container_running" | "connection_lost" | "action_failed" | "kept" | "stack_stopped" | "update_in_progress" | "cannot_tell";
             /** @description The engine's message for action_failed, at most 300 characters; for the other codes a plain sentence */
             detail?: string;
             /** @description The container ID or name the request named */
@@ -8321,7 +8321,7 @@ export interface components {
             /** @description The node ID the request named */
             nodeId: string;
             /**
-             * @description done: the engine accepted the action. failed: it was refused or could not be sent; code says why. skipped: not acted on because it is one of TierPlan's own containers in a bulk
+             * @description done: the engine accepted the action. failed: it was refused or could not be sent; code says why. skipped: not acted on, in a bulk only, and nothing was sent for it: one of TierPlan's own containers, the standalone ingress proxy, or, for the remove route, a container a bulk remove leaves alone (code kept, stack_stopped, update_in_progress or cannot_tell)
              * @enum {string}
              */
             result: "done" | "failed" | "skipped";
@@ -8407,14 +8407,18 @@ export interface components {
             /** @enum {string} */
             restartPolicy: "no" | "always" | "on-failure" | "unless-stopped";
             /**
-             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise
+             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container, ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), update_helper for the update helper TierPlan starts to finish an update (the name prefix tierplan-update-helper- and the role label tierplan.role=update-helper together; either alone is a user's own container), empty otherwise
              * @enum {string}
              */
-            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner";
+            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner" | "update_helper";
             /** @description The swarm service name (com.docker.swarm.service.name); empty when the container has none */
             service: string;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the container has none */
             stack: string;
+            /** @description The container belongs to a standalone TierPlan stack that is not stopped: once it is removed the stack needs a deploy, a start cannot make it again. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read */
+            stackNeedsDeploy?: boolean;
+            /** @description The container belongs to a standalone TierPlan stack that is marked stopped, whose start needs it. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again */
+            stackStopped?: boolean;
             /**
              * Format: date-time
              * @description When it last started; absent when it never did
@@ -8462,6 +8466,8 @@ export interface components {
             ingressOwned: boolean;
             /** @description True for the container TierPlan itself runs in (D-27) */
             isSelf: boolean;
+            /** @description The container is labelled tierplan.keep=true or was kept from the Janitor page, so a bulk remove skips it. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again */
+            kept?: boolean;
             /** @description The container name without the leading slash */
             name: string;
             /** @description The node the container runs on */
@@ -8477,14 +8483,18 @@ export interface components {
             /** @description Present while the container is in a restart loop: it died with a non-zero exit code the environment's threshold of times inside its window. Absent otherwise */
             restartLoop?: components["schemas"]["ContainerRestartLoopBody"];
             /**
-             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect
+             * @description server for the container TierPlan itself runs in, agent for a TierPlan agent's container (marked by the label tierplan.agent=true), ingress for a task container of TierPlan's swarm ingress proxy (the component label and the service name tierplan-ingress) and also for the standalone proxy container (the component label, project tierplan-ingress and service proxy), ingress_vip for a task container of TierPlan's virtual IP service (the component label keepalived and the service name tierplan-keepalived), scanner for the vulnerability scanner container TierPlan's agent runs on a host (the name tierplan-scanner and the role label tierplan.role=scanner together; either alone is a user's own container), update_helper for the update helper TierPlan starts to finish an update (the name prefix tierplan-update-helper- and the role label tierplan.role=update-helper together; either alone is a user's own container), empty otherwise. Only adds care in the UI; the action endpoint decides again from a fresh inspect
              * @enum {string}
              */
-            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner";
+            selfKind: "" | "server" | "agent" | "ingress" | "ingress_vip" | "scanner" | "update_helper";
             /** @description The swarm service name (com.docker.swarm.service.name); empty when the container has none */
             service: string;
             /** @description The swarm stack namespace (com.docker.stack.namespace); empty when the container has none */
             stack: string;
+            /** @description The container belongs to a standalone TierPlan stack that is not stopped: once it is removed the stack needs a deploy, a start cannot make it again. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read */
+            stackNeedsDeploy?: boolean;
+            /** @description The container belongs to a standalone TierPlan stack that is marked stopped, whose start needs it, so a bulk remove skips it. Never a swarm task container. Left out unless true; also when the keeps or the stacks cannot be read. It only words the page: a bulk remove decides again */
+            stackStopped?: boolean;
             /**
              * @description The container state
              * @enum {string}
@@ -8508,10 +8518,15 @@ export interface components {
             statusCounts: components["schemas"]["StatusCountsBody"];
             /**
              * Format: int64
+             * @description How many of the matching containers are stopped, which is state exited or dead, and are not TierPlan's own (selfKind empty): counted after the node filter, the search, the status and updates filters and before the cap. created is left out, because a deploy may be about to start such a container
+             */
+            stoppedCount: number;
+            /**
+             * Format: int64
              * @description How many match the search, whatever the cap
              */
             total: number;
-            /** @description True when total is more than the rows returned */
+            /** @description True when more rows match after this page */
             truncated: boolean;
             /**
              * Format: int64
@@ -8572,10 +8587,10 @@ export interface components {
         ContainerRemoveRequest: {
             /**
              * Format: uuid
-             * @description Groups the audit rows of one bulk request, as for the actions route
+             * @description Groups the audit rows of one bulk request, as for the actions route. Sending one makes the request a bulk even with one target, so send it with every chunk of a longer delete, the last one included: a bulk skips what it must not remove (see the result code)
              */
             bulkId?: string;
-            /** @description The container's name, typed. Needed to remove TierPlan's own server or an agent container, which only a single-target request may do (else 422 confirmation_required); with more than one target it is refused 422 options_single_only */
+            /** @description The container's name, typed. Needed to remove TierPlan's own server or an agent container, which only a single-target request may do (else 422 confirmation_required); in a bulk, which is a request with more than one target or a bulkId, it is refused 422 options_single_only */
             confirm?: string;
             /** @description Remove a running container too. Without it a running container is refused with container_running */
             force: boolean;
@@ -11197,6 +11212,30 @@ export interface components {
             /** @description True when the certificate chain verifies against the system roots for the public URL's host now */
             verified: boolean;
         };
+        ImageBlockBody: {
+            /**
+             * @description image_in_use: a container, a swarm service or a scan uses it. named_by_stack: a stack of the environment names it. kept: a label or a person says to keep it. recently_pulled: it arrived less than an hour ago, or nobody can say when. cannot_tell: something that would say whether it is used could not be read
+             * @enum {string}
+             */
+            code: "image_in_use" | "named_by_stack" | "kept" | "recently_pulled" | "cannot_tell";
+            /**
+             * @description With code kept: who said to keep the image, its tierplan.keep=true label (label), the Janitor page (janitor) or TierPlan's records (records). With code cannot_tell: what could not be read, the images of a stack (stack), the swarm's services (services), the node's containers (containers) or TierPlan's own records (records)
+             * @enum {string}
+             */
+            source?: "label" | "janitor" | "stack" | "services" | "containers" | "records";
+            /**
+             * Format: date-time
+             * @description Code recently_pulled: from when the image can be deleted, RFC 3339 in UTC. Absent when nobody can say
+             */
+            until?: string;
+            /**
+             * Format: int64
+             * @description How many users there are, which can be more than users lists
+             */
+            userCount?: number;
+            /** @description What uses the image, at most 5; userCount says how many there are. With code cannot_tell and source stack, the stacks whose images could not be read */
+            users?: components["schemas"]["ImageUserBody"][] | null;
+        };
         ImageDetailBody: {
             /** @description The CPU architecture the image is built for */
             architecture: string;
@@ -11237,6 +11276,8 @@ export interface components {
             masked?: boolean;
         };
         ImageHolderBody: {
+            /** @description Why this node's copy would be kept by a bulk delete with scope unused. Left out when it would be removed, and in nodeRefs */
+            blocked?: components["schemas"]["ImageBlockBody"];
             /**
              * Format: int64
              * @description Containers on this node, running or not, created from the image; 0 in nodeRefs
@@ -11279,6 +11320,8 @@ export interface components {
              * @description Size in bytes
              */
             size: number;
+            /** @description True when the image has a tag and a bulk delete with scope unused would remove at least one of the copies the row stands for. Left out unless true */
+            unused?: boolean;
             /**
              * Format: int64
              * @description Containers, running or not, created from this image ID on the nodes the row stands for. Counted from the containers TierPlan reads, never from the engine's own per-image count, which a list does not compute
@@ -11308,10 +11351,15 @@ export interface components {
         ImageListBody: {
             /**
              * Format: int64
-             * @description How many rows of this view are untagged, after the node filter and before the search and the Dangling filter, so the chip never shrinks with what was typed
+             * @description How many rows of this view are untagged, after the node filter and before the search and the filters, so the chip never shrinks with what was typed
              */
             danglingCount: number;
-            /** @description At most 500 rows */
+            /**
+             * Format: int64
+             * @description How many of the rows that match the search and the filters have at least one copy a bulk delete with scope unused would remove, untagged images included, whatever the page
+             */
+            deletableCount: number;
+            /** @description At most 500 rows, from offset on */
             items: components["schemas"]["ImageItem"][] | null;
             /**
              * Format: int64
@@ -11324,18 +11372,27 @@ export interface components {
             nodes: string[] | null;
             /** @description Nodes that should have answered and did not, so these rows are not the whole cluster */
             notReporting: string[] | null;
+            /** @description True when this is a swarm, or may be one, whose services could not be read, so no image can be told to be unused. Left out otherwise */
+            servicesUnread?: boolean;
             /**
              * Format: int64
              * @description How many match the search and the filters, whatever the cap
              */
             total: number;
-            /** @description True when total is more than the rows returned */
+            /** @description True when more rows match after this page */
             truncated: boolean;
             /**
              * Format: int64
-             * @description How many rows this view has before the search and the Dangling filter (after the node filter), so a page can say 3 of 600
+             * @description How many rows this view has before the search and the filters (after the node filter), so a page can say 3 of 600
              */
             unfilteredTotal: number;
+            /** @description The environment's stacks whose images cannot be worked out, by name. While there is one, no image can be told to be unused */
+            unreadableStacks: components["schemas"]["UnreadableStackBody"][] | null;
+            /**
+             * Format: int64
+             * @description How many rows of this view are unused (tagged, with at least one copy a bulk delete with scope unused would remove), after the node filter and before the search and the filters
+             */
+            unusedCount: number;
         };
         ImageNameBody: {
             /**
@@ -11362,6 +11419,12 @@ export interface components {
              * @description Groups the audit rows of one bulk request. Send a UUID to name the bulk yourself; with more than one target and none sent, the server makes one (a UUIDv7) and answers it
              */
             bulkId?: string;
+            /**
+             * @description What may be removed. dangling: a request of more than one image, or with a bulkId, removes images with no name only; one image is removed whatever its names. unused: every target, however many, is removed only when nothing is found to use it: it is judged against the containers, the swarm services, the stacks, the keeps and a grace of one hour since it was tagged or first seen, and is kept when any of them cannot be read
+             * @default dangling
+             * @enum {string}
+             */
+            scope: "dangling" | "unused";
             /** @description The image copies to remove, at most 25. Each is answered separately; one that fails never stops the others */
             targets: components["schemas"]["ImageRemoveTarget"][] | null;
         };
@@ -11373,21 +11436,43 @@ export interface components {
         };
         ImageRemoveResult: {
             /**
-             * @description Why a target failed or was skipped. not_dangling (with result skipped): the image has a name and the request was a bulk delete of dangling images; nothing was sent. image_in_use: a container on the node, running or not, or a swarm service spec references the image; nothing was removed and detail names up to 5 users. not_found: the node has no such image, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it; detail has its message
+             * @description Why a target failed or was skipped. not_dangling (with result skipped): the image has a name and the request was a bulk delete of dangling images; nothing was sent. image_in_use: a container on the node, running or not, or a swarm service spec references the image, or with scope unused a vulnerability scan is reading it; detail names up to 5 users. named_by_stack: scope unused only, a stack of the environment names the image. kept: scope unused only, the image is labelled tierplan.keep=true or was kept from the Janitor page. recently_pulled: scope unused only, the image was pulled or tagged less than an hour ago, or nobody can say when; detail says from when it can be deleted. cannot_tell: scope unused only, something that would say whether the image is used could not be read, so it was kept. name_added: scope unused only, the image was given a name while it was being removed, so it is kept under that name. not_found: the node has no such image, so it is already gone. node_unreachable: the node is not a connected node of this environment, its engine did not answer, or on a swarm with scope dangling no manager could be asked for the services; nothing was removed. host_read_only: the host owner set TIERPLAN_AGENT_READ_ONLY on the node's agent. agent_policy_denied: the node's agent refused the call by its own policy. action_failed: the engine refused it, and detail has its message, or, with scope unused, the engine kept an image whose names were taken off, and detail says so
              * @enum {string}
              */
-            code?: "image_in_use" | "not_dangling" | "not_found" | "node_unreachable" | "host_read_only" | "agent_policy_denied" | "action_failed";
+            code?: "image_in_use" | "not_dangling" | "named_by_stack" | "kept" | "recently_pulled" | "cannot_tell" | "name_added" | "not_found" | "node_unreachable" | "host_read_only" | "agent_policy_denied" | "action_failed";
             /** @description A plain sentence, or for action_failed the engine's message, at most 300 characters */
             detail?: string;
             /** @description The image ID the request named */
             imageId: string;
+            /**
+             * Format: int64
+             * @description Scope unused only: how many names were taken off an image that was not removed, because the removal stopped part way or the image was kept. Absent when no name was taken off, and when the image was removed
+             */
+            namesRemoved?: number;
             /** @description The node ID the request named */
             nodeId: string;
             /**
-             * @description done: the image and all its names are gone from the node. failed: it was refused or could not be sent; code says why. skipped: not acted on because the image has a name and the request was a bulk delete of dangling images; code is not_dangling
+             * @description done: the image and all its names are gone from the node. failed: it was refused or could not be sent; code says why. skipped: the image was left alone on purpose: it has a name and the request was a bulk delete of dangling images (code not_dangling), or the request has scope unused and something holds the image; code says what
              * @enum {string}
              */
             result: "done" | "failed" | "skipped";
+            /**
+             * @description Scope unused only. With code kept: who said to keep the image, its tierplan.keep=true label (label), the Janitor page (janitor) or TierPlan's records (records). With code cannot_tell: what could not be read, the images of a stack (stack), the swarm's services (services), the node's containers (containers) or TierPlan's own records (records)
+             * @enum {string}
+             */
+            source?: "label" | "janitor" | "stack" | "services" | "containers" | "records";
+            /**
+             * Format: date-time
+             * @description Scope unused only, code recently_pulled: from when the image can be deleted, RFC 3339 in UTC. Absent when nobody can say
+             */
+            until?: string;
+            /**
+             * Format: int64
+             * @description Scope unused only: how many users there are, which can be more than users lists
+             */
+            userCount?: number;
+            /** @description Scope unused only: what uses the image, at most 5; userCount says how many there are. With code cannot_tell and source stack, the stacks whose images could not be read */
+            users?: components["schemas"]["ImageUserBody"][] | null;
         };
         ImageRemoveTarget: {
             /** @description The full image ID: sha256: and 64 hexadecimal characters */
@@ -11503,6 +11588,15 @@ export interface components {
             nodeId: string;
             /** @description A container's state; for a service running, starting or no_tasks (its spec names the image but no task runs it); empty when the cluster read did not have it */
             state: string;
+        };
+        ImageUserBody: {
+            /**
+             * @description What uses the image. container: a container on the node, running or not. service: a swarm service's current spec. previous_service: the spec it would roll back to. stack: a TierPlan stack that names it, or with code cannot_tell a stack whose images could not be read. scan: a vulnerability scan that is reading it
+             * @enum {string}
+             */
+            kind: "container" | "service" | "previous_service" | "stack" | "scan";
+            /** @description The container's, service's or stack's name; empty for a scan */
+            name: string;
         };
         ImpactBody: {
             /** @description Who loses which environment access, sorted by username then environment. Empty when no one does */
@@ -17590,10 +17684,10 @@ export interface components {
             /** @description The job that runs the operation: open its console at .../stacks/{stackId}/deploys/{jobId}. Empty for the instant between the lock being taken and the job starting */
             jobId: string;
             /**
-             * @description What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, and ingress a change of the environment's ingress. None of these four is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's
+             * @description What the operation is. janitor is the janitor cleaning the environment and runId names the run. service_write is a create or an edit from the Services page, image_update an image update of one workload, ingress a change of the environment's ingress, and image_delete a bulk delete of unused images, which is a request and has no job, so jobId is empty. None of these five is on a stack, so stackId and stackName are empty, and the job's console is not a stack deploy's
              * @enum {string}
              */
-            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor" | "service_write" | "image_update" | "ingress";
+            kind: "deploy" | "update" | "rollback" | "start" | "stop" | "remove" | "adopt" | "janitor" | "service_write" | "image_update" | "ingress" | "image_delete";
             /** @description Left out unless the kind is janitor: the janitor run that holds the lock, which GET .../janitor/runs/{runId} reads */
             runId?: string;
             /** @description The stack the running operation is on */
@@ -19176,6 +19270,12 @@ export interface components {
             /** @description Left out when update checks are not available or no service is judged: the states of the stack's services rolled up, as on the stack lists */
             update?: components["schemas"]["StackUpdateBody"];
         };
+        UnreadableStackBody: {
+            /** @description The stack's ID */
+            id: string;
+            /** @description The stack's name */
+            name: string;
+        };
         UpdateAPITokenSettingsInputBody: {
             /** @description True to let API tokens work, false to refuse every token */
             enabled: boolean;
@@ -19313,10 +19413,10 @@ export interface components {
             /** @description Who started it, as a name; for an automatic deploy a system name */
             by: string;
             /**
-             * @description What holds the lock: git_deploy (a stack's automatic deploy from git), deploy (any other stack operation that deploys, stops, starts or removes), rollback, janitor, update (an image update, or a stack's Update images), ingress (TierPlan is switching an environment's ingress on or changing it), or service (a create or an edit on the Services page that the scan gate checks; workload names the service)
+             * @description What holds the lock: git_deploy (a stack's automatic deploy from git), deploy (any other stack operation that deploys, stops, starts or removes), rollback, janitor, update (an image update, or a stack's Update images), ingress (TierPlan is switching an environment's ingress on or changing it), service (a create or an edit on the Services page that the scan gate checks; workload names the service), or image_delete (unused images are being deleted in bulk)
              * @enum {string}
              */
-            kind: "git_deploy" | "deploy" | "rollback" | "janitor" | "update" | "ingress" | "service";
+            kind: "git_deploy" | "deploy" | "rollback" | "janitor" | "update" | "ingress" | "service" | "image_delete";
             /** @description Left out unless set: the stack a stack operation is on */
             stack?: string;
             /**
@@ -23039,6 +23139,8 @@ export interface operations {
             query?: {
                 /** @description Only the rows of this node, matched exactly against the node names the list reports. A name that is not one of them gives an empty list */
                 node?: string;
+                /** @description How many matching rows to pass over, in the list's order, after every filter. Read 0, 500, 1000 and so on to get every match while the containers do not change */
+                offset?: number;
                 /** @description Search: a case-insensitive substring of the name, image, compose project, stack, service or any label key or value. Applied before the 500-row cap */
                 q?: string;
                 /** @description Only containers with one of these statuses, comma separated: running, exited, paused, restarting or unhealthy (a health, not a state). Applied before the 500-row cap; any other value is refused 422 invalid_status */
@@ -24068,6 +24170,10 @@ export interface operations {
                 dangling?: boolean;
                 /** @description merged: one row per image ID, with the nodes that hold it. node: one row per copy on a node. On a host with one node they are the same */
                 view?: "merged" | "node";
+                /** @description True keeps only rows marked unused. With dangling also true, a row that is either is kept. Applied before the 500-row cap */
+                unused?: boolean;
+                /** @description How many matching rows to skip, for a client that reads every match page by page. The order is stable while the images do not change */
+                offset?: number;
             };
             header?: never;
             path: {

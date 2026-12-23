@@ -412,6 +412,7 @@ describe("UpdateMenuItems: Update…", () => {
       "Waiting for an automatic deploy to finish. shop is deploying.",
     ],
     [{ kind: "ingress" as const }, "Waiting for the ingress of Prod to finish changing."],
+    [{ kind: "image_delete" as const }, "Waiting for unused images in Prod to be deleted."],
   ])("names a %o holder in its own words", async (holder, words) => {
     await mount(
       info({ state: "busy", holder: { ...holder, by: "ada", started: new Date().toISOString() } }),

@@ -16,7 +16,8 @@
     "lock": {
       "cleaning": "The janitor is cleaning {{env}}, started",
       "openIt": "Open it",
-      "waiting": "Waiting for a deploy to finish. {{stack}} is deploying."
+      "waiting": "Waiting for a deploy to finish. {{stack}} is deploying.",
+      "waitingOther": "Another operation is running on {{env}}. Try again when it finishes."
     },
     "refused": {
       "deploy": "A deploy is running in {{env}}. Try again when it finishes.",

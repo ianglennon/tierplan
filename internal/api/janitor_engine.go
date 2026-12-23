@@ -191,6 +191,7 @@ func (e *janitorEngine) Snapshot(ctx context.Context, envID string) (janitor.Sna
 	if err := (janitor.DanglingStore{St: e.keeps.St}).Stamp(ctx, envID, &snap, e.now()); err != nil {
 		return janitor.Snapshot{}, err
 	}
+	e.stampFirstSeen(ctx, envID, agg)
 	snap.NodeTimes = e.readNodeTimes(ctx, envID, agg.Nodes)
 	if e.clusters == nil {
 		return snap, nil
@@ -208,6 +209,24 @@ func (e *janitorEngine) Snapshot(ctx context.Context, envID string) (janitor.Sna
 		}
 	}
 	return snap, nil
+}
+
+// stampFirstSeen starts the clock of each image this read saw for the first time, which a bulk delete of unused
+// images goes by where the engine has no time of its own (D-04). agg is the read just taken: its nodes are those
+// whose images were read, and the time is taken now, after it. The janitor judges nothing by this clock, so a
+// failure is logged and the snapshot goes on.
+func (e *janitorEngine) stampFirstSeen(ctx context.Context, envID string, agg envs.Aggregate) {
+	images := make([]janitor.SeenImage, 0, len(agg.Images))
+	for _, img := range agg.Images {
+		images = append(images, janitor.SeenImage{NodeID: img.NodeID, ImageID: img.ID})
+	}
+	reporting := make([]string, 0, len(agg.Nodes))
+	for _, n := range agg.Nodes {
+		reporting = append(reporting, n.ID)
+	}
+	if _, err := (janitor.FirstSeenStore{St: e.keeps.St}).Stamp(ctx, envID, images, reporting, e.now()); err != nil {
+		e.log.Warn("the janitor could not record when the images of an environment were first seen", "environment", envID, "error", err)
+	}
 }
 
 // mapSwarmNodes fills Snapshot.SwarmNodeOf: the swarm node ID of each node the snapshot was read from, which is

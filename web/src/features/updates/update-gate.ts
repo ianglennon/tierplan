@@ -152,6 +152,9 @@ function holderWords(
   if (holder?.kind === "ingress") {
     return t("updates.menu.disabled.busyIngress", { environment: envName });
   }
+  if (holder?.kind === "image_delete") {
+    return t("updates.menu.disabled.busyImageDelete", { environment: envName });
+  }
   // An image update names its workload; a stack's Update images names only the stack.
   const updated = holder?.workload || holder?.stack;
   if (holder?.kind === "update" && updated) {

@@ -14,6 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // The labels the container list reads. They are the only labels that reach a
@@ -34,6 +35,9 @@ const (
 	statusRestarting = "restarting"
 	statusUnhealthy  = "unhealthy"
 )
+
+// stateDead is the state of a container the engine could not remove whole. No chip counts it.
+const stateDead = "dead"
 
 // containerStatuses are the values status= takes.
 var containerStatuses = []string{statusRunning, statusExited, statusPaused, statusRestarting, statusUnhealthy}
@@ -102,12 +106,24 @@ func statusCounts(rows []envs.ContainerRow) StatusCountsBody {
 	return c
 }
 
+// countStopped is how many of the rows are stopped and not TierPlan's own, the number "Select all stopped" shows.
+// Stopped is exited or dead. A created container is left out: a deploy may be about to start it (D-18).
+func countStopped(rows []envs.ContainerRow, isSelf func(string) bool) int {
+	n := 0
+	for _, r := range rows {
+		if (r.State == statusExited || r.State == stateDead) && selfKindOf(isSelf(r.ID), r.Name, r.Labels) == "" {
+			n++
+		}
+	}
+	return n
+}
+
 // selfKindOf says whether a container is TierPlan's own server ("server"), one of
 // its agents ("agent"), a task of its swarm ingress proxy or its standalone proxy
 // container ("ingress"), a task of its virtual IP service ("ingress_vip"), the vulnerability scanner container
-// its agent runs on a host ("scanner") or none of them (""). name is the container's name without its leading
-// slash. A label can be set by anyone, so this only adds care in the UI; the action endpoint decides ownership
-// again from a fresh inspect (T-04-32).
+// its agent runs on a host ("scanner"), the update helper ("update_helper") or none of them (""). name is the
+// container's name without its leading slash. A label can be set by anyone, so this only adds care in the UI; the
+// action endpoint decides ownership again from a fresh inspect (T-04-32).
 func selfKindOf(isSelf bool, name string, labels map[string]string) string {
 	switch {
 	case isSelf:
@@ -120,6 +136,8 @@ func selfKindOf(isSelf bool, name string, labels map[string]string) string {
 		return "ingress_vip"
 	case isScanner(name, labels):
 		return "scanner"
+	case isUpdateHelper(name, labels):
+		return ownUpdateHelper
 	}
 	return ""
 }
@@ -133,6 +151,14 @@ func selfKindOf(isSelf bool, name string, labels map[string]string) string {
 // typed name for a single action or a network change, a skip in a bulk, and no shell.
 func isScanner(name string, labels map[string]string) bool {
 	return name == scanwire.ContainerName && labels[scanwire.RoleLabel] == scanwire.RoleScanner
+}
+
+// isUpdateHelper says whether a container is TierPlan's update helper: the name prefix and the role label
+// together (D-23, updatehelper.Is). The label alone is a user's to set, so it must not take a user's container out
+// of a bulk action or refuse it a shell. Like the scanner, the helper gets the own-container care, and the action,
+// network and shell paths decide it from a fresh inspect.
+func isUpdateHelper(name string, labels map[string]string) bool {
+	return updatehelper.Is(name, labels)
 }
 
 // isIngressStandalone says whether a container's labels are those of the standalone ingress proxy: the

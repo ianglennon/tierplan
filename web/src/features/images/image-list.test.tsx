@@ -40,7 +40,11 @@ let changes: ImageSearchPatch[];
 let body: Record<string, unknown>;
 let listAnswer: () => Response | Promise<Response>;
 let readOnlyNodes: boolean;
-let posts: { bulkId?: string; targets: { nodeId: string; imageId: string }[] }[];
+let posts: {
+  bulkId?: string;
+  scope?: string;
+  targets: { nodeId: string; imageId: string }[];
+}[];
 let removeAnswer: (call: number) => Response;
 // The environment's kind the list answers, a gate that holds the environments read, the images the
 // vulnerability list holds, how that is answered and how often it was asked.
@@ -82,6 +86,9 @@ const list = (items: unknown[], extra: Record<string, unknown> = {}) => ({
   nodeCount: 1,
   notReporting: [],
   danglingCount: 0,
+  unusedCount: 0,
+  deletableCount: 0,
+  unreadableStacks: [],
   unfilteredTotal: items.length,
   ...extra,
 });
@@ -654,7 +661,10 @@ describe("ImageList states", () => {
   it("warns that the host is read-only above the table", async () => {
     readOnlyNodes = true;
     mount();
-    expect(await screen.findByText(/This host is read-only/)).toBeTruthy();
+    // The alert's own sentence: the Pull button says a shorter one about the same host.
+    expect(
+      await screen.findByText(/This host is read-only\. Changes are turned off on the host itself/),
+    ).toBeTruthy();
   });
 
   it("needs images.read", async () => {
@@ -767,7 +777,15 @@ describe("ImageList bulk delete of dangling images", () => {
       image("a", { repoTags: ["nginx:1.27"] }),
       dangling("b"),
       dangling("c"),
-      dangling("d", { usedByContainers: 1, nodes: [holder("node-1-id", 1)] }),
+      dangling("d", {
+        usedByContainers: 1,
+        nodes: [
+          {
+            ...holder("node-1-id", 1),
+            blocked: { code: "image_in_use", users: [{ kind: "container", name: "web" }] },
+          },
+        ],
+      }),
       dangling("e"),
     ]);
   const boxOf = async (id: string) => {
@@ -775,36 +793,27 @@ describe("ImageList bulk delete of dangling images", () => {
     return within(r).getByRole("checkbox");
   };
 
-  it("adds a checkbox column whose header is named Select all dangling images", async () => {
+  it("adds a checkbox column whose header is named Select all unused images", async () => {
     body = bulkBody();
     mount();
     await boxOf("b");
-    expect(screen.getByRole("checkbox", { name: "Select all dangling images" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "Select all unused images" })).toBeTruthy();
     expect(screen.getAllByRole("checkbox")).toHaveLength(6);
   });
 
-  it("lets only dangling, unused rows be ticked and says why on the others", async () => {
+  it("lets a row be ticked when a copy can go, tagged or not, and says why on the others", async () => {
     body = bulkBody();
     mount();
     const named = await boxOf("a");
     fireEvent.click(named);
-    expect(named.getAttribute("aria-checked")).toBe("false");
+    await waitFor(() => expect(named.getAttribute("aria-checked")).toBe("true"));
     const used = await boxOf("d");
     fireEvent.click(used);
     expect(used.getAttribute("aria-checked")).toBe("false");
-    fireEvent.focus(named);
-    expect(
-      (
-        await screen.findAllByText(
-          "Only dangling images can be deleted in bulk. Open an image to remove it.",
-        )
-      ).length,
-    ).toBeGreaterThan(0);
     fireEvent.focus(used);
-    expect((await screen.findAllByText("In use, so it can't be removed.")).length).toBeGreaterThan(
-      0,
-    );
-    expect(screen.queryByText(/selected/)).toBeNull();
+    expect(
+      (await screen.findAllByText("Used by container web. Remove the container first.")).length,
+    ).toBeGreaterThan(0);
   });
 
   it("shows the bulk bar with the count, Remove… and Clear selection once a row is ticked", async () => {
@@ -821,12 +830,12 @@ describe("ImageList bulk delete of dangling images", () => {
   it("makes the header checkbox tri-state over the selectable rows", async () => {
     body = bulkBody();
     mount();
-    const all = await screen.findByRole("checkbox", { name: "Select all dangling images" });
+    const all = await screen.findByRole("checkbox", { name: "Select all unused images" });
     fireEvent.click(await boxOf("b"));
     await waitFor(() => expect(all.getAttribute("aria-checked")).toBe("mixed"));
     fireEvent.click(all);
     await waitFor(() => expect(all.getAttribute("aria-checked")).toBe("true"));
-    expect(screen.getByText("3 selected")).toBeTruthy();
+    expect(screen.getByText("4 selected")).toBeTruthy();
     fireEvent.click(all);
     await waitFor(() => expect(all.getAttribute("aria-checked")).toBe("false"));
   });
@@ -849,14 +858,43 @@ describe("ImageList bulk delete of dangling images", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByText("Delete 2 images?")).toBeTruthy();
+    // The engine's "<none>" is not a name: nothing to type, and the short IDs name the rows.
+    expect(within(dialog).queryByRole("textbox")).toBeNull();
+    expect(within(dialog).queryByText("<none>")).toBeNull();
+    expect(within(dialog).getByText("b".repeat(12))).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 images" }));
     expect(await screen.findByText("Deleted 2 images.")).toBeTruthy();
     expect(posts).toHaveLength(1);
+    expect(posts[0]?.scope).toBe("unused");
+    expect(posts[0]?.bulkId).toMatch(/^[0-9a-f-]{36}$/);
     expect(posts[0]?.targets).toEqual([
       { nodeId: "node-1-id", imageId: ID("b") },
       { nodeId: "node-1-id", imageId: ID("c") },
     ]);
     await waitFor(() => expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull());
+  });
+
+  it("does not send a copy the list says is held, and lists it in stacked results", async () => {
+    body = list([
+      dangling("b", {
+        nodes: [
+          holder("node-1-id"),
+          { ...holder("node-2-id"), blocked: { code: "kept", source: "label" } },
+        ],
+      }),
+    ]);
+    mount();
+    fireEvent.click(await boxOf("b"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 1 image?")).toBeTruthy();
+    expect(within(dialog).getAllByText("Skipped: kept").length).toBeGreaterThan(0);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete 1 image" }));
+    expect(await screen.findByText("Deleted 1, 1 skipped")).toBeTruthy();
+    expect(posts.map((p) => p.targets)).toEqual([[{ nodeId: "node-1-id", imageId: ID("b") }]]);
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const results = await screen.findByRole("dialog", { name: "Delete results" });
+    expect(within(results).getByText("node-2 · Skipped")).toBeTruthy();
   });
 
   it("marks the targeted rows Removing… with their checkbox and menu disabled until the list changes", async () => {
@@ -890,19 +928,19 @@ describe("ImageList bulk delete of dangling images", () => {
     expect(await screen.findByText("f".repeat(12))).toBeTruthy();
   });
 
-  it("offers Select all {n} once every visible row is selected and more dangling images exist", async () => {
+  it("offers Select all {n} once every visible row is selected and more can be deleted", async () => {
     const shown = [dangling("b"), dangling("c")];
-    body = list(shown, { danglingCount: 4, total: 2, unfilteredTotal: 2, truncated: true });
+    body = list(shown, { deletableCount: 4, total: 4, unfilteredTotal: 4, truncated: true });
     listAnswer = () => Response.json(body);
     mount();
     await boxOf("b");
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select all dangling images" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all unused images" }));
     const bar = await screen.findByRole("toolbar", { name: "Bulk actions" });
     listAnswer = () =>
-      Response.json(list([...shown, dangling("f"), dangling("g")], { danglingCount: 4 }));
+      Response.json(list([...shown, dangling("f"), dangling("g")], { deletableCount: 4 }));
     fireEvent.click(within(bar).getByRole("button", { name: "Select all 4" }));
     expect(await screen.findByText("4 selected")).toBeTruthy();
-    expect(urls.some((u) => u.includes("dangling=true"))).toBe(true);
+    expect(urls.some((u) => u.includes("offset=0"))).toBe(true);
     expect(screen.queryByRole("button", { name: "Select all 4" })).toBeNull();
   });
 

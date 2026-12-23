@@ -19,6 +19,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // The update of a plain container (plan 12-20, IMG-06, D-07, D-12, D-13, RESEARCH Pitfall 11). The replacement is made from the
@@ -144,12 +145,13 @@ func (a *Applier) FindContainer(ctx context.Context, envID, name string) (Contai
 	return c, nil
 }
 
-// containerUpdatable refuses the containers this path does not update: TierPlan's own server, a task container of a swarm
+// containerUpdatable refuses the containers this path does not update: TierPlan's own server, the update helper (both follow
+// the server's own update), a container of the ingress proxy or the virtual IP service, a task container of a swarm
 // service (updated through its service), a container of a stack TierPlan manages (updated through a revision of that stack)
 // and a container of a Compose project TierPlan does not manage, which a recreate would leave with a stale config hash (D-21).
 func (a *Applier) containerUpdatable(ctx context.Context, envID string, w Workload) error {
 	switch {
-	case a.isSelf(w.ID):
+	case a.isSelf(w.ID), updatehelper.Is(w.Name, w.Labels):
 		return &NotUpdatableError{Code: NotUpdatableAgent}
 	case ingress.HasComponentLabel(w.Labels):
 		return &NotUpdatableError{Code: NotUpdatableIngress}
@@ -333,7 +335,7 @@ func (a *Applier) updateContainer(ctx context.Context, r *jobs.Reporter, req Req
 	if len(short) > shortIDLen {
 		short = short[:shortIDLen]
 	}
-	tempName, oldName := name+"-tierplan-new-"+short, name+"-tierplan-old-"+short
+	tempName, oldName := name+NewNameMark+short, name+OldNameMark+short
 
 	// The replacement is created beside the old container, which keeps running: a refusal here changes nothing.
 	var newID string

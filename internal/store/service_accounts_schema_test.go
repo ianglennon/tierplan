@@ -13,8 +13,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/store/storetest"
 )
 
-// A schema-55 database holding an instance admin and an invited user migrates to 56 with both rows unchanged and
-// every row a human (Phase 42 D-01, D-03, AM-01, AM-02).
+// A schema-55 database holding an instance admin and an invited user migrates to the latest schema with both rows
+// unchanged and every row a human (Phase 42 D-01, D-03, AM-01, AM-02).
 func TestServiceAccountColumnsArriveOnA00055Database(t *testing.T) {
 	ctx := context.Background()
 	s, from := migrateFrom55(t, func(exec func(string, ...any)) {
@@ -24,8 +24,8 @@ func TestServiceAccountColumnsArriveOnA00055Database(t *testing.T) {
 	if from != 55 {
 		t.Fatalf("migrated from %d, want 55", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 56 {
-		t.Fatalf("SchemaVersion = %d, %v; want 56", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 57 {
+		t.Fatalf("SchemaVersion = %d, %v; want 57", v, err)
 	}
 
 	type row struct {

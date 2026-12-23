@@ -330,7 +330,7 @@ func RegisterNetworks(r *httpx.Router, d NetworksDeps) {
 			"A local-scope network takes only containers of its own node (422 node_mismatch); a swarm overlay must be attachable (422 network_not_attachable); " +
 			"an address that is not an IPv4 or IPv6 address, or that the network does not accept, is 422 address_invalid; a container already on the network is 409 already_connected. " +
 			"A worker that has not learned an overlay network yet answers 409 network_unavailable_on_node with the engine's own words. " +
-			"TierPlan's own server container and any agent container are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent; such a connect is audited before the call (stage initiated) and after it (stage completed). " +
+			"TierPlan's own server container, any agent container and the update helper are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent; such a connect is audited before the call (stage initiated) and after it (stage completed). " +
 			"404 network_not_found or container_not_found, 409 host_read_only on a read-only host, 503 node_unavailable when the node is not connected. " +
 			"Needs networks.connect (Operator) on the environment. Every attempt on a network and container that exist is audited as network.connected, with result failure and the code when it was refused.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusNoContent,
@@ -349,7 +349,7 @@ func RegisterNetworks(r *httpx.Router, d NetworksDeps) {
 		Description: "Disconnects one container from one network, once, never retried and never forced. " +
 			"The call goes to the node the container is on, named by nodeId. " +
 			"A container that is not on the network is 409 not_connected; 404 network_not_found or container_not_found, " +
-			"TierPlan's own server container and any agent container are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent. Such a disconnect is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call, which is what cutting TierPlan off its own network does, is answered 204 and audited as stage connection_lost with result success. " +
+			"TierPlan's own server container, any agent container and the update helper are protected, as they are for stop and remove: send confirm, the container's name, or the request is 422 confirmation_required and nothing is sent. Such a disconnect is audited before the call (stage initiated) and after it (stage completed), and a connection that drops during the call, which is what cutting TierPlan off its own network does, is answered 204 and audited as stage connection_lost with result success. " +
 			"409 host_read_only on a read-only host, 503 node_unavailable when the node is not connected. " +
 			"Needs networks.connect (Operator) on the environment. Every attempt on a network and container that exist is audited as network.disconnected, with result failure and the code when it was refused.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusNoContent,
@@ -1221,7 +1221,8 @@ func recordEndpoint(ctx context.Context, d NetworksDeps, p *rbac.Principal, envI
 // and at which stage of its audit trail the row is. The zero value is an ordinary
 // container, whose rows carry neither.
 type ownedAttempt struct {
-	// kind is ownServer, ownAgent, ownIngress, ownVIP or ownScanner; empty for any other container.
+	// kind is ownServer, ownAgent, ownIngress, ownVIP, ownScanner or ownUpdateHelper (the update helper); empty
+	// for any other container.
 	kind string
 	// stage is stageCompleted or stageConnectionLost once the call was made.
 	stage string
@@ -1281,6 +1282,8 @@ func ownContainerGate(ctx context.Context, d NetworksDeps, p *rbac.Principal, en
 		attempt.kind = ownVIP
 	case isScanner(own.Name, own.Labels):
 		attempt.kind = ownScanner
+	case isUpdateHelper(own.Name, own.Labels):
+		attempt.kind = ownUpdateHelper
 	default:
 		return attempt, "", nil
 	}

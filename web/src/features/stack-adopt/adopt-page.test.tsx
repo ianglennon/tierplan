@@ -409,6 +409,24 @@ describe("the Adopt page: what it says when the server refuses", () => {
     );
   });
 
+  it("says what holds the environment when it is no stack operation", async () => {
+    adoptAnswer = problem(409, "operation_locked", [
+      { location: "kind", message: "image_delete" },
+      { location: "started", message: "2026-10-25T10:00:00Z" },
+    ]);
+    mount();
+    fireEvent.click(await readyAdopt());
+
+    const lock = await waitFor(() => {
+      const el = document.querySelector("[data-slot=operation-lock]");
+      if (!el) throw new Error("no lock line yet");
+      return el as HTMLElement;
+    });
+    expect(lock.textContent).toContain("Unused images are being deleted on Prod, started");
+    expect(lock.textContent).not.toContain("Another stack operation");
+    expect(within(lock).queryByRole("link")).toBeNull();
+  });
+
   it("says why a stack could not be rebuilt, in the server's words", async () => {
     adoptAnswer = problem(422, "rebuild_failed");
     mount();

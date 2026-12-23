@@ -25,6 +25,7 @@
         "label": "Exited task containers to keep",
         "labelStandalone": "Exited containers to keep",
         "helper": "Per service slot, and per node for a global service. The newest few stay so you can still read why a task stopped. Default {{default}}.",
+        "historyLink": "How this works with Docker's task history limit",
         "error": "Use a whole number from 0 to 20."
       },
       "grace": {

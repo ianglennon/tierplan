@@ -84,11 +84,20 @@ describe("the operation lock alert", () => {
     ["service_write", "api", /^Service api is being changed on Prod, started 5 min ago\./],
     ["image_update", "web", /^web is being updated on Prod, started 5 min ago\./],
     ["ingress", undefined, /^TierPlan is changing ingress on Prod, started 5 min ago\./],
+    ["image_delete", undefined, /^Unused images are being deleted on Prod, started 5 min ago\./],
   ])("says what the %s hold is doing, with no link to a stack", async (kind, workload, text) => {
     mount(lock({ kind, workload, stackId: "", stackName: "", jobId: "j1" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toMatch(text);
     expect(alert.textContent).not.toMatch(/Another stack operation/);
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  // An adoption holds the environment before its stack exists: there is a name, and nothing to open.
+  it("has no link for a hold on a stack that has no ID", async () => {
+    mount(lock({ kind: "adopt", stackId: "", jobId: "" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/^Another stack operation is running on Prod: tracer/);
     expect(screen.queryByRole("link")).toBeNull();
   });
 

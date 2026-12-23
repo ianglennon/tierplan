@@ -110,7 +110,21 @@ const IMAGES = {
       usedByContainers: 2,
       usedByServices: 0,
       dangling: false,
-      nodes: [],
+      nodes: [
+        {
+          nodeId: "",
+          name: "node-1",
+          containers: 2,
+          blocked: {
+            code: "image_in_use",
+            users: [
+              { kind: "container", name: "web" },
+              { kind: "container", name: "api" },
+            ],
+            userCount: 2,
+          },
+        },
+      ],
     },
     {
       id: "sha256:fedcba9876543210",
@@ -121,7 +135,7 @@ const IMAGES = {
       usedByContainers: 0,
       usedByServices: 0,
       dangling: true,
-      nodes: [],
+      nodes: [{ nodeId: "", name: "node-1", containers: 0 }],
     },
   ],
   total: 2,
@@ -458,7 +472,7 @@ describe("images list", () => {
     ]);
     const rows = screen.getAllByRole("row").slice(1);
     expect(cellsOf(rows[0] as HTMLElement)).toEqual([
-      "Only dangling images can be deleted in bulk. Open an image to remove it.",
+      "Used by container web and 1 more. Remove them first.",
       "nginx:1.27+1",
       "0123456789ab",
       "2 containers",

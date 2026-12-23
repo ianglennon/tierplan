@@ -19,9 +19,11 @@ import {
   environmentsOf,
   expect,
   expectChipsInsideScreen,
+  importShellImage,
   openReview,
   removeStackIfPresent,
   retryName,
+  SHELL_IMAGE,
   test,
   trackPage,
   typeInEditor,
@@ -329,7 +331,7 @@ test("the Containers, Volumes and Images lists keep every filter chip on a 375px
   await page.goto(at(`/env/${env.id}/images`));
   const images = page.getByRole("group", { name: "Filter images" });
   await expect(images.locator('[data-slot="toggle-group-item"]').last()).toHaveText(
-    /^Dangling [\d,]+$/,
+    /^Unused [\d,]+$/,
   );
   await expectChipsInsideScreen(page, images, "Images list");
   await expectNoSidewaysScroll(page, "Images list");
@@ -573,5 +575,223 @@ test("the stack editor and review footers keep their text off their buttons at 3
     }
   } finally {
     await removeStackIfPresent(page.context(), env.id, FOOTER_STACK);
+  }
+});
+
+// expectNoSidewaysDialog asserts that neither a dialog nor anything that scrolls inside it
+// scrolls sideways.
+async function expectNoSidewaysDialog(dialog: Locator, what: string): Promise<void> {
+  const wide = await dialog.evaluate((root) =>
+    [root, ...root.querySelectorAll("*")]
+      .filter((el) => {
+        const scrolls = el === root || ["auto", "scroll"].includes(getComputedStyle(el).overflowX);
+        return scrolls && el.scrollWidth > el.clientWidth;
+      })
+      .map((el) => `${el.tagName} ${el.scrollWidth}>${el.clientWidth}`),
+  );
+  expect(wide, `${what}: scrolls sideways`).toEqual([]);
+}
+
+// expectDialogFits asserts that a dialog lies on the phone's screen and does not scroll sideways.
+async function expectDialogFits(dialog: Locator, what: string): Promise<void> {
+  await expectInsideScreen(dialog, what);
+  await expectNoSidewaysDialog(dialog, what);
+}
+
+// expectReachable scrolls to a button and asserts that all of it is on the screen and that it
+// is at least 44px high.
+async function expectReachable(scope: Locator, name: string, what: string): Promise<void> {
+  const button = scope.getByRole("button", { name, exact: true });
+  await button.scrollIntoViewIfNeeded();
+  await expect(button, `${what}: "${name}"`).toBeInViewport({ ratio: 1 });
+  await expectTouchHeight(scope, name, what);
+}
+
+// The bulk dialogs of Phase 48 list many long names, which is what pushes a confirm button or a
+// column off a phone. Each list is made long on purpose.
+test("the bulk Remove dialog of 30 stopped containers and its results fit a 375px screen", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const envs = await environmentsOf(page.context());
+  const env = envs.find((e) => e.isLocalSocket);
+  expect(env, "the managed Docker host").toBeDefined();
+  if (!env) return;
+
+  // The search keeps the selection to these, whatever earlier specs left stopped on the host.
+  const prefix = "e2e-bulk375";
+  const remove = `docker ps -aq --filter name=${prefix} | xargs -r docker rm -f >/dev/null`;
+  const nameOf = (n: number) =>
+    `${prefix}-${String(n).padStart(2, "0")}-a-stopped-container-with-a-very-long-name-indeed`;
+  // One of them stays up when it is started again.
+  const again = nameOf(1);
+  importShellImage();
+  dind(remove);
+  dind(
+    [
+      `docker run -d --name ${again} ${SHELL_IMAGE} sleep 3600 >/dev/null && docker kill ${again} >/dev/null`,
+      `for n in $(seq -w 2 30); do docker run -d --name ${prefix}-$n-a-stopped-container-with-a-very-long-name-indeed ${SHELL_IMAGE} sh -c 'exit 0' >/dev/null; done`,
+      `docker wait $(docker ps -aq --filter name=${prefix}) >/dev/null`,
+    ].join(" && "),
+  );
+
+  try {
+    await page.goto(at(`/env/${env.id}/containers`));
+    await page.getByRole("searchbox", { name: "Search containers" }).fill(prefix);
+    // The search applies a moment after it is typed, and a selection asked for before that
+    // belongs to the list without it, so it is dropped.
+    await expect(page).toHaveURL(new RegExp(`[?&]q=${prefix}`));
+    await page.getByRole("button", { name: "Select all stopped (30)" }).click();
+    const bar = page.getByRole("toolbar", { name: "Bulk actions" });
+    await expect(bar).toContainText("30 selected");
+    await expectNoSidewaysScroll(page, "Containers list with 30 selected");
+
+    // A phone's bar has room for two actions; Remove is under More.
+    await bar.getByRole("button", { name: "More" }).click();
+    await page.getByRole("menuitem", { name: "Remove…" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Remove 30 containers?" });
+    await expect(dialog).toContainText(nameOf(30));
+    await expectDialogFits(dialog, "Remove dialog");
+    await expectNoSidewaysScroll(page, "Remove dialog");
+    await expectReachable(dialog, "Remove 30 containers", "Remove dialog");
+
+    // It starts after the page has decided what to send and before TierPlan hears of it, so
+    // the dialog showed it stopped and the engine has it running.
+    let started = false;
+    await page.route("**/api/env/*/containers/remove", async (route) => {
+      if (!started) {
+        started = true;
+        dind(`docker start ${again} >/dev/null`);
+      }
+      await route.continue();
+    });
+    await dialog.getByRole("button", { name: "Remove 30 containers" }).click();
+
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: /^Removed/ });
+    await expect(toast).toContainText("Removed 29 containers. 1 skipped", { timeout: 60_000 });
+    // Something was left behind, so the results open by themselves.
+    const results = page.getByRole("dialog", { name: "Remove results" });
+    await expect(results).toContainText("It's running now, so it was left alone.");
+    await expectDialogFits(results, "Remove results");
+    await expectNoSidewaysScroll(page, "Remove results");
+    await expectReachable(results, "Close results", "Remove results");
+    expect(dind(`docker ps -a --filter name=${prefix} --format '{{.Names}} {{.State}}'`)).toBe(
+      `${again} running`,
+    );
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+    dind(remove);
+  }
+});
+
+// The images of the test engine are all under an hour old, so TierPlan holds every one of them.
+// The real list answer is taken and the hold taken off it, with the names a registry gives, and
+// the delete is answered here: what is looked at is the page, and the engine is left alone.
+test("the bulk delete dialog of images with long names and its results fit a 375px screen", async ({
+  page,
+}) => {
+  const envs = await environmentsOf(page.context());
+  const env = envs.find((e) => e.isLocalSocket);
+  expect(env, "the managed Docker host").toBeDefined();
+  if (!env) return;
+
+  const prefix = "e2e-delete375";
+  const remove = `docker image rm -f ${prefix}-a:1 ${prefix}-b:1 >/dev/null 2>&1 || true`;
+  dind(remove);
+  dind(
+    `for n in a b; do root=$(mktemp -d); echo $n > "$root/$n"; tar -C "$root" -c . | docker import - ${prefix}-$n:1 >/dev/null; rm -rf "$root"; done`,
+  );
+  const long = "registry.example.test/platform/observability/metrics-collector-sidecar";
+  const names: Record<string, string[]> = {
+    [`${prefix}-a:1`]: [
+      `${long}:2026.12.22-release-candidate`,
+      `${long}:stable`,
+      `${prefix}-a:1`,
+      `${long}-with-debug-symbols:2026.12.22-release-candidate`,
+    ],
+    [`${prefix}-b:1`]: [`${long}@sha256:${"4f9a2c71".repeat(8)}`],
+  };
+  interface Listed {
+    items: { id: string; repoTags: string[]; nodes: { nodeId: string; blocked?: unknown }[] }[];
+  }
+  const sent: { nodeId: string; imageId: string }[] = [];
+
+  try {
+    await page.route("**/api/env/*/images?*", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as Listed;
+      for (const item of body.items) {
+        const given = names[item.repoTags[0] ?? ""];
+        if (!given) continue;
+        item.repoTags = given;
+        for (const node of item.nodes) delete node.blocked;
+      }
+      await route.fulfill({ response, json: body });
+    });
+    await page.route("**/api/env/*/images/remove", async (route) => {
+      const { targets } = route.request().postDataJSON() as { targets: typeof sent };
+      sent.push(...targets);
+      await route.fulfill({
+        json: {
+          bulkId: "00000000-0000-4000-8000-000000000375",
+          results: targets.map((t, i) =>
+            i === 0
+              ? { ...t, result: "done" }
+              : { ...t, result: "skipped", code: "kept", source: "label" },
+          ),
+        },
+      });
+    });
+
+    await page.goto(at(`/env/${env.id}/images`));
+    await page.getByRole("searchbox", { name: "Search images" }).fill(prefix);
+    await expect(page.getByRole("table").first()).toContainText(long);
+    await page.getByRole("checkbox", { name: "Select all unused images" }).check();
+    const bar = page.getByRole("toolbar", { name: "Bulk actions" });
+    await expect(bar).toContainText("2 selected");
+    await expectNoSidewaysScroll(page, "Images list with 2 selected");
+
+    await bar.getByRole("button", { name: "Remove…" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete 2 images?" });
+    await expect(dialog).toContainText(`${long}-with-debug-symbols`);
+    await dialog.getByRole("textbox").fill("delete 2 images");
+    await expectDialogFits(dialog, "delete dialog");
+    await expectNoSidewaysScroll(page, "delete dialog");
+    await expectReachable(dialog, "Delete 2 images", "delete dialog");
+
+    // On a desktop the list has a column for the node, which a dialog at the narrow width of a
+    // plain confirmation cuts off. The width itself is asserted: here, on a standalone host, the
+    // list has no such column, and it would not scroll sideways at the narrow width either.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const width = async () => (await dialog.boundingBox())?.width;
+    await expect.poll(width, { message: "delete dialog on a desktop" }).toBe(560);
+    await expectNoSidewaysDialog(dialog, "delete dialog on a desktop");
+    // The classes it had before the fix (41c079db) leave the component's own width in charge, so
+    // the assertion above tells the two apart.
+    const swap = (from: string[], to: string[]) =>
+      dialog.evaluate(
+        (el, [out, into]) => {
+          el.classList.remove(...out);
+          el.classList.add(...into);
+        },
+        [from, to] as const,
+      );
+    const fixed = ["data-[size=default]:sm:max-w-140"];
+    const before = ["sm:max-w-140", "data-[size=default]:sm:max-w-sm"];
+    await swap(fixed, before);
+    await expect.poll(width, { message: "delete dialog with the old classes" }).toBe(384);
+    await swap(before, fixed);
+    await page.setViewportSize({ width: WIDTH, height: HEIGHT });
+
+    await dialog.getByRole("button", { name: "Delete 2 images" }).click();
+    const results = page.getByRole("dialog", { name: "Delete results" });
+    await expect(results).toContainText("Kept by the label tierplan.keep=true.");
+    await expectDialogFits(results, "Delete results");
+    await expectNoSidewaysScroll(page, "Delete results");
+    await expectReachable(results, "Close results", "Delete results");
+    expect(sent).toHaveLength(2);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    dind(remove);
   }
 });

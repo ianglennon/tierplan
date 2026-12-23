@@ -40,3 +40,23 @@ export function readProblem(body: unknown, response?: { status: number }): Probl
   }
   return out;
 }
+
+// isProblemBody says whether an error's body is one of TierPlan's problems: every one carries a
+// status, a title or a type. A proxy's own page or an empty body is not one.
+export function isProblemBody(body: unknown): boolean {
+  if (!isRecord(body)) return false;
+  return (
+    typeof body.status === "number" ||
+    typeof body.title === "string" ||
+    typeof body.type === "string"
+  );
+}
+
+// isNoAnswer is the one definition of a write whose answer says nothing of what it did: the
+// connection dropped (status 0), a proxy stopped waiting (504), or a proxy could not get an
+// answer through (502 or 503 without a problem body, which answered says). The server sees a
+// sent write through, so none of these is a failure.
+export function isNoAnswer(status: number, answered: boolean): boolean {
+  if (status === 0 || status === 504) return true;
+  return (status === 502 || status === 503) && !answered;
+}

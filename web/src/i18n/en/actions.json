@@ -26,7 +26,8 @@
       "stopped": "Stopped {{name}}.",
       "failed": "Couldn't {{verb}} {{name}}. {{reason}}",
       "lost": "The connection dropped before TierPlan answered the request to {{verb}} {{name}}. The list shows whether it happened.",
-      "lostMany": "The connection dropped before TierPlan answered the request to {{verb}} {{count}} containers. The list shows what happened.",
+      "lostMany_one": "The connection dropped before TierPlan answered the request to {{verb}} {{count}} container. The list shows what happened.",
+      "lostMany_other": "The connection dropped before TierPlan answered the request to {{verb}} {{count}} containers. The list shows what happened.",
       "restarted": "Restarted {{name}}.",
       "paused": "Paused {{name}}.",
       "unpaused": "Unpaused {{name}}.",
@@ -47,8 +48,15 @@
         "unpause_other": "Unpaused {{count}} containers."
       },
       "partial": "{{verb}} {{done}}, {{failed}} failed",
+      "someDone": "{{verb}} {{done}}",
+      "noAnswer": "{{count}} with no answer",
+      "unsent_one": "{{count}} more was not sent.",
+      "unsent_other": "{{count}} more were not sent.",
       "skipped": "{{count}} skipped",
-      "failedMany": "Couldn't {{verb}} {{count}} containers. {{reason}}",
+      "nothingRemoved_one": "Nothing was removed. {{count}} container was skipped.",
+      "nothingRemoved_other": "Nothing was removed. {{count}} containers were skipped.",
+      "failedMany_one": "Couldn't {{verb}} {{count}} container. {{reason}}",
+      "failedMany_other": "Couldn't {{verb}} {{count}} containers. {{reason}}",
       "killed": "Killed {{name}}.",
       "removed": "Removed {{name}}.",
       "details": "Details"
@@ -73,9 +81,22 @@
       "permission": "You no longer have permission to do that. Your access may have changed.",
       "generic": "Something went wrong on the server. Try again, and check the TierPlan logs if it keeps happening.",
       "lost": "The connection dropped before TierPlan answered. The list shows whether it happened.",
+      "noAnswer": "No answer, so it may have been done. The list shows what happened.",
+      "noAnswerRemove": "No answer, so it may have been removed. The list shows what happened.",
+      "unsent": "Not sent, because an earlier request got no answer.",
       "confirmation": "Type the container's name to confirm this.",
       "host_read_only": "This host is read-only. Changes are turned off on the host itself, so TierPlan can only read from it.",
-      "container_running": "{{name}} is running. Tick Force to remove it."
+      "container_running": "{{name}} is running. Tick Force to remove it.",
+      "bulkRemove": {
+        "own_container": "One of TierPlan's own containers. It isn't removed in bulk.",
+        "update_helper": "TierPlan's update helper. It isn't removed in bulk.",
+        "kept": "Kept by the tierplan.keep label or from the Janitor page. You can still remove it on its own.",
+        "stack_stopped": "Stack {{name}} is stopped and Start needs this container.",
+        "update_in_progress": "It's part of an image update that hasn't finished. Try again when the update finishes.",
+        "container_running": "It's running now, so it was left alone.",
+        "cannot_tell": "TierPlan couldn't check whether it can go, so it was kept. Try again.",
+        "removing": "It's already being removed."
+      }
     },
     "agentUpdate": {
       "title": "This host's agent needs an update",
@@ -91,7 +112,9 @@
       "selected_other": "{{count, number}} selected",
       "more": "More",
       "clear": "Clear selection",
-      "selectAll": "Select all {{count}}",
+      "selectAll": "Select all {{count, number}}",
+      "selecting": "Selecting…",
+      "reading": "Reading…",
       "start": "Start",
       "stop": "Stop…",
       "restart": "Restart",
@@ -149,7 +172,16 @@
       "note": "Note",
       "task": "Task of service {{service}}",
       "project": "Part of project {{project}}",
-      "skipped": "Not running, skipped"
+      "skipped": "Not running, skipped",
+      "stackDetail": "Stack {{name}}",
+      "projectDetail": "Project {{name}}",
+      "detail": "{{group}} · {{status}}",
+      "needsForce": "Running. Needs Force.",
+      "skipOwn": "Skipped: TierPlan's own",
+      "skipHelper": "Skipped: update helper",
+      "skipKept": "Skipped: kept",
+      "skipStackStopped": "Skipped: stack is stopped",
+      "skipRemoving": "Skipped: already being removed"
     },
     "dialog": {
       "cancel": "Cancel"
@@ -169,6 +201,12 @@
       "titleBulk_one": "Remove {{count}} container?",
       "titleBulk_other": "Remove {{count}} containers?",
       "body": "The container is deleted. Its image and its named volumes stay.",
+      "bodyKept_one": "The container and its logs are deleted. Its image and volumes are kept.",
+      "bodyKept_other": "The containers and their logs are deleted. Their images and volumes are kept.",
+      "bodyVolumes_one": "The container, its logs and its anonymous volumes are deleted. Its image and named volumes are kept.",
+      "bodyVolumes_other": "The containers, their logs and their anonymous volumes are deleted. Their images and named volumes are kept.",
+      "nothingTitle": "Nothing to remove",
+      "nothingBody": "None of the selected containers can be removed in bulk. Each one says why below.",
       "confirm": "Remove container",
       "confirmBulk_one": "Remove {{count}} container",
       "confirmBulk_other": "Remove {{count}} containers",
@@ -176,7 +214,9 @@
       "force": "Force (stop if running)",
       "forceHelp": "Needed to remove a running container.",
       "volumes": "Also remove anonymous volumes",
-      "volumesHelp": "Volumes Docker made for this container without a name. Named volumes are never removed.",
+      "progress": "Removing… {{done}} of {{total}}",
+      "volumesHelp_one": "Volumes Docker made for this container without a name. Named volumes are never removed.",
+      "volumesHelp_other": "Volumes Docker made for these containers without a name. Named volumes are never removed.",
       "forceRequired": "Tick Force to remove a running container."
     },
     "restart": {
@@ -207,7 +247,10 @@
       "tasks_other": "{{count}} of these are tasks of swarm services. Swarm will replace them.",
       "project": "Part of project {{project}}. The next deploy will recreate it.",
       "projects_one": "{{count}} of these belongs to a project. The next deploy will recreate it.",
-      "projects_other": "{{count}} of these belong to projects. The next deploy will recreate them."
+      "projects_other": "{{count}} of these belong to projects. The next deploy will recreate them.",
+      "needsDeploy_one": "After this, stack {{name}} needs a Deploy. Start can't bring back a removed container.",
+      "needsDeploy_other": "After this, {{count}} stacks need a Deploy ({{names}}). Start can't bring back a removed container.",
+      "stackStopped": "Stack {{name}} is stopped. Start fails without this container, so deploy the stack instead."
     },
     "own": {
       "server": "This is TierPlan's own container. {{gerund}} it cuts TierPlan off from this host, and you can't start it again from here.",
@@ -215,6 +258,7 @@
       "ingress": "This is a TierPlan ingress proxy on {{node}}. {{gerund}} it stops HTTPS routing through {{node}} until Swarm replaces it.",
       "ingress_vip": "This is the virtual IP service on {{node}}. {{gerund}} it takes {{node}} out of the virtual IP's candidates, and moves the address away if {{node}} holds it, until Swarm replaces it.",
       "scanner": "This is the TierPlan scanner on {{node}}. {{gerund}} it ends any scan running there; the agent starts it again for the next scan.",
+      "update_helper": "This is TierPlan's update helper on {{node}}. {{gerund}} it can leave a TierPlan update unfinished.",
       "byVerb": {
         "scanner": {
           "pause": "This is the TierPlan scanner on {{node}}. Pausing it freezes any scan running there, and unpausing it resumes the scan. A scan still paused at the agent's deadline fails."
@@ -262,6 +306,13 @@
           "restart": "Restart scanner",
           "pause": "Pause scanner",
           "remove": "Remove scanner"
+        },
+        "update_helper": {
+          "stop": "Stop update helper",
+          "kill": "Kill update helper",
+          "restart": "Restart update helper",
+          "pause": "Pause update helper",
+          "remove": "Remove update helper"
         }
       }
     },
@@ -279,10 +330,13 @@
       "container": "Container",
       "node": "Node",
       "result": "Result",
+      "nodeResult": "{{node}} · {{result}}",
       "reason": "Reason",
       "done": "Done",
       "failed": "Failed",
       "skipped": "Skipped",
+      "unknown": "No answer",
+      "unsent": "Not sent",
       "audit": "View in audit log",
       "close": "Close results"
     }

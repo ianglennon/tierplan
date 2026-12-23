@@ -1108,7 +1108,9 @@ Deploys, updates, roll backs, stops, starts and removals take a **per-environmen
 operation runs on an environment at a time. A second is refused with *Another stack operation is running on
 {environment}. Try again when it finishes.* and a link to the one that holds the lock, and nothing is stored. The
 lock is TierPlan's, so it protects against two people clicking, not against someone using `docker` on the host. The
-lock is built to be shared: the janitor of a later phase is designed to take the same one.
+lock is built to be shared: the janitor of a later phase is designed to take the same one. A bulk delete of unused
+images takes the same lock, so it never runs beside a deploy: while something else holds it the delete is refused,
+never queued, and a deploy asked for during a delete is told that unused images are being deleted.
 
 ## What TierPlan writes on your hosts
 

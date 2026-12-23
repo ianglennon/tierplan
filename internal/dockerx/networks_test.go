@@ -251,7 +251,8 @@ func TestServiceRefsListsEachServicesNetworksAndVolumeMountsByIDWhateverItsTasks
 
 // TestServiceRefsPreviousAndVIP: the networks a service's previous spec names (a rollback
 // returns to them) and the ones its endpoint holds a virtual IP on are references too, even
-// when the current spec names neither, each as an ID and once.
+// when the current spec names neither, each as an ID and once. So is the image the previous spec names, when it runs a
+// container, however many replicas the service has.
 func TestServiceRefsPreviousAndVIP(t *testing.T) {
 	cfg := refsManager()
 	cfg.Networks = append(cfg.Networks,
@@ -263,16 +264,32 @@ func TestServiceRefsPreviousAndVIP(t *testing.T) {
 			PreviousSpec: &swarm.ServiceSpec{TaskTemplate: swarm.TaskSpec{Networks: []swarm.NetworkAttachmentConfig{{Target: "old"}, {Target: "old"}, {Target: "ovl-id-1"}}}}},
 		// The spec names nothing; only the endpoint still has a virtual IP.
 		{ID: "s2", Name: "vipped", Mode: "replicated", Running: 1, Desired: 1},
+		// Updated from app:1 to app:2.
+		{ID: "s3", Name: "bumped", Mode: "replicated", Running: 1, Desired: 1, Image: "app:2",
+			PreviousSpec: &swarm.ServiceSpec{TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: "app:1"}}}},
+		// The same, and scaled to zero: no task holds either image.
+		{ID: "s4", Name: "parked", Mode: "replicated", Running: 0, Desired: 0, Image: "job:2",
+			PreviousSpec: &swarm.ServiceSpec{TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: "job:1"}}}},
 	}
 	cfg.ServiceVIPNetworks = map[string][]string{"vipped": {"vip-id", "vip-id"}}
 	got, err := newClient(t, dockertest.NewFake(t, cfg)).ServiceRefs(context.Background())
 	if err != nil {
 		t.Fatalf("ServiceRefs: %v", err)
 	}
-	if len(got) != 2 {
-		t.Fatalf("ServiceRefs = %+v, want two", got)
+	if len(got) != 4 {
+		t.Fatalf("ServiceRefs = %+v, want four", got)
 	}
-	rolled, vipped := got[0], got[1]
+	bumped, parked, rolled, vipped := got[0], got[1], got[2], got[3]
+	if bumped.Name != "bumped" || bumped.Image != "app:2" || bumped.PreviousImage != "app:1" {
+		t.Errorf("bumped = %+v, want app:2 now and app:1 before", bumped)
+	}
+	if parked.Name != "parked" || parked.Image != "job:2" || parked.PreviousImage != "job:1" {
+		t.Errorf("parked = %+v, want both images of a service scaled to zero", parked)
+	}
+	// Neither a previous spec with no container spec nor no previous spec names an image.
+	if rolled.PreviousImage != "" || vipped.PreviousImage != "" {
+		t.Errorf("previous images = %q and %q, want none", rolled.PreviousImage, vipped.PreviousImage)
+	}
 	if rolled.Name != "rolled" || !slices.Equal(rolled.Networks, []string{"ovl-id-1"}) ||
 		!slices.Equal(rolled.PreviousNetworks, []string{"old-id", "ovl-id-1"}) || !slices.Equal(rolled.VIPNetworks, []string{"ovl-id-1"}) {
 		t.Errorf("rolled = %+v, want current ovl, previous old+ovl as IDs once each, a VIP on the current network", rolled)

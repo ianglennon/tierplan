@@ -27,6 +27,21 @@
       "collapseAll": "Collapse all groups",
       "expandAll": "Expand all groups",
       "clearFilters": "Clear filters",
+      "reread": {
+        "failed": "Couldn't read the selected containers again, so nothing was opened. Try again.",
+        "gone": "The selected containers are already gone."
+      },
+      "stopped": {
+        "label": "Select all stopped",
+        "labelCount": "Select all stopped ({{count, number}})",
+        "selecting": "Selecting…",
+        "none": "There are no stopped containers here.",
+        "noneFiltered": "No stopped containers match these filters.",
+        "all": "All stopped containers are already selected.",
+        "failed": "Couldn't read every stopped container, so no more were selected. Try again.",
+        "hidden_one": "Selected {{count, number}} stopped container, including {{hidden, number}} not shown in the list.",
+        "hidden_other": "Selected {{count, number}} stopped containers, including {{hidden, number}} not shown in the list."
+      },
       "status": {
         "label": "Filter by status",
         "running": "Running",
@@ -40,7 +55,7 @@
         "filtered_one": "{{n, number}} of {{count, number}} container",
         "filtered_other": "{{n, number}} of {{count, number}} containers"
       },
-      "cap": "Showing the first 500 of {{total, number}}. Narrow the search to see the rest.",
+      "cap": "Showing the first 500 of {{total, number}}. Narrow the search to see the rest. Select all stopped still covers every match.",
       "empty": {
         "filters": {
           "title": "No containers match these filters.",
@@ -57,7 +72,8 @@
         "agent": "TierPlan agent",
         "ingress": "TierPlan ingress",
         "ingress_vip": "TierPlan ingress",
-        "scanner": "TierPlan scanner"
+        "scanner": "TierPlan scanner",
+        "update_helper": "TierPlan update helper"
       },
       "ports": {
         "more": "+{{count}}"

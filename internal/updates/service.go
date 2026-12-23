@@ -248,9 +248,9 @@ type ContainerJudgement struct {
 	Workloads map[string]Workload
 }
 
-// ContainerVerdicts judges the image of every container of agg (not the TierPlan agent's), by the check
-// stored for the tag it was created from, under the credential the environment resolves for it. It reads
-// the digest a container runs from the repo digests of its image on its own node, never from the image
+// ContainerVerdicts judges the image of every container of agg (not the TierPlan agent's or the update
+// helper's), by the check stored for the tag it was created from, under the credential the environment resolves
+// for it. It reads the digest a container runs from the repo digests of its image on its own node, never from the image
 // ID (D-02, RESEARCH Pitfall 1). A container whose list row shows an image ID is named by a bounded
 // inspect, or reads not_checked (RESEARCH Pitfall 7). Nothing is sent to a registry but, as for a
 // service, the read of an index a workload still runs.

@@ -12,6 +12,7 @@ import { useEffect, useState } from "react";
 
 import { addressSpaceKey } from "@/api/address-space";
 import { api } from "@/api/client";
+import { lockOfProblem } from "@/api/operation-lock";
 import { type ProblemField, readProblem } from "@/api/problem";
 import { LIST_REFETCH_MS } from "@/api/resources";
 import type { components } from "@/api/schema";
@@ -232,20 +233,10 @@ export function useJanitorRun(envId: string, runId: string) {
   return useQuery(janitorRunQuery(envId, runId));
 }
 
-// lockOfError is the operation that holds the environment, as the 409 operation_locked names it: a
-// stack operation names its stack, job and start; the janitor's hold names its kind and run. The
+// lockOfError is the operation that holds the environment, as the 409 operation_locked names it. The
 // result is what OperationLockAlert draws.
 export function lockOfError(err: JanitorRequestError): StackLock {
-  const janitor = err.fieldOf("kind") === "janitor";
-  return {
-    kind: janitor ? "janitor" : "deploy",
-    ...(janitor ? { runId: err.fieldOf("runId") } : {}),
-    stackId: err.fieldOf("stackId"),
-    stackName: err.fieldOf("stack"),
-    jobId: err.fieldOf("job"),
-    startedAt: err.fieldOf("started"),
-    startedBy: "",
-  };
+  return lockOfProblem((location) => err.fieldOf(location));
 }
 
 // The key of one item's crash evidence.

@@ -6,8 +6,10 @@ import { useId, useRef, useState } from "react";
 
 import {
   ActionRequestError,
+  BULK_CHUNK,
   type BulkBody,
   type BulkResults,
+  type ContainerActionAnswer,
   type ContainerActionResult,
   useBulkAction,
 } from "@/api/containers";
@@ -31,7 +33,19 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
-import type { BulkReport, BulkReportRow } from "@/features/containers/bulk-result-dialog";
+import {
+  deployStacks,
+  isSent,
+  removeDetail,
+  removeNote,
+  removeReason,
+  skipReason,
+} from "@/features/containers/bulk-remove";
+import {
+  type BulkReport,
+  type BulkReportRow,
+  noAnswerText,
+} from "@/features/containers/bulk-result-dialog";
 import { eligibleFor, needsForce, ownKind } from "@/features/containers/eligibility";
 import {
   type PendingVerb,
@@ -42,7 +56,14 @@ import {
 import { TargetList } from "@/features/resources/target-list";
 import { useNeeds } from "@/hooks/use-needs";
 import { keyExists, useT } from "@/i18n/use-t";
-import { toastError, toastErrorWithAction, toastInfo, toastSuccess } from "@/lib/toast";
+import {
+  toastError,
+  toastErrorWithAction,
+  toastInfo,
+  toastInfoWithAction,
+  toastSuccess,
+  toastSuccessWithAction,
+} from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
@@ -106,13 +127,14 @@ interface Failure {
   agentPolicy: boolean;
 }
 
-// isLostAnswer says whether a request got no answer at all: it was sent and the
-// connection dropped before the server replied, as a page does when Chromium
-// abandons every request on a change of the host's network. The server sees a
-// sent action through, so it may well have happened: it is not a server fault,
-// and the list (refreshed after every request) shows the outcome.
+// isLostAnswer says whether a request got no answer (isNoAnswer): it was sent and
+// the connection dropped before the server replied, as a page does when Chromium
+// abandons every request on a change of the host's network, or a proxy gave up on
+// it. The server sees a sent action through, so it may well have happened: it is
+// not a server fault, and the list (refreshed after every request) shows the
+// outcome.
 export function isLostAnswer(err: unknown): boolean {
-  return err instanceof ActionRequestError && err.status === 0;
+  return err instanceof ActionRequestError && err.lost;
 }
 
 function failureOf(t: Translate, err: unknown): Failure {
@@ -139,6 +161,26 @@ export function requestReasonOf(t: Translate, err: unknown): string {
   return failureOf(t, err).message;
 }
 
+// lateOutcome is how a container reads whose later request came back with no result: with no
+// answer it may have been done; refused, it is worded as a single request's refusal is, and the
+// agent's policy keeps its code, which is what draws the agent's notice.
+function lateOutcome(
+  t: Translate,
+  verb: PendingVerb,
+  err: ActionRequestError,
+): Pick<BulkReportRow, "result" | "reason" | "code"> {
+  if (err.lost) {
+    const key = verb === "remove" ? "noAnswerRemove" : "noAnswer";
+    return { result: "unknown", reason: t(`actions.refusal.${key}`) };
+  }
+  const failure = failureOf(t, err);
+  return {
+    result: "failed",
+    reason: failure.message,
+    code: failure.agentPolicy ? "agent_policy_denied" : "action_failed",
+  };
+}
+
 // useBulkRunner sends one action for any number of containers and keeps the
 // rows' transitional labels honest: they are marked when the request goes out,
 // and a container that did not get it done is taken off at once (D-13). It
@@ -151,6 +193,8 @@ export function useBulkRunner(envId: string) {
     verb: PendingVerb,
     rows: readonly ContainerRow[],
     extra: Record<string, unknown> = {},
+    bulkId?: string,
+    onProgress?: (done: number) => void,
   ): Promise<BulkResults> {
     const keys = rows.map(pendingKey);
     pend.mark(
@@ -164,6 +208,10 @@ export function useBulkRunner(envId: string) {
       const results = await mutation.mutateAsync({
         body,
         targets: rows.map((r) => ({ nodeId: r.nodeId, id: r.id })),
+        bulkId,
+        ...(onProgress && { onProgress }),
+        // A bulk remove forces only what was running when the person agreed to it.
+        forced: verb === "remove" && bulkId !== undefined ? rows.map(needsForce) : undefined,
       });
       // A container that was not done goes back to its real state at once.
       pend.release(keys.filter((_, i) => results[i]?.result !== "done"));
@@ -178,28 +226,30 @@ export function useBulkRunner(envId: string) {
 
 // reportOf lines the results up with the rows that were asked about, in the
 // order they were chosen. A row that could not take the action was never sent
-// and reads as skipped.
+// and reads as skipped. A bulk Remove has its own words for why a container
+// stayed, and one that had started in the meantime was left alone, not failed.
 export function reportOf(
   t: Translate,
   verb: PendingVerb,
   rows: readonly ContainerRow[],
   sent: readonly ContainerRow[],
-  results: readonly ContainerActionResult[] & { bulkId?: string },
+  results: readonly ContainerActionAnswer[] & Pick<BulkResults, "bulkId" | "lost">,
 ): BulkReport {
-  const answered = new Map<ContainerRow, ContainerActionResult | undefined>();
+  const answered = new Map<ContainerRow, ContainerActionAnswer | undefined>();
   sent.forEach((r, i) => {
     answered.set(r, results[i]);
   });
   return {
     verb,
     bulkId: results.bulkId,
+    lost: results.lost,
     rows: rows.map((r): BulkReportRow => {
       if (!answered.has(r)) {
         return {
           name: r.name,
           node: r.node,
           result: "skipped",
-          reason: t("actions.targets.skipped"),
+          reason: verb === "remove" ? skipReason(t, r) : t("actions.targets.skipped"),
         };
       }
       const result = answered.get(r);
@@ -211,11 +261,25 @@ export function reportOf(
           reason: t("actions.refusal.generic"),
         };
       }
+      if (result.refused) {
+        return { name: r.name, node: r.node, ...lateOutcome(t, verb, result.refused) };
+      }
+      if (result.unsent) {
+        return {
+          name: r.name,
+          node: r.node,
+          result: "unsent",
+          reason: t("actions.refusal.unsent"),
+        };
+      }
+      const own = verb === "remove" ? removeReason(t, r, result.code) : undefined;
+      const outcome =
+        verb === "remove" && result.code === "container_running" ? "skipped" : result.result;
       return {
         name: r.name,
         node: r.node,
-        result: result.result,
-        reason: result.result === "done" ? "" : reasonOf(t, r, result),
+        result: outcome,
+        reason: outcome === "done" ? "" : (own ?? reasonOf(t, r, result)),
         code: result.code,
       };
     }),
@@ -224,7 +288,9 @@ export function reportOf(
 
 // toastBulk sums a bulk up in one toast: "Stopped 28 containers.", with
 // "2 skipped" after it, or when some failed "Stopped 28, 2 failed, 2 skipped"
-// with a Details button that opens the results.
+// with a Details button that opens the results. Those with no answer are counted
+// apart from the failed. A bulk Remove offers Details for anything left behind,
+// skipped too, and says so when nothing went.
 export function toastBulk(
   t: Translate,
   report: BulkReport,
@@ -234,23 +300,41 @@ export function toastBulk(
   const done = count("done");
   const failed = count("failed");
   const skipped = count("skipped");
+  const unknown = count("unknown");
+  const removing = report.verb === "remove";
+  const verb = t(`actions.past.${report.verb}`);
   const tail = skipped > 0 ? t("actions.toast.skipped", { count: skipped }) : "";
-  if (failed === 0) {
-    toastSuccess(
-      [t(`actions.toast.bulk.${report.verb}`, { count: done }), tail].filter(Boolean).join(" "),
-    );
-    return;
-  }
-  const message = [
-    t("actions.toast.partial", { verb: t(`actions.past.${report.verb}`), done, failed }),
-    tail,
-  ]
-    .filter(Boolean)
-    .join(", ");
-  if (onDetails) {
-    toastErrorWithAction(message, t("actions.toast.details"), () => onDetails(report));
+  const unanswered = unknown > 0 ? t("actions.toast.noAnswer", { count: unknown }) : "";
+  const list = (...parts: string[]) => parts.filter(Boolean).join(", ");
+  let message: string;
+  if (report.lost) {
+    message = noAnswerText(t, "actions.refusal.noAnswerRemove", count("unsent"));
+  } else if (failed > 0) {
+    message = list(t("actions.toast.partial", { verb, done, failed }), tail, unanswered);
+  } else if (unknown > 0) {
+    message = list(t("actions.toast.someDone", { verb, done }), unanswered, tail);
+  } else if (removing && done === 0 && skipped > 0) {
+    message = t("actions.toast.nothingRemoved", { count: skipped });
   } else {
-    toastError(message);
+    message = [t(`actions.toast.bulk.${report.verb}`, { count: done }), tail]
+      .filter(Boolean)
+      .join(" ");
+  }
+  const details =
+    onDetails && (failed > 0 || unknown > 0 || (removing && skipped > 0))
+      ? () => onDetails(report)
+      : undefined;
+  // No answer is neither a success nor a failure: it has the neutral toast.
+  const kind = failed > 0 ? "error" : unknown > 0 ? "info" : "success";
+  if (details) {
+    const withAction = {
+      error: toastErrorWithAction,
+      info: toastInfoWithAction,
+      success: toastSuccessWithAction,
+    }[kind];
+    withAction(message, t("actions.toast.details"), details);
+  } else {
+    ({ error: toastError, info: toastInfo, success: toastSuccess })[kind](message);
   }
 }
 
@@ -271,11 +355,16 @@ interface ActionDialogProps {
   rows: readonly ContainerRow[];
   // On a swarm the target list says which node each one is on.
   swarm?: boolean;
+  // Set by the bulk bar: its Remove is a bulk with one row too (D-22). Every other action on one
+  // row is the single dialog, and more than one row is a bulk anyway.
+  bulk?: boolean;
   open: boolean;
   onClose: () => void;
   // Called when the dialog has closed on its own account (an action that
   // worked), so the menu button can take focus back.
   onClosed?: () => void;
+  // Called when the person confirms, before anything is sent.
+  onConfirm?: () => void;
   // Called when a bulk has been answered, so the list can clear its selection.
   onDone?: () => void;
   // Called with the report when the person asks for the details of a bulk that
@@ -297,9 +386,11 @@ export function ActionDialog({
   verb,
   rows,
   swarm = false,
+  bulk: fromBar = false,
   open,
   onClose,
   onClosed,
+  onConfirm,
   onDone,
   onDetails,
   seconds,
@@ -316,6 +407,8 @@ export function ActionDialog({
   const [advanced, setAdvanced] = useState(false);
   const [timeout, setTimeoutText] = useState("");
   const [signal, setSignal] = useState("");
+  // How many of a bulk Remove are answered so far.
+  const [done, setDone] = useState(0);
   // Whether the dialog is still on screen when the answer arrives.
   const shown = useRef(open);
   shown.current = open;
@@ -323,21 +416,35 @@ export function ActionDialog({
   const inFlight = useRef(false);
   const pending = runner.isPending;
 
-  const bulk = rows.length > 1;
+  const bulk = (fromBar && verb === "remove") || rows.length > 1;
+  // The bulk Remove leaves more alone than the other actions, and says more about each row.
+  const bulkRemove = bulk && verb === "remove";
   const first = rows[0];
   const name = first?.name ?? "";
   const own = !bulk && first !== undefined ? ownKind(first) : "";
   // In a bulk, the rows the action does not apply to are left out of the request
   // and the count. One chosen alone is always sent: the server has the last word.
-  const targets = bulk ? rows.filter((r) => eligibleFor(verb, r, { bulk: true })) : rows;
+  const targets = bulk
+    ? rows.filter((r) => (bulkRemove ? isSent(r) : eligibleFor(verb, r, { bulk: true })))
+    : rows;
   const count = targets.length;
+  const nothingToRemove = bulkRemove && count === 0;
 
-  const forceMissing = verb === "remove" && !force && targets.some(needsForce);
+  const forceNeeded = targets.some(needsForce);
+  // A bulk draws Force only for a container that needs it, and a tick does not outlast the
+  // last one that did: with stopped containers only, force is false (D-19).
+  if (force && bulkRemove && !forceNeeded) setForce(false);
+  const forceMissing = verb === "remove" && !force && forceNeeded;
   const nameMissing = own !== "" && !matchesName(typed, name);
   const blocked = pending || forceMissing || nameMissing;
 
-  const tasks = targets.filter((r) => r.service);
-  const projects = targets.filter((r) => r.project);
+  // Swarm replaces a task's container only while the task is still going: one that has exited
+  // belongs to a task that is over.
+  const tasks = targets.filter((r) => r.service && needsForce(r));
+  // A container whose stack will need a deploy is warned of as that, not as part of a project.
+  const deploy = verb === "remove" ? deployStacks(targets) : [];
+  const projects = targets.filter((r) => r.project && !(verb === "remove" && r.stackNeedsDeploy));
+  const stopped = !bulk && verb === "remove" && first?.stackStopped ? first : undefined;
 
   // The options of a single stop or kill, empty meaning the container's own.
   function optionsOf(): Record<string, unknown> | string {
@@ -389,8 +496,10 @@ export function ActionDialog({
       return;
     }
     inFlight.current = true;
+    onConfirm?.();
     setError(null);
     setFieldError(null);
+    setDone(0);
     const extra: Record<string, unknown> = { ...options };
     if (verb === "remove") {
       extra.force = force;
@@ -398,7 +507,13 @@ export function ActionDialog({
     }
     if (own !== "") extra.confirm = name;
     try {
-      const results = await runner.run(verb, targets, extra);
+      const results = await runner.run(
+        verb,
+        targets,
+        extra,
+        bulkRemove ? crypto.randomUUID() : undefined,
+        bulkRemove ? setDone : undefined,
+      );
       if (!bulk) {
         const result = results[0];
         if (result?.result === "done") {
@@ -418,11 +533,16 @@ export function ActionDialog({
         );
         return;
       }
-      toastBulk(t, reportOf(t, verb, rows, targets, results), onDetails);
+      const report = reportOf(t, verb, rows, targets, results);
+      toastBulk(t, report, onDetails);
       reset();
       onClose();
       onClosed?.();
       onDone?.();
+      // A container that was sent and is still there has to be read, not found: the results
+      // open by themselves. One that was never sent was said before the person confirmed.
+      const left = rows.some((r, i) => targets.includes(r) && report.rows[i]?.result !== "done");
+      if (bulkRemove && left) onDetails?.(report);
     } catch (err) {
       if (isLostAnswer(err)) {
         // Nothing in the dialog can say more than the list will: it closes, and a
@@ -444,25 +564,39 @@ export function ActionDialog({
     }
   }
 
+  // A bulk Remove that is out cannot be dismissed: the requests still to come are sent whether
+  // it is on screen or not, so closing it must not look like stopping them.
+  const held = bulkRemove && pending;
+
   function change(next: boolean) {
-    if (next) return;
+    if (next || held) return;
     setError(null);
     setFieldError(null);
+    // Both boxes are off whenever the dialog opens (D-20).
+    setForce(false);
+    setRemoveVolumes(false);
     onClose();
   }
 
-  const title = bulk
-    ? t(`actions.${verb}.titleBulk`, { count })
-    : t(`actions.${verb}.title`, { name });
-  const body = bulk
-    ? verb === "stop"
-      ? t("actions.stop.bodyBulk")
-      : t(`actions.${verb}.body`)
-    : verb === "stop"
-      ? seconds === undefined
-        ? t("actions.stop.bodyOwn")
-        : t("actions.stop.body", { seconds })
-      : t(`actions.${verb}.body`);
+  const title = nothingToRemove
+    ? t("actions.remove.nothingTitle")
+    : bulk
+      ? t(`actions.${verb}.titleBulk`, { count })
+      : t(`actions.${verb}.title`, { name });
+  const withVolumes = removeVolumes && volumesNeed.allowed;
+  const body = bulkRemove
+    ? nothingToRemove
+      ? t("actions.remove.nothingBody")
+      : t(withVolumes ? "actions.remove.bodyVolumes" : "actions.remove.bodyKept", { count })
+    : bulk
+      ? verb === "stop"
+        ? t("actions.stop.bodyBulk")
+        : t(`actions.${verb}.body`)
+      : verb === "stop"
+        ? seconds === undefined
+          ? t("actions.stop.bodyOwn")
+          : t("actions.stop.body", { seconds })
+        : t(`actions.${verb}.body`);
   const confirmLabel =
     own !== ""
       ? t(`actions.own.confirm.${own}.${verb}`)
@@ -522,6 +656,18 @@ export function ActionDialog({
             </AlertDescription>
           </Alert>
         ) : null}
+        {deploy.length > 0 ? (
+          <Alert variant="warning" role="note">
+            <TriangleAlert aria-hidden="true" />
+            <AlertDescription className="text-foreground break-words">
+              {t("actions.warn.needsDeploy", {
+                count: deploy.length,
+                name: deploy[0],
+                names: deploy.join(", "),
+              })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
         {projects.length > 0 ? (
           <Alert variant="warning" role="note">
             <TriangleAlert aria-hidden="true" />
@@ -533,34 +679,52 @@ export function ActionDialog({
           </Alert>
         ) : null}
 
+        {stopped ? (
+          <Alert variant="warning" role="note">
+            <TriangleAlert aria-hidden="true" />
+            <AlertDescription className="text-foreground break-words">
+              {t("actions.warn.stackStopped", { name: stopped.stack || stopped.project })}
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {bulk ? (
           <TargetList
             swarm={swarm}
+            stacked={bulkRemove}
             rows={rows.map((r) => {
               const skipped = !targets.includes(r);
-              return { name: r.name, node: r.node, note: noteOf(t, r, skipped), skipped };
+              return {
+                name: r.name,
+                node: r.node,
+                detail: bulkRemove ? removeDetail(t, r) : undefined,
+                note: bulkRemove ? removeNote(t, r) : noteOf(t, r, skipped),
+                skipped,
+              };
             })}
           />
         ) : null}
 
-        {verb === "remove" ? (
+        {verb === "remove" && !nothingToRemove ? (
           <div className="flex flex-col gap-3">
-            <div className="flex items-start gap-2">
-              <Checkbox
-                id={forceId}
-                checked={force}
-                disabled={pending}
-                aria-describedby={`${forceId}-help`}
-                onCheckedChange={(c) => setForce(c === true)}
-                className="mt-0.5 max-md:size-5"
-              />
-              <div className="flex flex-col gap-0.5">
-                <Label htmlFor={forceId}>{t("actions.remove.force")}</Label>
-                <p id={`${forceId}-help`} className="text-xs text-muted-foreground">
-                  {t("actions.remove.forceHelp")}
-                </p>
+            {!bulk || forceNeeded ? (
+              <div className="flex items-start gap-2">
+                <Checkbox
+                  id={forceId}
+                  checked={force}
+                  disabled={pending}
+                  aria-describedby={`${forceId}-help`}
+                  onCheckedChange={(c) => setForce(c === true)}
+                  className="mt-0.5 max-md:size-5"
+                />
+                <div className="flex flex-col gap-0.5">
+                  <Label htmlFor={forceId}>{t("actions.remove.force")}</Label>
+                  <p id={`${forceId}-help`} className="text-xs text-muted-foreground">
+                    {t("actions.remove.forceHelp")}
+                  </p>
+                </div>
               </div>
-            </div>
+            ) : null}
             <div className="flex items-start gap-2">
               <NeedsTooltip
                 reason={
@@ -581,7 +745,7 @@ export function ActionDialog({
               <div className="flex flex-col gap-0.5">
                 <Label htmlFor={volumesId}>{t("actions.remove.volumes")}</Label>
                 <p id={`${volumesId}-help`} className="text-xs text-muted-foreground">
-                  {t("actions.remove.volumesHelp")}
+                  {t("actions.remove.volumesHelp", { count })}
                 </p>
               </div>
             </div>
@@ -681,31 +845,35 @@ export function ActionDialog({
 
         <AlertDialogFooter>
           {/* Radix focuses the Cancel button when the dialog opens. */}
-          <AlertDialogCancel className={TOUCH_HEIGHT}>
+          <AlertDialogCancel disabled={held} className={TOUCH_HEIGHT}>
             {t("actions.dialog.cancel")}
           </AlertDialogCancel>
-          <Button
-            type="button"
-            aria-disabled={blocked}
-            aria-describedby={describedBy}
-            className={cn(
-              TOUCH_HEIGHT,
-              destructive && DESTRUCTIVE,
-              "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
-            )}
-            onClick={() => {
-              if (!blocked) void confirm();
-            }}
-          >
-            {pending ? (
-              <>
-                <Spinner aria-hidden="true" />
-                {t(`actions.${verb}.pending`)}
-              </>
-            ) : (
-              confirmLabel
-            )}
-          </Button>
+          {nothingToRemove ? null : (
+            <Button
+              type="button"
+              aria-disabled={blocked}
+              aria-describedby={describedBy}
+              className={cn(
+                TOUCH_HEIGHT,
+                destructive && DESTRUCTIVE,
+                "aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+              )}
+              onClick={() => {
+                if (!blocked) void confirm();
+              }}
+            >
+              {pending ? (
+                <>
+                  <Spinner aria-hidden="true" />
+                  {bulkRemove && count > BULK_CHUNK
+                    ? t("actions.remove.progress", { done, total: count })
+                    : t(`actions.${verb}.pending`)}
+                </>
+              ) : (
+                confirmLabel
+              )}
+            </Button>
+          )}
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

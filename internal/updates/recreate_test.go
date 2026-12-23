@@ -459,3 +459,55 @@ func TestRecreateSpecDoesNotMutateInput(t *testing.T) {
 		t.Errorf("changing the replacement's document changed the old inspect:\n got  %s\n want %s", asJSON(t, old), before)
 	}
 }
+
+// TestRecreateSpecLeavesTheDefaultPathsToTheEngine: an inspect names the engine's default masked and
+// read-only paths, and a create that names any is one the agent's policy refuses. The defaults of every
+// engine from 24 on go as nil; what somebody chose, the empty lists of systempaths=unconfined included,
+// goes as it is.
+func TestRecreateSpecLeavesTheDefaultPathsToTheEngine(t *testing.T) {
+	first24 := []string{"/proc/asound", "/proc/acpi", "/proc/kcore", "/proc/keys", "/proc/latency_stats", "/proc/timer_list", "/proc/timer_stats", "/proc/sched_debug", "/proc/scsi", "/sys/firmware"}
+	last24 := append(slices.Clone(first24), "/sys/devices/virtual/powercap")
+	engine28 := append(slices.Clone(last24), "/proc/interrupts")
+	engine29 := slices.Sorted(slices.Values(engine28))
+	metal := append(slices.Clone(engine29), "/sys/devices/system/cpu/cpu0/thermal_throttle", "/sys/devices/system/cpu/cpu11/thermal_throttle")
+	readonly := []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
+	fewer := slices.Clone(engine29)[1:]
+	more := append(slices.Clone(engine29), "/proc/mine")
+	oddCPU := append(slices.Clone(engine29), "/sys/devices/system/cpu/cpu/thermal_throttle")
+	for _, tc := range []struct {
+		name                     string
+		masked, readonly         []string
+		wantMasked, wantReadonly []string
+	}{
+		{"24.0.0", first24, readonly, nil, nil},
+		{"24.0.9 to 27", last24, readonly, nil, nil},
+		{"28", engine28, readonly, nil, nil},
+		{"29", engine29, readonly, nil, nil},
+		{"28 and later on a host with thermal throttling", metal, readonly, nil, nil},
+		{"read-only in another order", engine29, []string{"/proc/sys", "/proc/bus", "/proc/fs", "/proc/irq", "/proc/sysrq-trigger"}, nil, nil},
+		{"privileged", nil, nil, nil, nil},
+		{"systempaths=unconfined", []string{}, []string{}, []string{}, []string{}},
+		{"a default path is not masked", fewer, readonly, fewer, nil},
+		{"another path is masked", more, readonly, more, nil},
+		{"a path that is no CPU's", oddCPU, readonly, oddCPU, nil},
+		{"only the read-only paths are chosen", engine29, readonly[1:], nil, readonly[1:]},
+		{"one more path is read-only", engine29, append(slices.Clone(readonly), "/proc/mine"), nil, append(slices.Clone(readonly), "/proc/mine")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := oldContainer()
+			old.HostConfig.MaskedPaths, old.HostConfig.ReadonlyPaths = tc.masked, tc.readonly
+			before := asJSON(t, old)
+			_, host, _, _ := updates.RecreateSpec(old, "registry.example/app:2.0")
+			// DeepEqual tells nil from empty, which mean opposite things here.
+			if !reflect.DeepEqual(host.MaskedPaths, tc.wantMasked) {
+				t.Errorf("MaskedPaths = %#v, want %#v", host.MaskedPaths, tc.wantMasked)
+			}
+			if !reflect.DeepEqual(host.ReadonlyPaths, tc.wantReadonly) {
+				t.Errorf("ReadonlyPaths = %#v, want %#v", host.ReadonlyPaths, tc.wantReadonly)
+			}
+			if asJSON(t, old) != before {
+				t.Error("the old inspect changed")
+			}
+		})
+	}
+}

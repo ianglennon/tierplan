@@ -206,6 +206,11 @@ type authFixture struct {
 	// stackLocks is the operation lock the stack routes and a StackDeployer share; stackDeps is what the routes
 	// were registered with (set by build), for a test that deploys without a request (plan 09-03).
 	stackLocks *stackops.Locks
+	// exporting is what the image routes are told the scan service is exporting; nil is an empty set.
+	exporting janitor.ExportSet
+	// imagesDeps, when set, changes what the image routes are built with, so that a test can leave a
+	// source of the guards out.
+	imagesDeps func(*api.ImagesDeps)
 	stackDeps  api.StacksDeps
 	// stackBeforeJob is called in a deploy just before its job starts (plan 07-18).
 	stackBeforeJob func(context.Context)
@@ -583,7 +588,11 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		})
 	}
 	if f.envSvc != nil && f.agg != nil {
-		api.RegisterContainers(r, api.ContainersDeps{Aggregator: f.agg, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Clusters: f.clusters, Store: f.st, Updates: updateSvc, Log: log})
+		// As on a real server, the bulk rules of a remove read the lock the stack routes and the janitor share.
+		if f.stackLocks == nil {
+			f.stackLocks = stackops.NewLocks()
+		}
+		api.RegisterContainers(r, api.ContainersDeps{Aggregator: f.agg, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Clusters: f.clusters, Store: f.st, Updates: updateSvc, Locks: f.stackLocks, Log: log})
 		// The address reader of a real server. A fixture of one standalone engine has no cluster
 		// reader; the reader needs one to tell a swarm from a host, so it gets a bare one.
 		addrClusters := f.clusters
@@ -605,9 +614,6 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterAddressSpace(r, api.AddressSpaceDeps{
 			AddressSpaces: addressSpaces, Aggregator: f.agg, Clusters: addrClusters, Store: f.st, Audit: f.aud, Checker: checker, HostRoutes: hostRoutes, Now: f.clk.now, Log: log,
 		})
-		if f.stackLocks == nil {
-			f.stackLocks = stackops.NewLocks()
-		}
 		if f.jobHub == nil {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)
@@ -675,7 +681,17 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Log: log,
 		})
 		api.RegisterVolumes(r, api.VolumesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SizesTimeout: f.volumeSizesTimeout, Log: log})
-		api.RegisterImages(r, api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Log: log})
+		// A server always wires the scan service's set, so the fixture does too: an empty one unless a test
+		// sets its own. The routes take a set that is not wired as unread, and remove nothing.
+		exporting := f.exporting
+		if exporting == nil {
+			exporting = exports{}
+		}
+		images := api.ImagesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SelfContainerID: f.envSvc.SelfContainerID(), Store: f.st, StackImages: stackops.ImageFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}, Log: log}, Now: f.clk.now, Locks: f.stackLocks, Exporting: exporting, Log: log}
+		if f.imagesDeps != nil {
+			f.imagesDeps(&images)
+		}
+		api.RegisterImages(r, images)
 		if f.jobHub == nil {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)
