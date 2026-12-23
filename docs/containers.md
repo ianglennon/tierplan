@@ -111,6 +111,9 @@ ticked only one. These are left alone, and the dialog or its results say why:
 - **Force (stop if running)** is offered only when a ticked container is running, paused or
   restarting. It applies to those alone: the others are sent without it, so a container that
   was stopped in the list and has started since is left running.
+- **A stack [kept from the janitor as a whole](janitor.md#keeping-a-whole-stack)**, by its
+  janitor switch or `x-tierplan: {keep: true}`, is not looked at: a bulk remove takes its
+  containers unless a rule above holds them.
 - **Volumes are kept.** Named volumes are never removed. Anonymous volumes are removed only if
   you tick **Also remove anonymous volumes**.
 - **A standalone stack that is not stopped** can lose containers in a bulk remove. The dialog
