@@ -257,6 +257,10 @@ func (f *exportFixture) seedExcluded(t *testing.T) {
 	f.exec(t, `INSERT INTO api_tokens (id, owner_id, name, hash, hint, mode, env_scope, created_at, created_by)
 		VALUES ('tok-1', 'u1', 'ci', ?, 'h', 'read', 'listed', 1, 'u1')`, apiMarker)
 	f.exec(t, `INSERT INTO api_token_envs (token_id, env_id) VALUES ('tok-1', 'env-1')`)
+	// Nor do the record of a job and the idempotency key of its start (Phase 49, D-09).
+	f.exec(t, `INSERT INTO jobs (id, kind, env_id, owner, token_id, idem_scope, idem_key, state, created_at, finished_at, items)
+		VALUES ('job-1', 'pull', 'env-1', 'user:u1', 'tok-1', 'token:tok-1', 'key-hash', 'done', 1, 2, '[]')`)
+	f.exec(t, `INSERT INTO idempotency_keys (scope, key_hash, fingerprint, answer, created_at) VALUES ('token:tok-1', 'key-hash', 'f', NULL, 1)`)
 	// The state of the last check of a git stack is derived: a restored instance checks again (Phase 9).
 	f.exec(t, `INSERT INTO stacks (id, env_id, name, target, source_kind, created_by, created_at)
 		VALUES ('stack-1', 'env-1', 'web', 'standalone', 'inline', 'u1', 1)`)

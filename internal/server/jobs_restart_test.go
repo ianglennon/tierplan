@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// startAgain starts a server on a data directory that serveOn has already been run on, and signs that run's admin in. It
+// is how a test of the job record starts TierPlan a second time: serveOn makes its admin on every call.
+func startAgain(t *testing.T, dir string) *served {
+	t.Helper()
+	cfg := testConfig(t, map[string]string{"TIERPLAN_DATA_DIR": dir})
+	srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := &served{t: t, srv: srv, base: httpsBase(ln.Addr().String()), client: trustedClient(t, cfg), done: make(chan error, 1), cancel: cancel}
+	go func() { s.done <- srv.run(ctx, ln) }()
+	t.Cleanup(func() {
+		cancel()
+		_ = s.wait()
+		_ = srv.Close()
+	})
+	s.cookie, s.csrf = s.login("oldadmin")
+	return s
+}
+
+// shutDown stops a served server and closes it, so the data directory is free for the next start.
+func (s *served) shutDown() {
+	s.t.Helper()
+	s.cancel()
+	_ = s.wait()
+	_ = s.srv.Close()
+}
+
+// execSQL runs one statement on the server's database.
+func (s *served) execSQL(query string, args ...any) {
+	s.t.Helper()
+	if _, err := s.srv.Store().Write.Exec(query, args...); err != nil {
+		s.t.Fatalf("%s: %v", query, err)
+	}
+}
+
+// seedMember makes a user who can sign in with the admin's password, holding the role on the environment, or no role
+// anywhere when role is empty.
+func (s *served) seedMember(name, role, envID string) {
+	s.t.Helper()
+	if err := s.srv.Store().Q.InsertUser(context.Background(), sqlc.InsertUserParams{
+		ID: "id-" + name, Username: name, PasswordHash: adminHash(s.t), CreatedAt: 1, UpdatedAt: 1, PasswordChangedAt: 1,
+	}); err != nil {
+		s.t.Fatal(err)
+	}
+	if role != "" {
+		s.execSQL(`INSERT INTO role_assignments (id, principal_type, principal_id, role_id, env_id, created_at) VALUES (?, 'user', ?, ?, ?, 1)`,
+			"ra-"+name, "id-"+name, role, envID)
+	}
+}
+
+// endedJob starts a job on the server's hub and waits for it to end.
+func (s *served) endedJob(spec jobs.Spec, run func(context.Context, *jobs.Reporter)) jobs.Job {
+	s.t.Helper()
+	job, err := s.srv.jobs.Start(spec, run)
+	if err != nil {
+		s.t.Fatalf("start a %s job: %v", spec.Kind, err)
+	}
+	ended, err := s.srv.jobs.Wait(testsupport.Context(s.t), job.ID)
+	if err != nil {
+		s.t.Fatalf("wait for the %s job: %v", spec.Kind, err)
+	}
+	return ended
+}
+
+// readJob is GET /api/jobs/{id} with the session cookie.
+func (s *served) readJob(id string, cookie *http.Cookie) (int, []byte) {
+	s.t.Helper()
+	code, body, _ := s.raw(http.MethodGet, "/api/jobs/"+id, "", cookie, "", nil)
+	return code, body
+}
+
+// readJobAnswer is the part of the unified route's body these tests read.
+type readJobAnswer struct {
+	State      string `json:"state"`
+	CreatedAt  string `json:"createdAt"`
+	FinishedAt string `json:"finishedAt"`
+	Items      []struct {
+		ID     string            `json:"id"`
+		State  string            `json:"state"`
+		Code   string            `json:"code"`
+		Result map[string]string `json:"result"`
+	} `json:"items"`
+}
+
+func decodeJob(t *testing.T, code int, body []byte) readJobAnswer {
+	t.Helper()
+	var a readJobAnswer
+	if code != http.StatusOK || json.Unmarshal(body, &a) != nil {
+		t.Fatalf("read the job: %d %s, want 200", code, body)
+	}
+	return a
+}
+
+// A job that ended on one run of the server answers the same on the next one, with its result, and under the same rules
+// of who may see it and what of it (JOB-01, D-01, D-02).
+func TestJobSurvivesARestart(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir() + "/data"
+	first := serveOn(t, dir)
+	first.execSQL(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at) VALUES ('env-j', 'agent', 'Jobs env', '', 1, 1, 1)`)
+	first.seedMember("viewer", "viewer", "env-j")
+	first.seedMember("outsider", "", "")
+
+	job := first.endedJob(jobs.Spec{
+		Kind: "service_write", EnvID: "env-j", Owner: "user:id-oldadmin",
+		Meta:  map[string]string{"request": "not-for-the-database"},
+		Items: []jobs.ItemSpec{{ID: "i1", Label: "web", Kind: "service"}},
+	}, func(_ context.Context, r *jobs.Reporter) {
+		r.Finish("i1", jobs.ItemDone, "", "", map[string]string{"serviceId": "svc-1", "problem": `{"status":409}`, "body": `{"id":"svc-1"}`})
+	})
+	empty := first.endedJob(jobs.Spec{Kind: "pull", EnvID: "env-j", Owner: "user:id-oldadmin"}, func(context.Context, *jobs.Reporter) {})
+
+	code, before := first.readJob(job.ID, first.cookie)
+	decodeJob(t, code, before)
+	code, emptyBefore := first.readJob(empty.ID, first.cookie)
+	decodeJob(t, code, emptyBefore)
+	first.shutDown()
+
+	second := startAgain(t, dir)
+	code, after := second.readJob(job.ID, second.cookie)
+	got := decodeJob(t, code, after)
+	if string(after) != string(before) {
+		t.Errorf("after the restart the job reads\n%s\nwant\n%s", after, before)
+	}
+	if got.State != jobs.JobDone || got.CreatedAt == "" || got.FinishedAt == "" {
+		t.Errorf("state %q, createdAt %q, finishedAt %q, want done with both times", got.State, got.CreatedAt, got.FinishedAt)
+	}
+	if len(got.Items) != 1 || got.Items[0].State != jobs.ItemDone || got.Items[0].Result["serviceId"] != "svc-1" {
+		t.Errorf("items = %+v, want one done item with its result", got.Items)
+	}
+	code, emptyAfter := second.readJob(empty.ID, second.cookie)
+	decodeJob(t, code, emptyAfter)
+	if string(emptyAfter) != string(emptyBefore) || !strings.Contains(string(emptyAfter), `"items":[]`) {
+		t.Errorf("the job without items reads\n%s\nwant\n%s with an empty list", emptyAfter, emptyBefore)
+	}
+
+	outsider, _ := second.login("outsider")
+	code, body := second.readJob(job.ID, outsider)
+	if code != http.StatusNotFound || !strings.Contains(string(body), "job_not_found") {
+		t.Errorf("a user with no role on the environment: %d %s, want 404 job_not_found", code, body)
+	}
+	viewer, _ := second.login("viewer")
+	code, body = second.readJob(job.ID, viewer)
+	seen := decodeJob(t, code, body)
+	var keys []string
+	for k := range seen.Items[0].Result {
+		keys = append(keys, k)
+	}
+	if !slices.Equal(keys, []string{"serviceId"}) {
+		t.Errorf("a reader who did not start the service change reads the result keys %v, want serviceId only", keys)
+	}
+}

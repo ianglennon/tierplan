@@ -303,6 +303,14 @@ type HttpsState struct {
 	UpdatedAt     int64
 }
 
+type IdempotencyKey struct {
+	Scope       string
+	KeyHash     string
+	Fingerprint string
+	Answer      sql.NullString
+	CreatedAt   int64
+}
+
 type ImageCheck struct {
 	Host      string
 	Repo      string
@@ -712,6 +720,21 @@ type JanitorRunItem struct {
 	Outcome      string
 	Code         string
 	EstBytes     int64
+}
+
+type Job struct {
+	ID         string
+	Kind       string
+	EnvID      sql.NullString
+	Owner      string
+	TokenID    string
+	IdemScope  sql.NullString
+	IdemKey    sql.NullString
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Shortened  int64
+	Items      string
 }
 
 type NetworkSeen struct {

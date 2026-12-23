@@ -13475,10 +13475,10 @@ export interface components {
             /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert */
             kind: string;
             /**
-             * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished
+             * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended
              * @enum {string}
              */
-            state: "running" | "done" | "partial" | "failed" | "cancelled";
+            state: "running" | "done" | "partial" | "failed" | "cancelled" | "interrupted";
         };
         JobItemBody: {
             /** @description A stable word for how an item failed or was not run, empty otherwise */

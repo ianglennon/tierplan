@@ -6,6 +6,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -308,6 +309,37 @@ func TestJobRouteAnswersTheSame404ForEveryHiddenJob(t *testing.T) {
 	}
 	if cc := rec.Header().Values("Cache-Control"); len(cc) != 1 || cc[0] != "no-store" {
 		t.Errorf("the 422's Cache-Control = %v, want one no-store", cc)
+	}
+}
+
+// fakeRecord is a record of jobs the hub no longer holds: its jobs by ID, or the error every read answers.
+type fakeRecord struct {
+	jobs map[string]jobs.Job
+	err  error
+}
+
+func (r fakeRecord) Get(_ context.Context, id string) (jobs.Job, bool, error) {
+	if r.err != nil {
+		return jobs.Job{}, false, r.err
+	}
+	job, ok := r.jobs[id]
+	return job, ok, nil
+}
+
+// A record that cannot be read says nothing about the job, so the answer is 503 with a Retry-After and never the 404 that
+// tells a script its job is gone. A job the hub holds does not need the record.
+func TestJobRouteAnswers503WhenTheRecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	f, e := stackEnvTuned(t, func(f *envFix) { f.jobRecord = fakeRecord{err: errors.New("database is locked")} })
+	_, secret := mintModeToken(t, f.authFixture, "admin", "read")
+
+	rec := getJobAs(t, f, secret, "00000000-0000-7000-8000-000000000000")
+	if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("a record that fails: %d %s, want 503 jobs_unavailable with a Retry-After", rec.Code, rec.Body)
+	}
+	held := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: e.ID, Owner: "user:id-admin"}, nil)
+	if rec := getJobAs(t, f, secret, held); rec.Code != http.StatusOK {
+		t.Fatalf("a job the hub holds: %d %s, want 200", rec.Code, rec.Body)
 	}
 }
 

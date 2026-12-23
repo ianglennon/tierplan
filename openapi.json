@@ -15099,13 +15099,14 @@
             "type": "string"
           },
           "state": {
-            "description": "running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished",
+            "description": "running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended",
             "enum": [
               "running",
               "done",
               "partial",
               "failed",
-              "cancelled"
+              "cancelled",
+              "interrupted"
             ],
             "type": "string"
           }

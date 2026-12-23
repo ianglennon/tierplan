@@ -45,10 +45,18 @@ const jobRouteDescription = "The status of one job: its state and each item's pr
 	"A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, " +
 	"and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out."
 
+// JobRecord reads a job from what was recorded of it, for one the hub no longer holds (JOB-01).
+type JobRecord interface {
+	// Get is the recorded job of that ID, and false when there is none. It has no Meta.
+	Get(ctx context.Context, id string) (jobs.Job, bool, error)
+}
+
 // JobsDeps are the dependencies of the unified job status route.
 type JobsDeps struct {
 	// Hub is the job hub every start route puts its job in. Nil answers 503 jobs_unavailable.
 	Hub *jobs.Hub
+	// Store is read for a job the hub does not have. Nil leaves only the hub's jobs readable.
+	Store JobRecord
 	// Checker decides who sees the job's environment. Nil leaves only a session's own jobs readable.
 	Checker *rbac.Checker
 	Log     *slog.Logger
@@ -94,7 +102,7 @@ type JobBody struct {
 	ID         string        `json:"id" doc:"The job's ID"`
 	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert"`
 	EnvID      string        `json:"envId" doc:"The environment the job works on"`
-	State      string        `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished"`
+	State      string        `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended"`
 	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
 	FinishedAt string        `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
 	Items      []JobItemBody `json:"items" doc:"The job's items, in order"`
@@ -206,11 +214,11 @@ func jobVisible(ctx context.Context, d JobsDeps, p *rbac.Principal, job jobs.Job
 	return dec.Allowed, false, nil
 }
 
-// jobsUnavailable is the answer when the job hub is missing or a visibility lookup failed: 503 jobs_unavailable with a
-// Retry-After, so a script tries again instead of taking its job for gone. A lookup error is logged here.
+// jobsUnavailable is the answer when the job hub is missing, or the recorded job or a visibility lookup could not be read:
+// 503 jobs_unavailable with a Retry-After, so a script tries again instead of taking its job for gone. The error is logged here.
 func jobsUnavailable(d JobsDeps, err error) error {
 	if err != nil {
-		d.Log.Warn("a job's visibility could not be checked", "error", err)
+		d.Log.Warn("a job's status could not be checked", "error", err)
 	}
 	return huma.ErrorWithHeaders(httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now."),
 		http.Header{"Retry-After": {httpx.JobRetryAfter}})
@@ -288,7 +296,15 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 			if d.Hub == nil {
 				return nil, jobsUnavailable(d, nil)
 			}
+			// The hub is the authority for the jobs it holds; the record answers for the others (D-01). A recorded job goes
+			// through the same visibility and scrub rules as one from the hub.
 			job, ok := d.Hub.Get(in.JobID)
+			if !ok && d.Store != nil {
+				var err error
+				if job, ok, err = d.Store.Get(ctx, in.JobID); err != nil {
+					return nil, jobsUnavailable(d, err)
+				}
+			}
 			if !ok {
 				return nil, jobNotFound()
 			}

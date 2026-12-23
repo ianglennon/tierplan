@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+// Package jobstore keeps the jobs of the shared job hub in TierPlan's database, so that how a job went can still be read
+// after a restart (JOB-01).
+//
+// There is one row for a job, written when it starts and updated once, when it ends (D-01). The row holds what
+// GET /api/jobs/{jobId} may show, plus the owner of the job and the token that started it, which decide who may read it.
+// A job's Meta, its output lines and the sub-parts of its items hold request data and are never written (D-02).
+package jobstore
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
+)
+
+// Store is the record of jobs. It is the hub's jobs.Persister.
+type Store struct {
+	st  *store.Store
+	now func() time.Time
+	log *slog.Logger
+}
+
+var _ jobs.Persister = (*Store)(nil)
+
+// New is the record of jobs kept in st. A nil now is time.Now and a nil log is slog.Default().
+func New(st *store.Store, now func() time.Time, log *slog.Logger) *Store {
+	if now == nil {
+		now = time.Now
+	}
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Store{st: st, now: now, log: log}
+}
+
+// item is one item as a row holds it. It lists what is stored field by field, the fields the unified route shows, so a
+// field added to jobs.Item is not written to disk until somebody adds it here (D-02).
+type item struct {
+	ID      string            `json:"id"`
+	Label   string            `json:"label"`
+	Parent  string            `json:"parent"`
+	Kind    string            `json:"kind"`
+	State   string            `json:"state"`
+	Code    string            `json:"code"`
+	Message string            `json:"message"`
+	Detail  string            `json:"detail"`
+	Current int64             `json:"current"`
+	Total   int64             `json:"total"`
+	Unit    string            `json:"unit"`
+	Done    int               `json:"done"`
+	Count   int               `json:"count"`
+	Result  map[string]string `json:"result"`
+}
+
+// encodeItems is the items column of a job: a JSON list, empty and never null for a job without items.
+func encodeItems(items []jobs.Item) (string, error) {
+	out := make([]item, 0, len(items))
+	for _, it := range items {
+		out = append(out, item{
+			ID: it.ID, Label: it.Label, Parent: it.Parent, Kind: it.Kind, State: it.State, Code: it.Code, Message: it.Message,
+			Detail: it.Detail, Current: it.Current, Total: it.Total, Unit: it.Unit, Done: it.Done, Count: it.Count, Result: it.Result,
+		})
+	}
+	return marshalItems(out)
+}
+
+func marshalItems(items []item) (string, error) {
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "", fmt.Errorf("encode the items of a job: %w", err)
+	}
+	return string(b), nil
+}
+
+func decodeItems(column string) ([]item, error) {
+	items := []item{}
+	if err := json.Unmarshal([]byte(column), &items); err != nil {
+		return nil, fmt.Errorf("decode the items of a job: %w", err)
+	}
+	return items, nil
+}
+
+// Started implements jobs.Persister.
+func (s *Store) Started(ctx context.Context, job jobs.Job) error {
+	items, err := encodeItems(job.Items)
+	if err != nil {
+		return err
+	}
+	err = s.st.Q.InsertJob(ctx, sqlc.InsertJobParams{
+		ID: job.ID, Kind: job.Kind, EnvID: sql.NullString{String: job.EnvID, Valid: job.EnvID != ""}, Owner: job.Owner,
+		State: job.State, CreatedAt: job.CreatedAt.UnixNano(), FinishedAt: nullTime(job.FinishedAt), Items: items,
+	})
+	if err != nil {
+		return fmt.Errorf("insert the job: %w", err)
+	}
+	return nil
+}
+
+// Ended implements jobs.Persister. A job without a row, because its start was not recorded or its environment has been
+// removed since, has nothing to write and is no error.
+func (s *Store) Ended(ctx context.Context, job jobs.Job) error {
+	items, err := encodeItems(job.Items)
+	if err != nil {
+		return err
+	}
+	n, err := s.st.Q.FinishJob(ctx, sqlc.FinishJobParams{State: job.State, FinishedAt: nullTime(job.FinishedAt), Items: items, ID: job.ID})
+	if err != nil {
+		return fmt.Errorf("update the job: %w", err)
+	}
+	if n == 0 {
+		s.log.Debug("a job ended with no row to write its end to", "job", job.ID, "kind", job.Kind)
+	}
+	return nil
+}
+
+// Get is the stored job of that ID, and false when there is none. Its Meta is nil: none is stored.
+func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
+	row, err := s.st.RQ.GetJob(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return jobs.Job{}, false, nil
+	}
+	if err != nil {
+		return jobs.Job{}, false, fmt.Errorf("read the job: %w", err)
+	}
+	items, err := decodeItems(row.Items)
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	job := jobs.Job{
+		ID: row.ID, Kind: row.Kind, EnvID: row.EnvID.String, Owner: row.Owner, State: row.State,
+		CreatedAt: time.Unix(0, row.CreatedAt).UTC(), Items: make([]jobs.Item, 0, len(items)),
+	}
+	if row.FinishedAt.Valid {
+		job.FinishedAt = time.Unix(0, row.FinishedAt.Int64).UTC()
+	}
+	for _, it := range items {
+		if it.Result == nil {
+			it.Result = map[string]string{}
+		}
+		job.Items = append(job.Items, jobs.Item{
+			ID: it.ID, Label: it.Label, Parent: it.Parent, Kind: it.Kind, State: it.State, Code: it.Code, Message: it.Message,
+			Detail: it.Detail, Current: it.Current, Total: it.Total, Unit: it.Unit, Done: it.Done, Count: it.Count, Result: it.Result,
+			Subs: []jobs.Sub{},
+		})
+	}
+	return job, true, nil
+}
+
+// nullTime is a time as the column holds it: UTC unix nanoseconds, null for the zero time.
+func nullTime(t time.Time) sql.NullInt64 {
+	if t.IsZero() {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: t.UnixNano(), Valid: true}
+}

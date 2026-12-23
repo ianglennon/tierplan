@@ -239,6 +239,8 @@ type authFixture struct {
 	// jobWaitRecheck is how often an open wait re-checks its credential, zero for the default.
 	jobWaits       *api.JobWaits
 	jobWaitRecheck time.Duration
+	// jobRecord is what the unified job route reads for a job the hub does not have; nil for none.
+	jobRecord api.JobRecord
 	// pullsHeartbeat, pullsMaxStreams and pullsMaxLifetime tune the pull stream, and
 	// pullsNodeTimeout the longest one node may pull; zero is the default.
 	jobHub           *jobs.Hub
@@ -868,7 +870,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	if f.jobWaits == nil {
 		f.jobWaits = api.NewJobWaits(0)
 	}
-	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
+	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Store: f.jobRecord, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}

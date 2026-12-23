@@ -47,6 +47,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/shells"
@@ -1151,9 +1152,11 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 
 	shellRegistry := shells.NewRegistry(nil)
-	// The job hub holds the pulls in progress. It is memory only; the audit log is the
-	// record, and Close ends every running job before the database closes (D-26).
-	jobHub := jobs.New(jobs.Options{})
+	// The job hub holds the long-running work in memory. The job store keeps the start and the end of each job, so how it
+	// went can be read after a restart (JOB-01); the audit log is still the durable record of who did what. Close ends every
+	// running job and records its end before the database closes (D-26).
+	jobStore := jobstore.New(st, nil, log)
+	jobHub := jobs.New(jobs.Options{Store: jobStore})
 	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
 	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
@@ -1591,7 +1594,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
-		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
+		Jobs:             api.JobsDeps{Hub: jobHub, Store: jobStore, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
 		Stacks:           stacksDeps,
 		Ingress:          api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
 		IngressCerts:     api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},

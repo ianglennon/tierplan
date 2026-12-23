@@ -11,13 +11,16 @@
 // free-form, so a later kind of job needs no change here (Phase 5, D-26).
 //
 // A job runs on a context the hub owns, not on the request that started it: closing
-// the browser or the stream never stops it. State is in memory only. A finished job is
-// kept for Options.Retention so a returning browser can read how it ended, a server
-// restart ends every running job, and the audit log is the durable record.
+// the browser or the stream never stops it. The hub is the authority for the jobs it
+// holds, and it holds them in memory: a finished job is kept for Options.Retention so a
+// returning browser can read how it ended, and a server restart ends every running job.
+// A Persister (Options.Store), when there is one, keeps the start and the end of each job
+// beyond the process. The audit log is still the durable record of who did what.
 //
 // The hub stores exactly what a caller puts in Spec and Item. A caller must never put
 // a credential, a registry header or a response body in Meta, Message or Result: every
-// byte of a job is sent to the browsers that may see it.
+// byte of a job is sent to the browsers that may see it, and a Persister writes its
+// items to disk.
 package jobs
 
 import (
@@ -50,13 +53,15 @@ const (
 // item is done, partial when some are and some are not, failed when none is and one
 // failed, and cancelled when none is done and none failed. A job that was cancelled while
 // it ran ends cancelled when no item finished, whatever else happened to the rest, and
-// partial when some did.
+// partial when some did. It is interrupted when the server stopped before it had ended
+// (D-05): a job read back from a Persister after the process died while it ran.
 const (
-	JobRunning   = "running"
-	JobDone      = "done"
-	JobPartial   = "partial"
-	JobFailed    = "failed"
-	JobCancelled = "cancelled"
+	JobRunning     = "running"
+	JobDone        = "done"
+	JobPartial     = "partial"
+	JobFailed      = "failed"
+	JobCancelled   = "cancelled"
+	JobInterrupted = "interrupted"
 )
 
 // The types of an Event.
@@ -175,7 +180,7 @@ type Job struct {
 	Items      []Item            `json:"items"`
 }
 
-// Finished reports whether the job has ended.
+// Finished reports whether the job has ended, in whichever way: every state but running is an end, interrupted included.
 func (j Job) Finished() bool { return j.State != JobRunning }
 
 // Output is one line of a job's output log: what the job did, in words, as it did it. Seq is the
@@ -231,6 +236,8 @@ type Options struct {
 	OutputRing int
 	// Now is the clock for creation and retention. Default time.Now.
 	Now func() time.Time
+	// Store is told when each job starts and ends. Nil, the default, writes nothing.
+	Store Persister
 }
 
 func (o Options) withDefaults() Options {
@@ -268,6 +275,10 @@ type Hub struct {
 	mu     sync.Mutex
 	jobs   map[string]*entry
 	closed bool
+	// ends are the ended jobs whose end the writer has still to record, oldest first. written is closed by the writer when it
+	// has emptied them, and is nil while no writer is at work.
+	ends    []endWrite
+	written chan struct{}
 }
 
 // New builds a hub.
@@ -294,6 +305,9 @@ type entry struct {
 	last    map[string]time.Time
 	pending map[string]bool
 	timers  map[string]*time.Timer
+	// unwritten is set from the job's end until the Persister has recorded it. Until then the hub keeps the job, past its
+	// retention if it must, so that it answers for as long as the record does not.
+	unwritten bool
 }
 
 // sub is one subscriber. Its channel is closed when the job ends, when the subscriber
@@ -310,6 +324,9 @@ type sub struct {
 // run reports through r. When it returns, any item still waiting or running is ended
 // as cancelled (the context was cancelled) or failed with CodeInterrupted, so a job
 // always finishes.
+//
+// Options.Store is told of the start before run begins, so a slow Persister delays Start
+// and its caller, though no other job. A start it cannot record is logged and the job runs.
 func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -360,6 +377,8 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 	h.wg.Add(1)
 	h.mu.Unlock()
 
+	// The start is recorded before the run begins, so a job's end is never written ahead of its start.
+	h.recordStart(copyJob(snap))
 	r := &Reporter{h: h, e: e}
 	go func() {
 		defer h.wg.Done()
@@ -629,6 +648,7 @@ func (h *Hub) finishIfAllLocked(e *entry) {
 		delete(e.timers, id)
 	}
 	clear(e.pending)
+	h.queueEndLocked(e)
 	cp := copyJob(e.job)
 	h.emitLocked(e, Event{Type: EventDone, Job: &cp})
 	for s := range e.subs {
@@ -655,6 +675,7 @@ func (h *Hub) settle(e *entry, cancelled bool) {
 	if len(e.job.Items) == 0 && !e.job.Finished() {
 		e.job.State = JobDone
 		e.job.FinishedAt = h.opt.Now()
+		h.queueEndLocked(e)
 		cp := copyJob(e.job)
 		h.emitLocked(e, Event{Type: EventDone, Job: &cp})
 		for s := range e.subs {
@@ -665,10 +686,13 @@ func (h *Hub) settle(e *entry, cancelled bool) {
 	h.finishIfAllLocked(e)
 }
 
+// forgettable reports whether the hub may drop the job: it has ended and its end, if it is to be recorded, has been.
+func (e *entry) forgettable() bool { return e.job.Finished() && !e.unwritten }
+
 // sweepLocked forgets every finished job older than the retention.
 func (h *Hub) sweepLocked(now time.Time) {
 	for id, e := range h.jobs {
-		if e.job.Finished() && now.Sub(e.job.FinishedAt) >= h.opt.Retention {
+		if e.forgettable() && now.Sub(e.job.FinishedAt) >= h.opt.Retention {
 			delete(h.jobs, id)
 		}
 	}
@@ -679,7 +703,7 @@ func (h *Hub) sweepLocked(now time.Time) {
 func (h *Hub) evictOldestFinishedLocked() bool {
 	var oldest *entry
 	for _, e := range h.jobs {
-		if e.job.Finished() && (oldest == nil || e.job.FinishedAt.Before(oldest.job.FinishedAt)) {
+		if e.forgettable() && (oldest == nil || e.job.FinishedAt.Before(oldest.job.FinishedAt)) {
 			oldest = e
 		}
 	}
@@ -848,8 +872,9 @@ func (h *Hub) Wait(ctx context.Context, id string) (Job, error) {
 	}
 }
 
-// Close cancels every running job, waits for their runs to return and closes every
-// subscription. The hub starts nothing afterwards.
+// Close cancels every running job, waits for their runs to return, closes every
+// subscription and waits, for at most 5 seconds, until the end of each job has been
+// recorded. The hub starts nothing afterwards.
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
@@ -857,12 +882,13 @@ func (h *Hub) Close() {
 	h.cancel(ErrHubClosed)
 	h.wg.Wait()
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	for _, e := range h.jobs {
 		for s := range e.subs {
 			closeSub(e, s)
 		}
 	}
+	h.mu.Unlock()
+	h.drainEnds()
 }
 
 func copyItem(it Item) Item {
