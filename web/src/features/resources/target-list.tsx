@@ -32,11 +32,13 @@ interface TargetListProps {
   // Under 768px there is one column: the node and the note stand under the name, and a long
   // name breaks instead of being cut.
   stacked?: boolean;
+  // Set for each list of a dialog that shows two: 160px high in place of 240px.
+  short?: boolean;
 }
 
 // TargetList is the table inside a confirmation dialog that names everything the
 // action will touch: Container, Node (swarm only) and Note, or the headers it is told. It scrolls inside a
-// 240px maximum; a long name is cut with an ellipsis and whole in a tooltip.
+// 240px maximum, or 160px when short; a long name is cut with an ellipsis and whole in a tooltip.
 // Names are Docker's, so they are text only.
 export function TargetList({
   rows,
@@ -45,6 +47,7 @@ export function TargetList({
   nodeLabel,
   noteLabel,
   stacked = false,
+  short = false,
 }: TargetListProps) {
   const t = useT();
   // What the second and third columns take when the list is stacked, and what stands under
@@ -69,7 +72,10 @@ export function TargetList({
   return (
     <div
       data-slot="target-list"
-      className="max-h-60 overflow-y-auto rounded-lg ring-1 ring-foreground/10"
+      className={cn(
+        "overflow-y-auto rounded-lg ring-1 ring-foreground/10",
+        short ? "max-h-40" : "max-h-60",
+      )}
     >
       <table className="w-full text-sm">
         <thead className="sticky top-0 bg-muted text-xs text-muted-foreground">

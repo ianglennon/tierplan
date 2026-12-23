@@ -347,6 +347,7 @@ export function DeleteImagesDialog({
             </h3>
             <TargetList
               stacked
+              short={sections.length > 1}
               swarm={swarm}
               label={t("images.bulk.column")}
               rows={section.of.map(({ row, node }) => ({

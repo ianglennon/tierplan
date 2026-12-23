@@ -291,6 +291,17 @@ describe("DeleteImagesDialog", () => {
     expect(within(report).getByText("app-1:1")).toBeTruthy();
   });
 
+  it.each([
+    ["two lists 160px each", [tagged(1), row(2)], ["max-h-40", "max-h-40"]],
+    ["one list 240px", [tagged(1), tagged(2)], ["max-h-60"]],
+  ])("gives %s", async (_, rows, heights) => {
+    const dialog = await mount(rows);
+    const lists = [...dialog.querySelectorAll('[data-slot="target-list"]')];
+    expect(lists.map((l) => l.className.split(" ").filter((c) => c.startsWith("max-h-")))).toEqual(
+      heights.map((h) => [h]),
+    );
+  });
+
   it("lists every name of an image, as text", async () => {
     const names = ["app:1", "app:2", "registry.example.com/app:3", "<img src=x>:1"];
     const dialog = await mount([row(1, { names })]);
