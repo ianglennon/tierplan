@@ -5239,7 +5239,7 @@ export interface paths {
         put?: never;
         /**
          * Get a Let's Encrypt certificate for the public address
-         * @description Orders a certificate for the names the public address and the agent address say now, in the background. 202 with a job id to follow on the run stream; 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered (and Let's Encrypt is served again if it had been stopped). 422 acme_refused lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds). Needs settings.write.
+         * @description Orders a certificate for the names the public address and the agent address say now, in the background. 202 with a job id and its statusUrl; The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered (and Let's Encrypt is served again if it had been stopped). 422 acme_refused lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write.
          */
         post: operations["issueACMECertificate"];
         delete?: never;
@@ -5279,7 +5279,7 @@ export interface paths {
         put?: never;
         /**
          * Renew the Let's Encrypt certificate now
-         * @description Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id to follow on the run stream. 409 acme_not_active when Let's Encrypt is not in use or there is no certificate; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off. 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds). Needs settings.write.
+         * @description Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id and its statusUrl. The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 409 acme_not_active when Let's Encrypt is not in use or there is no certificate; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off. 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write.
          */
         post: operations["renewACMECertificate"];
         delete?: never;
@@ -5518,7 +5518,7 @@ export interface paths {
         };
         /**
          * A job's status
-         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
+         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate, is shown only to a signed-in instance admin and never to a token, whoever started it. Restores are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
          */
         get: operations["getJob"];
         put?: never;
@@ -10987,10 +10987,12 @@ export interface components {
             trigger: "admin" | "schedule" | "resume";
         };
         HTTPSACMERunStartBody: {
-            /** @description The run's job; follow it on GET /api/https/acme/runs/{jobId}/stream. Left out when reused */
+            /** @description The run's job; follow it at statusUrl or on GET /api/https/acme/runs/{jobId}/stream. Left out when reused */
             jobId?: string;
             /** @description True when the stored certificate already covers the names and is not yet due for renewal, so no order was placed */
             reused: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
             /**
              * Format: date-time
              * @description When that certificate expires; set only when reused
@@ -13464,7 +13466,7 @@ export interface components {
         JobBody: {
             /** @description When the job started, RFC 3339 UTC */
             createdAt: string;
-            /** @description The environment the job works on */
+            /** @description The environment the job works on, empty for a job of the whole instance */
             envId: string;
             /** @description When the job ended, RFC 3339 UTC, empty while it runs */
             finishedAt: string;
@@ -13472,7 +13474,7 @@ export interface components {
             id: string;
             /** @description The job's items, in order */
             items: components["schemas"]["JobItemBody"][] | null;
-            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert */
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert or acme (a run for TierPlan's own HTTPS certificate) */
             kind: string;
             /**
              * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended
@@ -32774,10 +32776,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description The stored certificate already covers the names: no run was started */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPSACMERunStartBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32838,10 +32852,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description The stored certificate already covers the names: no run was started */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPSACMERunStartBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {

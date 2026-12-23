@@ -128,6 +128,8 @@ func newACMEFix(t *testing.T, o acmeOpts) *acmeFix {
 	f.dir = dir
 	f.hub = jobs.New(jobs.Options{Now: clock.Now})
 	t.Cleanup(f.hub.Close)
+	// The unified job route reads the hub the runs are on, as the server wires it.
+	f.jobHub = f.hub
 	as := acme.NewStore(f.st, f.v)
 	f.store = as
 	f.mgr = acme.NewManager(acme.Deps{

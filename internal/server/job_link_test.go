@@ -13,26 +13,27 @@ import (
 )
 
 // jobLinkNotServed are the operations whose 2xx body carries a jobId that is not a start the unified job
-// route serves (D-24): a cancel or a read of a job that already exists, and the two ACME routes, which
-// have no environment and run on a hub the route does not read. None of their bodies may carry a statusUrl.
+// route serves (D-24): a cancel or a read of a job that already exists. None of their bodies may carry a
+// statusUrl.
 var jobLinkNotServed = map[string]string{
-	"cancelServiceJob":     "a cancel of a service job, not a start (D-24)",
-	"cancelStackDeploy":    "a cancel of a stack deploy, not a start (D-24)",
-	"cancelVulnScanJob":    "a cancel of a vulnerability scan, not a start (D-24)",
-	"getJanitorRun":        "a read of the run record, not a start (D-24)",
-	"issueACMECertificate": "no environment: the ACME run is not served by the unified route (D-24)",
-	"renewACMECertificate": "no environment: the ACME run is not served by the unified route (D-24)",
+	"cancelServiceJob":  "a cancel of a service job, not a start (D-24)",
+	"cancelStackDeploy": "a cancel of a stack deploy, not a start (D-24)",
+	"cancelVulnScanJob": "a cancel of a vulnerability scan, not a start (D-24)",
+	"getJanitorRun":     "a read of the run record, not a start (D-24)",
 }
 
 // jobLinkNotAJob are the non-202 answers whose body has a jobId property that is never a job at that
 // status. The key is "operationId status". The walk asserts nothing about their headers or statusUrl.
 var jobLinkNotAJob = map[string]string{
-	"createService 201": "a service made at once, never a job: its runtime answer carries no jobId, so no link is sent; the link is asserted on its 202 (43-05)",
+	"createService 201":        "a service made at once, never a job: its runtime answer carries no jobId, so no link is sent; the link is asserted on its 202 (43-05)",
+	"issueACMECertificate 200": "the stored certificate already covers the names: no run, so the optional jobId is left out and no link is sent; the link is asserted on its 202 (49-03)",
+	"renewACMECertificate 200": "the answer shared with issue for a reused certificate, which has no run; the link is asserted on its 202 (49-03)",
 }
 
 // jobLinkMinChecked is how many single-job 202 operations the walk must have checked: the 18 starts of
-// the 43-AK3 spike's Table B, createService's 202 among them. The fleet route is checked on its own.
-const jobLinkMinChecked = 18
+// the 43-AK3 spike's Table B, createService's 202 among them, and the two certificate run starts (49-03).
+// The fleet route is checked on its own.
+const jobLinkMinChecked = 20
 
 // jobLinkFleet is the multi-job start route (D-22).
 const jobLinkFleet = "runFleetUpdates"

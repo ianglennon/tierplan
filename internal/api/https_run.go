@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
@@ -29,18 +31,22 @@ const (
 	problemACMENotActive   = "acme_not_active"
 	problemACMENotPaused   = "acme_not_paused"
 	problemACMERunNotFound = "acme_run_not_found"
+	// problemTooManyACMERuns is the 429 for an admin who already has the most jobs running (D-40).
+	problemTooManyACMERuns = "too_many_jobs"
 )
 
 // HTTPSACMERunStartBody is what an issue or a renewal did: started a run, or found the certificate
 // already in place.
 type HTTPSACMERunStartBody struct {
-	JobID      string     `json:"jobId,omitempty" doc:"The run's job; follow it on GET /api/https/acme/runs/{jobId}/stream. Left out when reused"`
+	httpx.JobLink
+	JobID      string     `json:"jobId,omitempty" doc:"The run's job; follow it at statusUrl or on GET /api/https/acme/runs/{jobId}/stream. Left out when reused"`
 	Reused     bool       `json:"reused" doc:"True when the stored certificate already covers the names and is not yet due for renewal, so no order was placed"`
 	ValidUntil *time.Time `json:"validUntil,omitempty" doc:"When that certificate expires; set only when reused"`
 }
 
 // HTTPSACMERunStartOutput is the answer of issue and renew: 202 with a run, or 200 when reused.
 type HTTPSACMERunStartOutput struct {
+	httpx.JobLocation
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         HTTPSACMERunStartBody
@@ -67,6 +73,28 @@ func runStartOutput(rs acme.RunStart) *HTTPSACMERunStartOutput {
 	return &HTTPSACMERunStartOutput{Status: http.StatusAccepted, CacheControl: "no-store", Body: HTTPSACMERunStartBody{JobID: rs.JobID}}
 }
 
+// acmeRunResponses are the answers of issue and renew beside the 202, which huma documents from the output: the 200 of a
+// reused certificate, and the default error, which huma leaves out once a second success answer is stated. huma writes
+// into the map, so each operation gets its own.
+func acmeRunResponses(r *httpx.Router) map[string]*huma.Response {
+	schemas := r.API().OpenAPI().Components.Schemas
+	return map[string]*huma.Response{
+		"200": {
+			Description: "The stored certificate already covers the names: no run was started",
+			Headers:     map[string]*huma.Param{"Cache-Control": {Schema: &huma.Schema{Type: huma.TypeString}}},
+			Content: map[string]*huma.MediaType{"application/json": {
+				Schema: schemas.Schema(reflect.TypeFor[HTTPSACMERunStartBody](), true, "HTTPSACMERunStartBody"),
+			}},
+		},
+		"default": {
+			Description: "Error",
+			Content: map[string]*huma.MediaType{"application/problem+json": {
+				Schema: schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "ErrorModel"),
+			}},
+		},
+	}
+}
+
 // HTTPSACMEActionInput is the input of the run actions: nothing the admin sends, only the User-Agent the audit row
 // records. The hidden header leaves the published contract unchanged.
 type HTTPSACMEActionInput struct {
@@ -86,15 +114,19 @@ func registerHTTPSACMERuns(r *httpx.Router, d HTTPSDeps) {
 	write := rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}
 	problems := "409 " + problemACMEPaused + " after a restore, 409 " + problemACMECertFiles + " while certificate files are set, 409 " +
 		problemACMERunActive + " while a run is in progress, 429 " + problemACMEBlocked +
-		" while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds)"
+		" while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 " +
+		problemTooManyACMERuns + " with a Retry-After header while you already have " + strconv.Itoa(jobs.DefaultMaxRunningPerUser) + " jobs running"
+	follow := "The job can be followed at statusUrl by a signed-in instance admin and on the run stream. "
 
 	httpx.Register(r, huma.Operation{
-		OperationID: "issueACMECertificate",
-		Method:      http.MethodPost,
-		Path:        "/api/https/acme/issue",
-		Summary:     "Get a Let's Encrypt certificate for the public address",
+		OperationID:   "issueACMECertificate",
+		Method:        http.MethodPost,
+		Path:          "/api/https/acme/issue",
+		DefaultStatus: http.StatusAccepted,
+		Responses:     acmeRunResponses(r),
+		Summary:       "Get a Let's Encrypt certificate for the public address",
 		Description: "Orders a certificate for the names the public address and the agent address say now, in the background. " +
-			"202 with a job id to follow on the run stream; 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered " +
+			"202 with a job id and its statusUrl; " + follow + "200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered " +
 			"(and Let's Encrypt is served again if it had been stopped). 422 " + problemACMERefused + " lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; " +
 			"409 " + problemACMENoAccount + " before an account is registered; 409 " + problemACMELocked + " while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). " + problems + ". Needs settings.write.",
 		Tags: []string{"https"},
@@ -118,11 +150,13 @@ func registerHTTPSACMERuns(r *httpx.Router, d HTTPSDeps) {
 	})
 
 	httpx.Register(r, huma.Operation{
-		OperationID: "renewACMECertificate",
-		Method:      http.MethodPost,
-		Path:        "/api/https/acme/renew",
-		Summary:     "Renew the Let's Encrypt certificate now",
-		Description: "Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id to follow on the run stream. " +
+		OperationID:   "renewACMECertificate",
+		Method:        http.MethodPost,
+		Path:          "/api/https/acme/renew",
+		DefaultStatus: http.StatusAccepted,
+		Responses:     acmeRunResponses(r),
+		Summary:       "Renew the Let's Encrypt certificate now",
+		Description: "Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id and its statusUrl. " + follow +
 			"409 " + problemACMENotActive + " when Let's Encrypt is not in use or there is no certificate; 409 " + problemACMENoAccount + " before an account is registered; 409 " + problemACMELocked + " while TIERPLAN_ACME=off fixes Let's Encrypt off. " + problems + ". Needs settings.write.",
 		Tags: []string{"https"},
 	}, write, func(ctx context.Context, in *HTTPSACMEActionInput) (*HTTPSACMERunStartOutput, error) {
