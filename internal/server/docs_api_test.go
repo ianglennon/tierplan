@@ -26,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 )
 
 // These tests hold docs/api.md to the code. The page is for someone with a script, so its one complete
@@ -368,6 +369,7 @@ func TestDocsAPIJobExample(t *testing.T) {
 const (
 	apiLimitsSection = "Limits"
 	apiNarrowSection = "Narrow a token to some environments"
+	apiDeploySection = "Start a deploy and wait for it"
 )
 
 // apiLimitRows is a phrase row for each number docs/api.md quotes. The numbers come from the constants of
@@ -388,8 +390,15 @@ func apiLimitRows(t *testing.T) []guidePhrase {
 		{apiLimitsSection, fmt.Sprintf("At most %d waits at once", api.DefaultMaxWaits)},
 		{apiLimitsSection, fmt.Sprintf("From %d to %d seconds", int(*timeout.Schema.Minimum), int(*timeout.Schema.Maximum))},
 		{apiLimitsSection, fmt.Sprintf("%d by default", int(def))},
-		{apiLimitsSection, "kept for " + guideWords(jobs.DefaultRetention) + " after it ends"},
-		{apiLimitsSection, fmt.Sprintf("at most %d jobs are held", jobs.DefaultMaxRetained)},
+		{apiLimitsSection, "kept " + jobKeptPhrase(jobstore.Retention)},
+		{apiLimitsSection, jobCountPhrase(jobstore.MaxEnded)},
+		{apiLimitsSection, jobFloorPhrase(jobstore.MinRetention)},
+		{apiLimitsSection, fmt.Sprintf("above %d KiB", jobstore.MaxItemsBytes>>10)},
+		// What a 404 on a job means is said twice: among the limits and beside the deploy script.
+		{apiLimitsSection, "ended more than " + accessDays(jobstore.Retention) + " ago"},
+		{apiDeploySection, "ended more than " + accessDays(jobstore.Retention) + " ago"},
+		{apiDeploySection, "beyond the newest " + jobCount(jobstore.MaxEnded)},
+		{apiDeploySection, jobFloorPhrase(jobstore.MinRetention)},
 		{apiLimitsSection, fmt.Sprintf("At most %d live tokens", access.MaxLiveTokens)},
 		{apiNarrowSection, "The old secret still works for " + guideWords(access.TokenRotationOverlap)},
 		{apiLimitsSection, "`" + config.EnvAPITokens + "`"},

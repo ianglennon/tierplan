@@ -11,9 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/api"
-	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 )
 
 // oaSchema is the part of a parameter's schema the tests of the published limits read.
@@ -111,14 +112,23 @@ func (o oaOperation) param(name string) (oaParameter, bool) {
 // jobTimeoutRange is how the job route's description gives the bounds of its timeout parameter.
 var jobTimeoutRange = regexp.MustCompile(`timeout seconds \((\d+) to (\d+) seconds, (\d+) when left out\)`)
 
+// jobCount writes the number of ended jobs the record keeps as the published texts do, with a comma: it is at least 1,000.
+func jobCount(n int) string { return fmt.Sprintf("%d,%03d", n/1000, n%1000) }
+
+// The phrases of the job route's description that hold the limits of the record (D-04).
+func jobKeptPhrase(d time.Duration) string  { return "for " + accessDays(d) + " after it ends" }
+func jobCountPhrase(n int) string           { return "the " + jobCount(n) + " newest ended jobs" }
+func jobFloorPhrase(d time.Duration) string { return "in the last " + guideWords(d) }
+
 // checkJobLimits reports every way the text of the job route differs from the constants of the code: how
-// long a job is kept, how many are held, how many wait slots one caller has, and the minimum, maximum and
-// default of its timeout parameter. It is empty when they agree.
+// long an ended job is kept, how many are kept and for how long none is dropped for that count, how many wait
+// slots one caller has, and the minimum, maximum and default of its timeout parameter. It is empty when they agree.
 func checkJobLimits(op oaOperation) []string {
 	var bad []string
 	for _, phrase := range []string{
-		"for " + guideWords(jobs.DefaultRetention) + " after the job ends",
-		fmt.Sprintf("only the %d newest jobs are held", jobs.DefaultMaxRetained),
+		jobKeptPhrase(jobstore.Retention),
+		jobCountPhrase(jobstore.MaxEnded),
+		jobFloorPhrase(jobstore.MinRetention),
 		fmt.Sprintf("holds one of your %d wait slots", api.DefaultMaxWaits),
 	} {
 		if !strings.Contains(op.Description, phrase) {
@@ -154,7 +164,7 @@ func checkJobLimits(op oaOperation) []string {
 }
 
 // TestOpenAPIJobLimitsMatchTheConstants: the published text of GET /api/jobs/{jobId} gives the retention, the
-// number of jobs held and the wait slots of the constants of the code, and the bounds of its timeout
+// number of jobs kept and the wait slots of the constants of the code, and the bounds of its timeout
 // parameter are the numbers the description gives for them. Each way of drifting is tried and must be seen.
 func TestOpenAPIJobLimitsMatchTheConstants(t *testing.T) {
 	op := openAPIDoc(t).operation(t, "/api/jobs/{jobId}", "get")
@@ -186,8 +196,9 @@ func TestOpenAPIJobLimitsMatchTheConstants(t *testing.T) {
 		return c
 	}
 	cases := map[string]oaOperation{
-		"retention":      mutate("for "+guideWords(jobs.DefaultRetention)+" after", "for 11 minutes after"),
-		"jobs held":      mutate(fmt.Sprintf("only the %d newest", jobs.DefaultMaxRetained), fmt.Sprintf("only the %d newest", jobs.DefaultMaxRetained+1)),
+		"retention":      mutate(jobKeptPhrase(jobstore.Retention), jobKeptPhrase(jobstore.Retention+24*time.Hour)),
+		"jobs kept":      mutate(jobCountPhrase(jobstore.MaxEnded), jobCountPhrase(jobstore.MaxEnded+1)),
+		"count floor":    mutate(jobFloorPhrase(jobstore.MinRetention), jobFloorPhrase(jobstore.MinRetention-time.Hour)),
 		"wait slots":     mutate(fmt.Sprintf("one of your %d wait slots", api.DefaultMaxWaits), fmt.Sprintf("one of your %d wait slots", api.DefaultMaxWaits+1)),
 		"text minimum":   mutate("(1 to 50 seconds", "(2 to 50 seconds"),
 		"text maximum":   mutate("to 50 seconds,", "to 51 seconds,"),

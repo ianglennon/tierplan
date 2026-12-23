@@ -24,7 +24,7 @@ import (
 )
 
 // problemJobNotFound is the one problem code of every job the unified route does not show: unknown,
-// expired, dropped, lost on a restart, not served or not visible to the caller (Phase 43, D-08, D-17).
+// no longer kept, not served or not visible to the caller (Phase 43, D-08, D-17).
 const problemJobNotFound = "job_not_found"
 
 // jobRestoreKind is the kind of the restore job that runs on a private hub of its own, never on the shared one
@@ -33,8 +33,9 @@ const jobRestoreKind = "stack.restore"
 
 // jobRouteDescription is the OpenAPI description of GET /api/jobs/{jobId} (D-17, D-29, D-31, D-33).
 const jobRouteDescription = "The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. " +
-	"Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. " +
-	"It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. " +
+	"A job's status can be read for 7 days after it ends. Only the 5,000 newest ended jobs are kept, so when there are many an older one is dropped sooner, but never one that ended in the last 24 hours. " +
+	"A restart of TierPlan does not lose it, and a job that was running when TierPlan stopped reads interrupted. A large result read later can come back without its detail texts and results, and then says shortened. " +
+	"A 404 job_not_found means the job is unknown, is no longer kept, or is not visible to you; the answer is the same in every case. " +
 	"A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. " +
 	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
 	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
@@ -263,7 +264,7 @@ func jobsUnavailable(d JobsDeps, err error) error {
 // Cache-Control: no-store comes from the route's operation middleware.
 func jobNotFound() error {
 	return httpx.Problem(http.StatusNotFound, problemJobNotFound,
-		"This job is not here: it is unknown, it has expired or been dropped, it was lost when TierPlan restarted, or it is not visible to you.")
+		"This job is not here: it is unknown, it is no longer kept, or it is not visible to you. A job is kept for 7 days after it ends; only the 5,000 newest ended jobs are kept, and one that ended in the last 24 hours is never dropped for that.")
 }
 
 // jobBody is the whitelisted body of a job, field by field.

@@ -16,10 +16,12 @@ import (
 	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 )
 
-// The route's description tells a script how long a job is kept, that it can be dropped sooner or lost on a restart, what
-// a 404 means and who may read it (D-17, D-29, D-31, JOB-04).
+// The route's description tells a script how long a job can be read, by the constants of the record, that a restart does
+// not lose it, what a 404 means and who may read it (D-04, D-17, D-31, JOB-01, JOB-04). The 404's own detail gives the
+// same numbers.
 func TestJobRouteDescription(t *testing.T) {
 	t.Parallel()
 	r := httpx.New(httpx.Options{})
@@ -28,10 +30,28 @@ func TestJobRouteDescription(t *testing.T) {
 	if item == nil || item.Get == nil {
 		t.Fatal("GET /api/jobs/{jobId} is not in the OpenAPI document")
 	}
-	for _, want := range []string{"10 minutes", "200 newest jobs", "lost when TierPlan restarts", "job_not_found", "jobs_unavailable", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job",
-		"A job of the whole instance", "only to a signed-in instance admin and never to a token"} {
+	// The record keeps at least 1,000 jobs, so the number is written with a comma.
+	kept := []string{
+		fmt.Sprintf("%d days after it ends", int(jobstore.Retention/(24*time.Hour))),
+		fmt.Sprintf("%d,%03d newest ended jobs", jobstore.MaxEnded/1000, jobstore.MaxEnded%1000),
+		fmt.Sprintf("in the last %d hours", int(jobstore.MinRetention/time.Hour)),
+	}
+	for _, want := range append([]string{"A restart of TierPlan does not lose it", "reads interrupted", "says shortened", "job_not_found", "jobs_unavailable", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job",
+		"A job of the whole instance", "only to a signed-in instance admin and never to a token"}, kept...) {
 		if !strings.Contains(item.Get.Description, want) {
 			t.Errorf("the description lacks %q: %s", want, item.Get.Description)
+		}
+	}
+	// The hub's own limits are no longer a promise to a caller.
+	for _, gone := range []string{"in memory", "10 minutes", "200 newest", "lost when"} {
+		if strings.Contains(item.Get.Description, gone) {
+			t.Errorf("the description still says %q: %s", gone, item.Get.Description)
+		}
+	}
+	notFound := jobNotFound().Error()
+	for _, want := range kept {
+		if !strings.Contains(notFound, want) {
+			t.Errorf("the 404 detail lacks %q: %s", want, notFound)
 		}
 	}
 	op := item.Get

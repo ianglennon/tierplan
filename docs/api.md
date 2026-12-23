@@ -192,7 +192,7 @@ How it behaves:
 - **202 from the start** means the deploy started. The answer holds `jobId`, `statusUrl` and the revision it took. The start also answers `Location` and `Retry-After` headers with the same address and the seconds to wait before a first look; with `?wait=true` you do not need to wait first.
 - **`?wait=true`** holds the request until the job ends, for 30 seconds here (the most is 50). A **200** is the job as it ended. A **202** is the job as it stands when the time ran out: it is still running, so ask again after `Retry-After`. A timeout is not an error.
 - **429 and 503 with `Retry-After`** mean "not now". The script waits that many seconds and asks again, and gives up after 20 such answers in a row to the wait, so it cannot hold a CI job for ever. A 503 `jobs_unavailable` does not mean the job is gone.
-- **404** means TierPlan does not know the job: it ended more than 10 minutes ago and was dropped, TierPlan restarted, or the job is not one this token can see. The script stops and tells you where to look.
+- **404** means TierPlan does not know the job: it ended more than 7 days ago, it was one of the older jobs beyond the newest 5,000 (a job that ended in the last 24 hours is never dropped for that), or the job is not one this token can see. A restart of TierPlan does not lose a job. The script stops and tells you where to look.
 
 The states of a finished job:
 
@@ -202,6 +202,9 @@ The states of a finished job:
 | `partial` | Some items worked and some did not. The script lists the others and exits 1. |
 | `failed` | Nothing worked, and at least one item failed. The script lists them and exits 1. |
 | `cancelled` | The job was stopped before any item finished. The script exits 1. |
+| `interrupted` | TierPlan stopped before the job had ended. How far it got is only known for the items that had finished. The script exits 1. |
+
+An `interrupted` job was cut off because TierPlan stopped. When TierPlan was stopped cleanly, an item that had finished keeps its state and the others read `failed` with the code `interrupted`. After a crash nothing that happened after the start was recorded, so every item reads so. A job without items carries no sentence about how far it got: the state alone tells it. Look at the stack's page before you run the script again.
 
 **Stopping the script does not stop the deploy.** The deploy is a job inside TierPlan. If you press Ctrl-C, or the wait ends for any reason, it carries on. **Running the script again while that deploy runs starts nothing**: TierPlan refuses it with `409 operation_locked`, because only one stack operation runs at a time on an environment, and the script prints the refusal and exits 1. To follow the deploy that is already running, ask for its status at the address the first run printed.
 
@@ -254,9 +257,9 @@ An error answers with a status and a JSON body of type `application/problem+json
 | Failed token attempts | Each address may make 10 failed attempts, then one more every 6 seconds. When an address has none left, every request it sends with a token, a good one too, answers `429 rate_limited` with `Retry-After`, before any lookup. This limit is separate from the sign-in limit and does not affect signing in. Behind a proxy that is not in `TIERPLAN_TRUSTED_PROXIES`, every client looks like the proxy, so they share one budget and a few bad attempts from anyone can make the proxy's address answer `429` for every token. |
 | Successful requests | Not limited. There is no rate limit on a token's successful calls. |
 | Running jobs | At most 5 jobs running at once for one owner, the owner's browser included. A service account has its own 5. The sixth start answers `429 too_many_deploys` with `Retry-After`. |
-| Waits | At most 8 waits at once for one owner, counted together with the owner's open event streams. The ninth answers `429 too_many_streams` with `Retry-After`. |
+| Waits | At most 8 waits at once for one owner. Open event streams have a count of their own, so neither takes a place from the other. The ninth answers `429 too_many_streams` with `Retry-After`. |
 | Length of a wait | From 1 to 50 seconds with `?wait=true&timeout=`, 30 by default. |
-| Finished jobs | A job's status is kept for 10 minutes after it ends, and at most 200 jobs are held, so an old one can be dropped sooner. It is kept in memory only: a restart of TierPlan loses every job. |
+| Finished jobs | A job's status is kept for 7 days after it ends, a restart of TierPlan included. Only the 5,000 newest ended jobs are kept, so an older one can be dropped sooner, but never one that ended in the last 24 hours. A job whose items come to above 256 KiB of JSON is stored without its detail texts, and if that is not enough without its results; read from the record, it says `"shortened": true`. No item, state, code or message is left out. None of this is a setting. |
 | Live tokens | At most 50 live tokens for one owner. An expired token does not count. |
 
 Also:
@@ -264,7 +267,7 @@ Also:
 - **A token in a URL is refused.** A request with a token in any query parameter answers `400 token_in_query` and the token is not looked up, because URLs end up in proxy and server logs. Treat such a token as leaked and rotate it.
 - **Two switches can turn tokens off for everyone.** While an admin has **Allow API tokens** off, every token is refused `403 api_tokens_disabled`. While **Allow write tokens** is off, a read and write token acts as read-only: it keeps reading, and a write is refused `403 api_writes_disabled`. A deploy that was already started keeps running. The environment variables `TIERPLAN_API_TOKENS` and `TIERPLAN_API_TOKEN_WRITES` set the two switches and lock them in Settings ([the details](access.md#api-tokens)).
 - **No token works after a restore.** Every token issued before a restore is refused, revoked ones included, and a script must be given a new one ([After a restore: API tokens](backup.md#after-a-restore-api-tokens)).
-- **A 404 on a job** means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to this token. The answer is the same for all four.
+- **A 404 on a job** means the job is unknown, ended more than 7 days ago, was one of the older jobs beyond the newest 5,000, or is not visible to this token. The answer is the same for all four.
 
 ## What a token can never do
 
