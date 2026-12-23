@@ -3,7 +3,7 @@
 --
 -- When TierPlan first saw each image on each node (Phase 48, D-04).
 --
--- A bulk delete of unused images leaves alone an image that was pulled or tagged less than an hour ago. The
+-- A bulk delete of unused images leaves alone an image that arrived or was tagged less than an hour ago. The
 -- engine's own time of that (Metadata.LastTagTime) is not enough: the classic image store leaves it empty after a
 -- pull and after a load, and an image's creation time is when it was built. So TierPlan keeps its own time for
 -- every image, and uses it where the engine has none.

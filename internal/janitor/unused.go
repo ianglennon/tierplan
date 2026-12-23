@@ -23,7 +23,7 @@ import (
 //     tag, by digest or by ID;
 //  3. a stack of the environment names it;
 //  4. it is labelled tierplan.keep=true, was kept from the Janitor page, or is held for a rollback;
-//  5. it was pulled or tagged less than UnusedGrace ago, or nobody can say when it was.
+//  5. it was tagged, or first seen on its node, less than UnusedGrace ago, or nobody can say when it was.
 //
 // Something that could not be read holds the image too: it is never taken for unused (D-05).
 //
@@ -31,8 +31,10 @@ import (
 // and, later, the cleanup of TierPlan's own superseded images (Phase 55) all ask it (D-11), so they
 // cannot disagree about an image.
 
-// UnusedGrace is how long after an image was pulled or tagged it is still left alone (D-04). It is
-// fixed, not a setting.
+// UnusedGrace is how long an image is left alone after its engine last tagged it, or, where the engine
+// does not say, after TierPlan first saw it on the node (D-04). It is fixed, not a setting. On the
+// classic image store a pull of an image the node already has moves neither time, so the grace does not
+// cover such a pull; on the containerd image store it moves the tag time.
 const UnusedGrace = time.Hour
 
 // The codes of a block: why an image copy is not deleted.

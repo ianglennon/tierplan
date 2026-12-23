@@ -424,9 +424,16 @@ An image is **not** deleted in bulk while any of these holds it, and its row say
   back to;
 - a stack of the environment, by its draft or its last good revision;
 - the label `tierplan.keep=true`, or a keep made on the Janitor page;
-- it was pulled or tagged, or TierPlan first saw it, less than an hour ago;
+- it was tagged, or TierPlan first saw it on the node, less than an hour ago;
 - TierPlan can't tell, because services, containers, stacks, keeps or scans could not be read. A notice
   above the list names a stack that blocks every delete.
+
+The hour counts from when the node's engine last tagged the image, where the engine says, and
+otherwise from when TierPlan first saw it there, so a pull that brings a new image is covered. A
+pull of an image the node already has is covered on the containerd image store, which counts it
+as a new tag. On Docker's classic image store it is **not**, whether the pull is made from
+TierPlan's **Pull** page or anywhere else: an image that has been on the node for over an hour can
+be deleted right after such a pull.
 
 The time an image was tagged is written by its node's clock, so the delete also keeps an image of a
 node whose clock is more than five minutes from TierPlan's, or cannot be read. The list does not

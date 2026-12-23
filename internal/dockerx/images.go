@@ -245,7 +245,8 @@ type ImageDetail struct {
 	Created time.Time
 	// LastTagTime is when the engine last gave the image a name, by its own record of this host.
 	// It is zero when the engine does not say. The classic image store says nothing after a pull
-	// and after a load, only after a build and a tag, so zero does not mean the image is old.
+	// and after a load, only after a build and a tag, so zero does not mean the image is old. Nor
+	// does a pull there move a time it already has.
 	LastTagTime               time.Time
 	OS, Architecture, Variant string
 	// Labels are never nil.
