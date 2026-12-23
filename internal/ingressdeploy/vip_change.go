@@ -292,7 +292,7 @@ func (s *Service) runVIPChange(ctx context.Context, r *jobs.Reporter, release fu
 func (e *vipChangeRun) stop(item, state, code, detail string) {
 	e.release()
 	if detail != "" {
-		e.r.Detail(item, detail)
+		e.r.Detail(item, maskDetail(detail))
 	}
 	msg := ""
 	switch code {

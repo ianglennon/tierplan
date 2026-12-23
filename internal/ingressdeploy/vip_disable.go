@@ -319,7 +319,7 @@ func (v *vipRemoval) finishFailed(item, detail string) {
 		return
 	}
 	if detail != "" {
-		v.r.Detail(item, detail)
+		v.r.Detail(item, maskDetail(detail))
 	}
 	v.r.Finish(item, jobs.ItemFailed, CodeVIPRemoveFailed, vipDisableMessages[item], nil)
 }

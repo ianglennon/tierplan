@@ -142,7 +142,7 @@ func (e *selfRun) stop(ctx context.Context, i int, code, msg, detail string) {
 		return
 	}
 	if detail != "" {
-		e.r.Detail(item, detail)
+		e.r.Detail(item, maskDetail(detail))
 	}
 	if msg == "" {
 		msg = selfCodeMessages[code]

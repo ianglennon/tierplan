@@ -475,7 +475,7 @@ func (s *Service) runDisable(ctx context.Context, r *jobs.Reporter, release func
 func (e *disableRun) stop(item, state, code, detail string) {
 	e.release()
 	if detail != "" {
-		e.r.Detail(item, detail)
+		e.r.Detail(item, maskDetail(detail))
 	}
 	msg := disableMessages[code]
 	if code == jobs.CodeCancelled {

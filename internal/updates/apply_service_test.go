@@ -1178,3 +1178,67 @@ func TestForceIgnoredWithoutAFailure(t *testing.T) {
 		t.Fatalf("run = %s %q, want done", run.State, run.Reason)
 	}
 }
+
+// The words the swarm gives for a failed task are kept on the job, and the job is stored: a value of the service's own spec or a
+// TierPlan token they repeat is hidden before they become the item's detail, and words that hold neither are left as they are
+// (plan 49-05, D-46). The sentinels are made up.
+func TestServiceUpdateDetailHoldsNoSecret(t *testing.T) {
+	t.Parallel()
+	const (
+		envValue = "hunter2-sentinel"
+		argValue = "--password=arg-sentinel-7"
+		logValue = "splunk-sentinel-value"
+		token    = "tpu_0123456789abcdefSENTINEL"
+	)
+	tests := []struct {
+		name, text, want string
+		sentinels        []string
+	}{
+		{"an environment value", "task: non-zero exit (1): login with " + envValue + " refused",
+			"task: non-zero exit (1): login with <hidden> refused", []string{envValue}},
+		// The command is hidden as well, as it is from a caller of a service write (redact.ScrubServiceText).
+		{"a command, an argument and a log option", "starting container failed: serve " + argValue + " with " + logValue,
+			"starting container failed: <hidden> <hidden> with <hidden>", []string{argValue, logValue}},
+		{"a TierPlan token the spec does not hold", "task: non-zero exit (1): bad token " + token,
+			"task: non-zero exit (1): bad token <hidden>", []string{token}},
+		{"ordinary words", "driver failed programming external connectivity: port is already allocated",
+			"driver failed programming external connectivity: port is already allocated", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			svc := swarmService("web", 'a')
+			svc.Spec.TaskTemplate.ContainerSpec.Env = []string{"MODE=prod", "DB_PASSWORD=" + envValue}
+			svc.Spec.TaskTemplate.ContainerSpec.Args = []string{argValue}
+			svc.Spec.TaskTemplate.LogDriver = &swarm.Driver{Name: "splunk", Options: map[string]string{"splunk-token": logValue}}
+			r := newApplyRig(t, nil, svc)
+			r.offer("web", dg('b'))
+			r.failingTasks("web", dg('b'), tc.text)
+
+			job := r.run(t, r.request("web", dg('b')))
+			var wait jobs.Item
+			for _, it := range job.Items {
+				if it.ID == updates.ItemWait {
+					wait = it
+				}
+				result, err := json.Marshal(it.Result)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, s := range tc.sentinels {
+					for field, text := range map[string]string{"label": it.Label, "detail": it.Detail, "message": it.Message, "result": string(result)} {
+						if strings.Contains(text, s) {
+							t.Errorf("item %s: its %s holds %q: %q", it.ID, field, s, text)
+						}
+					}
+				}
+			}
+			if wait.State != jobs.ItemFailed || wait.Code != updates.ReasonDidntStart || wait.Message != "The new version did not start." {
+				t.Errorf("wait step = %s %q %q, want failed, didnt_start and its sentence", wait.State, wait.Code, wait.Message)
+			}
+			if wait.Detail != tc.want {
+				t.Errorf("wait detail = %q, want %q", wait.Detail, tc.want)
+			}
+		})
+	}
+}
