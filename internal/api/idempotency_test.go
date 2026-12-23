@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -366,5 +367,89 @@ func TestIdempotencyKeyIsNowhereInClear(t *testing.T) {
 	}
 	if strings.Contains(string(file), sentinel) || strings.Contains(string(file), body) {
 		t.Error("the database holds the key or the body in clear")
+	}
+}
+
+// Twenty equal deploys sent at once start one (D-19). The first is held in its handler until every other either waits for
+// it, holding one of the sender's eight wait slots, or has been refused for want of a slot and been sent again later.
+func TestIdempotencyTwentyAtOnce(t *testing.T) {
+	t.Parallel()
+	const n, slots = 20, 8
+	entered := make(chan struct{}, n)
+	through := make(chan struct{})
+	letThrough := sync.OnceFunc(func() { close(through) })
+	k := newKeyedStack(t, func(f *envFix) {
+		f.stackBeforeJob = func(context.Context) {
+			entered <- struct{}{}
+			<-through
+		}
+	})
+	t.Cleanup(letThrough)
+	v := saveCompose(t, k.op, k.st.ID, composeWeb127, `[]`)
+	req := keyed(sessionReq(k.op, "stacks/"+k.st.ID+"/deploys", `{"draftVersion":`+itoaT(v)+`}`), "k-20")
+	open := k.gate.shut(t)
+
+	begin := make(chan struct{})
+	answers := make(chan *httptest.ResponseRecorder, n)
+	for range n {
+		go func() {
+			<-begin
+			answers <- k.f.do(t, k.f.h, req)
+		}()
+	}
+	close(begin)
+	testsupport.Await(t, "the first deploy to reach its job's start", entered)
+	// One is in the handler and eight wait for it, so the eleven others have no slot to wait with.
+	for range n - 1 - slots {
+		if rec := testsupport.Await(t, "a deploy refused a slot", answers); rec.Code != http.StatusTooManyRequests || problemType(t, rec) != "too_many_streams" {
+			t.Fatalf("a deploy beyond the slots: %d %s, want 429 too_many_streams", rec.Code, rec.Body)
+		}
+	}
+	waitHeld(t, k.f, slots)
+	letThrough()
+
+	var id string
+	var told []*httptest.ResponseRecorder
+	for range slots + 1 {
+		rec := testsupport.Await(t, "a deploy", answers)
+		if rec.Code != http.StatusAccepted {
+			told = append(told, rec)
+			continue
+		}
+		if id != "" {
+			t.Fatalf("two deploys answered 202: %s and %s", id, rec.Body)
+		}
+		id = assertAccepted(t, rec)
+	}
+	if id == "" || len(told) != slots {
+		t.Fatalf("job %q and %d other answers, want one 202 and %d", id, len(told), slots)
+	}
+	// The refused ones send it again, as a 429 asks.
+	for range n - 1 - slots {
+		told = append(told, k.f.call(t, req))
+	}
+	for _, rec := range told {
+		assertKeyRunning(t, rec, id)
+	}
+	if revs := k.f.revisions(t, k.st.ID); len(revs) != 1 {
+		t.Errorf("revisions = %+v, want one", revs)
+	}
+	if _, ok := k.f.stackLocks.Held(k.e.ID); !ok {
+		t.Error("the deploy holds no lock while it runs")
+	}
+	open()
+	k.f.awaitDeploy(t, id)
+	assertNoLock(t, k.f, k.e.ID)
+	if rec := k.f.call(t, req); rec.Code != http.StatusOK || rec.Header().Get("Idempotency-Replayed") != "true" {
+		t.Errorf("after the end: %d %s, want a replayed 200", rec.Code, rec.Body)
+	}
+	if rows, held := k.f.tableRows(t, "jobs"), len(k.f.jobHub.List(func(jobs.Job) bool { return true })); rows != 1 || held != 1 {
+		t.Errorf("%d jobs on record and %d in the hub, want one", rows, held)
+	}
+	if n := len(entered); n != 0 {
+		t.Errorf("%d more deploys reached their job's start, want none", n)
+	}
+	if n := k.f.jobWaits.Held(); n != 0 {
+		t.Errorf("Held() = %d, want 0", n)
 	}
 }

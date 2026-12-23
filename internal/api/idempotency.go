@@ -406,6 +406,24 @@ func (s *JobStarts) saveAnswer(ctx context.Context, q *jobs.Request, body any) {
 	}
 }
 
+// emptyLists gives every list of v, a body built without a recorded answer, an empty value, so that a repeat sends [] and
+// {} where the route's answer has a list or a map, and never null (D-36). A field that has a null of its own, a pointer or
+// a Nullable of one value, keeps it.
+func emptyLists(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if f := v.Field(i); f.CanSet() {
+				emptyLists(f)
+			}
+		}
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+	case reflect.Map:
+		v.Set(reflect.MakeMap(v.Type()))
+	}
+}
+
 // jobsNow is the recorded jobs as they are now, and those of them that still run: the hub answers for the jobs it holds and
 // the record for the others, as on the job route.
 func (s *JobStarts) jobsNow(ctx context.Context, recorded []jobs.Job) (all, running []jobs.Job, err error) {

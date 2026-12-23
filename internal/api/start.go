@@ -312,11 +312,16 @@ func replayed[O any](ctx context.Context, starts *JobStarts, shape startShape, p
 	out := new(O)
 	ov := reflect.ValueOf(out).Elem()
 	body := ov.Field(shape.body)
-	if rec.Answer != nil {
+	recorded := rec.Answer != nil
+	if recorded {
 		if err := json.Unmarshal(rec.Answer, body.Addr().Interface()); err != nil {
 			starts.deps.Log.Error("could not read the first answer of a start with an Idempotency-Key", "error", err)
 			body.SetZero()
+			recorded = false
 		}
+	}
+	if !recorded {
+		emptyLists(body)
 	}
 	id := body.Field(shape.jobID)
 	if id.String() == "" && len(ended) > 0 {
