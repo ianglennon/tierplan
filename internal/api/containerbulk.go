@@ -158,9 +158,15 @@ func bulkSkip(f bulkFacts, nodeID string, own dockerx.ContainerOwnership) (code,
 	case f.stacksUnread:
 		return codeCannotTell, cannotTellDetail, true
 	}
-	// Start cannot make a removed container again, so a stopped stack keeps its own.
-	if name, s, ok := f.standaloneStack(own.Labels); ok && s.stopped {
-		return codeStackStopped, "Stack " + name + " is stopped and Start needs this container.", true
+	// Start cannot make a removed container again, so a stopped stack keeps its own. So does one whose stop is
+	// running: it is marked stopped only when the whole stop has ended.
+	if name, s, ok := f.standaloneStack(own.Labels); ok {
+		if s.stopped {
+			return codeStackStopped, "Stack " + name + " is stopped and Start needs this container.", true
+		}
+		if slices.ContainsFunc(f.holders, func(h stackops.Holder) bool { return h.Kind == stackops.LifecycleStop && h.StackName == name }) {
+			return codeStackStopped, "Stack " + name + " is being stopped and Start needs this container.", true
+		}
 	}
 	if slices.ContainsFunc(f.holders, func(h stackops.Holder) bool { return heldByLock(h, own.Name) }) ||
 		slices.ContainsFunc(f.runs, func(r updates.Run) bool { return heldByRun(r, own) }) {

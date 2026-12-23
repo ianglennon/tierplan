@@ -306,6 +306,34 @@ func TestBulkRemoveOrder(t *testing.T) {
 	f.wantRemoved(t)
 }
 
+// A stack is marked stopped only once its whole stop has ended. What the stop has already stopped is what
+// the start needs, so while the lock is held by it a bulk remove leaves the stack's containers alone.
+func TestBulkRemoveDuringAStackStop(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, kind, stack, want string
+	}{
+		{name: "the stop of its stack", kind: stackops.LifecycleStop, stack: "shop", want: "skipped/stack_stopped"},
+		{name: "the stop of another stack", kind: stackops.LifecycleStop, stack: "blog", want: "done/"},
+		{name: "a deploy of its stack", kind: "deploy", stack: "shop", want: "done/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := hostEngine(exited("web", "shop-web-1", projectLabels("shop", stoppedID)), exited("plain", "plain", nil))
+			f, e := dashEnv(t, cfg)
+			id := f.addStack(t, e, "shop", stacks.TargetStandalone, false)
+			f.labelWith(cfg, id)
+			f.holdLock(t, e, stackops.Holder{Kind: tc.kind, StackName: tc.stack})
+
+			got, results := f.outcomes(t, e, bulkRemoveBody(e, bulkRemoveID, "web", "plain"))
+			wantOutcomes(t, got, tc.want, "done/")
+			if want := "Stack shop is being stopped and Start needs this container."; tc.want != "done/" && results[0].Detail != want {
+				t.Errorf("detail = %q, want %q", results[0].Detail, want)
+			}
+		})
+	}
+}
+
 // A keep is matched by the container's ID on any node, as the janitor matches it: an agent that enrols again gets a
 // new node ID, and what a person kept stays kept.
 func TestBulkRemoveHonoursAKeepStoredAgainstAnotherNodeID(t *testing.T) {

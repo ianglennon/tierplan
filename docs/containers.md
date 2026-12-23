@@ -103,7 +103,7 @@ ticked only one. These are left alone, and the dialog or its results say why:
 |------------|-----|
 | [TierPlan's own containers](#tierplans-own-containers), the update helper included | Removing one can cut TierPlan off from the host |
 | A container with the label `tierplan.keep=true`, or kept on the [Janitor](janitor.md) page | You asked for it to be kept. You can still remove it on its own |
-| A container of a standalone TierPlan stack that is stopped | Start needs the container and can't make it again |
+| A container of a standalone TierPlan stack that is stopped, or being stopped | Start needs the container and can't make it again |
 | The containers of an image update that is running or has not finished, the old one included | The old one is the update's way back |
 | A container TierPlan could not check (its records, keeps or stacks could not be read) | What can't be read is kept |
 | A container that is running, unless you tick **Force** | As for a single remove |
