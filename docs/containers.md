@@ -428,6 +428,10 @@ An image is **not** deleted in bulk while any of these holds it, and its row say
 - TierPlan can't tell, because services, containers, stacks, keeps or scans could not be read. A notice
   above the list names a stack that blocks every delete.
 
+The time an image was tagged is written by its node's clock, so the delete also keeps an image of a
+node whose clock is more than five minutes from TierPlan's, or cannot be read. The list does not
+check the clock, so it can still offer such an image; the log names the node.
+
 One name in use keeps every name of an image. Deleting removes the names you saw, and the image
 goes with its last one; an image that gains a name meanwhile is kept under it. Every image is
 checked again on its node just before it is removed, and nothing is removed with force. A

@@ -267,6 +267,11 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 			d.Log.Warn("could not inspect an image before its removal", "environment", envID, "node", op.nodeID, "error", e)
 			copy.Tags, copy.Digests, copy.Labels, tagTimeUnread = row.RepoTags, row.RepoDigests, row.Labels, true
 		}
+		// The tag time is the node's clock and the hour is measured by the server's, so it counts only
+		// when the two agree. An earlier guard still gives its own reason.
+		if !copy.LastTagTime.IsZero() && !nodeClockAgrees(writeCtx, d, c, envID, op.nodeID) {
+			tagTimeUnread = true
+		}
 		// The names the image has now, each once: the containerd image store lists a digest reference
 		// as a tag too. The engine's placeholders for no name are not names.
 		copy.Tags = slices.DeleteFunc(slices.Clone(copy.Tags), janitor.IsPlaceholder)
@@ -347,6 +352,33 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 	}
 	out.removed = true
 	return out
+}
+
+// nodeClockAgrees says whether a time the node's engine wrote down can be measured by the server's
+// clock: its own is read, and lies within janitor.ClockSkewTolerance of the server's wall clock. An
+// engine that reports no time is taken to agree, as the janitor takes it. One whose clock cannot be
+// read does not. The wall clock is read here and not ImagesDeps.Now, which judges how old an image is:
+// the two are one in the server, and only a test moves the second, to age what is on an engine whose
+// clock it cannot move.
+//
+// Only the delete asks. The images list does not, so it can show an image of such a node as unused
+// that the delete then keeps. A clock that was out when the image was tagged and has been set since
+// is not seen either.
+func nodeClockAgrees(ctx context.Context, d ImagesDeps, c *dockerx.Client, envID, nodeID string) bool {
+	at, err := c.SystemTime(ctx)
+	switch {
+	case err != nil:
+		d.Log.Warn("could not read the clock of a node, so an image it says when it tagged is kept", "environment", envID, "node", nodeID, "error", err)
+		return false
+	case at.IsZero():
+		return true
+	}
+	if skew := time.Until(at); skew.Abs() > janitor.ClockSkewTolerance {
+		d.Log.Warn("the clock of a node differs from the server's, so an image it says when it tagged is kept",
+			"environment", envID, "node", nodeID, "skew", skew.Round(time.Second))
+		return false
+	}
+	return true
 }
 
 // lostConnection says that the node was not heard from, so nothing else of it can be read either.

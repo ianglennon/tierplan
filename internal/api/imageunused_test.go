@@ -602,6 +602,73 @@ func (a askedExports) Exporting(string, string, string) bool {
 	return false
 }
 
+// The time an image was tagged is the node's clock, and the hour is measured by the server's. A node
+// whose clock is out, or cannot be read, keeps the image: a clock that runs behind would otherwise
+// shorten the hour or remove it.
+func TestUnusedDeleteDoubtsANodeClockThatIsOut(t *testing.T) {
+	t.Parallel()
+	offset := func(d time.Duration) *time.Duration { return &d }
+	for _, tc := range []struct {
+		name string
+		// clock is how far the node's clock is from the server's; nil for an engine that reports none.
+		clock *time.Duration
+		// unreadable fails the read of the clock, untagged leaves the image with no tag time, and used
+		// gives it a container.
+		unreadable, untagged, used bool
+		result, code, source       string
+	}{
+		{name: "behind", clock: offset(-70 * time.Minute), result: "skipped", code: "cannot_tell", source: "records"},
+		{name: "ahead", clock: offset(6 * time.Minute), result: "skipped", code: "cannot_tell", source: "records"},
+		{name: "in step", clock: offset(-4 * time.Minute), result: "done"},
+		{name: "no time reported", result: "done"},
+		{name: "unreadable", unreadable: true, result: "skipped", code: "cannot_tell", source: "records"},
+		{name: "behind, and a container uses it", clock: offset(-70 * time.Minute), used: true, result: "skipped", code: "image_in_use"},
+		// The hour of an image with no tag time is measured from when TierPlan first saw it, by the
+		// server's clock alone.
+		{name: "behind, with no tag time", clock: offset(-70 * time.Minute), untagged: true, result: "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := oneImage("app:1")
+			if tc.used {
+				cfg.Containers = []dockertest.FakeContainer{{ID: "c-old", Names: []string{"/old-cache"}, Image: "app:1", ImageID: unFree, State: "exited"}}
+			}
+			f, e := unusedEnv(t, cfg)
+			post := f.imageDeleter(t, e, "ops", "operator")
+			f.firstSeen(t, e.ID, e.ID, unFree, 3*time.Hour)
+			cfg = tagged(f, cfg, 2*time.Hour)
+			if tc.untagged {
+				cfg.Images[0].LastTagTime = time.Time{}
+			}
+			// The offset is from the wall clock when the engine is asked, which is what the server
+			// compares a node's clock with.
+			cfg.SystemTimeOffset = tc.clock
+			if tc.unreadable {
+				// Only the delete's own read of it: the environment has been probed before this.
+				var inspected atomic.Bool
+				cfg.FailRead = func(path string) string {
+					if path == "/images/"+unFree+"/json" {
+						inspected.Store(true)
+					}
+					if path == "/info" && inspected.Load() {
+						return "the info is down"
+					}
+					return ""
+				}
+			}
+			f.fake.Reconfigure(cfg)
+
+			r := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]
+			if r.Result != tc.result || r.Code != tc.code || r.Source != tc.source {
+				t.Fatalf("result = %+v, want %s %q from %q", r, tc.result, tc.code, tc.source)
+			}
+			if w := imageWrites(f.fake); (tc.result == "done") != (len(w) == 1) {
+				t.Fatalf("writes = %v, want one only when the image is removed", w)
+			}
+		})
+	}
+}
+
 func TestUnusedDeleteTakesTheLock(t *testing.T) {
 	t.Parallel()
 	f, e := unusedEnv(t, unusedEngine())

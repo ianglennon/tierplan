@@ -21,8 +21,9 @@ import (
 // not (CLEAN-02, D-13). It asks the delete's own judge, over facts the delete's own builder makes
 // (D-11), so the page and the server cannot disagree. Two inputs differ, because a list is read on
 // every page view: the services are the cluster cache's and not read live, and the first-seen times
-// are stamped here, which a delete never does (D-04). What the list says is advice: the delete judges
-// again.
+// are stamped here, which a delete never does (D-04). Nor does the list read a node's clock, which a
+// delete does before it trusts a tag time (nodeClockAgrees): a node whose clock is out has its images
+// shown by that time and kept by the delete. What the list says is advice: the delete judges again.
 
 const (
 	// tagTimeTTL is how long the list keeps an engine's answer for when an image was tagged, and
