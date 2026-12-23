@@ -97,6 +97,8 @@ interface DeleteImagesDialogProps {
   swarm?: boolean;
   open: boolean;
   onClose: () => void;
+  // Called when the person confirms, before anything is sent.
+  onConfirm?: () => void;
   // Called when the delete went through, so the list can clear what it selected.
   onDone?: () => void;
   // Called with the report: at once when a copy that was sent is skipped or failed, and when the
@@ -118,6 +120,7 @@ export function DeleteImagesDialog({
   swarm = false,
   open,
   onClose,
+  onConfirm,
   onDone,
   onDetails,
 }: DeleteImagesDialogProps) {
@@ -222,6 +225,7 @@ export function DeleteImagesDialog({
   async function confirm() {
     if (inFlight.current || blocked) return;
     inFlight.current = true;
+    onConfirm?.();
     setError(null);
     setLock(null);
     setDone(0);

@@ -310,6 +310,8 @@ interface ActionDialogProps {
   // Called when the dialog has closed on its own account (an action that
   // worked), so the menu button can take focus back.
   onClosed?: () => void;
+  // Called when the person confirms, before anything is sent.
+  onConfirm?: () => void;
   // Called when a bulk has been answered, so the list can clear its selection.
   onDone?: () => void;
   // Called with the report when the person asks for the details of a bulk that
@@ -335,6 +337,7 @@ export function ActionDialog({
   open,
   onClose,
   onClosed,
+  onConfirm,
   onDone,
   onDetails,
   seconds,
@@ -436,6 +439,7 @@ export function ActionDialog({
       return;
     }
     inFlight.current = true;
+    onConfirm?.();
     setError(null);
     setFieldError(null);
     const extra: Record<string, unknown> = { ...options };

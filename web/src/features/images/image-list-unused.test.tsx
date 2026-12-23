@@ -768,6 +768,68 @@ describe("ImageList Select all past the rows shown", () => {
   });
 });
 
+describe("ImageList a change to the selection while Select all reads", () => {
+  // The two rows shown are ticked and Select all is held on its second page.
+  async function reading() {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = paged(rows(6), 2);
+    listAnswer = async (url) => {
+      if (url.searchParams.get("offset") === "2") await gate;
+      return answer(url);
+    };
+    mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 6" }));
+    await waitFor(() => expect(offsets()).toEqual([0, 2]));
+    return async () => {
+      await act(async () => {
+        release();
+      });
+      await waitFor(() => expect(client.isFetching()).toBe(0));
+    };
+  }
+
+  const toolbar = () => screen.queryByRole("toolbar", { name: "Bulk actions" });
+
+  it.each([
+    [
+      "Clear selection",
+      async () => fireEvent.click(screen.getByRole("button", { name: "Clear selection" })),
+    ],
+    ["Escape", async () => fireEvent.keyDown(await boxOf("app-1:1"), { key: "Escape" })],
+  ])("selects nothing after %s", async (_, change) => {
+    const done = await reading();
+    await change();
+    await waitFor(() => expect(toolbar()).toBeNull());
+    await done();
+    expect(toolbar()).toBeNull();
+    expect(offsets()).toEqual([0, 2]);
+  });
+
+  it("adds nothing after a row is unticked", async () => {
+    const done = await reading();
+    fireEvent.click(await boxOf("app-1:1"));
+    await done();
+    expect(await screen.findByText("1 selected")).toBeTruthy();
+  });
+
+  it("selects nothing after a delete is confirmed", async () => {
+    const done = await reading();
+    fireEvent.click(screen.getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.change(within(dialog).getByRole("textbox"), {
+      target: { value: "delete 2 images" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 images" }));
+    await waitFor(() => expect(toolbar()).toBeNull());
+    await done();
+    expect(toolbar()).toBeNull();
+  });
+});
+
 describe("ImageList cap note", () => {
   it("says Select all still covers every match past 500 rows", async () => {
     listAnswer = paged(rows(3), 2, { total: 1203 });

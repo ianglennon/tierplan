@@ -442,16 +442,24 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
   const reading = useRef(false);
   const [selecting, setSelecting] = useState(false);
 
+  // staleFrom says, of a read started now, whether its answer is no longer wanted: nobody is
+  // looking at the list, it is another list, or the person has changed the selection since.
+  const staleFrom = (started: number) => () =>
+    unmounted.current ||
+    latest.current.filterKey !== filterKey ||
+    selectionRef.current.changes() !== started;
+
   // selectStopped adds every stopped container that matches the filters to the selection,
   // the ones the list does not show included (D-12, D-18). It reads every page first and
   // chooses nothing from a read that did not finish. It answers how many stopped containers
   // are now selected and how many of those are not on screen, or nothing when it chose none:
-  // a read already out, a failed one, or filters that changed on the way.
+  // a read already out, a failed one, or filters or a selection that changed on the way.
   async function selectStopped(): Promise<{ selected: number; hidden: number } | undefined> {
     if (reading.current) return;
     reading.current = true;
     setSelecting(true);
-    const stale = () => unmounted.current || latest.current.filterKey !== filterKey;
+    // A change the person made to the selection while this read was out wins over it.
+    const stale = staleFrom(selection.changes());
     try {
       const all = await everyPage(async (offset) => {
         // No further pages of a list nobody is looking at.
@@ -944,6 +952,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
         bulk
         open={dialogOpen}
         onClose={() => setDialogOpen(false)}
+        onConfirm={selection.touch}
         onDone={clearSelection}
         onDetails={setReport}
       />

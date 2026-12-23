@@ -354,6 +354,63 @@ describe("container list: a selection that holds rows the list does not show", (
   });
 });
 
+describe("container list: a change to the selection while the pages are read", () => {
+  // The read is held on its first page, with what the test ticked before pressing.
+  async function readingWith(...ticked: string[]) {
+    const first = deferred();
+    pageAnswer = (offset) => (offset === 0 ? first.promise : undefined);
+    await mount();
+    for (const name of ticked) fireEvent.click(box(name));
+    fireEvent.click(await named("Select all stopped (54)"));
+    await waitFor(() => expect(pageReads).toHaveLength(1));
+    return async () => {
+      first.resolve(pageOf(pageReads[0] as URL, 0));
+      await waitFor(() => expect(button().textContent).not.toBe("Selecting…"));
+    };
+  }
+
+  it.each([
+    ["Clear selection", () => screen.getByRole("button", { name: "Clear selection" }), "click"],
+    ["Escape", () => box("job-06"), "escape"],
+  ] as const)("selects nothing after %s", async (_, target, how) => {
+    const answer = await readingWith("job-06");
+    if (how === "escape") fireEvent.keyDown(target(), { key: "Escape" });
+    else fireEvent.click(target());
+    await waitFor(() => expect(bar()).toBeNull());
+    await answer();
+    expect(bar()).toBeNull();
+    expect(screen.queryByText(failedToast)).toBeNull();
+    // No further page of a read nobody wants.
+    expect(pageReads).toHaveLength(1);
+  });
+
+  it.each([
+    ["a row is ticked", () => fireEvent.click(box("web")), 2],
+    ["a row is unticked", () => fireEvent.click(box("job-06")), 0],
+    [
+      "the header checkbox is used",
+      () => fireEvent.click(screen.getByRole("checkbox", { name: "Select all containers" })),
+      50,
+    ],
+  ] as const)("adds nothing after %s", async (_, change, left) => {
+    const answer = await readingWith("job-06");
+    change();
+    await answer();
+    if (left === 0) expect(bar()).toBeNull();
+    else expect(screen.getByText(`${left} selected`)).toBeTruthy();
+  });
+
+  it("selects nothing after a remove is confirmed", async () => {
+    const answer = await readingWith("job-06");
+    fireEvent.click(within(bar() as HTMLElement).getByRole("button", { name: "Remove…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Remove 1 container" }));
+    await waitFor(() => expect(bar()).toBeNull());
+    await answer();
+    expect(bar()).toBeNull();
+  });
+});
+
 describe("container list: the Select all stopped button", () => {
   it("shows no number and cannot be pressed while the list loads", async () => {
     const gate = deferred<void>();

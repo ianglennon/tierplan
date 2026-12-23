@@ -43,6 +43,12 @@ export interface Selection<K> {
   // How many rows the header checkbox would select.
   eligibleCount: number;
   clear: () => void;
+  // How often the person has changed the selection. An answer asked for before a change must
+  // not undo it, so whatever reads for the selection compares this before and after.
+  changes: () => number;
+  // Counts something the person did with the chosen rows that leaves the selection as it is
+  // for the moment, such as confirming a delete of them.
+  touch: () => void;
 }
 
 // The state behind a selection. A list that must know whether anything is
@@ -64,6 +70,7 @@ export function useSelection<K>(
   const own = useChosenKeys<K>();
   const [raw, setRaw] = state ?? own;
   const last = useRef<K | undefined>(undefined);
+  const changed = useRef(0);
   const eligibleRef = useRef(isEligible);
   eligibleRef.current = isEligible;
   const orderRef = useRef(orderedKeys);
@@ -104,6 +111,7 @@ export function useSelection<K>(
   const toggle = useCallback(
     (key: K, opts: { shift?: boolean } = {}) => {
       if (!eligibleRef.current(key)) return;
+      changed.current += 1;
       const prev = rawRef.current;
       const next = new Set(prev);
       const on = !prev.has(key);
@@ -130,6 +138,7 @@ export function useSelection<K>(
   const setRun = useCallback(
     (keys: readonly K[]) => {
       const ok = keys.filter((k) => eligibleRef.current(k));
+      changed.current += 1;
       setRaw((prev) => {
         const all = ok.every((k) => prev.has(k));
         const next = new Set(prev);
@@ -164,7 +173,12 @@ export function useSelection<K>(
     groupState: stateOf,
     allState: stateOf(orderedKeys),
     eligibleCount: eligibleVisible.length,
+    changes: () => changed.current,
+    touch: () => {
+      changed.current += 1;
+    },
     clear: () => {
+      changed.current += 1;
       last.current = undefined;
       setRaw(new Set());
     },

@@ -567,6 +567,12 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
       })),
     });
   }
+  // staleFrom says, of a read started now, whether its answer is no longer wanted: nobody is
+  // looking at the list, it is another list, or the person has changed the selection since.
+  const staleFrom = (started: number) => () =>
+    unmounted.current ||
+    latest.current.resetKey !== resetKey ||
+    selectionRef.current.changes() !== started;
   // selectEvery adds every row that matches the filters and has a copy that can go to the
   // selection, the ones the list does not show included (D-12). It reads every page first, one
   // at a time, and chooses nothing from a read that did not finish.
@@ -574,7 +580,8 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
     if (reading.current) return;
     reading.current = true;
     setLoadingAll(true);
-    const stale = () => unmounted.current || latest.current.resetKey !== resetKey;
+    // A change the person made to the selection while this read was out wins over it.
+    const stale = staleFrom(selection.changes());
     try {
       const all = await everyPage(async (offset) => {
         // No further pages of a list nobody is looking at.
@@ -966,6 +973,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
           swarm={swarm}
           open={dialog.open}
           onClose={() => setDialog((d) => ({ ...d, open: false }))}
+          onConfirm={selection.touch}
           onDone={clearSelection}
           onDetails={setReport}
         />
