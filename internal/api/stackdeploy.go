@@ -1028,11 +1028,6 @@ func rollbackStack(ctx context.Context, d StacksDeps, in *StackRollbackInput) (*
 	if err != nil {
 		return nil, stackInternal(d, "revision", env.ID, err)
 	}
-	// A roll back stops the repository head from being deployed over what it restores: the stack's automatic deploys
-	// pause now, in the same action (D-22). A restore puts back the revision that already runs, so it pauses nothing.
-	if d.GitRolledBack != nil && mode == deployModeRollback {
-		d.GitRolledBack(context.WithoutCancel(ctx), st, rev, p.AuditActor())
-	}
 	rendering := revisionRendering{repo: repo, loaded: prep.Loaded, masker: masker}
 	if err := rendering.store(ctx, rev.ID, stackops.LivePins(pins)); err != nil {
 		d.Log.Warn("could not store the rendering of a revision", "stack", st.ID, "revision", rev.Seq, "error", err)
@@ -1040,6 +1035,12 @@ func rollbackStack(ctx context.Context, d StacksDeps, in *StackRollbackInput) (*
 	l := launch{
 		p: p, env: env, st: st, rev: rev, mode: mode, kind: stackops.DeployKindRollback, userAgent: in.UserAgent,
 		restores: target.Seq, rendering: rendering, release: release, owned: &jobOwnsLock,
+	}
+	// A roll back stops the repository head from being deployed over what it restores: the stack's automatic deploys
+	// pause as it starts, in the same action (D-22). One that is refused restores nothing, so it pauses nothing, and
+	// neither does a restore, which puts back the revision that already runs.
+	if d.GitRolledBack != nil && mode == deployModeRollback {
+		l.accepted = func(ctx context.Context) { d.GitRolledBack(ctx, st, rev, p.AuditActor()) }
 	}
 	if standalone {
 		standaloneIn := stackops.StandaloneDeployInput{
@@ -1131,6 +1132,9 @@ type launch struct {
 	// context, reporting on r, and calls onDone once with the result before the job's last item ends.
 	items []jobs.ItemSpec
 	run   func(jctx context.Context, r *jobs.Reporter, onDone func(stackops.DeployResult))
+	// accepted, when set, is called once the job has started and its deploy row is written, before the operation does anything
+	// and before the answer is sent, with a context a cancel does not reach. A launch that is refused never calls it.
+	accepted func(ctx context.Context)
 	// record, when set, stores how the operation ended in place of recordDeployEnd, which is a deploy's: a stop
 	// and a start take no revision.
 	record func(ctx context.Context, deploy stackops.DeployRow, res stackops.DeployResult)
@@ -1279,6 +1283,9 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 		return nil, stackInternal(d, "record the deploy", l.env.ID, err)
 	}
 	deploy = row
+	if l.accepted != nil {
+		l.accepted(reqCtx)
+	}
 	close(ready)
 	return &StackDeployOutput{CacheControl: "no-store", Body: StackDeployBody{JobID: job.ID, Revision: l.rev.Seq}}, nil
 }

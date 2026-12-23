@@ -187,7 +187,7 @@ type StacksDeps struct {
 	// GitDeployed, when set, is told that a revision of a stack ended good, so that a git stack's settings and sync state
 	// follow what was deployed (gitsync.Service.Deployed). It does nothing for a revision not made from a repository.
 	GitDeployed func(ctx context.Context, stackID string, rev stackops.Snapshot)
-	// GitRolledBack, when set, is told that a person rolled a stack back and the revision of the roll back exists, so that
+	// GitRolledBack, when set, is told that a roll back a person asked for was accepted and is about to run, so that
 	// a git stack whose automatic deploys are on pauses them and the repository head is not deployed over the restored
 	// revision (gitsync.Service.RolledBack). It does nothing for a stack that is not from a repository.
 	GitRolledBack func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, actor audit.Actor)
