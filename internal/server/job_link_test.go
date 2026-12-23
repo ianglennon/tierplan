@@ -53,9 +53,7 @@ var jobStartNoKey = map[string]string{
 // jobStartKeyToMove are the starts that do not take the Idempotency-Key yet: plan 49-17 moves them, and 49-13 the fleet
 // run. It only shrinks: an entry whose route has the header fails the test.
 var jobStartKeyToMove = map[string]bool{
-	"applyServiceUpdate":      true,
 	"changeIngressVIP":        true,
-	"createService":           true,
 	"disableIngress":          true,
 	"disableIngressSelfRoute": true,
 	"disableIngressVIP":       true,
@@ -64,8 +62,6 @@ var jobStartKeyToMove = map[string]bool{
 	"enableIngressVIP":        true,
 	"issueACMECertificate":    true,
 	"renewACMECertificate":    true,
-	"startJanitorRun":         true,
-	"startVulnScan":           true,
 	jobLinkFleet:              true,
 }
 

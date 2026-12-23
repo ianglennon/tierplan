@@ -14,14 +14,19 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/jobstore"
+	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
+	"github.com/ianglennon/tierplan/internal/vulnscan"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -75,7 +80,12 @@ type keyedStart struct {
 	req, changed authReq
 	// hold keeps the job of the next start running until the function it returns is called.
 	hold func(t *testing.T) (release func())
+	// secrets are what the request, or what it changes, holds and nothing stored may.
+	secrets []string
 }
+
+// keyedSecret is the value of a variable a service request sends.
+const keyedSecret = "sentinel-VALUE-9b1d4f7a2c"
 
 // sessionReq is c's request of an environment's route.
 func sessionReq(c *roleCaller, path, body string) authReq {
@@ -192,6 +202,82 @@ var idempotentStarts = []struct {
 			req:     sessionReq(s.operator, "updates/run", stackRunBody("service", "shop_web", nil)),
 			changed: sessionReq(s.operator, "updates/run", stackRunBody("stack", "shop", nil))}
 	}},
+	{"scan", "startVulnScan", func(t *testing.T) keyedStart {
+		f, release := keyedScan(t)
+		c := f.cookies["operator"]
+		req := authReq{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/scan", body: `{"all":true}`, cookie: c[0], csrf: c[1]}
+		changed := req
+		changed.body = `{"all":true,"force":true}`
+		return keyedStart{f: f.authFixture, kind: vulnscan.JobKind, req: req, changed: changed, hold: func(*testing.T) func() { return release }}
+	}},
+	{"janitor run", "startJanitorRun", func(t *testing.T) keyedStart {
+		gate := &heldWrites{}
+		sw := janitorSwarm(t, onWorker(exitedSlot(5)), func(_ string, c *dockertest.FakeConfig) { c.OnWrite = gate.pass })
+		recordJobs(t, sw.authFixture)
+		sw.h = sw.build(t)
+		_, preview := sw.previewJanitor(t)
+		req := authReq{method: http.MethodPost, path: "/api/env/" + sw.env.ID + "/janitor/runs", body: tick(preview.Items[0]), cookie: sw.cookie, csrf: sw.csrf}
+		changed := req
+		changed.body = " " + req.body
+		return keyedStart{f: sw.authFixture, kind: janitor.JobKind, req: req, changed: changed, hold: gate.shut}
+	}},
+	// The staged objects and the variable stand for what a body may hold and the stored answer must not.
+	{"service create", "createService", func(t *testing.T) keyedStart {
+		f, e, gate := keyedServices(t, stackopstest.NewFakeScanGate())
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		body := func(name string) string {
+			return chatBody(t, func(spec map[string]any) {
+				spec["Name"] = name
+				refsStaged(spec)
+				containerSpecOf(spec)["Env"] = []any{"PASSWORD=" + keyedSecret}
+			}, stagedObjects())
+		}
+		return keyedStart{f: f.authFixture, kind: "service_write", hold: gate.shut, secrets: []string{keyedSecret, stagedValue, b64(stagedValue)},
+			req: sessionReq(admin, "services", body("chat")), changed: sessionReq(admin, "services", body("talk"))}
+	}},
+	{"service apply", "applyServiceUpdate", func(t *testing.T) keyedStart {
+		f, e, gate := keyedServices(t, stackopstest.NewFakeScanGate())
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		_, body := admin.maskedSpec("svc-api", func(spec map[string]any) {
+			refsStaged(spec)
+			cs := containerSpecOf(spec)
+			cs["Image"] = "localhost:5000/app/api:2"
+			env, _ := cs["Env"].([]any)
+			cs["Env"] = append(env, "PASSWORD="+keyedSecret)
+		})
+		body = withObjects(t, body, stagedObjects())
+		path := "services/svc-api/apply"
+		return keyedStart{f: f.authFixture, kind: "service_write", hold: gate.shut,
+			secrets: append([]string{keyedSecret, stagedValue, b64(stagedValue)}, editSecrets...),
+			req:     sessionReq(admin, path, body), changed: sessionReq(admin, path, " "+body)}
+	}},
+}
+
+// keyedScan is the scan fixture with its hub recording its jobs, and a scan that runs until release is called.
+func keyedScan(t *testing.T) (f *scanJobsFix, release func()) {
+	t.Helper()
+	f = newScanJobsFix(t)
+	hub := recordJobs(t, f.authFixture)
+	f.hub, f.starter.hub, f.vulnscan.Jobs = hub, hub, hub
+	gate := make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	f.starter.run = func(_ context.Context, r *jobs.Reporter) {
+		<-gate
+		r.Finish("1", jobs.ItemDone, "", "", nil)
+	}
+	f.h = f.build(t)
+	return f, release
+}
+
+// keyedServices is gatedServiceEnv with the writes held and the jobs recorded.
+func keyedServices(t *testing.T, scan *stackopstest.FakeScanGate) (*envFix, envBody, *heldWrites) {
+	t.Helper()
+	gate := &heldWrites{}
+	cfg := swarmManagerEngine(editableService(nil))
+	gate.engine(&cfg)
+	f, e := gatedServiceEnvOf(t, scan, func(f *envFix) { recordJobs(t, f.authFixture) }, cfg)
+	return f, e, gate
 }
 
 // Every start that takes a key starts one job however often it is sent: 409 while the job runs, 422 for another request
@@ -270,7 +356,7 @@ func assertStartsOnce(t *testing.T, s keyedStart) {
 	if first.Header().Get("Idempotency-Replayed") != "" {
 		t.Errorf("Idempotency-Replayed on the first answer")
 	}
-	assertStoredAnswer(t, s.f, first)
+	assertStoredAnswer(t, s.f, first, s.secrets...)
 	assertKeyRunning(t, s.f.call(t, req), id)
 	if rec := s.f.call(t, keyed(s.changed, "k-1")); rec.Code != http.StatusUnprocessableEntity || problemType(t, rec) != "idempotency_key_mismatch" {
 		t.Errorf("another request under the key: %d %s, want 422 idempotency_key_mismatch", rec.Code, rec.Body)
@@ -331,8 +417,8 @@ func assertReplayOfFirst(t *testing.T, s keyedStart, first, rec *httptest.Respon
 }
 
 // assertStoredAnswer requires that what is kept of the first answer, in clear for a day, is the body the caller was sent and
-// nothing more: every field of it, less statusUrl, which a repeat derives from jobId again.
-func assertStoredAnswer(t *testing.T, f *authFixture, first *httptest.ResponseRecorder) {
+// nothing more: every field of it, less statusUrl, which a repeat derives from jobId again. None of secrets is in it.
+func assertStoredAnswer(t *testing.T, f *authFixture, first *httptest.ResponseRecorder, secrets ...string) {
 	t.Helper()
 	var stored string
 	if err := f.st.Read.QueryRow(`SELECT COALESCE(answer, '') FROM idempotency_keys`).Scan(&stored); err != nil {
@@ -348,6 +434,11 @@ func assertStoredAnswer(t *testing.T, f *authFixture, first *httptest.ResponseRe
 	delete(was, "statusUrl")
 	if !reflect.DeepEqual(was, is) {
 		t.Errorf("stored %s\nwant the body that was sent, less statusUrl: %s", stored, first.Body)
+	}
+	for _, secret := range secrets {
+		if strings.Contains(stored, secret) {
+			t.Errorf("the stored answer holds %q: %s", secret, stored)
+		}
 	}
 }
 
@@ -445,4 +536,140 @@ func TestIdempotencyDeployTwiceRefusedLeavesTheKeyFree(t *testing.T) {
 	k.f.awaitDeploy(t, running)
 	id := assertAccepted(t, k.f.call(t, now))
 	k.f.awaitDeploy(t, id)
+}
+
+// A scan sent again is answered from its key although the person's 10 second interval is running, and a scan that the
+// interval refuses remembers no key (D-20).
+func TestIdempotencyScanInterval(t *testing.T) {
+	t.Parallel()
+	f, release := keyedScan(t)
+	c := f.cookies["operator"]
+	req := authReq{method: http.MethodPost, path: "/api/env/" + f.envA + "/vulns/scan", body: `{"all":true}`, cookie: c[0], csrf: c[1]}
+
+	id := assertAccepted(t, f.call(t, keyed(req, "k-1")))
+	assertKeyRunning(t, f.call(t, keyed(req, "k-1")), id)
+	// The fixture's clock stands still, so the interval does not run out: any other start is refused.
+	for name, r := range map[string]authReq{"without a key": req, "with another key": keyed(req, "k-2")} {
+		if rec := f.call(t, r); rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("%s: %d %s, want 429", name, rec.Code, rec.Body)
+		}
+	}
+	if n := f.tableRows(t, "idempotency_keys"); n != 1 {
+		t.Errorf("%d key rows, want the one of the scan that started", n)
+	}
+	release()
+	if _, err := f.hub.Wait(testsupport.Context(t), id); err != nil {
+		t.Fatal(err)
+	}
+	if rec := f.call(t, keyed(req, "k-1")); rec.Code != http.StatusOK || rec.Header().Get("Idempotency-Replayed") != "true" {
+		t.Errorf("repeat after the job: %d %s, want a replayed 200", rec.Code, rec.Body)
+	}
+	f.clk.t = f.clk.t.Add(time.Minute)
+	if again := assertAccepted(t, f.call(t, keyed(req, "k-2"))); again == id {
+		t.Error("the refused key was remembered")
+	}
+}
+
+// A service create or change that starts no job remembers no key: sent again with it, it is judged again as a first
+// request (D-20).
+func TestIdempotencyServiceWithoutAJob(t *testing.T) {
+	t.Parallel()
+	noReplay := func(t *testing.T, f *envFix, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Header().Get("Idempotency-Replayed") != "" {
+			t.Errorf("Idempotency-Replayed on %d %s", rec.Code, rec.Body)
+		}
+		if n := f.tableRows(t, "idempotency_keys"); n != 0 {
+			t.Errorf("%d key rows, want none for an answer without a job", n)
+		}
+	}
+
+	t.Run("create", func(t *testing.T) {
+		t.Parallel()
+		scan := stackopstest.NewFakeScanGate()
+		scan.PolicyAnswer = stackops.GatePolicy{Gated: false, Skip: stackops.SkipAgentNeeded}
+		f, e, _ := keyedServices(t, scan)
+		admin := f.caller(t, e, "envadmin-1", "admin")
+		req := keyed(sessionReq(admin, "services", chatBody(t, nil, nil)), "k-1")
+
+		rec := f.call(t, req)
+		if rec.Code != http.StatusCreated || answerStart(t, rec).JobID != "" {
+			t.Fatalf("create: %d %s, want 201 without a jobId", rec.Code, rec.Body)
+		}
+		noReplay(t, f, rec)
+		again := f.call(t, req)
+		if again.Code != http.StatusConflict || problemType(t, again) != "service_name_taken" {
+			t.Errorf("the same create again: %d %s, want 409 service_name_taken", again.Code, again.Body)
+		}
+		noReplay(t, f, again)
+	})
+
+	t.Run("apply", func(t *testing.T) {
+		t.Parallel()
+		f, e, _ := keyedServices(t, stackopstest.NewFakeScanGate())
+		op := f.caller(t, e, "operator-1", "operator")
+		_, body := op.maskedSpec("svc-api", func(spec map[string]any) {
+			containerSpecOf(spec)["Env"] = []any{"DB=<hidden>", "LEVEL=debug"}
+		})
+		req := keyed(sessionReq(op, "services/svc-api/apply", body), "k-1")
+
+		rec := f.call(t, req)
+		if rec.Code != http.StatusAccepted || answerStart(t, rec).JobID != "" {
+			t.Fatalf("apply: %d %s, want 202 without a jobId", rec.Code, rec.Body)
+		}
+		noReplay(t, f, rec)
+		writes := len(f.fake.Writes())
+		again := f.call(t, req)
+		// The service has a new version since the body was made, so the handler refuses it now.
+		if again.Code != http.StatusConflict || problemType(t, again) == "job_running" {
+			t.Errorf("the same apply again: %d %s, want the handler's 409", again.Code, again.Body)
+		}
+		if n := len(f.fake.Writes()); n != writes {
+			t.Errorf("%d writes after the refused repeat, want %d", n, writes)
+		}
+		noReplay(t, f, again)
+	})
+}
+
+// The service routes read a body of up to 8 MiB. A key changes nothing about that: a longer one is the same 413 and leaves
+// the key free, and a long one that fits is taken.
+func TestIdempotencyLargeServiceBody(t *testing.T) {
+	t.Parallel()
+	// padded is body with that many spaces inside, which JSON ignores.
+	padded := func(body string, spaces int) string { return "{" + strings.Repeat(" ", spaces) + body[1:] }
+
+	for _, tc := range []struct {
+		name, path string
+		body       func(t *testing.T, op *roleCaller) string
+	}{
+		{"create", "services", func(t *testing.T, _ *roleCaller) string { return chatBody(t, nil, nil) }},
+		{"apply", "services/svc-api/apply", func(_ *testing.T, op *roleCaller) string { return serviceImageChange(op) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, e, _ := keyedServices(t, stackopstest.NewFakeScanGate())
+			admin := f.caller(t, e, "envadmin-1", "admin")
+			body := tc.body(t, admin)
+
+			long := sessionReq(admin, tc.path, padded(body, 9<<20))
+			without := f.call(t, long)
+			with := f.call(t, keyed(long, "k-1"))
+			if without.Code != http.StatusRequestEntityTooLarge || with.Code != without.Code || with.Body.String() != without.Body.String() {
+				t.Fatalf("a 9 MiB body: %d %s without a key, %d %s with one, want the same 413", without.Code, without.Body, with.Code, with.Body)
+			}
+			if n := f.tableRows(t, "idempotency_keys"); n != 0 {
+				t.Errorf("%d key rows after a 413, want none", n)
+			}
+
+			fits := keyed(sessionReq(admin, tc.path, padded(body, 7<<20)), "k-1")
+			rec := f.call(t, fits)
+			id := assertAccepted(t, rec)
+			if _, err := f.jobHub.Wait(testsupport.Context(t), id); err != nil {
+				t.Fatal(err)
+			}
+			if again := f.call(t, fits); again.Code != http.StatusOK || answerStart(t, again).JobID != id {
+				t.Errorf("a 7 MiB body sent again: %d %s, want 200 for job %s", again.Code, again.Body, id)
+			}
+		})
+	}
 }

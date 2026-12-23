@@ -46,6 +46,7 @@ type ServiceCreateReviewInput struct {
 type ServiceCreateInput struct {
 	EnvironmentPathInput
 	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      ServiceCreateRequest
@@ -70,6 +71,7 @@ type ServiceCreateBody struct {
 // because the image is checked for vulnerabilities first. Never cached.
 type ServiceCreateOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         ServiceCreateBody

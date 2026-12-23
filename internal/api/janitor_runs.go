@@ -48,6 +48,7 @@ type JanitorRunRequest struct {
 type JanitorRunInput struct {
 	EnvironmentPathInput
 	JobStartParams
+	IdempotencyParams
 	Body JanitorRunRequest
 }
 
@@ -62,6 +63,7 @@ type JanitorRunStartedBody struct {
 // JanitorRunStartedOutput wraps JanitorRunStartedBody for huma.
 type JanitorRunStartedOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         JanitorRunStartedBody

@@ -58,6 +58,7 @@ type VulnScanStartBody struct {
 type StartVulnScanInput struct {
 	EnvironmentPathInput
 	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      VulnScanStartBody
@@ -74,6 +75,7 @@ type VulnScanStartedBody struct {
 // StartVulnScanOutput wraps VulnScanStartedBody for huma.
 type StartVulnScanOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         VulnScanStartedBody
