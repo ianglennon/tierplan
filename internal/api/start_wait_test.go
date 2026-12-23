@@ -269,6 +269,10 @@ func TestStartWaitWithEverySlotHeldStartsNothing(t *testing.T) {
 	eighth.ctx = ctx
 	waits = append(waits, sendWait(t, f, eighth))
 	waitHeld(t, f, 8)
+	// The slot is taken before the handler runs, so the eighth start may not have made its job yet: the count below is only a
+	// baseline once it has.
+	// testsupport: external, the handler starts the job on the server's own goroutine and signals nothing
+	testsupport.WaitFor(t, "the eighth start's job", func() bool { return len(f.allJobs()) == 2 })
 
 	jobsBefore, audited := len(f.allJobs()), f.auditCount(t)
 	rec := f.call(t, f.pullReq(e, "?wait=true&timeout=50"))
