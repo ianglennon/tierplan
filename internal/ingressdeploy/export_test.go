@@ -6,7 +6,12 @@ package ingressdeploy
 import (
 	"context"
 	"time"
+
+	"github.com/ianglennon/tierplan/internal/jobs"
 )
+
+// SetJobs puts another hub in the place of the deployer's, for a test of what a start meets. Call it before that start.
+func (s *Service) SetJobs(h *jobs.Hub) { s.d.Jobs = h }
 
 // SetRoundHook sets a function Run calls after every round, so a test waits on a signal instead of a poll.
 func (s *Service) SetRoundHook(fn func()) { s.roundHook = fn }

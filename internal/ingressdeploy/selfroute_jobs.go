@@ -372,7 +372,7 @@ func (s *Service) DisableSelfRoute(ctx context.Context, actor audit.Actor, owner
 	if !held || claim.EnvID != envID {
 		return "", ErrSelfRouteNotEnabled
 	}
-	job, err := s.d.Jobs.Start(jobs.Spec{Kind: JobKindSelfRouteDisable, EnvID: envID, Owner: owner, Items: specs},
+	job, err := s.d.Jobs.StartFor(ctx, jobs.Spec{Kind: JobKindSelfRouteDisable, EnvID: envID, Owner: owner, Items: specs},
 		func(jctx context.Context, r *jobs.Reporter) {
 			release := s.selfReleaseLock(jctx, owner, envID, r.JobID())
 			defer release()

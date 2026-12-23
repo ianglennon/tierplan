@@ -400,7 +400,7 @@ func (s *Service) startDisable(ctx context.Context, actor audit.Actor, owner str
 		specs = append(specs, jobs.ItemSpec{ID: id, Label: labels[id], Kind: "step"})
 	}
 	attached := make(chan struct{})
-	job, err := s.d.Jobs.Start(jobs.Spec{Kind: JobKindDisable, EnvID: envID, Owner: owner, Items: specs},
+	job, err := s.d.Jobs.StartFor(ctx, jobs.Spec{Kind: JobKindDisable, EnvID: envID, Owner: owner, Items: specs},
 		func(jctx context.Context, r *jobs.Reporter) {
 			defer release()
 			select {

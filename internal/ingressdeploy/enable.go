@@ -332,7 +332,7 @@ func (s *Service) startEnable(ctx context.Context, kind, owner string, info EnvI
 		return "", &PreflightError{Findings: findings}
 	}
 	attached := make(chan struct{})
-	job, err := s.d.Jobs.Start(jobs.Spec{Kind: kind, EnvID: envID, Owner: owner, Items: items},
+	job, err := s.d.Jobs.StartFor(ctx, jobs.Spec{Kind: kind, EnvID: envID, Owner: owner, Items: items},
 		func(jctx context.Context, r *jobs.Reporter) {
 			defer release()
 			select {
