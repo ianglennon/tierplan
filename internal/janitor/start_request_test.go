@@ -71,8 +71,8 @@ func (noRecord) Started(context.Context, jobs.Job) error {
 
 func (noRecord) Ended(context.Context, jobs.Job) error { return nil }
 
-// A requested run whose row cannot be written is refused, leaves no job and no lock, is on record as failed and removes
-// nothing. A run on schedule goes on all the same (D-08).
+// A requested run whose row cannot be written is refused, leaves no job, no lock and nothing in the run history,
+// and removes nothing. A run on schedule goes on all the same (D-08).
 func TestStartNotRecordedLeavesNothing(t *testing.T) {
 	t.Parallel()
 	unrecorded := func(t *testing.T) (*Runner, *fakeEngine, *stackops.Locks, *jobs.Hub) {
@@ -88,6 +88,7 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 	t.Run("a run a token asks for", func(t *testing.T) {
 		t.Parallel()
 		run, eng, locks, hub := unrecorded(t)
+		log := audited(run)
 		q := &jobs.Request{TokenID: "tok-1"}
 
 		started, err := run.Start(jobs.WithRequest(testsupport.Context(t), q), cleanNow)
@@ -107,8 +108,11 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(runs) != 1 || runs[0].State != StateFailed || runs[0].Reason != ReasonRunFailed || runs[0].JobID != "" {
-			t.Errorf("runs on record = %+v, want one failed run with no job", runs)
+		if len(runs) != 0 {
+			t.Errorf("runs on record = %+v, want none", runs)
+		}
+		if rows := log.rows(); len(rows) != 0 {
+			t.Errorf("audit rows = %+v, want none", rows)
 		}
 		if got := eng.removedIDs(); len(got) != 0 {
 			t.Errorf("removed = %v, want nothing", got)
@@ -134,4 +138,72 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 			t.Errorf("removed = %v, want c1 c2 c3", got)
 		}
 	})
+}
+
+// stuckStore cannot take a run off the record.
+type stuckStore struct{ RunStore }
+
+func (stuckStore) DiscardRun(context.Context, string) error { return errNoStore }
+
+// A refused run that cannot be taken off the record is ended as failed, so it never reads as going on.
+func TestStartRefusedAndNotDiscardedEndsFailed(t *testing.T) {
+	t.Parallel()
+	run, _, _ := newRunner(t, newFakeEngine(5))
+	hub := jobs.New(jobs.Options{Store: noRecord{}})
+	t.Cleanup(hub.Close)
+	run.Jobs, run.Store = hub, stuckStore{run.Store}
+
+	if _, err := run.Start(jobs.WithRequest(testsupport.Context(t), &jobs.Request{}), cleanNow); !errors.Is(err, jobs.ErrNotRecorded) {
+		t.Fatalf("Start = %v, want jobs.ErrNotRecorded", err)
+	}
+	runs, err := run.Store.ListRuns(testsupport.Context(t), "env-1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].State != StateFailed || runs[0].Reason != ReasonRunFailed {
+		t.Errorf("runs on record = %+v, want one failed run", runs)
+	}
+}
+
+// A scheduled run the hub refuses stays on record as failed: nobody was there to be told.
+func TestScheduledStartRefusedStaysOnRecord(t *testing.T) {
+	t.Parallel()
+	run, _, hub := newRunner(t, newFakeEngine(5))
+	hub.Close()
+
+	if _, err := run.Start(testsupport.Context(t), nightly); err == nil {
+		t.Fatal("a closed hub started a run")
+	}
+	runs, err := run.Store.ListRuns(testsupport.Context(t), "env-1", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || runs[0].State != StateFailed {
+		t.Errorf("runs on record = %+v, want one failed run", runs)
+	}
+}
+
+// DiscardRun takes only a run that never got a job and has not ended.
+func TestDiscardRunTakesOnlyARunThatNeverStarted(t *testing.T) {
+	t.Parallel()
+	f := newRetentionFix(t)
+	ctx := testsupport.Context(t)
+	f.add(t, "env-1", "ended", StatePartial, f.now)
+	f.add(t, "env-1", "going", StateRunning, f.now)
+	if err := f.s.SetState(ctx, "going", StateRunning, "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.add(t, "env-1", "refused", StateRunning, f.now)
+
+	for _, id := range []string{"ended", "going"} {
+		if err := f.s.DiscardRun(ctx, id); !errors.Is(err, ErrRunNotFound) {
+			t.Errorf("DiscardRun(%s) = %v, want ErrRunNotFound", id, err)
+		}
+	}
+	if err := f.s.DiscardRun(ctx, "refused"); err != nil {
+		t.Errorf("DiscardRun of a run that never started = %v", err)
+	}
+	if got := f.ids(t, "env-1"); !slices.Equal(got, []string{"going", "ended"}) {
+		t.Errorf("runs left = %v, want going and ended", got)
+	}
 }

@@ -264,6 +264,16 @@ func (m *memStore) CreateRun(_ context.Context, run Run) error {
 	return nil
 }
 
+func (m *memStore) DiscardRun(_ context.Context, runID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if run, ok := m.runs[runID]; !ok || !run.FinishedAt.IsZero() || run.JobID != "" {
+		return ErrRunNotFound
+	}
+	delete(m.runs, runID)
+	return nil
+}
+
 func (m *memStore) SetState(_ context.Context, runID, state, jobID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

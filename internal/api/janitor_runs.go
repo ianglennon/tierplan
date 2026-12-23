@@ -141,7 +141,7 @@ func registerJanitorRuns(r *httpx.Router, d JanitorDeps) {
 			"A network the engine says is in use is kept; one that is no longer orphaned or unused is left alone; while a node is not reporting no network is removed. " +
 			"The job has one item for each removal. " +
 			"At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_jobs with Retry-After; the detail says when the limit is the token's). " +
-			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. A start refused for either leaves no run that is going on; the history may show it as failed. " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. A start refused for either is not kept in the history. " +
 			"Needs janitor.run (Env Admin) on the environment.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted, MaxBodyBytes: maxJanitorRunBody,
 	}, rbac.Requirement{Perm: rbac.PermJanitorRun, Scope: rbac.ScopeEnvironment},

@@ -136,8 +136,8 @@ func (e *LockedError) Error() string {
 // *LockedError at once when the lock is held, and starts nothing, except for a scheduled run: that
 // one is on record as waiting and its job polls the lock for up to LockWait before it gives up and
 // ends skipped with the reason deploy_in_progress (D-08). The job holds the lock only while it
-// removes, and has freed it before the job reads finished. jobs.ErrTooMany is passed on when the
-// owner has the most jobs running.
+// removes, and has freed it before the job reads finished. The hub's refusals, such as jobs.ErrTooMany
+// and jobs.ErrNotRecorded, are passed on; a Clean now refused by one leaves nothing on record.
 func (r *Runner) Start(ctx context.Context, req RunRequest) (Started, error) {
 	if r.Store == nil {
 		return Started{}, errors.New("janitor: the runner has no store to record a run in")
@@ -189,12 +189,26 @@ func (r *Runner) Start(ctx context.Context, req RunRequest) (Started, error) {
 		r.execute(ctx, req, runID, taken, rep)
 	})
 	if err != nil {
-		// The job never started, so the run never worked: it is on record as failed.
-		r.endRecord(ctx, req, Run{ID: runID, State: StateFailed, Reason: ReasonRunFailed, EstBytes: -1})
+		r.refused(ctx, req, runID)
 		free()
 		return Started{}, err
 	}
 	return Started{RunID: runID, JobID: job.ID}, nil
+}
+
+// refused clears up the record of a run whose job the hub refused, so the run never worked. A person or a
+// token that asked for it has the refusal as its answer, as when the lock is held, so nothing stays on
+// record: a script that tries again at its cap must not fill the history. Nobody is told about a
+// scheduled run, so that one stays on record as failed, and so does a run that cannot be taken back.
+func (r *Runner) refused(ctx context.Context, req RunRequest, runID string) {
+	if req.Trigger != TriggerSchedule {
+		err := r.Store.DiscardRun(context.WithoutCancel(ctx), runID)
+		if err == nil {
+			return
+		}
+		r.log().Error("a refused janitor run could not be taken off the record", "run", runID, "error", err)
+	}
+	r.endRecord(ctx, req, Run{ID: runID, State: StateFailed, Reason: ReasonRunFailed, EstBytes: -1})
 }
 
 // holder is the lock holder a run of this request is.

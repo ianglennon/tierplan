@@ -12,6 +12,11 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 UPDATE janitor_runs SET state = ?, job_id = ?
 WHERE id = ? AND finished_at = 0;
 
+-- name: DiscardJanitorRun :execrows
+-- Takes back the record of a run whose job was refused: it never started. A run that has a job or has
+-- ended is never deleted by this.
+DELETE FROM janitor_runs WHERE id = ? AND finished_at = 0 AND job_id = '';
+
 -- name: FinishJanitorRun :execrows
 -- The end of a run: its final state, why, when and what it counted.
 UPDATE janitor_runs

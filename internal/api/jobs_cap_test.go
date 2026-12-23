@@ -283,7 +283,7 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			f := newScanJobsFix(t)
 			return capTarget{f: f.authFixture, hub: f.hub, envID: f.envA, path: "/api/env/" + f.envA + "/vulns/scan", body: `{"all":true}`}
 		}},
-		{"janitor run", "POST /api/env/{envId}/janitor/runs", "admin", "too_many_jobs", 1, func(t *testing.T) capTarget {
+		{"janitor run", "POST /api/env/{envId}/janitor/runs", "admin", "too_many_jobs", 0, func(t *testing.T) capTarget {
 			t.Helper()
 			sw := janitorSwarm(t, onWorker(exitedSlot(5)), nil)
 			_, preview := sw.previewJanitor(t)

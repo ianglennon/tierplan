@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -119,15 +120,15 @@ func TestStartWaitJanitorRunAnswersTheFinishedJob(t *testing.T) {
 	assertNoLock(t, s.envFix, s.env.ID)
 }
 
-// runningRuns is how many janitor runs are on record as not ended.
-func runningRuns(t *testing.T, s *swarmFix) int {
+// janitorTraces is how many rows the run history and the audit log hold of janitor runs.
+func janitorTraces(t *testing.T, s *swarmFix) int {
 	t.Helper()
-	return s.count(t, `SELECT COUNT(*) FROM janitor_runs WHERE state IN (?, ?)`, janitor.StateRunning, janitor.StateWaiting)
+	return s.count(t, `SELECT COUNT(*) FROM janitor_runs`) + s.count(t, `SELECT COUNT(*) FROM audit_log WHERE action = ?`, audit.ActionJanitorCleaned)
 }
 
-// A Clean now refused because it could not be recorded, or because its token has the most jobs running, leaves no run that
-// reads as going on and the environment's lock free.
-func TestJanitorRunRefusedStartLeavesNothingGoingOn(t *testing.T) {
+// A Clean now refused because it could not be recorded, or because its token has the most jobs running, leaves nothing in
+// the run history or the audit log, and the environment's lock free.
+func TestJanitorRunRefusedStartLeavesNothing(t *testing.T) {
 	t.Parallel()
 
 	t.Run("not recorded", func(t *testing.T) {
@@ -149,8 +150,8 @@ func TestJanitorRunRefusedStartLeavesNothingGoingOn(t *testing.T) {
 				t.Errorf("%q: detail = %q, want %q", query, got, notRecordedDetail)
 			}
 		}
-		if n := runningRuns(t, s); n != 0 {
-			t.Errorf("%d runs read as going on, want none", n)
+		if n := janitorTraces(t, s); n != 0 {
+			t.Errorf("a refused run left %d rows in the run history and the audit log, want none", n)
 		}
 		assertNoLock(t, s.envFix, s.env.ID)
 		if got := s.containerDeletes(); len(got) != 0 {
@@ -177,8 +178,8 @@ func TestJanitorRunRefusedStartLeavesNothingGoingOn(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), "API token") {
 			t.Errorf("body = %s, want it to say the limit is the token's", rec.Body)
 		}
-		if n := runningRuns(t, s); n != 0 {
-			t.Errorf("%d runs read as going on, want none", n)
+		if n := janitorTraces(t, s); n != 0 {
+			t.Errorf("a refused run left %d rows in the run history and the audit log, want none", n)
 		}
 		assertNoLock(t, s.envFix, s.env.ID)
 		if got := s.containerDeletes(); len(got) != 0 {
