@@ -760,9 +760,27 @@ test("the bulk delete dialog of images with long names and its results fit a 375
     await expectReachable(dialog, "Delete 2 images", "delete dialog");
 
     // On a desktop the list has a column for the node, which a dialog at the narrow width of a
-    // plain confirmation cuts off.
+    // plain confirmation cuts off. The width itself is asserted: here, on a standalone host, the
+    // list has no such column, and it would not scroll sideways at the narrow width either.
     await page.setViewportSize({ width: 1280, height: 900 });
+    const width = async () => (await dialog.boundingBox())?.width;
+    await expect.poll(width, { message: "delete dialog on a desktop" }).toBe(560);
     await expectNoSidewaysDialog(dialog, "delete dialog on a desktop");
+    // The classes it had before the fix (41c079db) leave the component's own width in charge, so
+    // the assertion above tells the two apart.
+    const swap = (from: string[], to: string[]) =>
+      dialog.evaluate(
+        (el, [out, into]) => {
+          el.classList.remove(...out);
+          el.classList.add(...into);
+        },
+        [from, to] as const,
+      );
+    const fixed = ["data-[size=default]:sm:max-w-140"];
+    const before = ["sm:max-w-140", "data-[size=default]:sm:max-w-sm"];
+    await swap(fixed, before);
+    await expect.poll(width, { message: "delete dialog with the old classes" }).toBe(384);
+    await swap(before, fixed);
     await page.setViewportSize({ width: WIDTH, height: HEIGHT });
 
     await dialog.getByRole("button", { name: "Delete 2 images" }).click();
