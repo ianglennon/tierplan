@@ -182,6 +182,9 @@ type Job struct {
 	CreatedAt  time.Time         `json:"createdAt"`
 	FinishedAt time.Time         `json:"finishedAt"`
 	Items      []Item            `json:"items"`
+	// Shortened says that texts of the items were left out of the record this job was read from, because it was too large
+	// to store whole. Only a record sets it: a hub never does, and its own copy is whole.
+	Shortened bool `json:"shortened,omitempty"`
 }
 
 // Finished reports whether the job has ended, in whichever way: every state but running is an end, interrupted included.

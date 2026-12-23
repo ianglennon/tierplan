@@ -44,7 +44,10 @@ func (s *Store) MarkInterrupted(ctx context.Context) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if _, err := q.FinishJob(ctx, sqlc.FinishJobParams{State: jobs.JobInterrupted, FinishedAt: finished, Items: column, ID: row.ID}); err != nil {
+		// The items are those of the start, so what was left out then is still missing.
+		if _, err := q.FinishJob(ctx, sqlc.FinishJobParams{
+			State: jobs.JobInterrupted, FinishedAt: finished, Items: column, Shortened: row.Shortened, ID: row.ID,
+		}); err != nil {
 			return 0, fmt.Errorf("mark job %s interrupted: %w", row.ID, err)
 		}
 	}

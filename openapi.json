@@ -15102,6 +15102,10 @@
             "description": "What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert or acme (a run for TierPlan's own HTTPS certificate)",
             "type": "string"
           },
+          "shortened": {
+            "description": "True when the stored job was too large and the detail texts, and then the results, of its items were left out",
+            "type": "boolean"
+          },
           "state": {
             "description": "running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended",
             "enum": [

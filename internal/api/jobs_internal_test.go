@@ -4,6 +4,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -93,5 +94,27 @@ func TestJobBodyReadsAnEndedACMERunAsTheStreamDoes(t *testing.T) {
 				t.Errorf("the job handed in now reads %q, want %q", job.State, tc.state)
 			}
 		})
+	}
+}
+
+// A job read from the record whose texts were left out says so, and one that lost nothing has no such field (D-03). The
+// hub never sets it, so a job it still holds answers without it.
+func TestJobBodySaysShortened(t *testing.T) {
+	t.Parallel()
+	for _, shortened := range []bool{true, false} {
+		job := jobs.Job{ID: "j", Kind: pullJobKind, State: jobs.JobDone, Shortened: shortened}
+		for _, owner := range []bool{true, false} {
+			out := jobAnswer(job, owner, http.StatusOK)
+			raw, err := json.Marshal(out.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(raw), `"shortened":true`); got != shortened {
+				t.Errorf("shortened %v, owner %v: the body is %s", shortened, owner, raw)
+			}
+			if !shortened && strings.Contains(string(raw), "shortened") {
+				t.Errorf("a job that lost nothing has the field: %s", raw)
+			}
+		}
 	}
 }

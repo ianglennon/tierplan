@@ -11,7 +11,7 @@ import (
 )
 
 const finishJob = `-- name: FinishJob :execrows
-UPDATE jobs SET state = ?, finished_at = ?, items = ?
+UPDATE jobs SET state = ?, finished_at = ?, items = ?, shortened = ?
 WHERE id = ? AND finished_at IS NULL
 `
 
@@ -19,6 +19,7 @@ type FinishJobParams struct {
 	State      string
 	FinishedAt sql.NullInt64
 	Items      string
+	Shortened  int64
 	ID         string
 }
 
@@ -29,6 +30,7 @@ func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) (int64, er
 		arg.State,
 		arg.FinishedAt,
 		arg.Items,
+		arg.Shortened,
 		arg.ID,
 	)
 	if err != nil {
@@ -38,7 +40,7 @@ func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) (int64, er
 }
 
 const getJob = `-- name: GetJob :one
-SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items
+SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
 FROM jobs
 WHERE id = ?
 `
@@ -53,6 +55,7 @@ type GetJobRow struct {
 	CreatedAt  int64
 	FinishedAt sql.NullInt64
 	Items      string
+	Shortened  int64
 }
 
 func (q *Queries) GetJob(ctx context.Context, id string) (GetJobRow, error) {
@@ -68,6 +71,7 @@ func (q *Queries) GetJob(ctx context.Context, id string) (GetJobRow, error) {
 		&i.CreatedAt,
 		&i.FinishedAt,
 		&i.Items,
+		&i.Shortened,
 	)
 	return i, err
 }
@@ -76,8 +80,8 @@ const insertJob = `-- name: InsertJob :exec
 /* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
-INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertJobParams struct {
@@ -90,6 +94,7 @@ type InsertJobParams struct {
 	CreatedAt  int64
 	FinishedAt sql.NullInt64
 	Items      string
+	Shortened  int64
 }
 
 // A job as it starts.
@@ -104,19 +109,21 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) error {
 		arg.CreatedAt,
 		arg.FinishedAt,
 		arg.Items,
+		arg.Shortened,
 	)
 	return err
 }
 
 const listRunningJobs = `-- name: ListRunningJobs :many
-SELECT id, items
+SELECT id, items, shortened
 FROM jobs
 WHERE finished_at IS NULL
 `
 
 type ListRunningJobsRow struct {
-	ID    string
-	Items string
+	ID        string
+	Items     string
+	Shortened int64
 }
 
 // The rows of the jobs that have not ended.
@@ -129,7 +136,7 @@ func (q *Queries) ListRunningJobs(ctx context.Context) ([]ListRunningJobsRow, er
 	var items []ListRunningJobsRow
 	for rows.Next() {
 		var i ListRunningJobsRow
-		if err := rows.Scan(&i.ID, &i.Items); err != nil {
+		if err := rows.Scan(&i.ID, &i.Items, &i.Shortened); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

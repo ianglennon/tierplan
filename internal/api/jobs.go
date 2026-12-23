@@ -108,6 +108,7 @@ type JobBody struct {
 	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
 	FinishedAt string        `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
 	Items      []JobItemBody `json:"items" doc:"The job's items, in order"`
+	Shortened  bool          `json:"shortened,omitempty" doc:"True when the stored job was too large and the detail texts, and then the results, of its items were left out"`
 }
 
 // JobOutput wraps JobBody for huma. Status is 200, or 202 when a wait timed out or the server is stopping; Location and
@@ -270,7 +271,7 @@ func jobBody(j jobs.Job) JobBody {
 	b := JobBody{
 		ID: j.ID, Kind: j.Kind, EnvID: j.EnvID, State: j.State,
 		CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
-		Items: make([]JobItemBody, 0, len(j.Items)),
+		Items: make([]JobItemBody, 0, len(j.Items)), Shortened: j.Shortened,
 	}
 	for _, it := range j.Items {
 		res := it.Result

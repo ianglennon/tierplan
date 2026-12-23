@@ -23,6 +23,11 @@ import (
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
+// MaxItemsBytes is the size of a job's items, as the JSON a row holds, above which their texts are left out of the record:
+// every detail first and then, if that is not enough, every result. It is not a maximum: no item, state, code or message is
+// ever left out, so a job of very many items stays above it (D-37). docs/api.md quotes it.
+const MaxItemsBytes = 256 << 10
+
 // Store is the record of jobs. It is the hub's jobs.Persister.
 type Store struct {
 	st  *store.Store
@@ -62,8 +67,9 @@ type item struct {
 	Result  map[string]string `json:"result"`
 }
 
-// encodeItems is the items column of a job: a JSON list, empty and never null for a job without items.
-func encodeItems(items []jobs.Item) (string, error) {
+// encodeItems is the items column of a job: a JSON list, empty and never null for a job without items. Above MaxItemsBytes
+// the details are left out, and then the results; shortened says that something was. The items given are not changed.
+func encodeItems(items []jobs.Item) (column string, shortened bool, err error) {
 	out := make([]item, 0, len(items))
 	for _, it := range items {
 		out = append(out, item{
@@ -71,7 +77,24 @@ func encodeItems(items []jobs.Item) (string, error) {
 			Detail: it.Detail, Current: it.Current, Total: it.Total, Unit: it.Unit, Done: it.Done, Count: it.Count, Result: it.Result,
 		})
 	}
-	return marshalItems(out)
+	column, err = marshalItems(out)
+	if err != nil || len(column) <= MaxItemsBytes {
+		return column, false, err
+	}
+	for i := range out {
+		shortened = shortened || out[i].Detail != ""
+		out[i].Detail = ""
+	}
+	column, err = marshalItems(out)
+	if err != nil || len(column) <= MaxItemsBytes {
+		return column, shortened, err
+	}
+	for i := range out {
+		shortened = shortened || len(out[i].Result) > 0
+		out[i].Result = map[string]string{}
+	}
+	column, err = marshalItems(out)
+	return column, shortened, err
 }
 
 func marshalItems(items []item) (string, error) {
@@ -92,13 +115,14 @@ func decodeItems(column string) ([]item, error) {
 
 // Started implements jobs.Persister.
 func (s *Store) Started(ctx context.Context, job jobs.Job) error {
-	items, err := encodeItems(job.Items)
+	items, shortened, err := encodeItems(job.Items)
 	if err != nil {
 		return err
 	}
 	err = s.st.Q.InsertJob(ctx, sqlc.InsertJobParams{
 		ID: job.ID, Kind: job.Kind, EnvID: sql.NullString{String: job.EnvID, Valid: job.EnvID != ""}, Owner: job.Owner,
 		State: job.State, CreatedAt: job.CreatedAt.UnixNano(), FinishedAt: nullTime(job.FinishedAt), Items: items,
+		Shortened: flag(shortened),
 	})
 	if err != nil {
 		return fmt.Errorf("insert the job: %w", err)
@@ -109,11 +133,13 @@ func (s *Store) Started(ctx context.Context, job jobs.Job) error {
 // Ended implements jobs.Persister. A job without a row, because its start was not recorded or its environment has been
 // removed since, has nothing to write and is no error.
 func (s *Store) Ended(ctx context.Context, job jobs.Job) error {
-	items, err := encodeItems(job.Items)
+	items, shortened, err := encodeItems(job.Items)
 	if err != nil {
 		return err
 	}
-	n, err := s.st.Q.FinishJob(ctx, sqlc.FinishJobParams{State: job.State, FinishedAt: nullTime(job.FinishedAt), Items: items, ID: job.ID})
+	n, err := s.st.Q.FinishJob(ctx, sqlc.FinishJobParams{
+		State: job.State, FinishedAt: nullTime(job.FinishedAt), Items: items, Shortened: flag(shortened), ID: job.ID,
+	})
 	if err != nil {
 		return fmt.Errorf("update the job: %w", err)
 	}
@@ -123,7 +149,8 @@ func (s *Store) Ended(ctx context.Context, job jobs.Job) error {
 	return nil
 }
 
-// Get is the stored job of that ID, and false when there is none. Its Meta is nil: none is stored.
+// Get is the stored job of that ID, and false when there is none. Its Meta is nil: none is stored. Shortened says that
+// texts were left out of the record.
 func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 	row, err := s.st.RQ.GetJob(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -138,7 +165,7 @@ func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 	}
 	job := jobs.Job{
 		ID: row.ID, Kind: row.Kind, EnvID: row.EnvID.String, Owner: row.Owner, State: row.State,
-		CreatedAt: time.Unix(0, row.CreatedAt).UTC(), Items: make([]jobs.Item, 0, len(items)),
+		CreatedAt: time.Unix(0, row.CreatedAt).UTC(), Items: make([]jobs.Item, 0, len(items)), Shortened: row.Shortened != 0,
 	}
 	if row.FinishedAt.Valid {
 		job.FinishedAt = time.Unix(0, row.FinishedAt.Int64).UTC()
@@ -154,6 +181,14 @@ func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 		})
 	}
 	return job, true, nil
+}
+
+// flag is a truth as a column holds it.
+func flag(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // nullTime is a time as the column holds it: UTC unix nanoseconds, null for the zero time.
