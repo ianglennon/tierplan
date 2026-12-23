@@ -83,6 +83,20 @@ type JobsDeps struct {
 	TokensEnabled func() bool
 }
 
+// withDefaults is d with what was left out filled in, for the job route and the start routes alike.
+func (d JobsDeps) withDefaults() JobsDeps {
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	if d.Waits == nil {
+		d.Waits = NewJobWaits(0)
+	}
+	if d.RecheckEvery <= 0 {
+		d.RecheckEvery = defaultJobWaitRecheck
+	}
+	return d
+}
+
 // JobPathInput is the path of the unified job route.
 type JobPathInput struct {
 	JobID   string `path:"jobId" minLength:"1" maxLength:"64" doc:"The job's ID, as the start route answered it"`
@@ -301,15 +315,7 @@ func jobBody(j jobs.Job) JobBody {
 // RegisterJobs registers GET /api/jobs/{jobId}, one read route over the job hub that a script polls to follow any job
 // (Phase 43, JOB-02, JOB-04).
 func RegisterJobs(r *httpx.Router, d JobsDeps) {
-	if d.Log == nil {
-		d.Log = slog.Default()
-	}
-	if d.Waits == nil {
-		d.Waits = NewJobWaits(0)
-	}
-	if d.RecheckEvery <= 0 {
-		d.RecheckEvery = defaultJobWaitRecheck
-	}
+	d = d.withDefaults()
 	httpx.Register(r, huma.Operation{
 		OperationID: "getJob", Method: http.MethodGet, Path: "/api/jobs/{jobId}",
 		Summary: "A job's status", Description: jobRouteDescription, Tags: []string{"jobs"},

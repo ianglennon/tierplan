@@ -20,7 +20,11 @@ import (
 
 // Every start of the api package hands the request that asked to the job hub (plan 49-15, JOB-04, JOB-01, D-08, D-22), so a
 // token's jobs are counted as its own and a requested job never runs without its row. The request is put into the request's
-// context here, around the router, which is what the start routes' own helper does later.
+// context here, around the router, which is what the start routes' own helper does.
+//
+// A route that goes through that helper (behindStartHelper) makes its own request and shadows one put around the router, so
+// its rows are sent as they are: every start over HTTP is then a requested one, and a token's own start is in
+// start_wait_test.go and in TestTokenCapOnEveryStartRoute.
 
 // startRow is one start of the api package. setup builds a fixture up to the request that starts the job, and send sends
 // it. tune sets a field of the fixture before its routes are built; nil changes nothing.
@@ -124,6 +128,22 @@ func startRows() []startRow {
 	}
 }
 
+// behindStartHelper names the rows whose route goes through registerStart. A plan that moves a route adds its row.
+var behindStartHelper = map[string]bool{"pull": true}
+
+// startCase is one way a row is sent: with a request put around the router or without.
+type startCase struct {
+	name  string
+	asked bool
+}
+
+func startCases(row startRow) []startCase {
+	if behindStartHelper[row.name] {
+		return []startCase{{row.name + ", through the start helper", false}}
+	}
+	return []startCase{{row.name + ", for a token", true}, {row.name + ", without a request", false}}
+}
+
 // askedBy puts q into the context of every request the fixture's router is sent from now on.
 func askedBy(f *envFix, q *jobs.Request) {
 	next := f.h
@@ -135,12 +155,9 @@ func askedBy(f *envFix, q *jobs.Request) {
 func TestStartHandsTheRequestOn(t *testing.T) {
 	t.Parallel()
 	for _, row := range startRows() {
-		for _, asked := range []bool{true, false} {
-			name := row.name + ", without a request"
-			if asked {
-				name = row.name + ", for a token"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, c := range startCases(row) {
+			asked := c.asked
+			t.Run(c.name, func(t *testing.T) {
 				t.Parallel()
 				f, _, send := row.setup(t, nil)
 				q := &jobs.Request{TokenID: "tok-1"}
@@ -193,7 +210,12 @@ func (p *flakyRecord) Ended(context.Context, jobs.Job) error { return nil }
 func TestStartNotRecordedLeavesNothing(t *testing.T) {
 	t.Parallel()
 	checks := map[string]func(t *testing.T, f *envFix, e envBody){
-		"pull": func(*testing.T, *envFix, envBody) {},
+		"pull": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if writes := f.fake.Writes(); len(writes) != 0 {
+				t.Errorf("the engine was asked to write: %v, want no pull", writes)
+			}
+		},
 		"deploy": func(t *testing.T, f *envFix, _ envBody) {
 			t.Helper()
 			repo := stackops.Repo{Store: f.st, Vault: f.v}
@@ -224,12 +246,9 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 		if !listed {
 			continue
 		}
-		for _, asked := range []bool{true, false} {
-			name := row.name + ", without a request"
-			if asked {
-				name = row.name + ", for a token"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, c := range startCases(row) {
+			asked, helped := c.asked, behindStartHelper[row.name]
+			t.Run(c.name, func(t *testing.T) {
 				t.Parallel()
 				record := &flakyRecord{}
 				f, e, send := row.setup(t, func(f *envFix) {
@@ -244,7 +263,7 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				record.fail.Store(true)
 
 				rec := send()
-				if !asked {
+				if !asked && !helped {
 					if rec.Code != http.StatusAccepted {
 						t.Fatalf("a start without a request: %d %s, want 202", rec.Code, rec.Body)
 					}
@@ -260,7 +279,7 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				if got := rec.Header().Get("Location"); got != "" {
 					t.Errorf("Location = %q, want none on a refused start", got)
 				}
-				if !q.NotRecorded() {
+				if asked && !q.NotRecorded() {
 					t.Error("the request does not say its start was not recorded")
 				}
 				if left := f.jobHub.List(func(jobs.Job) bool { return true }); len(left) != 0 {

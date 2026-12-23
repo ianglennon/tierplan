@@ -699,6 +699,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			t.Cleanup(f.jobHub.Close)
 		}
 		api.RegisterPulls(r, api.PullsDeps{
+			Starts:     api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log)),
 			Aggregator: f.agg, Jobs: f.jobHub, Audit: f.aud, Checker: checker, Heartbeat: f.pullsHeartbeat,
 			Resolver:          registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			MaxStreamsPerUser: f.pullsMaxStreams, MaxLifetime: f.pullsMaxLifetime, NodeTimeout: f.pullsNodeTimeout, Log: log,
@@ -867,14 +868,19 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		jobHub = jobs.New(jobs.Options{})
 		t.Cleanup(jobHub.Close)
 	}
-	if f.jobWaits == nil {
-		f.jobWaits = api.NewJobWaits(0)
-	}
-	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Store: f.jobRecord, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
+	api.RegisterJobs(r, f.jobsDeps(jobHub, checker, log))
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}
 	return r.Handler()
+}
+
+// jobsDeps are the dependencies of the job route and of the start routes, which share one set of waits.
+func (f *authFixture) jobsDeps(hub *jobs.Hub, checker *rbac.Checker, log *slog.Logger) api.JobsDeps {
+	if f.jobWaits == nil {
+		f.jobWaits = api.NewJobWaits(0)
+	}
+	return api.JobsDeps{Hub: hub, Store: f.jobRecord, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled}
 }
 
 func (f *authFixture) addUser(t *testing.T, name string, admin bool) string {

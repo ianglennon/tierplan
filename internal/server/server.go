@@ -345,6 +345,12 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterNodes(r, d.Nodes)
 	api.RegisterVolumes(r, d.Volumes)
 	api.RegisterImages(r, d.Images)
+	// The waits of the job route and of the start routes are one limiter and one stop signal, so both get the same JobWaits
+	// (D-13). A server sets it; a router built without one gets its own here.
+	if d.Jobs.Waits == nil {
+		d.Jobs.Waits = api.NewJobWaits(0)
+	}
+	d.Pulls.Starts = api.NewJobStarts(d.Jobs)
 	api.RegisterPulls(r, d.Pulls)
 	api.RegisterJobs(r, d.Jobs)
 	api.RegisterStacks(r, d.Stacks)

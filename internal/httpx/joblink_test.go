@@ -138,6 +138,36 @@ func TestJobLinkLeavesAnAnswerWithoutAJobAlone(t *testing.T) {
 	}
 }
 
+// An answer whose Status is 200 is a start that waited for its job to end: it keeps statusUrl and has nothing to poll, so
+// it sends no Location and no Retry-After (D-12). With 202 it is as any start.
+func TestJobLinkSendsNoPollHeadersWithA200(t *testing.T) {
+	type statusOut struct {
+		JobLocation
+		Status int
+		Body   singleBody
+	}
+	f := newFixture(t, nil)
+	for path, status := range map[string]int{"/api/probe/ended": http.StatusOK, "/api/probe/running": http.StatusAccepted} {
+		linkRoute(f, path, func() (*statusOut, error) {
+			return &statusOut{Status: status, Body: singleBody{JobID: "abc"}}, nil
+		})
+		rec := probeGet(f, path)
+		if rec.Code != status || !strings.Contains(rec.Body.String(), `"statusUrl":"/api/jobs/abc"`) {
+			t.Fatalf("%s: %d %s, want %d with the statusUrl", path, rec.Code, rec.Body, status)
+		}
+		location, retry := "", ""
+		if status == http.StatusAccepted {
+			location, retry = "/api/jobs/abc", "2"
+		}
+		if got := rec.Header().Get("Location"); got != location {
+			t.Errorf("%s: Location = %q, want %q", path, got, location)
+		}
+		if got := rec.Header().Get("Retry-After"); got != retry {
+			t.Errorf("%s: Retry-After = %q, want %q", path, got, retry)
+		}
+	}
+}
+
 func TestJobLinkUsesTheBasePath(t *testing.T) {
 	f := newFixture(t, func(o *Options) { o.BasePath = func() string { return "/tierplan" } })
 	linkRoute(f, "/api/probe/job", func() (*singleOut, error) {

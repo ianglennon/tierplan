@@ -1239,7 +1239,7 @@ export interface paths {
         put?: never;
         /**
          * Pull an image on the nodes of an environment
-         * @description Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and answers 202 with the job ID at once; the pull goes on if the browser closes. A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once (429 too_many_pulls). Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment.
+         * @description Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and, without wait, answers 202 with the job ID at once; the pull goes on if the browser closes. A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once (429 too_many_pulls). Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
          */
         post: operations["startPull"];
         delete?: never;
@@ -14735,6 +14735,8 @@ export interface components {
         PullStartBody: {
             /** @description The credential the pull uses, or null for an anonymous pull */
             credential: components["schemas"]["PullCredentialBody"] | null;
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The ID of the pull job. GET /api/pulls/{jobId} reads it and GET /api/pulls/{jobId}/stream follows it */
             jobId: string;
             /** @description The nodes the pull runs on, one item each */
@@ -24239,7 +24241,12 @@ export interface operations {
     };
     startPull: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
             header?: never;
             path: {
                 /** @description The environment ID */
@@ -24253,6 +24260,16 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {

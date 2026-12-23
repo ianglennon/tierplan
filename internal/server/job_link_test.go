@@ -123,6 +123,11 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 				continue
 			}
 
+			// The 200 of a start that waited carries its job beside the jobId (D-12).
+			if status == "200" && body.Properties["job"] != nil && hasStatusURL {
+				continue
+			}
+
 			if status != "202" {
 				key := op.OperationID + " " + status
 				if _, ok := jobLinkNotAJob[key]; ok {
