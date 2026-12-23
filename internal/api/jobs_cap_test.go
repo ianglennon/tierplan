@@ -119,11 +119,9 @@ func TestJobCapRetryAfter(t *testing.T) {
 }
 
 // tokenCapRow is one start route a token may call, as "METHOD /path". setup builds what the route needs and returns the
-// request that starts the job. role is what the caller needs in the environment. records is how many audit rows a refused
-// start leaves: a Clean now is on record before its job is asked for, so a refused one is a run that failed, with its row.
+// request that starts the job. role is what the caller needs in the environment.
 type tokenCapRow struct {
 	name, route, role, problem string
-	records                    int
 	setup                      func(t *testing.T) capTarget
 }
 
@@ -224,29 +222,29 @@ func deployedStack(t *testing.T) (*envFix, envBody, *roleCaller, stackAnswer) {
 func TestTokenCapOnEveryStartRoute(t *testing.T) {
 	t.Parallel()
 	rows := []tokenCapRow{
-		{"pull", "POST /api/env/{envId}/images/pull", "operator", "too_many_pulls", 0, func(t *testing.T) capTarget {
+		{"pull", "POST /api/env/{envId}/images/pull", "operator", "too_many_pulls", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := waitingPullEnv(t, dockertest.FakeConfig{}, nil)
 			return envTarget(t, f, e, "images/pull", pullBusybox)
 		}},
-		{"deploy", "POST /api/env/{envId}/stacks/{stackId}/deploys", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"deploy", "POST /api/env/{envId}/stacks/{stackId}/deploys", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := stackEnv(t, nil)
 			stackID, version := deployableStack(t, f, e)
 			return envTarget(t, f, e, "stacks/"+stackID+"/deploys", `{"draftVersion":`+itoaT(version)+`}`)
 		}},
-		{"roll back", "POST /api/env/{envId}/stacks/{stackId}/rollback", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"roll back", "POST /api/env/{envId}/stacks/{stackId}/rollback", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, op, st := deployedStack(t)
 			f.deployGood(t, op, st.ID, composeWeb128)
 			return envTarget(t, f, e, rollbackPath(st.ID), "")
 		}},
-		{"stop", "POST /api/env/{envId}/stacks/{stackId}/stop", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"stop", "POST /api/env/{envId}/stacks/{stackId}/stop", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, _, st := deployedStack(t)
 			return envTarget(t, f, e, stopPath(st.ID), "")
 		}},
-		{"start", "POST /api/env/{envId}/stacks/{stackId}/start", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"start", "POST /api/env/{envId}/stacks/{stackId}/start", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, op, st := deployedStack(t)
 			rec := op.do(http.MethodPost, stopPath(st.ID), "")
@@ -258,12 +256,12 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			}
 			return envTarget(t, f, e, startPath(st.ID), "")
 		}},
-		{"remove", "POST /api/env/{envId}/stacks/{stackId}/remove", "admin", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"remove", "POST /api/env/{envId}/stacks/{stackId}/remove", "admin", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e, _, st := deployedStack(t)
 			return envTarget(t, f, e, removePath(st.ID), removeBody("capped", false))
 		}},
-		{"image update", "POST /api/env/{envId}/updates/run", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"image update", "POST /api/env/{envId}/updates/run", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
 			f, e := updateEnvOf(t, heads, nil, plainService("web", 'a'))
@@ -272,35 +270,35 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			}
 			return envTarget(t, f, e, "updates/run", updateRunBody("web", map[string]string{"web": updDigest('b')}))
 		}},
-		{"image update of a stack", "POST /api/env/{envId}/updates/run", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"image update of a stack", "POST /api/env/{envId}/updates/run", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			s := newShop(t, "web", "api")
 			s.move(t, "web", 'b')
 			return envTarget(t, s.f, s.e, "updates/run", stackRunBody("service", "shop_web", map[string]string{"shop_web": updDigest('b')}))
 		}},
-		{"scan", "POST /api/env/{envId}/vulns/scan", "operator", "too_many_scans", 0, func(t *testing.T) capTarget {
+		{"scan", "POST /api/env/{envId}/vulns/scan", "operator", "too_many_scans", func(t *testing.T) capTarget {
 			t.Helper()
 			f := newScanJobsFix(t)
 			return capTarget{f: f.authFixture, hub: f.hub, envID: f.envA, path: "/api/env/" + f.envA + "/vulns/scan", body: `{"all":true}`}
 		}},
-		{"janitor run", "POST /api/env/{envId}/janitor/runs", "admin", "too_many_jobs", 0, func(t *testing.T) capTarget {
+		{"janitor run", "POST /api/env/{envId}/janitor/runs", "admin", "too_many_jobs", func(t *testing.T) capTarget {
 			t.Helper()
 			sw := janitorSwarm(t, onWorker(exitedSlot(5)), nil)
 			_, preview := sw.previewJanitor(t)
 			return capTarget{f: sw.authFixture, hub: sw.jobHub, envID: sw.env.ID, path: "/api/env/" + sw.env.ID + "/janitor/runs", body: tick(preview.Items[0])}
 		}},
-		{"service create", "POST /api/env/{envId}/services", "admin", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"service create", "POST /api/env/{envId}/services", "admin", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := gatedServiceEnv(t, stackopstest.NewFakeScanGate(), editableService(nil))
 			return envTarget(t, f, e, "services", chatBody(t, nil, nil))
 		}},
-		{"service apply", "POST /api/env/{envId}/services/{serviceId}/apply", "operator", "too_many_deploys", 0, func(t *testing.T) capTarget {
+		{"service apply", "POST /api/env/{envId}/services/{serviceId}/apply", "operator", "too_many_deploys", func(t *testing.T) capTarget {
 			t.Helper()
 			f, e := gatedServiceEnv(t, stackopstest.NewFakeScanGate(), editableService(nil))
 			body := serviceImageChange(f.caller(t, e, "operator-1", "operator"))
 			return envTarget(t, f, e, "services/svc-api/apply", body)
 		}},
-		{"fleet update run", fleetRunRoute, "operator", "too_many_jobs", 0, func(t *testing.T) capTarget {
+		{"fleet update run", fleetRunRoute, "operator", "too_many_jobs", func(t *testing.T) capTarget {
 			t.Helper()
 			heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
 			f, e := updateEnvOf(t, heads, nil, plainService("web", 'a'))
@@ -354,7 +352,6 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			for _, query := range queries {
 				rec := f.call(t, authReq{method: http.MethodPost, path: tg.path + query, body: tg.body,
 					headers: map[string]string{"Authorization": "Bearer " + secret}})
-				recorded[1] += row.records
 				if row.route == fleetRunRoute {
 					var ans bulkAnswer
 					if err := json.Unmarshal(rec.Body.Bytes(), &ans); err != nil {
