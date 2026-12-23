@@ -176,7 +176,7 @@ func (r *Runner) Start(ctx context.Context, req RunRequest) (Started, error) {
 		return Started{}, err
 	}
 	taken := release
-	job, err := r.Jobs.Start(jobs.Spec{
+	job, err := r.Jobs.StartFor(ctx, jobs.Spec{
 		Kind: JobKind, EnvID: req.EnvID, Owner: req.Owner,
 		Meta: map[string]string{MetaRunID: runID, MetaTrigger: req.Trigger, MetaBy: req.Actor},
 	}, func(ctx context.Context, rep *jobs.Reporter) {

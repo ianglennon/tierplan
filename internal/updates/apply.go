@@ -343,7 +343,7 @@ func (a *Applier) Start(ctx context.Context, req Request) (string, error) {
 	// The job needs the run to be on record first, and the run records the job: the job waits on ready until the row is
 	// written, and does nothing at all if the row could not be.
 	ready := make(chan struct{})
-	job, err := a.Jobs.Start(jobs.Spec{
+	job, err := a.Jobs.StartFor(ctx, jobs.Spec{
 		Kind: JobKind, EnvID: req.EnvID, Owner: req.Owner, Meta: meta, Items: a.itemSpecs(t),
 	}, func(jctx context.Context, r *jobs.Reporter) {
 		select {
