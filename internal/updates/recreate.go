@@ -82,8 +82,13 @@ func containsAll(have, want []string) bool {
 //
 // The masked and read-only paths are left out, each on its own, when they are the engine's defaults:
 // an inspect names those for every container, and a create that names any is one the agent's policy
-// refuses. The engine then applies its own defaults. Lists somebody chose are kept, the empty ones
-// of systempaths=unconfined included.
+// refuses. The engine then applies its own defaults. Which masked paths a default has depends on the
+// engine's version and the host's CPUs, so any list of all of maskedAlways and nothing outside
+// maskedLater and the CPU paths is taken for one. A list somebody chose in that shape, for example to
+// unmask only /proc/interrupts, is therefore not kept: the replacement gets the engine's default,
+// which is usually stricter and may break the workload, and is looser only where that default lacks a
+// path the list had. Every other list somebody chose is kept, the empty ones of
+// systempaths=unconfined included.
 //
 // first is the endpoint of the one network the create may carry (Engine 24 takes only one):
 // the network the container's network mode names, or the first by name. more holds every other
