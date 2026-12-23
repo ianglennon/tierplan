@@ -137,7 +137,12 @@ func TestEndOfAJobWithoutItemsIsRecorded(t *testing.T) {
 	t.Parallel()
 	s := &fakeStore{}
 	h, _ := storedHub(t, s, jobs.Options{})
-	if _, err := h.Start(jobs.Spec{Kind: "pull", Owner: "user:a"}, endAtOnce); err != nil {
+	job, err := h.Start(jobs.Spec{Kind: "pull", Owner: "user:a"}, endAtOnce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// It has ended before the hub closes: a job that returns while it closes is interrupted.
+	if _, err := h.Wait(testsupport.Context(t), job.ID); err != nil {
 		t.Fatal(err)
 	}
 	h.Close()

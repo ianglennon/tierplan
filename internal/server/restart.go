@@ -70,6 +70,16 @@ func (r *restarter) request(req RestartRequest) bool {
 // requested is closed once a restart has been requested.
 func (r *restarter) requested() <-chan struct{} { return r.done }
 
+// pending reports whether a restart has been requested.
+func (r *restarter) pending() bool {
+	select {
+	case <-r.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // take returns the request, if there is one.
 func (r *restarter) take() (RestartRequest, bool) {
 	r.mu.Lock()

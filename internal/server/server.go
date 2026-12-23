@@ -1166,8 +1166,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	shellRegistry := shells.NewRegistry(nil)
 	// The job hub holds the long-running work in memory. The job store keeps the start and the end of each job, so how it
 	// went can be read after a restart (JOB-01); the audit log is still the durable record of who did what. Close ends every
-	// running job and records its end before the database closes (D-26).
-	jobHub := jobs.New(jobs.Options{Store: jobStore})
+	// running job and records its end before the database closes (D-26). A job cut off by the server stopping ends interrupted:
+	// the signal context and a requested restart say that it is, before anything closes the hub (D-43).
+	jobHub := jobs.New(jobs.Options{Store: jobStore, Stopping: func() bool { return ctx.Err() != nil || restart.pending() }})
 	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
 	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
@@ -1936,6 +1937,9 @@ func (s *Server) shutdownGitSync() {
 // environment monitors, and releases the database. Run calls it on exit; it is
 // safe to call again.
 func (s *Server) Close() error {
+	// First, so that the jobs the background work ends as it stops read interrupted, not cancelled. A server can be closed
+	// without ever having had a stop signal.
+	s.jobs.BeginStop()
 	s.stopBackground()
 	s.background.Wait()
 	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the

@@ -781,8 +781,8 @@ func TestOnDemandHubClosing(t *testing.T) {
 	testsupport.Await(t, "the scan to start", f.hub.started)
 	f.jh.Close()
 	got, ok := f.jh.Get(job.ID)
-	if !ok || got.State != jobs.JobCancelled || got.Items[0].State != jobs.ItemCancelled {
-		t.Errorf("job after the hub closed = %+v, want its item cancelled", got)
+	if !ok || got.State != jobs.JobInterrupted || got.Items[0].State != jobs.ItemFailed || got.Items[0].Code != jobs.CodeInterrupted {
+		t.Errorf("job after the hub closed = %+v, want it and its item interrupted", got)
 	}
 	close(release)
 }

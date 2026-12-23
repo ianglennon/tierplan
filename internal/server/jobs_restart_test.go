@@ -27,8 +27,23 @@ import (
 // is how a test of the job record starts TierPlan a second time: serveOn makes its admin on every call.
 func startAgain(t *testing.T, dir string) *served {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	return startOn(t, dir, context.Background(), ctx, cancel)
+}
+
+// startSignalled is startAgain with one context for building the server and for running it, as main has its signal context:
+// cancelling it is how the process is told to stop.
+func startSignalled(t *testing.T, dir string) (*served, context.Context) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	return startOn(t, dir, ctx, ctx, cancel), ctx
+}
+
+func startOn(t *testing.T, dir string, build, run context.Context, cancel context.CancelFunc) *served {
+	t.Helper()
+	t.Cleanup(cancel)
 	cfg := testConfig(t, map[string]string{"TIERPLAN_DATA_DIR": dir})
-	srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler))
+	srv, err := Build(build, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +51,8 @@ func startAgain(t *testing.T, dir string) *served {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	s := &served{t: t, srv: srv, base: httpsBase(ln.Addr().String()), client: trustedClient(t, cfg), done: make(chan error, 1), cancel: cancel}
-	go func() { s.done <- srv.run(ctx, ln) }()
+	go func() { s.done <- srv.run(run, ln) }()
 	t.Cleanup(func() {
 		cancel()
 		_ = s.wait()
@@ -249,5 +263,68 @@ func TestJobRunningAtACrashReadsInterrupted(t *testing.T) {
 	}
 	if _, err := second.srv.jobs.Start(spec, parked); !errors.Is(err, jobs.ErrTooMany) {
 		t.Errorf("the sixth start = %v, want ErrTooMany", err)
+	}
+}
+
+// A stop signal cuts off what is running, and the next start reads it as interrupted with what had finished left as it was
+// (D-06, D-43). One job here is ended by its manager, which ends on the signal context before anything closes the job hub,
+// as the certificate managers do; the other runs until the hub closes it.
+func TestJobRunningAtACleanStopReadsInterrupted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir() + "/data"
+	first := serveOn(t, dir)
+	first.execSQL(`INSERT INTO environments (id, kind, name, socket_path, enabled, created_at, updated_at) VALUES ('env-j', 'agent', 'Jobs env', '', 1, 1, 1)`)
+	first.shutDown()
+
+	server, signal := startSignalled(t, dir)
+	spec := jobs.Spec{
+		Kind: "pull", EnvID: "env-j", Owner: "user:id-oldadmin",
+		Items: []jobs.ItemSpec{{ID: "n1", Label: "node one"}, {ID: "n2", Label: "node two"}},
+	}
+	// park finishes the first item and runs the second until the given channel closes.
+	park := func(until func(context.Context) <-chan struct{}) (jobs.Job, <-chan struct{}) {
+		ready := make(chan struct{})
+		job, err := server.srv.jobs.Start(spec, func(ctx context.Context, r *jobs.Reporter) {
+			r.Finish("n1", jobs.ItemDone, "", "", map[string]string{"digest": "sha256:1"})
+			r.Update("n2", func(it *jobs.Item) { it.State = jobs.ItemRunning })
+			close(ready)
+			select {
+			case <-until(ctx):
+				r.Finish("n2", jobs.ItemCancelled, jobs.CodeCancelled, "Cancelled.", nil)
+			case <-ctx.Done():
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return job, ready
+	}
+	byManager, managerReady := park(func(context.Context) <-chan struct{} { return signal.Done() })
+	byClose, closeReady := park(func(context.Context) <-chan struct{} { return nil })
+	testsupport.Await(t, "the run a manager ends", managerReady)
+	testsupport.Await(t, "the run the hub ends", closeReady)
+
+	server.cancel()
+	// The first job has ended before the server closes its hub: only the signal says that the server is stopping.
+	ended, err := server.srv.jobs.Wait(testsupport.Context(t), byManager.ID)
+	if err != nil || ended.State != jobs.JobInterrupted {
+		t.Errorf("the job a manager ended on the signal = %q (%v), want interrupted", ended.State, err)
+	}
+	server.shutDown()
+
+	next := startAgain(t, dir)
+	for name, job := range map[string]jobs.Job{"ended by its manager": byManager, "ended by Close": byClose} {
+		code, body := next.readJob(job.ID, next.cookie)
+		got := decodeJob(t, code, body)
+		if got.State != jobs.JobInterrupted || got.FinishedAt == "" || len(got.Items) != 2 {
+			t.Errorf("%s: %s, want interrupted with an end and both items", name, body)
+			continue
+		}
+		if it := got.Items[0]; it.State != jobs.ItemDone || it.Result["digest"] != "sha256:1" {
+			t.Errorf("%s: the finished item reads %+v, want done with its result", name, it)
+		}
+		if it := got.Items[1]; it.State != jobs.ItemFailed || it.Code != jobs.CodeInterrupted {
+			t.Errorf("%s: the running item reads %q %q, want failed interrupted", name, it.State, it.Code)
+		}
 	}
 }
