@@ -195,7 +195,7 @@ export interface paths {
         put?: never;
         /**
          * Restore an uploaded backup over this instance
-         * @description Replaces everything in this TierPlan with the uploaded backup. The backup is opened, migrated to this version, re-keyed to this instance's master key and verified on a private copy first; nothing live changes until all of that has worked. Then TierPlan saves the current database as backups/prerestore-<time>.db, swaps the restored one in and restarts itself. The answer is 202 and TierPlan is unreachable for a moment; everyone is signed out, including the caller. confirm must be this instance's name (422 confirm_mismatch). The same refusals as the check apply and leave everything as it was, and 429 rate_limited when the caller has used their attempts. Audited in the restored log as audit.reanchored then backup.restored; a refused restore is recorded in this log as backup.failed (stage restore_apply) with a reason. Needs backup.manage.
+         * @description Replaces everything in this TierPlan with the uploaded backup. The backup is opened, migrated to this version, re-keyed to this instance's master key and verified on a private copy first; nothing live changes until all of that has worked. Then TierPlan saves the current database as backups/prerestore-<time>.db, swaps the restored one in and restarts itself. The answer is 202 and TierPlan is unreachable for a moment; everyone is signed out, including the caller. confirm must be this instance's name (422 confirm_mismatch). The same refusals as the check apply and leave everything as it was, and 429 rate_limited when the caller has used their attempts. Audited in the restored log as audit.reanchored then backup.restored; a refused restore is recorded in this log as backup.failed (stage restore_apply) with a reason. From the moment it is accepted the restore is a job: the 202 carries jobId, statusUrl, Location and Retry-After. The restore signs everyone out, so how it ended is read after the restart, by a signed-in instance admin of the instance that is then running; a token cannot read it. This route offers neither wait=true nor an Idempotency-Key. 503 jobs_unavailable when the job cannot be recorded, and nothing is replaced. Needs backup.manage.
          */
         post: operations["applyRestore"];
         delete?: never;
@@ -5518,7 +5518,7 @@ export interface paths {
         };
         /**
          * A job's status
-         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. A job's status can be read for 7 days after it ends. Only the 5,000 newest ended jobs are kept, so when there are many an older one is dropped sooner, but never one that ended in the last 24 hours. A restart of TierPlan does not lose it, and a job that was running when TierPlan stopped reads interrupted. A large result read later can come back without its detail texts and results, and then says shortened. A 404 job_not_found means the job is unknown, is no longer kept, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate, is shown only to a signed-in instance admin and never to a token, whoever started it. Restores are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
+         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. A job's status can be read for 7 days after it ends. Only the 5,000 newest ended jobs are kept, so when there are many an older one is dropped sooner, but never one that ended in the last 24 hours. A restart of TierPlan does not lose it, and a job that was running when TierPlan stopped reads interrupted. A large result read later can come back without its detail texts and results, and then says shortened. A 404 job_not_found means the job is unknown, is no longer kept, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate and the restore of a backup, is shown only to a signed-in instance admin and never to a token, whoever started it. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
          */
         get: operations["getJob"];
         put?: never;
@@ -13474,7 +13474,7 @@ export interface components {
             id: string;
             /** @description The job's items, in order */
             items: components["schemas"]["JobItemBody"][] | null;
-            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert or acme (a run for TierPlan's own HTTPS certificate) */
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate) or backup_restore (a restore of a backup from Settings) */
             kind: string;
             /** @description True when the stored job was too large and the detail texts, and then the results, of its items were left out */
             shortened?: boolean;
@@ -15063,8 +15063,12 @@ export interface components {
             windowMinutes: number;
         };
         RestoreApplyBody: {
+            /** @description The job of the restore. After the restart a signed-in instance admin reads how it ended at statusUrl */
+            jobId: string;
             /** @description Always true: TierPlan is swapping the database and restarting, and everyone is signed out */
             restarting: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         RestoreApplyInputBody: {
             /** @description The name of this instance, typed to confirm that everything in it is replaced */
@@ -16513,6 +16517,10 @@ export interface components {
             publicUrl: string;
             /** @description True when TIERPLAN_PUBLIC_URL fixes the public URL */
             publicUrlLocked: boolean;
+        };
+        SetupRestoreApplyBody: {
+            /** @description Always true: TierPlan is swapping the database and restarting, and everyone is signed out */
+            restarting: boolean;
         };
         SetupRestoreApplyInputBody: {
             /** @description The passphrase the backup was made with */
@@ -22011,6 +22019,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -35456,7 +35466,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RestoreApplyBody"];
+                    "application/json": components["schemas"]["SetupRestoreApplyBody"];
                 };
             };
             /** @description Error */

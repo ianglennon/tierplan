@@ -231,6 +231,8 @@ func TestJobVisibilityOfAnInstanceJob(t *testing.T) {
 		{"started by the scheduler", jobs.Job{ID: "job-acme-auto", Kind: acme.JobKind, Owner: acme.OwnerScheduler}, false},
 		{"started by a disabled admin", jobs.Job{ID: "job-acme-off", Kind: acme.JobKind, Owner: "user:rootoff"}, false},
 		{"carrying an environment", jobs.Job{ID: "job-acme-env", Kind: acme.JobKind, Owner: "user:owner", EnvID: "env-b"}, false},
+		// The restore of a backup is nobody's: the accounts of the instance it restores may be another's (D-31).
+		{"a restore of the whole instance", jobs.Job{ID: "job-backup", Kind: restoreJobKind}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -31,6 +31,17 @@ const problemJobNotFound = "job_not_found"
 // (internal/api/updates_stack.go). It has no environment and is named here so the table says it is not served.
 const jobRestoreKind = "stack.restore"
 
+// restoreJobKind is the kind of the restore of a backup from Settings, a job of the whole instance (D-28, D-29). It is not
+// jobRestoreKind, which is the step of an image update.
+const restoreJobKind = "backup_restore"
+
+// RestoreJobKind and RestoreJobLabel are the kind and the one item's label of the restore of a backup, for the start after
+// it, which writes how it ended (D-30).
+const (
+	RestoreJobKind  = restoreJobKind
+	RestoreJobLabel = "Restore the backup"
+)
+
 // jobRouteDescription is the OpenAPI description of GET /api/jobs/{jobId} (D-17, D-29, D-31, D-33).
 const jobRouteDescription = "The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. " +
 	"A job's status can be read for 7 days after it ends. Only the 5,000 newest ended jobs are kept, so when there are many an older one is dropped sooner, but never one that ended in the last 24 hours. " +
@@ -39,8 +50,7 @@ const jobRouteDescription = "The status of one job: its state and each item's pr
 	"A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. " +
 	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
 	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
-	"A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate, is shown only to a signed-in instance admin and never to a token, whoever started it. " +
-	"Restores are not served here. " +
+	"A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate and the restore of a backup, is shown only to a signed-in instance admin and never to a token, whoever started it. " +
 	"Open to sessions and to read and write tokens. " +
 	"With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. " +
 	"A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. " +
@@ -103,7 +113,7 @@ type JobItemBody struct {
 // owner or its output lines, which hold request data and identities that must not cross.
 type JobBody struct {
 	ID         string        `json:"id" doc:"The job's ID"`
-	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert or acme (a run for TierPlan's own HTTPS certificate)"`
+	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate) or backup_restore (a restore of a backup from Settings)"`
 	EnvID      string        `json:"envId" doc:"The environment the job works on, empty for a job of the whole instance"`
 	State      string        `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended"`
 	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
@@ -152,6 +162,7 @@ var jobRules = map[string]jobRule{
 	janitor.JobKind:     {},
 	ingresscert.JobKind: {},
 	acme.JobKind:        {instance: true, state: acmeJobState},
+	restoreJobKind:      {instance: true},
 	jobRestoreKind:      {notServed: true},
 }
 

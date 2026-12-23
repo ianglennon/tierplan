@@ -417,7 +417,7 @@ func pendingRestore(t *testing.T) (dir, snapshot string) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := backup.WriteMarker(dir, snapshot, now); err != nil {
+	if err := backup.WriteMarker(dir, snapshot, now, ""); err != nil {
 		t.Fatal(err)
 	}
 	return dir, snapshot

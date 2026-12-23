@@ -37,13 +37,13 @@ func TestJobRouteDescription(t *testing.T) {
 		fmt.Sprintf("in the last %d hours", int(jobstore.MinRetention/time.Hour)),
 	}
 	for _, want := range append([]string{"A restart of TierPlan does not lose it", "reads interrupted", "says shortened", "job_not_found", "jobs_unavailable", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job",
-		"A job of the whole instance", "only to a signed-in instance admin and never to a token"}, kept...) {
+		"A job of the whole instance", "the restore of a backup", "only to a signed-in instance admin and never to a token"}, kept...) {
 		if !strings.Contains(item.Get.Description, want) {
 			t.Errorf("the description lacks %q: %s", want, item.Get.Description)
 		}
 	}
 	// The hub's own limits are no longer a promise to a caller.
-	for _, gone := range []string{"in memory", "10 minutes", "200 newest", "lost when"} {
+	for _, gone := range []string{"in memory", "10 minutes", "200 newest", "lost when", "Restores are not served"} {
 		if strings.Contains(item.Get.Description, gone) {
 			t.Errorf("the description still says %q: %s", gone, item.Get.Description)
 		}

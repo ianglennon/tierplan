@@ -29,6 +29,10 @@ type Marker struct {
 	Snapshot string `json:"snapshot"`
 	// Started is when the swap happened.
 	Started time.Time `json:"started"`
+	// JobID is the job of the restore, whose end the next start writes (Phase 49, D-30): the restore replaces the database
+	// the job is written in, so its ID travels here. A marker without one is from an older version or from the setup wizard
+	// and has no job to finish.
+	JobID string `json:"jobId,omitempty"`
 }
 
 // SnapshotPath is where the snapshot is, or "" when there is none. Only the base
@@ -41,10 +45,11 @@ func (m Marker) SnapshotPath(dataDir string) string {
 }
 
 // WriteMarker records a swap. snapshotPath is what PreRestoreSnapshot returned,
-// empty when no database was replaced. The file is 0600, written whole and
-// flushed, with the directory, before WriteMarker returns.
-func WriteMarker(dataDir, snapshotPath string, started time.Time) error {
-	m := Marker{Started: started.UTC()}
+// empty when no database was replaced; jobID is the restore's job, empty when it
+// has none. The file is 0600, written whole and flushed, with the directory,
+// before WriteMarker returns.
+func WriteMarker(dataDir, snapshotPath string, started time.Time, jobID string) error {
+	m := Marker{Started: started.UTC(), JobID: jobID}
 	if snapshotPath != "" {
 		m.Snapshot = filepath.Base(snapshotPath)
 	}

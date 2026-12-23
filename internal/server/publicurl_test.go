@@ -158,7 +158,7 @@ func TestARestoredHTTPURLRollsTheRestoreBack(t *testing.T) {
 		instance.SettingPublicURL: "http://old.example",
 		"from_the_restore":        "yes",
 	})
-	if err := backup.WriteMarker(dir, snapshot, now); err != nil {
+	if err := backup.WriteMarker(dir, snapshot, now, ""); err != nil {
 		t.Fatal(err)
 	}
 

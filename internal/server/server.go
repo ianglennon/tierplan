@@ -1645,7 +1645,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Backup: api.BackupDeps{Store: st, Vault: vlt, Audit: aud, Instance: inst, DataDir: info.Path, Dir: backupDir, Scheduler: backups, AppVersion: buildinfo.Get().Version, MaxUploadBytes: cfg.BackupMaxUpload, Log: log},
 		Restore: api.RestoreDeps{
 			Uploads: backup.NewUploads(info.Path, cfg.BackupMaxUpload), Vault: vlt, Audit: aud, Instance: inst,
-			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log,
+			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log, Jobs: jobHub,
 			// Five tries at once, then one every 12 seconds, per signed-in user.
 			Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
 			Restart: func(swap func(context.Context) error) bool { return restart.request(RestartRequest{Swap: swap}) },

@@ -611,7 +611,7 @@ func TestSwapWithMarkerLeavesAMarkerThatNamesThePreRestoreSnapshot(t *testing.T)
 	staged := stagedFor(t, buildBackup(t, buildOpts{username: "bob"}), dir, target)
 	at := time.Date(2026, 10, 8, 3, 4, 5, 0, time.UTC)
 
-	snapshot, err := staged.SwapWithMarker(context.Background(), dir, at)
+	snapshot, err := staged.SwapWithMarker(context.Background(), dir, at, "job-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,8 +619,8 @@ func TestSwapWithMarkerLeavesAMarkerThatNamesThePreRestoreSnapshot(t *testing.T)
 	if err != nil || !pending {
 		t.Fatalf("marker pending = %v, err %v", pending, err)
 	}
-	if m.SnapshotPath(dir) != snapshot || !m.Started.Equal(at) {
-		t.Fatalf("marker = %+v, want the snapshot %s started %s", m, snapshot, at)
+	if m.SnapshotPath(dir) != snapshot || !m.Started.Equal(at) || m.JobID != "job-1" {
+		t.Fatalf("marker = %+v, want the snapshot %s started %s for the job job-1", m, snapshot, at)
 	}
 	if got := usersOf(t, dir); got != "bob" {
 		t.Fatalf("live users = %q, want bob", got)
@@ -641,7 +641,7 @@ func TestSwapWithMarkerThatCannotWriteTheMarkerDoesNotReplaceTheDatabase(t *test
 		t.Fatal(err)
 	}
 
-	if _, err := staged.SwapWithMarker(context.Background(), dir, time.Now().UTC()); err == nil {
+	if _, err := staged.SwapWithMarker(context.Background(), dir, time.Now().UTC(), ""); err == nil {
 		t.Fatal("SwapWithMarker succeeded although the marker could not be written")
 	}
 	if got := usersOf(t, dir); got != "alice,gone" {
