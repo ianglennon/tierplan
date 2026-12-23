@@ -41,6 +41,9 @@ const (
 	codeNameAdded = "name_added"
 )
 
+// detailNotReached is the detail of a target the request ended before.
+const detailNotReached = "The request was cancelled before this target was reached."
+
 // scopeUnused is the scope of a remove request that bulk-deletes unused images, tagged or not. The
 // other scope, dangling, is the default (D-07).
 const scopeUnused = "unused"
@@ -170,7 +173,7 @@ func registerImageRemove(r *httpx.Router, d ImagesDeps) {
 			"With scope unused every target, even a single one, is removed only when nothing is found to use it, judged again on its node just before the removal on the names and labels the engine reports then; a target that something holds is skipped with a code that says what and writes no audit row. " +
 			"What may hold an image, in the order that decides which is answered: a container on its node, running or not, or a vulnerability scan reading it; a swarm service, by its current spec or the one it would roll back to; a stack of the environment, by its draft, its latest good revision or that revision's pins; the tierplan.keep=true label or a keep from the Janitor page; and a grace of one hour since the image was pulled or tagged, or first seen by TierPlan where the engine has no such time. A delete never starts that clock. " +
 			"The services, stacks, keeps and first-seen times are read once per request; each image's names, labels and containers are read again on its node. A source that cannot be read keeps every image it could have held: cannot_tell, with the source. " +
-			"A skipped result names what held the image in users, userCount, source and until. An image that has names is removed by untagging the names that were checked, tags before digests, and goes with its last one: it is never deleted by ID, so a name added meanwhile keeps it (name_added), and what had been taken off it by then is audited as image.untagged. The request holds the environment's operation lock: while a deploy, an update, a janitor run or another such delete holds it, the whole request is refused with 409 operation_locked, nothing is read from a node, sent or audited, and it is never queued. A client that sends a long delete in several requests takes and frees the lock once per request. " +
+			"A skipped result names what held the image in users, userCount, source and until. An image that has names is removed by untagging the names that were checked, tags before digests, and goes with its last one: it is never deleted by ID, so a name added meanwhile keeps it (name_added), and what had been taken off it by then is audited as image.untagged. That holds however a removal stops after some names came off, a refusal by the engine or a lost connection included: the image was not removed, namesRemoved says how many names are gone and the audit row is image.untagged. Once the removal of an image has begun it is seen through even when the caller goes away; an image not yet begun is left alone. The request holds the environment's operation lock: while a deploy, an update, a janitor run or another such delete holds it, the whole request is refused with 409 operation_locked, nothing is read from a node, sent or audited, and it is never queued. A client that sends a long delete in several requests takes and frees the lock once per request. " +
 			"Needs images.delete (Operator) on the environment. " +
 			"With more than one target (or a bulkId sent) every audit row of the request carries the same bulk detail, a UUIDv7 the server makes when the client sends none, and the response returns it. " +
 			"Every attempt on an image the node has is audited as image.removed, failures included.",
@@ -288,6 +291,8 @@ type imageOutcome struct {
 	removed, asRemove bool
 	// skipped says the image was left alone on purpose by a guard of scope unused.
 	skipped bool
+	// namesRemoved is how many names came off an image of scope unused that was not removed.
+	namesRemoved int
 	// block is what held an image of scope unused: the guard's own, or the containers found when the
 	// engine refused.
 	block janitor.ImageBlock
@@ -306,7 +311,7 @@ func runImageOps(ctx context.Context, d ImagesDeps, p *rbac.Principal, envID, us
 		g.Go(func() error {
 			release, err := lim.acquire(ctx, op.nodeID)
 			if err != nil {
-				out[i] = imageOutcome{code: codeActionFailed, detail: "The request was cancelled before this target was reached."}
+				out[i] = imageOutcome{code: codeActionFailed, detail: detailNotReached}
 				return nil
 			}
 			defer release()
@@ -516,7 +521,7 @@ func removeImages(ctx context.Context, d ImagesDeps, p *rbac.Principal, envID, e
 	outs := runImageOps(ctx, d, p, envID, in.UserAgent, bulkID, chk, ops)
 	results := make([]ImageRemoveResult, len(outs))
 	for i, o := range outs {
-		results[i] = ImageRemoveResult{NodeID: ops[i].nodeID, ImageID: ops[i].imageID, Result: actionDone}
+		results[i] = ImageRemoveResult{NodeID: ops[i].nodeID, ImageID: ops[i].imageID, Result: actionDone, NamesRemoved: o.namesRemoved}
 		if o.code != "" {
 			results[i].Result, results[i].Code, results[i].Detail = actionFailed, o.code, o.detail
 			if o.code == codeNotDangling || o.skipped {

@@ -4,6 +4,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -335,9 +336,13 @@ func TestUnusedDeleteKeepsAnImageThatGainsAName(t *testing.T) {
 	f.fake.Reconfigure(cfg)
 	post := f.imageDeleter(t, e, "ops", "operator")
 
-	got := removedBody(t, post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree)), 1)
+	rec := post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree))
+	got := removedBody(t, rec, 1)
 	if r := got.Results[0]; r.Result != "skipped" || r.Code != "name_added" {
 		t.Fatalf("result = %+v, want skipped name_added", r)
+	}
+	if n := heldResults(t, rec.Body.Bytes())[0].NamesRemoved; n != 2 {
+		t.Fatalf("namesRemoved = %d, want the two tags", n)
 	}
 	if names, want := deletedNames(f.fake), []string{"app:1", "app:2"}; !slices.Equal(names, want) {
 		t.Fatalf("deletes = %v, want the two tags and nothing after the new name was seen", names)
@@ -358,7 +363,11 @@ func TestUnusedDeleteOfAnImageTheEngineKeepsSaysTheNamesWent(t *testing.T) {
 	f, e := unusedEnv(t, cfg)
 	post := f.imageDeleter(t, e, "ops", "operator")
 
-	got := removedBody(t, post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree)), 1)
+	rec := post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree))
+	got := removedBody(t, rec, 1)
+	if n := heldResults(t, rec.Body.Bytes())[0].NamesRemoved; n != 3 {
+		t.Fatalf("namesRemoved = %d, want both tags and the digest", n)
+	}
 	r := got.Results[0]
 	if r.Result != "failed" || r.Code != "action_failed" || r.Detail != "The names of app:1 were removed, but the engine kept the image, as it does when another image is built on it." {
 		t.Fatalf("result = %+v", r)
@@ -436,7 +445,11 @@ func TestUnusedDeleteLeavesANameThatMoved(t *testing.T) {
 			}
 			f.fake.Reconfigure(cfg)
 
-			got := removedBody(t, post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree)), 1)
+			rec := post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree))
+			got := removedBody(t, rec, 1)
+			if n := heldResults(t, rec.Body.Bytes())[0].NamesRemoved; n != len(tc.writes) {
+				t.Fatalf("namesRemoved = %d, want %d", n, len(tc.writes))
+			}
 			if r := got.Results[0]; r.Result != "failed" || r.Code != "action_failed" || r.Detail != tc.detail {
 				t.Fatalf("result = %+v, want %q", r, tc.detail)
 			}
@@ -468,6 +481,125 @@ func TestUnusedDeleteAnEngineRefusalIsInUse(t *testing.T) {
 	if rows := f.imageAudits(t); len(rows) != 1 || rows[0].Details["code"] != "image_in_use" {
 		t.Fatalf("audit rows = %+v, want one for the attempt", rows)
 	}
+}
+
+// A step that fails after a name came off leaves the image with fewer names. The answer says so and
+// the audit says untagged, not removed, whatever the step failed with.
+func TestUnusedDeleteThatStopsPartWaySaysNamesWent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		// then is how the engine behaves from the first untag on.
+		then                 func(*dockertest.FakeConfig)
+		result, code, detail string
+	}{
+		{
+			name: "a container starts from the second name",
+			then: func(c *dockertest.FakeConfig) {
+				c.Containers = []dockertest.FakeContainer{{ID: "c-new", Names: []string{"/late-web"}, Image: "app:2", ImageID: unFree, State: "running"}}
+			},
+			result: "skipped", code: "image_in_use",
+			detail: "Some of its names were already removed. Used by container late-web. Remove the container first.",
+		},
+		{
+			name:   "the engine refuses and no container explains it",
+			then:   func(c *dockertest.FakeConfig) { c.BusyImages = []string{unFree} },
+			result: "skipped", code: "image_in_use",
+			detail: "Some of its names were already removed. ",
+		},
+		{
+			name:   "the connection is lost",
+			then:   func(c *dockertest.FakeConfig) { c.DropWrites = true },
+			result: "failed", code: "action_failed",
+			detail: "Some of its names were already removed. ",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := oneImage("app:1", "app:2")
+			f, e := unusedEnv(t, cfg)
+			post := f.imageDeleter(t, e, "ops", "operator")
+			cfg = tagged(f, cfg, 2*time.Hour)
+			var once sync.Once
+			cfg.OnWrite = func(string) {
+				once.Do(func() {
+					after := cfg
+					after.OnWrite = nil
+					tc.then(&after)
+					f.fake.Reconfigure(after)
+				})
+			}
+			f.fake.Reconfigure(cfg)
+
+			r := heldResults(t, post("remove", removeUnusedJSON(unusedBulk, e.ID, unFree)).Body.Bytes())[0]
+			if r.Result != tc.result || r.Code != tc.code || !strings.HasPrefix(r.Detail, tc.detail) || r.NamesRemoved != 1 {
+				t.Fatalf("result = %+v, want %s %s with one name removed and a detail starting %q", r, tc.result, tc.code, tc.detail)
+			}
+			if names, want := deletedNames(f.fake), []string{"app:1", "app:2"}; !slices.Equal(names, want) || forced(f.fake) {
+				t.Fatalf("writes = %v, want the two tags, unforced", f.fake.Writes())
+			}
+			rows := f.imageAudits(t)
+			if len(rows) != 1 || rows[0].Action != audit.ActionImageUntagged || rows[0].Result != string(audit.ResultFailure) || rows[0].Details["code"] != tc.code {
+				t.Fatalf("audit rows = %+v, want one failed image.untagged with code %s", rows, tc.code)
+			}
+		})
+	}
+}
+
+// A page that closes while an image is being removed does not leave it half untagged.
+func TestUnusedDeleteBegunIsSeenThroughWhenThePageCloses(t *testing.T) {
+	t.Parallel()
+	cfg := oneImage("app:1", "app:2")
+	f, e := unusedEnv(t, cfg)
+	cookie, csrf := f.signInAs(t, e, "ops", "operator")
+	ctx, closePage := context.WithCancel(testsupport.Context(t))
+	defer closePage()
+	cfg = tagged(f, cfg, 2*time.Hour)
+	cfg.OnWrite = func(string) { closePage() }
+	f.fake.Reconfigure(cfg)
+
+	f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + e.ID + "/images/remove", body: removeUnusedJSON(unusedBulk, e.ID, unFree),
+		cookie: cookie, csrf: csrf, ctx: ctx})
+	if names, want := deletedNames(f.fake), []string{"app:1", "app:2"}; !slices.Equal(names, want) {
+		t.Fatalf("deletes = %v, want both names", names)
+	}
+	rows := f.imageAudits(t)
+	if len(rows) != 1 || rows[0].Action != audit.ActionImageRemoved || rows[0].Result != string(audit.ResultSuccess) {
+		t.Fatalf("audit rows = %+v, want one image.removed", rows)
+	}
+}
+
+// A request that ends before an image's removal has begun does not start it.
+func TestUnusedDeleteNotBegunIsNotStartedWhenThePageCloses(t *testing.T) {
+	t.Parallel()
+	f, e := unusedEnv(t, oneImage("app:1", "app:2"))
+	ctx, closePage := context.WithCancel(testsupport.Context(t))
+	defer closePage()
+	// The judge asks whether a scan is reading the image after every read of it has been answered and
+	// before the removal, so the page closes exactly between the two.
+	f.imagesDeps = func(d *api.ImagesDeps) { d.Exporting = askedExports(closePage) }
+	f.h = f.build(t)
+	cookie, csrf := f.signInAs(t, e, "ops", "operator")
+
+	f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + e.ID + "/images/remove", body: removeUnusedJSON(unusedBulk, e.ID, unFree),
+		cookie: cookie, csrf: csrf, ctx: ctx})
+	if ctx.Err() == nil {
+		t.Fatal("the image was never judged")
+	}
+	if w := imageWrites(f.fake); len(w) != 0 {
+		t.Fatalf("writes = %v, want none", w)
+	}
+	if rows := f.imageAudits(t); len(rows) != 0 {
+		t.Fatalf("audit rows = %+v, want none", rows)
+	}
+}
+
+// askedExports is a scan service that is exporting nothing and runs itself when it is asked.
+type askedExports func()
+
+func (a askedExports) Exporting(string, string, string) bool {
+	a()
+	return false
 }
 
 func TestUnusedDeleteTakesTheLock(t *testing.T) {
@@ -608,6 +740,8 @@ type heldResult struct {
 	UserCount int                 `json:"userCount"`
 	Source    string              `json:"source"`
 	Until     string              `json:"until"`
+	// NamesRemoved is how many names came off an image that was not removed.
+	NamesRemoved int `json:"namesRemoved"`
 }
 
 // users writes each user as kind:name.

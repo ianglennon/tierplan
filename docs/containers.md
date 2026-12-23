@@ -430,7 +430,11 @@ An image is **not** deleted in bulk while any of these holds it, and its row say
 
 One name in use keeps every name of an image. Deleting removes the names you saw, and the image
 goes with its last one; an image that gains a name meanwhile is kept under it. Every image is
-checked again on its node just before it is removed, and nothing is removed with force. TierPlan
+checked again on its node just before it is removed, and nothing is removed with force. A
+removal can still stop after some names came off, for example when a container starts from one of
+the others or the node is lost: the result then says that names are gone, and the audit log records
+the image as untagged, not removed. Once an image's removal has begun, closing the page does not
+stop it. TierPlan
 can't see anything else that expects an image, such as a `docker run` in a cron job: check the
 names in the dialog. A removed image has to be pulled again, and one that was built on the
 host can't be.

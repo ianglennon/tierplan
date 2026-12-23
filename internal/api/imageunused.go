@@ -214,10 +214,20 @@ func (e *imageHeldError) Error() string { return "api: the image is held: " + e.
 // returns an error. Nothing is removed on the strength of the list the request read: inside the one
 // call to the node the image's names and labels and the node's containers are read again, the copy is
 // judged on those, and only the names it was judged on are taken off.
+//
+// The reads end with the request. Once the removal has begun it does not: names come off one call at a
+// time, so a closed page would leave the image half untagged. It has a time limit of its own, as the
+// container remove does. However it then fails, an image that lost names is answered and audited as
+// untagged, with how many in namesRemoved.
 func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck, op imageOp) imageOutcome {
 	out := imageOutcome{ref: shortImageID(op.imageID), attempted: true, asRemove: true}
+	var res dockerx.ImageNamesResult
 	fail := func(code, detail string) imageOutcome {
 		out.code, out.detail = code, detail
+		// Names that came off an image that was not removed make the act an untag, however it ended.
+		if n := len(res.Untagged); n > 0 {
+			out.asRemove, out.namesRemoved = false, n
+		}
 		return out
 	}
 	n := slices.IndexFunc(chk.agg.Nodes, func(n envs.NodeRef) bool { return n.ID == op.nodeID })
@@ -233,9 +243,10 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 	row := chk.agg.Images[i]
 	out.ref = imageRef(row.RepoTags, op.imageID)
 
-	var res dockerx.ImageNamesResult
 	// inUse are the containers found when the engine refused the removal.
 	var inUse []string
+	// begun says that the removal was started, which a request that has ended no longer does.
+	begun := false
 	writeCtx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	err := d.Aggregator.WriteOnNode(writeCtx, envID, op.nodeID, func(c *dockerx.Client) error {
@@ -274,10 +285,16 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 		if block, held := janitor.JudgeUnused(judged, holds, d.now()); held {
 			return &imageHeldError{block: block}
 		}
-		res, e = c.ImageRemoveNames(writeCtx, op.imageID, names)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		begun = true
+		removeCtx, cancelRemove := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+		defer cancelRemove()
+		res, e = c.ImageRemoveNames(removeCtx, op.imageID, names)
 		if dockerx.IsConflict(e) {
 			// One more read, to name what the engine found.
-			users, usersErr := c.ImageUsers(writeCtx, op.imageID)
+			users, usersErr := c.ImageUsers(removeCtx, op.imageID)
 			if usersErr != nil {
 				d.Log.Warn("could not read the containers after the engine refused an image removal", "environment", envID, "node", op.nodeID, "error", usersErr)
 			}
@@ -288,23 +305,33 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 
 	// An image or a name is only reported as touched when something was taken off it.
 	touched := len(res.Untagged) > 0
+	// partly is said before the reason an image was left with fewer names.
+	partly := func(detail string) string {
+		if !touched {
+			return detail
+		}
+		return clipDetail("Some of its names were already removed. " + detail)
+	}
 	var held *imageHeldError
 	switch {
 	case errors.As(err, &held):
 		out.attempted, out.skipped, out.block = false, true, held.block
 		return fail(held.block.Code, heldDetail(node, held.block))
+	case err != nil && !begun && ctx.Err() != nil:
+		out.attempted = false
+		return fail(codeActionFailed, detailNotReached)
 	case dockerx.IsConflict(err):
 		// A container started, or something else came to use the image, after it was judged: the
 		// engine refused the call.
 		out.skipped = true
 		if len(inUse) == 0 {
-			return fail(codeImageInUse, "The engine still needs this image, for example because another image was built from it, so it was kept.")
+			return fail(codeImageInUse, partly("The engine still needs this image, for example because another image was built from it, so it was kept."))
 		}
 		out.block = janitor.ImageBlock{Code: janitor.UnusedInUse}
 		for _, name := range slices.Sorted(slices.Values(inUse)) {
 			out.block.Users = append(out.block.Users, janitor.ImageUser{Kind: janitor.UserContainer, Name: name})
 		}
-		return fail(codeImageInUse, heldDetail(node, out.block))
+		return fail(codeImageInUse, partly(heldDetail(node, out.block)))
 	case errors.Is(err, dockerx.ErrImageKeptUnnamed):
 		// The image stays and has no name. What was taken off it, if anything, was an untag.
 		out.attempted, out.asRemove = touched, false
@@ -312,11 +339,11 @@ func runUnusedOp(ctx context.Context, d ImagesDeps, envID string, chk imageCheck
 	case err != nil:
 		code, detail := imageRemoveError(out.ref, err)
 		out.attempted = touched || code != codeNotFound
-		return fail(code, detail)
+		return fail(code, partly(detail))
 	case len(res.Left) > 0:
 		// The image stays. What was taken off it, if anything, was an untag.
 		out.attempted, out.skipped, out.asRemove = touched, true, false
-		return fail(codeNameAdded, "It got a new name while being deleted, so it was kept. Some older names may already be gone.")
+		return fail(codeNameAdded, partly("It got a new name while being deleted, so it was kept."))
 	}
 	out.removed = true
 	return out
