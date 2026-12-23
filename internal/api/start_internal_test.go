@@ -172,6 +172,10 @@ func TestStartWaitAfterAStartAnswersAnErrorForTheCredentialOnly(t *testing.T) {
 	}
 }
 
+// quietRecheck is a recheck that never ends a wait. A probe's router has no checker, so its own recheck would refuse the
+// credential at the first tick, and a test would pass or fail on whether its job ended before that.
+func quietRecheck(context.Context, JobsDeps, *rbac.Principal, string) error { return nil }
+
 // The hub the start helper waits on does not have the job, and a job whose sight cannot be checked at its end: both are the
 // plain 202 too.
 func TestStartWaitWithoutItsJobAnswers202(t *testing.T) {
@@ -179,13 +183,16 @@ func TestStartWaitWithoutItsJobAnswers202(t *testing.T) {
 
 	t.Run("the hub does not have it", func(t *testing.T) {
 		t.Parallel()
-		rec := testsupport.Await(t, "the start's answer", sendProbe(probeStart(t, waitReviewDeps(t), startedProbe("0198-gone"))))
+		d := waitReviewDeps(t)
+		d.recheck = quietRecheck
+		rec := testsupport.Await(t, "the start's answer", sendProbe(probeStart(t, d, startedProbe("0198-gone"))))
 		assertProbeAnswer(t, rec, http.StatusAccepted, "0198-gone")
 	})
 
 	t.Run("its sight cannot be checked", func(t *testing.T) {
 		t.Parallel()
 		d := waitReviewDeps(t)
+		d.recheck = quietRecheck
 		st := storetest.New(t)
 		d.Checker = rbac.NewChecker(st)
 		if err := st.Close(); err != nil {
@@ -203,8 +210,7 @@ func TestStartWaitWithoutItsJobAnswers202(t *testing.T) {
 func TestStartWaitWhileTheHubCloses(t *testing.T) {
 	t.Parallel()
 	d := waitReviewDeps(t)
-	// The probe's router has no checker, so its own recheck would refuse at the first tick.
-	d.recheck = func(context.Context, JobsDeps, *rbac.Principal, string) error { return nil }
+	d.recheck = quietRecheck
 	job, err := d.Hub.Start(jobs.Spec{Kind: pullJobKind, EnvID: "env-a", Owner: "user:owner", Items: []jobs.ItemSpec{{ID: "i1", Label: "one"}}},
 		func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() })
 	if err != nil {
