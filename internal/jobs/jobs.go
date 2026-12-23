@@ -173,6 +173,9 @@ type Item struct {
 	Subs  []Sub `json:"subs"`
 	// Result is what a finished item produced: a digest, for a pull.
 	Result map[string]string `json:"result"`
+	// StoredResult is what a Persister keeps in place of Result, for a result that holds more than may be stored; nil when
+	// Result is stored as it is. No answer of any route shows it. Reporter.StoreResult sets it.
+	StoredResult map[string]string `json:"-"`
 }
 
 // Job is a job as a reader sees it. A Job returned by the hub is a copy: changing it
@@ -613,6 +616,18 @@ func (r *Reporter) Finish(itemID, state, code, message string, result map[string
 	h.finishIfAllLocked(e)
 }
 
+// StoreResult sets what a Persister keeps in place of the result the item is going to finish with. Call it before Finish:
+// an item that has ended is not changed.
+func (r *Reporter) StoreResult(itemID string, result map[string]string) {
+	h, e := r.h, r.e
+	itemID = r.scope + itemID
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if it := e.item(itemID); it != nil && !terminal(it.State) {
+		it.StoredResult = maps.Clone(result)
+	}
+}
+
 func terminal(state string) bool {
 	return state == ItemDone || state == ItemFailed || state == ItemCancelled || state == ItemSkipped
 }
@@ -1051,6 +1066,7 @@ func copyItem(it Item) Item {
 	if it.Result == nil {
 		it.Result = map[string]string{}
 	}
+	it.StoredResult = maps.Clone(it.StoredResult)
 	return it
 }
 

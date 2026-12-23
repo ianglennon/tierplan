@@ -70,10 +70,14 @@ type item struct {
 }
 
 // encodeItems is the items column of a job: a JSON list, empty and never null for a job without items. Above MaxItemsBytes
-// the details are left out, and then the results; shortened says that something was. The items given are not changed.
+// the details are left out, and then the results; shortened says that something was. An item's StoredResult, when it has one,
+// is kept in place of its Result. The items given are not changed.
 func encodeItems(items []jobs.Item) (column string, shortened bool, err error) {
 	out := make([]item, 0, len(items))
 	for _, it := range items {
+		if it.StoredResult != nil {
+			it.Result = it.StoredResult
+		}
 		out = append(out, item{
 			ID: it.ID, Label: it.Label, Parent: it.Parent, Kind: it.Kind, State: it.State, Code: it.Code, Message: it.Message,
 			Detail: it.Detail, Current: it.Current, Total: it.Total, Unit: it.Unit, Done: it.Done, Count: it.Count, Result: it.Result,

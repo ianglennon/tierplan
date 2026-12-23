@@ -98,17 +98,30 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 	}
 
 	// The manager refuses an edit and repeats a value of the service's spec in its words. The words are kept in the result, for
-	// the starter alone: the record holds them, and the scrub on read is what keeps them from everyone else, before and after
-	// the hub forgets the job. A starter without secrets.reveal never had the value, so the record holds it nowhere.
+	// the starter alone, and the scrub on read is what keeps them from everyone else, before and after the hub forgets the job.
+	// A starter with secrets.reveal reads the value while the hub holds the job. The record never has it, so once the hub has
+	// forgotten the job they read the same words with the value hidden (D-47).
 	const refusal = "the manager refuses this spec: DB=" + editDB
-	for name, reveals := range map[string]bool{
-		"a service write, a starter without secrets.reveal": false,
-		"a service write, a starter with secrets.reveal":    true,
+	for name, tc := range map[string]struct {
+		reveals bool
+		// warns has the manager accept the edit and put the same words in a warning.
+		warns bool
+	}{
+		"a service write, a starter without secrets.reveal":           {},
+		"a service write, a starter with secrets.reveal":              {reveals: true},
+		"a service write with a warning, without secrets.reveal":      {warns: true},
+		"a service write with a warning, a starter who may reveal it": {reveals: true, warns: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			gate := stackopstest.NewFakeScanGate()
-			cfg := engineHolding([]string{editNewImage}, editableService(func(s *dockertest.FakeService) { s.UpdateError = refusal }))
+			cfg := engineHolding([]string{editNewImage}, editableService(func(s *dockertest.FakeService) {
+				if tc.warns {
+					s.UpdateWarnings = []string{refusal}
+				} else {
+					s.UpdateError = refusal
+				}
+			}))
 			var record *jobstore.Store
 			f, e := gatedServiceEnvOf(t, gate, func(f *envFix) {
 				record = jobstore.New(f.st, f.clk.now, slog.New(slog.DiscardHandler))
@@ -117,7 +130,7 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 				t.Cleanup(f.jobHub.Close)
 			}, cfg)
 			var starter *roleCaller
-			if reveals {
+			if tc.reveals {
 				starter = f.revealCaller(t, e, "starter-1")
 			} else {
 				starter = f.caller(t, e, "starter-1", "operator")
@@ -135,15 +148,15 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 				}
 				return rec.Body.String()
 			}
-			check := func(from string) {
+			check := func(from string, shown bool) {
 				t.Helper()
 				wantNoWords(t, "another reader's job "+from, read(other), editDB, "refuses this spec")
 				own := read(starter)
 				if !strings.Contains(own, "refuses this spec") {
 					t.Errorf("the starter's job %s = %s, want the manager's words: the failure was not met", from, own)
 				}
-				if got := strings.Contains(own, editDB); got != reveals {
-					t.Errorf("the starter's job %s holds the value: %v, want %v", from, got, reveals)
+				if got := strings.Contains(own, editDB); got != shown {
+					t.Errorf("the starter's job %s holds the value: %v, want %v", from, got, shown)
 				}
 			}
 
@@ -152,7 +165,7 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 				t.Fatal("the hub does not hold the job")
 			}
 			wantNoWords(t, "a label, detail or message", shownText(held.Items), editDB, "refuses this spec")
-			check("from the hub")
+			check("from the hub", tc.reveals)
 
 			// The hub writes a job's end behind the job and keeps the job until it has: Close returns once every end is written.
 			f.jobHub.Close()
@@ -165,10 +178,8 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 				t.Fatalf("record: found %v, %v", found, err)
 			}
 			wantNoWords(t, "a stored label, detail or message", shownText(row.Items), editDB, "refuses this spec")
-			if !reveals {
-				wantNoWords(t, "the stored row", itemsText(t, row.Items), editDB)
-			}
-			check("from the record")
+			wantNoWords(t, "the stored row", itemsText(t, row.Items), editDB)
+			check("from the record", false)
 		})
 	}
 

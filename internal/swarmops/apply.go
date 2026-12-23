@@ -40,6 +40,9 @@ type Outcome struct {
 	// objects of a failed write did.
 	Steps   []ApplyStep
 	Cleanup CleanupReport
+	// Mask hides the secret-bearing values of the service's spec, the current one's included, and any TierPlan API token in a
+	// text, whoever the caller is: for a copy that is kept. Nil when the write ended before the spec was judged.
+	Mask func(string) string
 }
 
 // ApplyResult is what an apply did. It is filled as far as the work got, also when Apply returns an
@@ -110,6 +113,9 @@ func Apply(ctx context.Context, deps Deps, in ApplyInput) (ApplyResult, error) {
 // failure create_failed rather than update_failed.
 func (p *prepared) commit(ctx context.Context, deps Deps, c common, out *Outcome, creating bool, send func(ctx context.Context, raw []byte, auth string) ([]string, error)) error {
 	out.Steps = plannedSteps(p)
+	out.Mask = func(s string) string {
+		return redact.MaskTokens(redact.ScrubServiceText(redact.ScrubServiceText(s, p.merged), p.current))
+	}
 	info, auth, unresolved, err := p.pinImage(ctx, deps, c)
 	out.Image = info
 	if info.Pinned {

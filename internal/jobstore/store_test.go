@@ -79,6 +79,33 @@ func get(t *testing.T, s *jobstore.Store, id string) jobs.Job {
 	return job
 }
 
+// An item's StoredResult is what the record keeps in place of its result, at the end of the job.
+func TestTheStoredResultReplacesTheResult(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s, _ := newStore(t)
+	job := jobs.Job{
+		ID: "job-1", Kind: "service_write", Owner: "user:a", State: jobs.JobRunning, CreatedAt: time.Unix(1, 0).UTC(),
+		Items: []jobs.Item{{ID: "i1", Label: "one", State: jobs.ItemRunning}},
+	}
+	if err := s.Started(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	job.State, job.FinishedAt = jobs.JobFailed, time.Unix(2, 0).UTC()
+	job.Items[0].State = jobs.ItemFailed
+	job.Items[0].Result = map[string]string{"problem": "whole"}
+	job.Items[0].StoredResult = map[string]string{"problem": "masked"}
+	if err := s.Ended(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := get(t, s, "job-1").Items[0].Result, map[string]string{"problem": "masked"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("stored result = %v, want %v", got, want)
+	}
+	if job.Items[0].Result["problem"] != "whole" {
+		t.Error("recording the job changed the caller's result")
+	}
+}
+
 // A job is read back as it was recorded: at its start as running, at its end with everything the unified route shows.
 func TestAJobIsReadBackAsItWasRecorded(t *testing.T) {
 	t.Parallel()
