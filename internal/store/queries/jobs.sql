@@ -2,9 +2,9 @@
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
 -- name: InsertJob :exec
--- A job as it starts.
-INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+-- A job as it starts. idem_scope and idem_key name the key of its start, null for a start without one.
+INSERT INTO jobs (id, kind, env_id, owner, token_id, idem_scope, idem_key, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: FinishJob :execrows
 -- The end of a job. It is an update and never an insert: removing an environment takes its rows, and a job that
@@ -54,6 +54,39 @@ WHERE jobs.state <> 'running' AND jobs.finished_at < sqlc.arg(cutoff)
     ORDER BY newest.finished_at DESC, newest.id DESC
     LIMIT sqlc.arg(keep)
   );
+
+-- name: DeleteExpiredIdempotencyKey :exec
+-- One key whose lifetime is over, ahead of the purge, so that a new start may use it.
+DELETE FROM idempotency_keys
+WHERE scope = ? AND key_hash = ? AND created_at <= sqlc.arg(cutoff);
+
+-- name: InsertIdempotencyKey :execrows
+-- A key at its first use. No row is written when the key is there.
+INSERT INTO idempotency_keys (scope, key_hash, fingerprint, created_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (scope, key_hash) DO NOTHING;
+
+-- name: GetIdempotencyKey :one
+SELECT fingerprint, answer, created_at
+FROM idempotency_keys
+WHERE scope = ? AND key_hash = ?;
+
+-- name: ForgetKeyOfOldJobs :exec
+-- The jobs of an earlier use of a key, which a new use does not answer for.
+UPDATE jobs SET idem_scope = NULL, idem_key = NULL
+WHERE idem_scope = ? AND idem_key = ?;
+
+-- name: ListJobsOfKey :many
+-- The jobs started for a key, oldest first.
+SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
+FROM jobs
+WHERE idem_scope = ? AND idem_key = ?
+ORDER BY created_at, id;
+
+-- name: SaveIdempotencyAnswer :exec
+-- The first answer. One that is there is left as it is.
+UPDATE idempotency_keys SET answer = ?
+WHERE scope = ? AND key_hash = ? AND answer IS NULL;
 
 -- name: DeleteExpiredIdempotencyKeys :execrows
 DELETE FROM idempotency_keys

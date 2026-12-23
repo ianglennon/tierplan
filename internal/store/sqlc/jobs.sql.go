@@ -10,6 +10,23 @@ import (
 	"database/sql"
 )
 
+const deleteExpiredIdempotencyKey = `-- name: DeleteExpiredIdempotencyKey :exec
+DELETE FROM idempotency_keys
+WHERE scope = ? AND key_hash = ? AND created_at <= ?3
+`
+
+type DeleteExpiredIdempotencyKeyParams struct {
+	Scope   string
+	KeyHash string
+	Cutoff  int64
+}
+
+// One key whose lifetime is over, ahead of the purge, so that a new start may use it.
+func (q *Queries) DeleteExpiredIdempotencyKey(ctx context.Context, arg DeleteExpiredIdempotencyKeyParams) error {
+	_, err := q.db.ExecContext(ctx, deleteExpiredIdempotencyKey, arg.Scope, arg.KeyHash, arg.Cutoff)
+	return err
+}
+
 const deleteExpiredIdempotencyKeys = `-- name: DeleteExpiredIdempotencyKeys :execrows
 DELETE FROM idempotency_keys
 WHERE created_at < ?1
@@ -92,6 +109,46 @@ func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) (int64, er
 	return result.RowsAffected()
 }
 
+const forgetKeyOfOldJobs = `-- name: ForgetKeyOfOldJobs :exec
+UPDATE jobs SET idem_scope = NULL, idem_key = NULL
+WHERE idem_scope = ? AND idem_key = ?
+`
+
+type ForgetKeyOfOldJobsParams struct {
+	IdemScope sql.NullString
+	IdemKey   sql.NullString
+}
+
+// The jobs of an earlier use of a key, which a new use does not answer for.
+func (q *Queries) ForgetKeyOfOldJobs(ctx context.Context, arg ForgetKeyOfOldJobsParams) error {
+	_, err := q.db.ExecContext(ctx, forgetKeyOfOldJobs, arg.IdemScope, arg.IdemKey)
+	return err
+}
+
+const getIdempotencyKey = `-- name: GetIdempotencyKey :one
+SELECT fingerprint, answer, created_at
+FROM idempotency_keys
+WHERE scope = ? AND key_hash = ?
+`
+
+type GetIdempotencyKeyParams struct {
+	Scope   string
+	KeyHash string
+}
+
+type GetIdempotencyKeyRow struct {
+	Fingerprint string
+	Answer      sql.NullString
+	CreatedAt   int64
+}
+
+func (q *Queries) GetIdempotencyKey(ctx context.Context, arg GetIdempotencyKeyParams) (GetIdempotencyKeyRow, error) {
+	row := q.db.QueryRowContext(ctx, getIdempotencyKey, arg.Scope, arg.KeyHash)
+	var i GetIdempotencyKeyRow
+	err := row.Scan(&i.Fingerprint, &i.Answer, &i.CreatedAt)
+	return i, err
+}
+
 const getJob = `-- name: GetJob :one
 SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
 FROM jobs
@@ -129,12 +186,39 @@ func (q *Queries) GetJob(ctx context.Context, id string) (GetJobRow, error) {
 	return i, err
 }
 
+const insertIdempotencyKey = `-- name: InsertIdempotencyKey :execrows
+INSERT INTO idempotency_keys (scope, key_hash, fingerprint, created_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (scope, key_hash) DO NOTHING
+`
+
+type InsertIdempotencyKeyParams struct {
+	Scope       string
+	KeyHash     string
+	Fingerprint string
+	CreatedAt   int64
+}
+
+// A key at its first use. No row is written when the key is there.
+func (q *Queries) InsertIdempotencyKey(ctx context.Context, arg InsertIdempotencyKeyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, insertIdempotencyKey,
+		arg.Scope,
+		arg.KeyHash,
+		arg.Fingerprint,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const insertJob = `-- name: InsertJob :exec
 /* SPDX-License-Identifier: Apache-2.0
    SPDX-FileCopyrightText: 2026 The TierPlan Authors */
 
-INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO jobs (id, kind, env_id, owner, token_id, idem_scope, idem_key, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertJobParams struct {
@@ -143,6 +227,8 @@ type InsertJobParams struct {
 	EnvID      sql.NullString
 	Owner      string
 	TokenID    string
+	IdemScope  sql.NullString
+	IdemKey    sql.NullString
 	State      string
 	CreatedAt  int64
 	FinishedAt sql.NullInt64
@@ -150,7 +236,7 @@ type InsertJobParams struct {
 	Shortened  int64
 }
 
-// A job as it starts.
+// A job as it starts. idem_scope and idem_key name the key of its start, null for a start without one.
 func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) error {
 	_, err := q.db.ExecContext(ctx, insertJob,
 		arg.ID,
@@ -158,6 +244,8 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) error {
 		arg.EnvID,
 		arg.Owner,
 		arg.TokenID,
+		arg.IdemScope,
+		arg.IdemKey,
 		arg.State,
 		arg.CreatedAt,
 		arg.FinishedAt,
@@ -196,6 +284,66 @@ func (q *Queries) InsertRestoreDone(ctx context.Context, arg InsertRestoreDonePa
 	return err
 }
 
+const listJobsOfKey = `-- name: ListJobsOfKey :many
+SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
+FROM jobs
+WHERE idem_scope = ? AND idem_key = ?
+ORDER BY created_at, id
+`
+
+type ListJobsOfKeyParams struct {
+	IdemScope sql.NullString
+	IdemKey   sql.NullString
+}
+
+type ListJobsOfKeyRow struct {
+	ID         string
+	Kind       string
+	EnvID      sql.NullString
+	Owner      string
+	TokenID    string
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Items      string
+	Shortened  int64
+}
+
+// The jobs started for a key, oldest first.
+func (q *Queries) ListJobsOfKey(ctx context.Context, arg ListJobsOfKeyParams) ([]ListJobsOfKeyRow, error) {
+	rows, err := q.db.QueryContext(ctx, listJobsOfKey, arg.IdemScope, arg.IdemKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListJobsOfKeyRow
+	for rows.Next() {
+		var i ListJobsOfKeyRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.EnvID,
+			&i.Owner,
+			&i.TokenID,
+			&i.State,
+			&i.CreatedAt,
+			&i.FinishedAt,
+			&i.Items,
+			&i.Shortened,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRunningJobs = `-- name: ListRunningJobs :many
 SELECT id, items, shortened
 FROM jobs
@@ -230,6 +378,23 @@ func (q *Queries) ListRunningJobs(ctx context.Context) ([]ListRunningJobsRow, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveIdempotencyAnswer = `-- name: SaveIdempotencyAnswer :exec
+UPDATE idempotency_keys SET answer = ?
+WHERE scope = ? AND key_hash = ? AND answer IS NULL
+`
+
+type SaveIdempotencyAnswerParams struct {
+	Answer  sql.NullString
+	Scope   string
+	KeyHash string
+}
+
+// The first answer. One that is there is left as it is.
+func (q *Queries) SaveIdempotencyAnswer(ctx context.Context, arg SaveIdempotencyAnswerParams) error {
+	_, err := q.db.ExecContext(ctx, saveIdempotencyAnswer, arg.Answer, arg.Scope, arg.KeyHash)
+	return err
 }
 
 const upsertRestoreRolledBack = `-- name: UpsertRestoreRolledBack :exec

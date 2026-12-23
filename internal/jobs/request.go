@@ -19,11 +19,35 @@ type Request struct {
 	// TokenID is the ID of the API token that asked, empty for a session. It counts the token's running jobs (D-22) and is
 	// kept with each job. Set it before the first start and do not change it.
 	TokenID string
+	// Key is the idempotency key the request was sent with, nil when it was sent without one. The Persister records it with
+	// each job started for the request, in one step with the job (D-19). Set it before the first start and do not change it.
+	Key *Key
 
 	mu          sync.Mutex
 	tokenCapped bool
 	notRecorded bool
 	jobIDs      []string
+}
+
+// Key names the request of a start, so that the same request sent again starts nothing (JOB-03). Its values are made by the
+// caller of the hub: never the key as it was sent, nor any part of the request.
+type Key struct {
+	// Scope is who sent the key: a key is that principal's own (D-16).
+	Scope string
+	// Hash stands for the key.
+	Hash string
+	// Fingerprint stands for the request the key was sent with.
+	Fingerprint string
+}
+
+// RecordedKey is what was recorded of a key that has started a job.
+type RecordedKey struct {
+	// Fingerprint is that of the request that first used the key.
+	Fingerprint string
+	// Answer is the first answer to that request, nil when none was recorded.
+	Answer []byte
+	// Jobs are the recorded jobs started for the key, oldest first, as they are on record.
+	Jobs []Job
 }
 
 // TokenCapped reports whether a start of this request was refused because its token had the most jobs running.

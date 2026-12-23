@@ -16,7 +16,7 @@ import (
 // Both are called without the hub's lock, so they may call the hub. Started is called before the run begins, on the goroutine
 // that started the job; its context has the values of the one given to StartFor, so the Request is in it when there is one,
 // and a deadline of its own. An error from Started refuses a start that carries a Request, so it should leave nothing
-// written. Ended is called afterwards on a goroutine of the hub's, one job at a time, in the order the jobs ended.
+// written. When that Request has a Key, Started writes the key with the job, both or neither. Ended is called afterwards on a goroutine of the hub's, one job at a time, in the order the jobs ended.
 // An Ended that returns an error is called again with the same job until it succeeds or Close gives up, so writing a job
 // twice must do no harm, and one that has nothing to write, as when the job's row has gone, returns nil.
 type Persister interface {

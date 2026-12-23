@@ -655,3 +655,45 @@ func TestStartForNotRecordedWhenThePersisterDoesNotAnswer(t *testing.T) {
 		t.Error("the refused job ran")
 	}
 }
+
+// keyRecorder is a Persister that notes the key of the request each start was made with.
+type keyRecorder struct {
+	mu   sync.Mutex
+	keys []*jobs.Key
+}
+
+func (k *keyRecorder) Started(ctx context.Context, _ jobs.Job) error {
+	var key *jobs.Key
+	if q := jobs.RequestFrom(ctx); q != nil {
+		key = q.Key
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.keys = append(k.keys, key)
+	return nil
+}
+
+func (k *keyRecorder) Ended(context.Context, jobs.Job) error { return nil }
+
+// The key of a request reaches the Persister with every job started for it, and a start without one carries none (D-19).
+func TestStartForHandsTheKeyOn(t *testing.T) {
+	t.Parallel()
+	record := &keyRecorder{}
+	h := jobs.New(jobs.Options{Store: record})
+	t.Cleanup(h.Close)
+	key := jobs.Key{Scope: "user:a", Hash: "h", Fingerprint: "f"}
+	with := jobs.WithRequest(context.Background(), &jobs.Request{Key: &key})
+	for _, ctx := range []context.Context{
+		with, with, jobs.WithRequest(context.Background(), &jobs.Request{}), context.Background(),
+	} {
+		if _, err := h.StartFor(ctx, jobs.Spec{Kind: "pull", Owner: "user:a"}, func(context.Context, *jobs.Reporter) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record.mu.Lock()
+	defer record.mu.Unlock()
+	want := []*jobs.Key{&key, &key, nil, nil}
+	if !slices.Equal(record.keys, want) {
+		t.Errorf("keys = %v, want %v", record.keys, want)
+	}
+}

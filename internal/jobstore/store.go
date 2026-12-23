@@ -119,18 +119,21 @@ func decodeItems(column string) ([]item, error) {
 	return items, nil
 }
 
-// Started implements jobs.Persister.
+// Started implements jobs.Persister. A start whose jobs.Request has a Key writes the key with the job, both or neither.
 func (s *Store) Started(ctx context.Context, job jobs.Job) error {
 	items, shortened, err := encodeItems(job.Items)
 	if err != nil {
 		return err
 	}
-	err = s.st.Q.InsertJob(ctx, sqlc.InsertJobParams{
+	row := sqlc.InsertJobParams{
 		ID: job.ID, Kind: job.Kind, EnvID: sql.NullString{String: job.EnvID, Valid: job.EnvID != ""}, Owner: job.Owner,
 		TokenID: job.TokenID, State: job.State, CreatedAt: job.CreatedAt.UnixNano(), FinishedAt: nullTime(job.FinishedAt), Items: items,
 		Shortened: flag(shortened),
-	})
-	if err != nil {
+	}
+	if q := jobs.RequestFrom(ctx); q != nil && q.Key != nil {
+		return s.startedWithKey(ctx, *q.Key, job.CreatedAt, row)
+	}
+	if err := s.st.Q.InsertJob(ctx, row); err != nil {
 		return fmt.Errorf("insert the job: %w", err)
 	}
 	return nil
@@ -165,9 +168,18 @@ func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 	if err != nil {
 		return jobs.Job{}, false, fmt.Errorf("read the job: %w", err)
 	}
-	items, err := decodeItems(row.Items)
+	job, err := jobFromRow(row)
 	if err != nil {
 		return jobs.Job{}, false, err
+	}
+	return job, true, nil
+}
+
+// jobFromRow is a row as the job it records.
+func jobFromRow(row sqlc.GetJobRow) (jobs.Job, error) {
+	items, err := decodeItems(row.Items)
+	if err != nil {
+		return jobs.Job{}, err
 	}
 	job := jobs.Job{
 		ID: row.ID, Kind: row.Kind, EnvID: row.EnvID.String, Owner: row.Owner, TokenID: row.TokenID, State: row.State,
@@ -186,7 +198,7 @@ func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 			Subs: []jobs.Sub{},
 		})
 	}
-	return job, true, nil
+	return job, nil
 }
 
 // flag is a truth as a column holds it.
