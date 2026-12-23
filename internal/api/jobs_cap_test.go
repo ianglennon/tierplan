@@ -5,8 +5,10 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -22,6 +24,18 @@ func fillOwnersCap(t *testing.T, hub *jobs.Hub, envID, owner string) {
 	for range 5 {
 		if _, err := hub.Start(jobs.Spec{Kind: "pull", EnvID: envID, Owner: owner}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() }); err != nil {
 			t.Fatalf("starting a job to fill the cap: %v", err)
+		}
+	}
+}
+
+// fillTokensCap starts three jobs for one token of the owner, each waiting on its context, so the token is at its own cap
+// of running jobs and its owner has two of five left.
+func fillTokensCap(t *testing.T, hub *jobs.Hub, envID, owner, tokenID string) {
+	t.Helper()
+	for range jobs.DefaultMaxRunningPerToken {
+		ctx := jobs.WithRequest(context.Background(), &jobs.Request{TokenID: tokenID})
+		if _, err := hub.StartFor(ctx, jobs.Spec{Kind: "pull", EnvID: envID, Owner: owner}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() }); err != nil {
+			t.Fatalf("starting a job to fill the token's cap: %v", err)
 		}
 	}
 }
@@ -98,4 +112,79 @@ func TestJobCapRetryAfter(t *testing.T) {
 			t.Errorf("Retry-After = %q, want none on the scan interval answer (D-26 leaves it alone)", rec.Header().Get("Retry-After"))
 		}
 	})
+}
+
+// tokenCapRow is one start route a token may call. setup builds what the route needs and returns the fixture and the
+// request that starts the job: the path under the environment and the body. role is what the caller needs there.
+type tokenCapRow struct {
+	name, role, problem string
+	setup               func(t *testing.T) (f *envFix, e envBody, path, body string)
+}
+
+// Every start route a token may call has a row here: at its three running jobs the token is told that the limit is its own,
+// and its owner can still start work in the browser (D-22, D-24). Plans 49-09 and 49-10 add the rows of the routes they
+// move onto the start helper.
+func TestTokenCapOnEveryStartRoute(t *testing.T) {
+	t.Parallel()
+	rows := []tokenCapRow{
+		{"pull", "operator", "too_many_pulls", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			f, e := waitingPullEnv(t, dockertest.FakeConfig{}, nil)
+			return f, e, "images/pull", pullBusybox
+		}},
+	}
+	const user, owner = "capped-1", "user:id-capped-1"
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			f, e, path, body := row.setup(t)
+			session := f.caller(t, e, user, row.role)
+			tokenID, secret := mintModeToken(t, f.authFixture, user, "write")
+			fillTokensCap(t, f.jobHub, e.ID, owner, tokenID)
+			before := len(f.allJobs())
+
+			// Waiting or not, the answer is the same, and a refused start keeps no wait slot.
+			for _, query := range []string{"", "?wait=true"} {
+				rec := f.call(t, authReq{method: http.MethodPost, path: "/api/env/" + e.ID + "/" + path + query, body: body,
+					headers: map[string]string{"Authorization": "Bearer " + secret}})
+				assertRefusedAtCap(t, rec, row.problem)
+				var p struct{ Detail string }
+				if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range []string{"API token", "3 jobs running", "owner can still start work"} {
+					if !strings.Contains(p.Detail, want) {
+						t.Errorf("%q: detail = %q, want it to say %q", query, p.Detail, want)
+					}
+				}
+			}
+			if n := f.jobWaits.Held(); n != 0 {
+				t.Errorf("Held() = %d, want 0", n)
+			}
+			if n := len(f.allJobs()); n != before {
+				t.Errorf("the hub holds %d jobs, want the %d from before", n, before)
+			}
+			if rec := session.do(http.MethodPost, path, body); rec.Code != http.StatusAccepted {
+				t.Errorf("the owner's own start: %d %s, want 202", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+// The owner's cap of five keeps its own words: they are what a session is told, and a token under its own limit too.
+func TestJobCapDetailOfTheOwner(t *testing.T) {
+	t.Parallel()
+	f, e := waitingPullEnv(t, dockertest.FakeConfig{}, nil)
+	f.addEnvUser(t, "operator-1", e.ID, "operator")
+	_, secret := mintModeToken(t, f.authFixture, "operator-1", "write")
+	fillOwnersCap(t, f.jobHub, e.ID, "user:id-operator-1")
+	fillOwnersCap(t, f.jobHub, e.ID, "user:id-admin")
+
+	for name, r := range map[string]authReq{"token": bearerPull(secret, e, ""), "session": f.pullReq(e, "")} {
+		rec := f.call(t, r)
+		assertRefusedAtCap(t, rec, "too_many_pulls")
+		if want := `"detail":"You already have 5 pulls running. Wait for one to finish."`; !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s: body = %s, want %s", name, rec.Body, want)
+		}
+	}
 }

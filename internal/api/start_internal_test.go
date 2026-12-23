@@ -12,11 +12,15 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/store/storetest"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // What only the inside of the start helper can reach (plan 49-08): the shapes it refuses at registration and the ways a
@@ -136,5 +140,109 @@ func TestStartWaitRefusesAShapeItCannotServe(t *testing.T) {
 			}()
 			planStart("GET "+probePath, tc.in, tc.out)
 		}()
+	}
+}
+
+// Once the handler has started a job, only the credential's own end is an error. Every other way a wait can end without its
+// job answers the plain 202, which keeps the jobId (D-41). The recheck is faked, so each cause is reached on demand.
+func TestStartWaitAfterAStartAnswersAnErrorForTheCredentialOnly(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		cause error
+		want  int
+	}{
+		"hidden":      {errWaitHidden, http.StatusAccepted},
+		"unavailable": {errWaitUnavailable, http.StatusAccepted},
+		"hub closed":  {jobs.ErrHubClosed, http.StatusAccepted},
+		"gone":        {jobs.ErrNotFound, http.StatusAccepted},
+		"credential":  {errWaitCredential, http.StatusUnauthorized},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			d := waitReviewDeps(t)
+			d.RecheckEvery = time.Millisecond
+			d.recheck = func(context.Context, JobsDeps, *rbac.Principal, string) error { return tc.cause }
+			job, _ := startHeldJob(t, d.Hub, "user:owner")
+			rec := testsupport.Await(t, "the start's answer", sendProbe(probeStart(t, d, startedProbe(job.ID))))
+			assertProbeAnswer(t, rec, tc.want, job.ID)
+			if n := d.Waits.Held(); n != 0 {
+				t.Errorf("Held() = %d, want 0", n)
+			}
+		})
+	}
+}
+
+// The hub the start helper waits on does not have the job, and a job whose sight cannot be checked at its end: both are the
+// plain 202 too.
+func TestStartWaitWithoutItsJobAnswers202(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the hub does not have it", func(t *testing.T) {
+		t.Parallel()
+		rec := testsupport.Await(t, "the start's answer", sendProbe(probeStart(t, waitReviewDeps(t), startedProbe("0198-gone"))))
+		assertProbeAnswer(t, rec, http.StatusAccepted, "0198-gone")
+	})
+
+	t.Run("its sight cannot be checked", func(t *testing.T) {
+		t.Parallel()
+		d := waitReviewDeps(t)
+		st := storetest.New(t)
+		d.Checker = rbac.NewChecker(st)
+		if err := st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// Another person's job, so seeing it takes a lookup.
+		job, finish := startHeldJob(t, d.Hub, "user:someone-else")
+		finish()
+		rec := testsupport.Await(t, "the start's answer", sendProbe(probeStart(t, d, startedProbe(job.ID))))
+		assertProbeAnswer(t, rec, http.StatusAccepted, job.ID)
+	})
+}
+
+// A hub that closes during a wait ends its jobs, so the wait ends with its job: interrupted, and no error.
+func TestStartWaitWhileTheHubCloses(t *testing.T) {
+	t.Parallel()
+	d := waitReviewDeps(t)
+	// The probe's router has no checker, so its own recheck would refuse at the first tick.
+	d.recheck = func(context.Context, JobsDeps, *rbac.Principal, string) error { return nil }
+	job, err := d.Hub.Start(jobs.Spec{Kind: pullJobKind, EnvID: "env-a", Owner: "user:owner", Items: []jobs.ItemSpec{{ID: "i1", Label: "one"}}},
+		func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := sendProbe(probeStart(t, d, startedProbe(job.ID)))
+	// testsupport: external, the handler opens the wait on its own goroutine and signals nothing
+	testsupport.WaitFor(t, "the wait to be open", func() bool { return d.Waits.Held() == 1 })
+	d.Hub.Close()
+	rec := testsupport.Await(t, "the start's answer", ch)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"interrupted"`) {
+		t.Fatalf("answer: %d %s, want 200 with the job interrupted", rec.Code, rec.Body)
+	}
+}
+
+// startedProbe is a handler that says it started the job id.
+func startedProbe(id string) func(context.Context) (*probeStartOutput, error) {
+	return func(context.Context) (*probeStartOutput, error) {
+		return &probeStartOutput{Body: probeStartBody{JobID: id}}, nil
+	}
+}
+
+func sendProbe(send func(context.Context, string) *httptest.ResponseRecorder) <-chan *httptest.ResponseRecorder {
+	ch := make(chan *httptest.ResponseRecorder, 1)
+	go func() { ch <- send(context.Background(), "?wait=true&timeout=50") }()
+	return ch
+}
+
+// assertProbeAnswer requires the status, and for a 202 the job's ID and no job.
+func assertProbeAnswer(t *testing.T, rec *httptest.ResponseRecorder, status int, id string) {
+	t.Helper()
+	if rec.Code != status {
+		t.Fatalf("answer: %d %s, want %d", rec.Code, rec.Body, status)
+	}
+	if status != http.StatusAccepted {
+		return
+	}
+	if body := rec.Body.String(); !strings.Contains(body, `"jobId":"`+id+`"`) || strings.Contains(body, `"job":`) || rec.Header().Get("Location") != "/api/jobs/"+id {
+		t.Errorf("the 202 = %s (Location %q), want the jobId %s with its link and no job", body, rec.Header().Get("Location"), id)
 	}
 }

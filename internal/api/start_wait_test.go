@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -318,5 +319,174 @@ func TestStartWaitRefusedStartGivesTheSlotBack(t *testing.T) {
 	assertRefusedAtCap(t, f.call(t, f.pullReq(e, "?wait=true")), "too_many_pulls")
 	if n := f.jobWaits.Held(); n != 0 {
 		t.Errorf("Held() = %d after two refused starts, want 0", n)
+	}
+}
+
+// What ends a waiting start other than its job (D-13, D-41). The wait rechecks every 20 milliseconds here.
+
+const waitTick = 20 * time.Millisecond
+
+// openStartWait holds a pull started by a token of an operator, waiting for it. The returned channel gives the answer.
+func openStartWait(t *testing.T, query string) (f *envFix, e envBody, release func(), tokenID string, ch <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	gate, release := holdPulls(t)
+	f, e = waitingPullEnv(t, dockertest.FakeConfig{PullHold: gate}, func(f *envFix) { f.jobWaitRecheck = waitTick })
+	f.addEnvUser(t, "operator-1", e.ID, "operator")
+	tokenID, secret := mintModeToken(t, f.authFixture, "operator-1", "write")
+	ch = sendWait(t, f, bearerPull(secret, e, query))
+	waitHeld(t, f, 1)
+	return f, e, release, tokenID, ch
+}
+
+// assertOneRunningJob requires the one job of the hub to run still, and no wait slot to be held.
+func assertOneRunningJob(t *testing.T, f *envFix) jobs.Job {
+	t.Helper()
+	if n := f.jobWaits.Held(); n != 0 {
+		t.Errorf("Held() = %d, want 0", n)
+	}
+	all := f.allJobs()
+	if len(all) != 1 || all[0].State != jobs.JobRunning {
+		t.Fatalf("the hub holds %+v, want one running job", all)
+	}
+	return all[0]
+}
+
+// A credential that ends during the wait ends the wait with the job route's own refusal, and never the job.
+func TestStartWaitEndsWithTheCredential(t *testing.T) {
+	t.Parallel()
+
+	t.Run("token revoked", func(t *testing.T) {
+		t.Parallel()
+		f, _, _, tokenID, ch := openStartWait(t, "?wait=true&timeout=50")
+		if err := f.access.RevokeToken(context.Background(), tokenActor("operator-1"), "id-operator-1", tokenID); err != nil {
+			t.Fatal(err)
+		}
+		rec := testsupport.Await(t, "the start of a revoked token", ch)
+		if rec.Code != http.StatusUnauthorized || problemType(t, rec) != "invalid_token" {
+			t.Fatalf("answer: %d %s, want 401 invalid_token", rec.Code, rec.Body)
+		}
+		if got := rec.Header().Get("WWW-Authenticate"); got != `Bearer error="invalid_token"` {
+			t.Errorf("WWW-Authenticate = %q, want the bearer challenge", got)
+		}
+		assertOneRunningJob(t, f)
+	})
+
+	t.Run("tokens off", func(t *testing.T) {
+		t.Parallel()
+		f, _, _, _, ch := openStartWait(t, "?wait=true&timeout=50")
+		f.inst.ApplyAPITokens(false)
+		rec := testsupport.Await(t, "the start with the token switch off", ch)
+		if rec.Code != http.StatusForbidden || problemType(t, rec) != "api_tokens_disabled" {
+			t.Fatalf("answer: %d %s, want 403 api_tokens_disabled", rec.Code, rec.Body)
+		}
+		assertOneRunningJob(t, f)
+	})
+}
+
+// What let the request start the job is not asked again: a token whose writes are switched off and an owner who is no longer
+// an operator still have a credential, and still see the job. The wait runs out its own second, many ticks later.
+func TestStartWaitIsNotEndedByWhatOnlyTheStartNeeded(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]func(t *testing.T, f *envFix){
+		"writes off": func(_ *testing.T, f *envFix) { f.inst.ApplyAPITokenWrites(false) },
+		"operator made a viewer": func(t *testing.T, f *envFix) {
+			t.Helper()
+			res, err := f.st.Write.Exec(`UPDATE role_assignments SET role_id = 'viewer' WHERE principal_id = 'id-operator-1'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				t.Fatalf("changed %d grants (%v), want 1", n, err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, _, _, _, ch := openStartWait(t, "?wait=true&timeout=1")
+			change(t, f)
+			id := assertAccepted(t, testsupport.Await(t, "the waiting start", ch))
+			if job := assertOneRunningJob(t, f); job.ID != id {
+				t.Errorf("the answer names %s, want %s", id, job.ID)
+			}
+		})
+	}
+}
+
+// A wait that lost sight of the job, or could not check the credential, answers the plain 202: the job has started, and an
+// error that reads as "nothing happened" would make a script start it again.
+func TestStartWaitThatCannotGoOnKeepsTheJobID(t *testing.T) {
+	t.Parallel()
+	for name, change := range map[string]string{
+		"the environment is lost": `DELETE FROM role_assignments WHERE principal_id = 'id-operator-1'`,
+		"the lookup fails":        `ALTER TABLE api_tokens RENAME TO api_tokens_gone`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f, _, _, _, ch := openStartWait(t, "?wait=true&timeout=50")
+			if _, err := f.st.Write.Exec(change); err != nil {
+				t.Fatal(err)
+			}
+			id := assertAccepted(t, testsupport.Await(t, "the waiting start", ch))
+			if job := assertOneRunningJob(t, f); job.ID != id {
+				t.Errorf("the answer names %s, want %s", id, job.ID)
+			}
+		})
+	}
+}
+
+// A client that leaves ends its wait and nothing else: the slot is free and the job goes on to its end.
+func TestStartWaitClientLeaving(t *testing.T) {
+	t.Parallel()
+	gate, release := holdPulls(t)
+	f, e := waitingPullEnv(t, dockertest.FakeConfig{PullHold: gate}, nil)
+	ctx, leave := context.WithCancel(testsupport.Context(t))
+	defer leave()
+	r := f.pullReq(e, "?wait=true&timeout=50")
+	r.ctx = ctx
+	ch := sendWait(t, f, r)
+	waitHeld(t, f, 1)
+	leave()
+	rec := testsupport.Await(t, "the start to return after the client left", ch)
+	if strings.Contains(rec.Body.String(), `"job`) {
+		t.Errorf("an answer to a client that left holds the job: %s", rec.Body)
+	}
+	job := assertOneRunningJob(t, f)
+	release()
+	if final, err := f.jobHub.Wait(testsupport.Context(t), job.ID); err != nil || final.State != jobs.JobDone {
+		t.Errorf("the job ended as %q (%v), want done", final.State, err)
+	}
+}
+
+// A pull whose job cannot be written is refused, waiting or not, and nothing is pulled (D-08).
+func TestStartWaitNotRecordedPullsNothing(t *testing.T) {
+	t.Parallel()
+	record := &flakyRecord{}
+	f, e := waitingPullEnv(t, dockertest.FakeConfig{}, func(f *envFix) {
+		f.jobHub = jobs.New(jobs.Options{Store: record})
+		t.Cleanup(f.jobHub.Close)
+	})
+	record.fail.Store(true)
+	audited := f.auditCount(t)
+
+	for _, query := range []string{"", "?wait=true"} {
+		rec := f.call(t, f.pullReq(e, query))
+		if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" {
+			t.Fatalf("%q: %d %s, want 503 jobs_unavailable", query, rec.Code, rec.Body)
+		}
+		if got := rec.Header().Get("Retry-After"); got != "2" {
+			t.Errorf("%q: Retry-After = %q, want 2", query, got)
+		}
+	}
+	if n := f.jobWaits.Held(); n != 0 {
+		t.Errorf("Held() = %d, want 0", n)
+	}
+	if left := f.allJobs(); len(left) != 0 {
+		t.Errorf("the hub holds %+v, want no job", left)
+	}
+	if writes := f.fake.Writes(); len(writes) != 0 {
+		t.Errorf("the engine was asked to write: %v, want no pull", writes)
+	}
+	if n := f.auditCount(t); n != audited {
+		t.Errorf("audit rows went from %d to %d, want none", audited, n)
 	}
 }

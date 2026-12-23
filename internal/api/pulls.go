@@ -267,7 +267,8 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 		Description: "Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and, without wait, answers 202 with the job ID at once; the pull goes on if the browser closes. " +
 			"A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. " +
 			"The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. " +
-			"An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once (429 too_many_pulls). " +
+			"An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once, and at most 3 jobs of any kind for one API token (429 too_many_pulls with Retry-After; the detail says when the limit is the token's). " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is pulled. " +
 			"Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment.",
 		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermImagesPull, Scope: rbac.ScopeEnvironment},

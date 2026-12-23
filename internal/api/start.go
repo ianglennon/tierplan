@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strconv"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -135,6 +136,34 @@ func describeStart(r *httpx.Router, op *huma.Operation, bodyType reflect.Type) {
 	op.Responses = responses
 }
 
+// startRefusal is the answer of a start whose handler failed with err. What the hub noted on the request outranks what the
+// handler made of the hub's error: a job that could not be recorded is 503 jobs_unavailable whatever the route calls it
+// (D-08), and a token at its own cap keeps the route's 429 and Retry-After with a detail that says whose limit it is
+// (D-24). Any other error passes through as it is.
+func startRefusal(d JobsDeps, q *jobs.Request, err error) error {
+	switch {
+	case q.NotRecorded() && len(q.JobIDs()) == 0:
+		return jobsUnavailable(d, nil)
+	case q.TokenCapped():
+		var model *huma.ErrorModel
+		if !errors.As(err, &model) || model.Status != http.StatusTooManyRequests {
+			return err
+		}
+		refused := *model
+		refused.Detail = tokenCapDetail
+		var headers huma.HeadersError
+		if errors.As(err, &headers) {
+			return huma.ErrorWithHeaders(&refused, headers.GetHeaders())
+		}
+		return &refused
+	}
+	return err
+}
+
+// tokenCapDetail is what a token at its own cap of running jobs is told (D-24).
+var tokenCapDetail = "This API token already has " + strconv.Itoa(jobs.DefaultMaxRunningPerToken) + " jobs running, the most one token may have. Wait for one to finish. " +
+	"The limit is the token's own: its owner can still start work, up to " + strconv.Itoa(jobs.DefaultMaxRunningPerUser) + " running jobs in all, this token's included."
+
 // registerStart registers a route that starts a job, as httpx.Register does, with wait=true and timeout (D-11).
 //
 // The input embeds JobStartParams. The output embeds httpx.JobLocation and has an int Status; its Body has a string JobID
@@ -176,8 +205,11 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 			q.TokenID = p.Token.ID
 		}
 		out, err := handler(jobs.WithRequest(ctx, q), in)
-		if err != nil || out == nil {
-			return out, err
+		if err != nil {
+			return nil, startRefusal(d, q, err)
+		}
+		if out == nil {
+			return nil, nil
 		}
 		ov := reflect.ValueOf(out).Elem()
 		status, body := ov.Field(shape.status), ov.Field(shape.body)
@@ -189,6 +221,10 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 			return out, nil
 		}
 
+		// From here a job has started. A script reads an error as "nothing happened" and would start it again, so only the
+		// credential's own end is one (D-41): a wait that lost sight of the job, could not check it, or whose hub no longer
+		// has it answers the plain 202, which keeps the jobId.
+		//
 		// The wait asks of the credential what a wait of the job route asks, not what starting the job took: the job has
 		// started, and reading it takes no more than seeing it (D-13, D-41).
 		timeout := time.Duration(params.Timeout) * time.Second
