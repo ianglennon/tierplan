@@ -4,12 +4,17 @@
 package api
 
 import (
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 )
 
 // The route's description tells a script how long a job is kept, that it can be dropped sooner or lost on a restart, what
@@ -22,7 +27,8 @@ func TestJobRouteDescription(t *testing.T) {
 	if item == nil || item.Get == nil {
 		t.Fatal("GET /api/jobs/{jobId} is not in the OpenAPI document")
 	}
-	for _, want := range []string{"10 minutes", "200 newest jobs", "lost when TierPlan restarts", "job_not_found", "jobs_unavailable", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job"} {
+	for _, want := range []string{"10 minutes", "200 newest jobs", "lost when TierPlan restarts", "job_not_found", "jobs_unavailable", "not visible to you", "environments.read", "50 seconds", "answers 202", "does not stop the job",
+		"A job of the whole instance", "only to a signed-in instance admin and never to a token"} {
 		if !strings.Contains(item.Get.Description, want) {
 			t.Errorf("the description lacks %q: %s", want, item.Get.Description)
 		}
@@ -40,5 +46,52 @@ func TestJobRouteDescription(t *testing.T) {
 	accepted := op.Responses["202"]
 	if accepted == nil || accepted.Headers["Location"] == nil || accepted.Headers["Retry-After"] == nil {
 		t.Errorf("the 202 response is %+v, want it to document Location and Retry-After", accepted)
+	}
+}
+
+// An ACME run reads on the unified route as it does on its own stream (D-39): the hub ends a run whose account step was
+// skipped as partial, and it is done. A running run keeps its state, and an interrupted one stays interrupted. The job
+// handed in is not changed, so the hub's copy and a stored row keep the state they have.
+func TestJobBodyReadsAnEndedACMERunAsTheStreamDoes(t *testing.T) {
+	t.Parallel()
+	items := func(states ...string) []jobs.Item {
+		out := make([]jobs.Item, len(states))
+		for i, s := range states {
+			out[i] = jobs.Item{ID: fmt.Sprintf("i%d", i), State: s}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		kind  string
+		state string
+		items []jobs.Item
+		want  string
+	}{
+		{"running", acme.JobKind, jobs.JobRunning, items(jobs.ItemSkipped, jobs.ItemRunning), jobs.JobRunning},
+		{"the account step skipped", acme.JobKind, jobs.JobPartial, items(jobs.ItemSkipped, jobs.ItemDone), jobs.JobDone},
+		{"every step done", acme.JobKind, jobs.JobDone, items(jobs.ItemDone, jobs.ItemDone), jobs.JobDone},
+		{"a failed step", acme.JobKind, jobs.JobPartial, items(jobs.ItemSkipped, jobs.ItemDone, jobs.ItemFailed, jobs.ItemSkipped), jobs.JobFailed},
+		{"a cancelled step", acme.JobKind, jobs.JobPartial, items(jobs.ItemSkipped, jobs.ItemDone, jobs.ItemCancelled), jobs.JobCancelled},
+		{"cancelled before any step", acme.JobKind, jobs.JobCancelled, items(jobs.ItemSkipped, jobs.ItemSkipped), jobs.JobCancelled},
+		{"interrupted", acme.JobKind, jobs.JobInterrupted, items(jobs.ItemSkipped, jobs.ItemFailed), jobs.JobInterrupted},
+		{"interrupted with no step recorded", acme.JobKind, jobs.JobInterrupted, nil, jobs.JobInterrupted},
+		{"another kind keeps its own state", pullJobKind, jobs.JobPartial, items(jobs.ItemSkipped, jobs.ItemDone), jobs.JobPartial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			job := jobs.Job{ID: "job-1", Kind: tc.kind, State: tc.state, Items: tc.items}
+			if job.State != jobs.JobRunning {
+				job.FinishedAt = time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+			}
+			for _, owner := range []bool{true, false} {
+				if got := jobAnswer(job, owner, http.StatusOK).Body.State; got != tc.want {
+					t.Errorf("state for owner=%v = %q, want %q", owner, got, tc.want)
+				}
+			}
+			if job.State != tc.state {
+				t.Errorf("the job handed in now reads %q, want %q", job.State, tc.state)
+			}
+		})
 	}
 }

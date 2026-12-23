@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -417,6 +418,27 @@ func TestJobWaitRecheck(t *testing.T) {
 		}
 	})
 
+	// The run of TierPlan's own certificate is an instance job: a wait open on it ends when its admin loses the flag, though
+	// the session stays signed in and the person started the run (D-26).
+	t.Run("instance admin flag removed", func(t *testing.T) {
+		t.Parallel()
+		f, _ := stackEnvTuned(t, func(f *envFix) { f.jobWaitRecheck = tick })
+		job, err := f.jobHub.Start(jobs.Spec{Kind: acme.JobKind, Owner: "user:id-admin", Items: []jobs.ItemSpec{{ID: "order", Label: "Order"}}},
+			func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() })
+		if err != nil {
+			t.Fatalf("start a certificate run: %v", err)
+		}
+		ch := sendWait(t, f, f.jobReq(job.ID, "?wait=true&timeout=50"))
+		waitHeld(t, f, 1)
+		if _, err := f.st.Write.Exec(`UPDATE users SET instance_admin = 0 WHERE id = 'id-admin'`); err != nil {
+			t.Fatal(err)
+		}
+		ended(t, testsupport.Await(t, "the wait of an admin who lost the flag", ch), http.StatusNotFound, "job_not_found")
+		if rec := f.call(t, f.jobReq(job.ID, "")); rec.Code != http.StatusNotFound || problemType(t, rec) != "job_not_found" {
+			t.Errorf("a read by the starter without the flag: %d %s, want 404 job_not_found", rec.Code, rec.Body)
+		}
+	})
+
 	t.Run("role removed", func(t *testing.T) {
 		t.Parallel()
 		f, e, id := open(t, "user:id-admin")
@@ -429,4 +451,60 @@ func TestJobWaitRecheck(t *testing.T) {
 		}
 		ended(t, testsupport.Await(t, "the wait of a user who lost the role", ch), http.StatusNotFound, "job_not_found")
 	})
+}
+
+// An ACME run whose account step was skipped reads done (D-39), the same for the hub's copy, at the end of a wait and for
+// a recorded job the hub no longer holds; a recorded interrupted run stays interrupted.
+func TestJobWaitReadsAnEndedACMERunAsDone(t *testing.T) {
+	t.Parallel()
+	ended := func(id, state string, last string) jobs.Job {
+		at := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+		return jobs.Job{
+			ID: id, Kind: acme.JobKind, Owner: "user:id-admin", State: state, CreatedAt: at, FinishedAt: at,
+			Items: []jobs.Item{{ID: "account", State: jobs.ItemSkipped}, {ID: "order", State: last}},
+		}
+	}
+	const storedDone, storedCut = "00000000-0000-7000-8000-0000000000a1", "00000000-0000-7000-8000-0000000000a2"
+	f, _ := stackEnvTuned(t, func(f *envFix) {
+		f.jobRecord = fakeRecord{jobs: map[string]jobs.Job{
+			storedDone: ended(storedDone, jobs.JobPartial, jobs.ItemDone),
+			storedCut:  ended(storedCut, jobs.JobInterrupted, jobs.ItemFailed),
+		}}
+	})
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
+	held, err := f.jobHub.Start(jobs.Spec{Kind: acme.JobKind, Owner: "user:id-admin", Items: []jobs.ItemSpec{{ID: "account"}, {ID: "order"}}},
+		func(ctx context.Context, rep *jobs.Reporter) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			rep.Finish("account", jobs.ItemSkipped, "", "", nil)
+			rep.Finish("order", jobs.ItemDone, "", "", nil)
+		})
+	if err != nil {
+		t.Fatalf("start a certificate run: %v", err)
+	}
+
+	read := func(what string, rec *httptest.ResponseRecorder, want string) {
+		t.Helper()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s, want 200", what, rec.Code, rec.Body)
+		}
+		if got := answerJob(t, rec); got.State != want {
+			t.Errorf("%s: state %q, want %q", what, got.State, want)
+		}
+	}
+	read("the running run", f.call(t, f.jobReq(held.ID, "")), jobs.JobRunning)
+	ch := sendWait(t, f, f.jobReq(held.ID, "?wait=true&timeout=50"))
+	waitHeld(t, f, 1)
+	finish()
+	read("the end of the wait", testsupport.Await(t, "the wait's answer", ch), jobs.JobDone)
+	read("the ended run in the hub", f.call(t, f.jobReq(held.ID, "")), jobs.JobDone)
+	if j, ok := f.jobHub.Get(held.ID); !ok || j.State != jobs.JobPartial {
+		t.Errorf("the hub's copy is %+v (found %v), want it unchanged, partial", j, ok)
+	}
+	read("a recorded run", f.call(t, f.jobReq(storedDone, "")), jobs.JobDone)
+	read("a recorded interrupted run", f.call(t, f.jobReq(storedCut, "?wait=true")), jobs.JobInterrupted)
 }
