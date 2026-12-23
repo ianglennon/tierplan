@@ -397,6 +397,42 @@ func TestImageUsersNamesTheContainersCreatedFromTheImageWhetherTheyRunOrNot(t *t
 
 // Removing by name (plan 48-17, D-06): only the names the caller checked are taken off.
 
+// The engine removes by ID an image a container mounts, without force, so a mount is a use of the
+// image like a container made from it, however the mount was written.
+func TestImageRemoveRefusesAnImageAContainerMounts(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// mount is how the mount was written; names are the names of the mounted image.
+		mount string
+		names []string
+	}{
+		{name: "by a tag", mount: "a:1", names: []string{"a:1", "b:1"}},
+		{name: "by its ID", mount: imgA, names: []string{"a:1", "b:1"}},
+		{name: "by its ID, with no name left", mount: imgA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, c := removeFake(t, dockertest.FakeConfig{
+				Images: []dockertest.FakeImage{{ID: imgA, RepoTags: tc.names}, {ID: imgB, RepoTags: []string{"keep:1"}}},
+				Containers: []dockertest.FakeContainer{
+					{ID: "c-mnt", Names: []string{"/mounter"}, ImageID: imgB, State: "exited", ImageMounts: []string{"gone:1", tc.mount}},
+				},
+			})
+			if got, err := c.ImageUsers(context.Background(), imgA); err != nil || !slices.Equal(got, []string{"mounter"}) {
+				t.Fatalf("ImageUsers = %v, %v, want the container that mounts it", got, err)
+			}
+			if err := c.ImageRemove(context.Background(), imgA, tc.names); !dockerx.IsConflict(err) {
+				t.Fatalf("ImageRemove = %v, want a conflict", err)
+			}
+			if _, err := c.ImageRemoveNames(context.Background(), imgA, tc.names); !dockerx.IsConflict(err) {
+				t.Fatalf("ImageRemoveNames = %v, want a conflict", err)
+			}
+			if w := fake.Writes(); len(w) != 0 {
+				t.Fatalf("writes = %v, want none", w)
+			}
+		})
+	}
+}
+
 // namedDigest is the digest name of imgA in the tests of ImageRemoveNames.
 var namedDigest = "a@sha256:" + strings.Repeat("c", 64)
 

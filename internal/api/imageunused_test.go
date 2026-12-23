@@ -669,6 +669,49 @@ func TestUnusedDeleteDoubtsANodeClockThatIsOut(t *testing.T) {
 	}
 }
 
+// An image a container mounts is used, though the container was not made from it: the list says so
+// and the delete keeps it. The engine would remove it by ID.
+func TestUnusedDeleteKeepsAnImageAContainerMounts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mount string
+		tags        []string
+		// listOnly is for a mount the fake engine cannot resolve: a real one takes the start of an ID.
+		listOnly bool
+	}{
+		{name: "by a tag", mount: "app:1", tags: []string{"app:1", "app:2"}},
+		{name: "by its ID, with no name", mount: unFree},
+		{name: "by the start of its ID", mount: strings.TrimPrefix(unFree, "sha256:")[:12], tags: []string{"app:1"}, listOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, e := unusedEnv(t, dockertest.FakeConfig{
+				Hostname: "node-1", Version: "29.1.0",
+				Images: []dockertest.FakeImage{{ID: unFree, RepoTags: tc.tags, Created: 40}, {ID: unUsed, RepoTags: []string{"redis:8"}, Created: 30}},
+				Containers: []dockertest.FakeContainer{
+					{ID: "c-mnt", Names: []string{"/mounter"}, Image: "redis:8", ImageID: unUsed, State: "exited", ImageMounts: []string{tc.mount}},
+				},
+			})
+			post := f.imageDeleter(t, e, "ops", "operator")
+
+			want := `image_in_use users=[container:mounter] count=1 source="" until=""`
+			if got := blockedListOf(t, f.get(t, e, "images")).of(t, e.ID, unFree); got != want {
+				t.Fatalf("the list says %s, want %s", got, want)
+			}
+			if tc.listOnly {
+				return
+			}
+			r := heldResults(t, post("remove", removeUnusedJSON("", e.ID, unFree)).Body.Bytes())[0]
+			if r.Result != "skipped" || r.verdict() != want {
+				t.Fatalf("result = %+v, want skipped, %s", r, want)
+			}
+			if w := imageWrites(f.fake); len(w) != 0 {
+				t.Fatalf("writes = %v, want none", w)
+			}
+		})
+	}
+}
+
 func TestUnusedDeleteTakesTheLock(t *testing.T) {
 	t.Parallel()
 	f, e := unusedEnv(t, unusedEngine())

@@ -544,6 +544,10 @@ type FakeContainer struct {
 	// Mounts are listed as volume mounts when the entry is a plain name and as
 	// bind mounts when it starts with a slash.
 	Mounts []string
+	// ImageMounts are the images the container mounts (--mount type=image), each as its creator wrote
+	// it: a reference or an ID. The list gives it in the mount's Name, and no ID of the image, as a real
+	// engine does.
+	ImageMounts []string
 	// Networks are the container's attachments by network name.
 	Networks map[string]FakeEndpoint
 	// Inspect holds what only an inspect reports (fake_inspect.go).
@@ -1311,6 +1315,9 @@ func (c FakeConfig) containerList(all bool) []container.Summary {
 			}
 			mp.RW = !strings.Contains(fc.Inspect.MountModes[m], "ro")
 			s.Mounts = append(s.Mounts, mp)
+		}
+		for _, ref := range fc.ImageMounts {
+			s.Mounts = append(s.Mounts, container.MountPoint{Type: "image", Name: ref, Source: "/var/lib/docker/overlay2/mounted/merged", Destination: "/img"})
 		}
 		if len(fc.Networks) > 0 {
 			s.NetworkSettings = &container.NetworkSettingsSummary{Networks: map[string]*network.EndpointSettings{}}

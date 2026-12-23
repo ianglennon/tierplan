@@ -570,16 +570,42 @@ func (c *Client) ImageRemoveNames(ctx context.Context, id string, names []string
 	return res, nil
 }
 
-// ImageUsers names the containers on this node, running or not, that were created from the
-// image id: the engine's own list of every container, read now.
+// ImageUsers names the containers on this node that use the image id, running or not: those created
+// from it and those that mount it, from the engine's own list of every container, read now.
+//
+// A mount counts because the engine does not protect it. It refuses to untag the last name of a
+// mounted image, but removes the image by ID without force, and after an engine restart the mount
+// is empty (measured on engine 29, both image stores). The list gives a mount only as it was
+// written, so each is asked of the engine. One written as a name that has since been taken off the
+// image, or moved to another, can no longer be traced to it and does not count.
 func (c *Client) ImageUsers(ctx context.Context, id string) ([]string, error) {
 	cs, err := c.cur().ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, fmt.Errorf("list containers on %s: %w", c.t.Describe(), err)
 	}
 	users := []string{}
+	// mounted is the ID each mounted reference names now, asked once; empty for one that names none.
+	mounted := map[string]string{}
 	for _, row := range containerRows(cs.Items) {
-		if row.ImageID == id {
+		uses := row.ImageID == id
+		for _, ref := range row.ImageMounts() {
+			if uses {
+				break
+			}
+			have, asked := mounted[ref]
+			if !asked {
+				now, err := c.cur().ImageInspect(ctx, ref)
+				switch {
+				case err == nil:
+					have = now.ID
+				case !IsNotFound(err):
+					return nil, fmt.Errorf("inspect a mounted image on %s: %w", c.t.Describe(), err)
+				}
+				mounted[ref] = have
+			}
+			uses = have == id
+		}
+		if uses {
 			users = append(users, row.Name)
 		}
 	}

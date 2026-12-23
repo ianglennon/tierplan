@@ -422,7 +422,8 @@ filters, also past the 500 rows shown.
 
 An image is **not** deleted in bulk while any of these holds it, and its row says which:
 
-- a container on its node, running or stopped, or a vulnerability scan that is reading it;
+- a container on its node, running or stopped, that was made from it or mounts it
+  (`--mount type=image`), or a vulnerability scan that is reading it;
 - a swarm service anywhere in the cluster, by its current version or the one it would roll
   back to;
 - a stack of the environment, by its draft or its last good revision;
@@ -456,6 +457,11 @@ host can't be.
 While a deploy, an update, a janitor run or another such delete is running on the environment,
 the delete is refused and the dialog says what is running. Removing a single image from its own
 page is unchanged.
+
+Docker itself removes a mounted image when asked by ID, and after a restart the mount is empty, so
+TierPlan counts a mount as a use, here and when a single image is removed. Docker reports a mount
+only as it was written. One written as a name that has since been taken off the image or moved to
+another can't be traced to it, so it does not count.
 
 ## Events
 

@@ -156,13 +156,26 @@ func blocksOf(ctx context.Context, d ImagesDeps, envID string, agg envs.Aggregat
 
 	// A node's containers and images were one read, so they are never unread here: a node whose
 	// containers could not be listed does not report, and none of its images is listed.
+	// A container uses the image it was made from and every image it mounts, which the engine names
+	// only as the mount was written, so that is matched as a service's spec is. The delete asks the
+	// engine itself (dockerx.ImageUsers).
 	containers := map[[2]string][]string{}
+	mounts := map[string][]envs.ContainerRow{}
 	for _, c := range agg.Containers {
 		k := [2]string{c.NodeID, c.ImageID}
 		containers[k] = append(containers[k], c.Name)
+		if len(c.ImageMounts()) > 0 {
+			mounts[c.NodeID] = append(mounts[c.NodeID], c)
+		}
 	}
 	judge := func(c janitor.ImageCopy, tagTimeUnread bool) *janitor.ImageBlock {
-		judged, holds := f.holds(c, containers[[2]string{c.NodeID, c.ID}], false, tagTimeUnread)
+		users := slices.Clone(containers[[2]string{c.NodeID, c.ID}])
+		for _, m := range mounts[c.NodeID] {
+			if slices.ContainsFunc(m.ImageMounts(), func(ref string) bool { return janitor.NamesImage(ref, c, f.heldDigests) }) {
+				users = append(users, m.Name)
+			}
+		}
+		judged, holds := f.holds(c, users, false, tagTimeUnread)
 		if block, held := janitor.JudgeUnused(judged, holds, now); held {
 			return &block
 		}

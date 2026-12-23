@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 )
@@ -48,6 +49,19 @@ type ContainerRow struct {
 	Networks []ContainerNet
 	// Health is none, starting, healthy or unhealthy.
 	Health string
+}
+
+// ImageMounts are the images the container mounts (--mount type=image, Engine 28 and later), each as
+// whoever created it wrote it: a reference, an ID or the start of one. The engine reports no ID for
+// what is mounted.
+func (r ContainerRow) ImageMounts() []string {
+	var out []string
+	for _, m := range r.Mounts {
+		if m.Type == string(mount.TypeImage) && m.Name != "" {
+			out = append(out, m.Name)
+		}
+	}
+	return out
 }
 
 // MountRow is one mount of a container.

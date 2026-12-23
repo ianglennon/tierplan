@@ -449,3 +449,59 @@ func TestImageRemoveNamesOnly(t *testing.T) {
 		}
 	})
 }
+
+// TestImageRemoveRefusesAMountedImage proves against a real engine that an image a container mounts
+// (--mount type=image) is one of its users, however the mount is written, so that neither way of
+// removing it sends anything. The engine itself would remove it by ID, which is shown last: the
+// reason TierPlan has to count it. Engines before 28 have no image mounts.
+func TestImageRemoveRefusesAMountedImage(t *testing.T) {
+	if major, err := strconv.Atoi(strings.Split(dockertest.EngineFromEnv(), ".")[0]); err == nil && major < 28 {
+		t.Skipf("engine %d has no image mounts", major)
+	}
+	node := dockertest.StartHost(t, "")
+	dockertest.LoadImage(t, dockertest.ServiceTestImage, node)
+	cli, err := dockerx.New(dockertest.TCPTransportFor(node.Host()))
+	if err != nil {
+		t.Fatalf("dockerx.New: %v", err)
+	}
+	t.Cleanup(func() { _ = cli.Close() })
+	// bounded-context: nothing here goes to a registry.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	raw := node.Client(t)
+	sh := func(line string) string {
+		t.Helper()
+		out, err := node.Sh(ctx, line)
+		if err != nil {
+			t.Fatalf("%s: %v\n%s", line, err, out)
+		}
+		return strings.TrimSpace(out)
+	}
+	t.Logf("engine and image store: %s", sh("docker info --format '{{.ServerVersion}} {{.Driver}} {{json .DriverStatus}}'"))
+
+	byName := ownImage(t, ctx, raw, "mounted by name", "tp-mnt/byname:1")
+	byID := ownImage(t, ctx, raw, "mounted by id", "tp-mnt/byid:1")
+	sh("docker create --name by-name --mount type=image,source=tp-mnt/byname:1,target=/img " + dockertest.NodeImage(dockertest.ServiceTestImage))
+	sh("docker create --name by-id --mount type=image,source=" + byID + ",target=/img " + dockertest.NodeImage(dockertest.ServiceTestImage))
+
+	for id, want := range map[string]string{byName: "by-name", byID: "by-id"} {
+		if users, err := cli.ImageUsers(ctx, id); err != nil || !slices.Equal(users, []string{want}) {
+			t.Fatalf("ImageUsers(%s) = %v, %v, want %s", id, users, err, want)
+		}
+		names := namesOf(detailOf(t, ctx, cli, id))
+		if err := cli.ImageRemove(ctx, id, names); !dockerx.IsConflict(err) {
+			t.Errorf("ImageRemove of the image %s mounts = %v, want a conflict", want, err)
+		}
+		if res, err := cli.ImageRemoveNames(ctx, id, names); !dockerx.IsConflict(err) || len(res.Untagged) != 0 {
+			t.Errorf("ImageRemoveNames of the image %s mounts = %+v, %v, want a conflict and nothing untagged", want, res, err)
+		}
+		if got := namesOf(detailOf(t, ctx, cli, id)); !slices.Equal(got, names) {
+			t.Errorf("names = %v, want %v kept", got, names)
+		}
+	}
+
+	// What the engine does by itself. Were this to start failing, the engine would have begun to
+	// protect a mounted image and the count above would be a second guard, not the only one.
+	sh("docker rmi " + byName)
+	wantNoImage(t, ctx, cli, byName)
+}
