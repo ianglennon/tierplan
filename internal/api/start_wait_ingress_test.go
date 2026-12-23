@@ -33,9 +33,9 @@ import (
 
 // ingressStart is one of the seven starts, set up to the request that starts its job.
 type ingressStart struct {
-	op, kind string
-	f        *deployFix
-	cred     credentialUser
+	kind string
+	f    *deployFix
+	cred credentialUser
 	// owner is how the hub records the caller.
 	owner              string
 	method, path, body string
