@@ -181,12 +181,14 @@ type IngressEnableInput struct {
 type IngressEnableStartInput struct {
 	IngressEnableInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // IngressDisableStartInput is the input of the switch-off: the path, and the wait.
 type IngressDisableStartInput struct {
 	EnvironmentPathInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // IngressFindingBody is one thing the preflight found.
@@ -261,6 +263,7 @@ type IngressEnableStartBody struct {
 // IngressEnableStartOutput wraps IngressEnableStartBody for huma.
 type IngressEnableStartOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressEnableStartBody
@@ -313,6 +316,7 @@ type IngressDisableStartBody struct {
 // IngressDisableStartOutput wraps IngressDisableStartBody for huma.
 type IngressDisableStartOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressDisableStartBody

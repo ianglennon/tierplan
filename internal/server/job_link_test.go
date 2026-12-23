@@ -50,19 +50,10 @@ var jobStartNoKey = map[string]string{
 	"applyRestore": "the restore restarts the server and replaces the database, the stored keys with it",
 }
 
-// jobStartKeyToMove are the starts that do not take the Idempotency-Key yet: plan 49-17 moves them, and 49-13 the fleet
-// run. It only shrinks: an entry whose route has the header fails the test.
+// jobStartKeyToMove are the starts that do not take the Idempotency-Key yet: plan 49-13 moves the fleet run, the last one.
+// It only shrinks: an entry whose route has the header fails the test.
 var jobStartKeyToMove = map[string]bool{
-	"changeIngressVIP":        true,
-	"disableIngress":          true,
-	"disableIngressSelfRoute": true,
-	"disableIngressVIP":       true,
-	"enableIngress":           true,
-	"enableIngressSelfRoute":  true,
-	"enableIngressVIP":        true,
-	"issueACMECertificate":    true,
-	"renewACMECertificate":    true,
-	jobLinkFleet:              true,
+	jobLinkFleet: true,
 }
 
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start

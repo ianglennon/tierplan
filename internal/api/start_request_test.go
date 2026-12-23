@@ -220,16 +220,28 @@ func TestStartHandsTheRequestOn(t *testing.T) {
 }
 
 // flakyRecord is a Persister that records every start until fail is set.
-type flakyRecord struct{ fail atomic.Bool }
+type flakyRecord struct {
+	fail atomic.Bool
+	// to, when set before the first start, is the record of jobs that is written to.
+	to jobs.Persister
+}
 
-func (p *flakyRecord) Started(context.Context, jobs.Job) error {
+func (p *flakyRecord) Started(ctx context.Context, job jobs.Job) error {
 	if p.fail.Load() {
 		return errors.New("the database is read-only")
+	}
+	if p.to != nil {
+		return p.to.Started(ctx, job)
 	}
 	return nil
 }
 
-func (p *flakyRecord) Ended(context.Context, jobs.Job) error { return nil }
+func (p *flakyRecord) Ended(ctx context.Context, job jobs.Job) error {
+	if p.to != nil {
+		return p.to.Ended(ctx, job)
+	}
+	return nil
+}
 
 // A requested start whose row cannot be written is refused and leaves no job, no lock, no revision or write as going on and
 // no audit row. The same start with no request behind it, as a deploy by git or webhook is, runs all the same (D-08).

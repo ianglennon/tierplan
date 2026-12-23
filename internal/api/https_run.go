@@ -49,6 +49,7 @@ type HTTPSACMERunStartBody struct {
 // that was waited for has ended.
 type HTTPSACMERunStartOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         HTTPSACMERunStartBody
@@ -108,6 +109,7 @@ type HTTPSACMEActionInput struct {
 type HTTPSACMEStartInput struct {
 	HTTPSACMEActionInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // auditFailed answers a request whose audit row could not be written. The state change the request asked for may

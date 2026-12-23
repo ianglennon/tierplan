@@ -20,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/jobstore"
@@ -82,6 +84,8 @@ type keyedStart struct {
 	hold func(t *testing.T) (release func())
 	// secrets are what the request, or what it changes, holds and nothing stored may.
 	secrets []string
+	// envID is the environment of an ingress start; empty for the others.
+	envID string
 }
 
 // keyedSecret is the value of a variable a service request sends.
@@ -251,6 +255,142 @@ var idempotentStarts = []struct {
 			secrets: append([]string{keyedSecret, stagedValue, b64(stagedValue)}, editSecrets...),
 			req:     sessionReq(admin, path, body), changed: sessionReq(admin, path, " "+body)}
 	}},
+	{"ingress enable", "enableIngress", func(t *testing.T) keyedStart {
+		gate := &heldWrites{}
+		f := newDeployFixWith(t, false, gate.engine)
+		recordIngressJobs(t, f)
+		return keyedIngress(f, ingressdeploy.JobKindEnable, gate, f.adminA, http.MethodPost, "/enable", `{}`, "/enable", `{"subnet":"10.0.8.0/22"}`)
+	}},
+	{"ingress switch-off", "disableIngress", func(t *testing.T) keyedStart {
+		gate := &heldWrites{}
+		f := newDeployFixWith(t, false, gate.engine)
+		recordIngressJobs(t, f)
+		f.enableThroughTheRoute(t)
+		return keyedIngress(f, ingressdeploy.JobKindDisable, gate, f.adminA, http.MethodPost, "/disable", "", "/disable?again=1", "")
+	}},
+	{"virtual IP enable", "enableIngressVIP", func(t *testing.T) keyedStart {
+		gate := &heldWrites{}
+		f := newVIPWriteFix(t, gate.engine)
+		recordIngressJobs(t, f.deployFix)
+		return keyedIngress(f.deployFix, ingressdeploy.JobKindVIPEnable, gate, f.adminA, http.MethodPost, "/vip", vipBody(vipWriteAddress), "/vip", vipBody("10.9.0.60/24"))
+	}},
+	{"virtual IP change", "changeIngressVIP", func(t *testing.T) keyedStart {
+		gate := &heldWrites{}
+		f := keyedEnabledVIP(t, gate)
+		return keyedIngress(f.deployFix, ingressdeploy.JobKindVIPChange, gate, f.adminA, http.MethodPut, "/vip", vipBody("10.9.0.60/24"), "/vip", vipBody("10.9.0.61/24"))
+	}},
+	{"virtual IP switch-off", "disableIngressVIP", func(t *testing.T) keyedStart {
+		gate := &heldWrites{}
+		f := keyedEnabledVIP(t, gate)
+		return keyedIngress(f.deployFix, ingressdeploy.JobKindVIPDisable, gate, f.adminA, http.MethodDelete, "/vip", "", "/vip?again=1", "")
+	}},
+	// TierPlan's own route writes nothing to the swarm itself: its jobs are held at their wait for the ensure loop.
+	{"own route on", "enableIngressSelfRoute", func(t *testing.T) keyedStart {
+		f, gate := keyedSelfRoute(t, runningHere)
+		return keyedIngress(f.deployFix, ingressdeploy.JobKindSelfRouteEnable, gate, f.admin, http.MethodPost, "/self", selfRouteHostBody, "/self", " "+selfRouteHostBody)
+	}},
+	{"own route off", "disableIngressSelfRoute", func(t *testing.T) keyedStart {
+		f, gate := keyedSelfRoute(t, nil)
+		f.claim(t)
+		return keyedIngress(f.deployFix, ingressdeploy.JobKindSelfRouteDisable, gate, f.admin, http.MethodDelete, "/self", "", "/self?again=1", "")
+	}},
+	{"certificate issue", "issueACMECertificate", func(t *testing.T) keyedStart {
+		f := keyedACME(t)
+		f.register(t, "")
+		return f.keyedRun(acmeIssuePath)
+	}},
+	{"certificate renewal", "renewACMECertificate", func(t *testing.T) keyedStart {
+		f := keyedACME(t)
+		f.issued(t)
+		f.clock.Advance(time.Minute)
+		return f.keyedRun(acmeRenewPath)
+	}},
+}
+
+// recordIngressJobs has the deploy fixture's hub record its jobs, and their keys, in its database, and lets the job route
+// read that hub. Call it before the first job starts.
+func recordIngressJobs(t *testing.T, f *deployFix) {
+	t.Helper()
+	record := jobstore.New(f.st, time.Now, slog.New(slog.DiscardHandler))
+	f.record.to = record
+	f.jobHub, f.jobRecord, f.jobNow = f.hub, record, time.Now
+	f.h = f.build(t)
+}
+
+// keyedIngress is the row of an ingress start of f, sent by cred.
+func keyedIngress(f *deployFix, kind string, gate *heldWrites, cred credentialUser, method, rest, body, otherRest, otherBody string) keyedStart {
+	req := func(rest, body string) authReq {
+		return authReq{method: method, path: "/api/env/" + f.envA + "/ingress" + rest, body: body, cookie: cred.cookie, csrf: cred.csrf}
+	}
+	return keyedStart{f: f.authFixture, envID: f.envA, kind: kind, hold: gate.shut, req: req(rest, body), changed: req(otherRest, otherBody)}
+}
+
+// keyedEnabledVIP is enabledVIPFix with the jobs recorded and the writes held by gate.
+func keyedEnabledVIP(t *testing.T, gate *heldWrites) *vipWriteFix {
+	t.Helper()
+	f := newVIPWriteFix(t, gate.engine)
+	recordIngressJobs(t, f.deployFix)
+	if job := f.startAndWait(t, http.MethodPost, "/api/env/"+f.envA+"/ingress/vip", vipBody(vipWriteAddress)); job.State != jobs.JobDone {
+		t.Fatalf("enable job = %+v, want done", job)
+	}
+	return f
+}
+
+// heldClock is selfRouteClock whose waits end only when its gate is open.
+type heldClock struct {
+	fixtureClock
+	gate *heldWrites
+}
+
+func (c heldClock) After(time.Duration) <-chan time.Time {
+	out := make(chan time.Time, 1)
+	ch := c.gate.held.Load()
+	if ch == nil {
+		out <- time.Time{}
+		return out
+	}
+	go func() {
+		<-*ch
+		out <- time.Time{}
+	}()
+	return out
+}
+
+// keyedSelfRoute is newSelfRouteFix with the jobs recorded and their waits held by the returned gate.
+func keyedSelfRoute(t *testing.T, deps func(*deployFix, *ingressdeploy.Deps)) (*selfRouteFix, *heldWrites) {
+	t.Helper()
+	gate := &heldWrites{}
+	f := newSelfRouteFix(t, func(df *deployFix, d *ingressdeploy.Deps) {
+		d.Clock = heldClock{fixtureClock{df.clk}, gate}
+		if deps != nil {
+			deps(df, d)
+		}
+	})
+	recordIngressJobs(t, f.deployFix)
+	return f, gate
+}
+
+// keyedACME is the certificate fixture with its hub recording its jobs.
+func keyedACME(t *testing.T) *acmeFix {
+	t.Helper()
+	record := &flakyRecord{}
+	f := newACMEFix(t, acmeOpts{record: record})
+	store := jobstore.New(f.st, f.clock.Now, slog.New(slog.DiscardHandler))
+	record.to = store
+	f.jobRecord, f.jobNow = store, f.clock.Now
+	f.h = f.build(t)
+	return f
+}
+
+// keyedRun is the row of an admin's issue or renewal, held at the CA until it is let go.
+func (f *acmeFix) keyedRun(path string) keyedStart {
+	req := authReq{method: http.MethodPost, path: path, cookie: f.cookie, csrf: f.csrf}
+	changed := req
+	changed.path += "?again=1"
+	return keyedStart{f: f.authFixture, kind: acme.JobKind, req: req, changed: changed, hold: func(t *testing.T) func() {
+		release := f.fake.HoldFinalize()
+		return func() { f.releaseFinalize(t, release) }
+	}}
 }
 
 // keyedScan is the scan fixture with its hub recording its jobs, and a scan that runs until release is called.
@@ -367,8 +507,8 @@ func assertStartsOnce(t *testing.T, s keyedStart) {
 	if err != nil {
 		t.Fatalf("job %s: %v", id, err)
 	}
-	if ended.Kind != s.kind || ended.State != jobs.JobDone {
-		t.Errorf("the job = %s %s, want a done %s: %+v", ended.Kind, ended.State, s.kind, ended.Items)
+	if ended.Kind != s.kind {
+		t.Errorf("the job is a %s, want a %s", ended.Kind, s.kind)
 	}
 	audits := s.f.auditRows(t)
 	assertReplayOfFirst(t, s, first, s.f.call(t, req), id)
@@ -397,6 +537,13 @@ func assertReplayOfFirst(t *testing.T, s keyedStart, first, rec *httptest.Respon
 	a := answerStart(t, rec)
 	if a.JobID != id || a.StatusURL != "/api/jobs/"+id || a.Job == nil {
 		t.Fatalf("the repeat = %s, want jobId, statusUrl and job", rec.Body)
+	}
+	// The state as the job route words it: a certificate run that skips the account step reads done there.
+	var shown struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(a.Job, &shown); err != nil || shown.State != jobs.JobDone {
+		t.Errorf("job = %s, want done", a.Job)
 	}
 	read := s.req
 	read.method, read.path, read.body = http.MethodGet, a.StatusURL, ""
@@ -670,6 +817,91 @@ func TestIdempotencyLargeServiceBody(t *testing.T) {
 			if again := f.call(t, fits); again.Code != http.StatusOK || answerStart(t, again).JobID != id {
 				t.Errorf("a 7 MiB body sent again: %d %s, want 200 for job %s", again.Code, again.Body, id)
 			}
+		})
+	}
+}
+
+// A certificate that is already there starts no run, so its issue remembers no key: sent again with it, it is judged as a
+// first request (D-20).
+func TestIdempotencyCertificateReused(t *testing.T) {
+	t.Parallel()
+	f := keyedACME(t)
+	f.issued(t)
+	req := keyed(authReq{method: http.MethodPost, path: acmeIssuePath, cookie: f.cookie, csrf: f.csrf}, "k-1")
+	for range 2 {
+		rec := f.call(t, req)
+		a := decodeBody[acmeRunAnswer](t, rec)
+		if rec.Code != http.StatusOK || !a.Reused || a.JobID != "" || rec.Header().Get("Idempotency-Replayed") != "" {
+			t.Fatalf("issue with the certificate in place: %d %v %s, want 200 reused and no replay", rec.Code, rec.Header(), rec.Body)
+		}
+	}
+	if n := f.tableRows(t, "idempotency_keys"); n != 0 {
+		t.Errorf("%d key rows, want none", n)
+	}
+}
+
+// While a run goes on, the request that started it is answered from its key and does not meet the refusal of a second run,
+// which stores no key.
+func TestIdempotencyCertificateWhileRunning(t *testing.T) {
+	t.Parallel()
+	f := keyedACME(t)
+	f.register(t, "")
+	req := authReq{method: http.MethodPost, path: acmeIssuePath, cookie: f.cookie, csrf: f.csrf}
+	release := f.fake.HoldFinalize()
+
+	id := assertAccepted(t, f.call(t, keyed(req, "k-1")))
+	assertKeyRunning(t, f.call(t, keyed(req, "k-1")), id)
+	if rec := f.call(t, keyed(req, "k-2")); rec.Code != http.StatusConflict || problemType(t, rec) == "job_running" {
+		t.Errorf("a second run: %d %s, want the certificate manager's 409", rec.Code, rec.Body)
+	}
+	if n := f.tableRows(t, "idempotency_keys"); n != 1 {
+		t.Errorf("%d key rows, want the one of the run that started", n)
+	}
+	f.releaseFinalize(t, release)
+	f.awaitRun(t, id)
+}
+
+// A repeat passes the route's access checks again: who is no longer an instance admin is refused on a certificate run and
+// on TierPlan's own route, and told nothing of the job (D-16).
+func TestIdempotencyRepeatByAnAdminWhoLostTheFlag(t *testing.T) {
+	t.Parallel()
+	demote := func(t *testing.T, f *authFixture) {
+		t.Helper()
+		if _, err := f.st.Write.Exec(`UPDATE users SET instance_admin = 0 WHERE id = 'id-admin'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range idempotentStarts {
+		switch row.op {
+		case "issueACMECertificate", "renewACMECertificate", "enableIngressSelfRoute", "disableIngressSelfRoute":
+		default:
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := row.setup(t)
+			// The environment's Admin, so that on TierPlan's own route it is the instance rule that refuses.
+			if s.envID != "" {
+				s.f.addEnvRole(t, "admin", s.envID, "admin")
+			}
+			release := s.hold(t)
+			req := keyed(s.req, "k-1")
+			id := assertAccepted(t, s.f.call(t, req))
+			demote(t, s.f)
+			refused := func(when string) {
+				t.Helper()
+				rec := s.f.call(t, req)
+				want := problemType(t, rec) == "instance_admin_required" || s.envID == ""
+				if rec.Code != http.StatusForbidden || !want || rec.Header().Get("Idempotency-Replayed") != "" || strings.Contains(rec.Body.String(), id) {
+					t.Errorf("repeat %s: %d %v %s, want 403 and nothing of the job", when, rec.Code, rec.Header(), rec.Body)
+				}
+			}
+			refused("while the job runs")
+			release()
+			if _, err := s.f.jobHub.Wait(testsupport.Context(t), id); err != nil {
+				t.Fatal(err)
+			}
+			refused("after the job")
 		})
 	}
 }

@@ -68,12 +68,14 @@ type IngressSelfRouteOffInput struct {
 type IngressSelfRouteStartInput struct {
 	IngressSelfRouteInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // IngressSelfRouteOffStartInput is the input of the switch-off: the path, the user agent and the wait.
 type IngressSelfRouteOffStartInput struct {
 	IngressSelfRouteOffInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // IngressSelfSnippetBody is the next step that puts TierPlan's swarm service on the self network.
@@ -114,6 +116,7 @@ type IngressSelfRouteStartBody struct {
 // IngressSelfRouteStartOutput wraps IngressSelfRouteStartBody for huma.
 type IngressSelfRouteStartOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressSelfRouteStartBody

@@ -39,12 +39,14 @@ type IngressVIPInput struct {
 type IngressVIPStartInput struct {
 	IngressVIPInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // IngressVIPDisableStartInput is the input of the switch-off: the path, and the wait.
 type IngressVIPDisableStartInput struct {
 	EnvironmentPathInput
 	JobStartParams
+	IdempotencyParams
 }
 
 // IngressVIPPreviewManagerBody is a manager's privileged-services opt-in as the preview shows it.
@@ -87,6 +89,7 @@ type IngressVIPStartBody struct {
 // IngressVIPStartOutput wraps IngressVIPStartBody for huma.
 type IngressVIPStartOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         IngressVIPStartBody
