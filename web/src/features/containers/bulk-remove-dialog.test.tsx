@@ -388,6 +388,23 @@ describe("bulk Remove: volumes", () => {
   });
 });
 
+describe("bulk Remove: the help of the volumes box", () => {
+  const ONE =
+    "Volumes Docker made for this container without a name. Named volumes are never removed.";
+  const MANY =
+    "Volumes Docker made for these containers without a name. Named volumes are never removed.";
+
+  it.each([
+    ["several are removed", [row("a"), row("b")], "Remove 2 containers?", MANY],
+    ["one is removed", [row("a")], "Remove 1 container?", ONE],
+    ["only one of several is", [row("a"), row("k", { kept: true })], "Remove 1 container?", ONE],
+  ])("is worded for how many %s", async (_, rows, title, help) => {
+    mount(rows);
+    const dialog = await dialogOf(title);
+    expect(within(dialog).getByText(help)).toBeTruthy();
+  });
+});
+
 describe("bulk Remove: what a stack needs afterwards", () => {
   const several =
     "After this, 2 stacks need a Deploy (shop, blog). Start can't bring back a removed container.";

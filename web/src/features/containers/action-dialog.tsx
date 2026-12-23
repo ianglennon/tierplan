@@ -730,7 +730,7 @@ export function ActionDialog({
               <div className="flex flex-col gap-0.5">
                 <Label htmlFor={volumesId}>{t("actions.remove.volumes")}</Label>
                 <p id={`${volumesId}-help`} className="text-xs text-muted-foreground">
-                  {t("actions.remove.volumesHelp")}
+                  {t("actions.remove.volumesHelp", { count })}
                 </p>
               </div>
             </div>
