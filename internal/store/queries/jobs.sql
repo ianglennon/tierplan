@@ -23,6 +23,21 @@ SELECT id, items, shortened
 FROM jobs
 WHERE finished_at IS NULL;
 
+-- name: InsertRestoreDone :exec
+-- The job of a restore after a good start on the restored database, which holds no row of it: a restore leaves the jobs
+-- out. A row that is there means the database is the one from before, so it is left as it is (D-30). The job is nobody's.
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, NULL, '', '', ?, ?, ?, ?, 0)
+ON CONFLICT (id) DO NOTHING;
+
+-- name: UpsertRestoreRolledBack :exec
+-- The job of a restore that was rolled back. The database is the one from before, whose row reads running or interrupted:
+-- it is overwritten, an ended row or not (D-30).
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, NULL, '', '', ?, ?, ?, ?, 0)
+ON CONFLICT (id) DO UPDATE SET
+  state = excluded.state, finished_at = excluded.finished_at, items = excluded.items, shortened = excluded.shortened;
+
 -- name: DeleteOldJobs :execrows
 -- The jobs that ended before the cutoff. A running job is never removed.
 DELETE FROM jobs

@@ -636,6 +636,14 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		return nil, err
 	}
 	if pending {
+		// The start was good on the database that is live, so the restore's job is told how it ended (D-30). It comes before
+		// the marker goes: a process that dies in between writes it again at the next start, which changes nothing. A failed
+		// write is logged and the marker still goes, since keeping it would let a later failure undo a restore that worked.
+		if marker.JobID != "" {
+			if err := jobstore.New(srv.store, nil, log).RestoreDone(context.WithoutCancel(ctx), marker.JobID, api.RestoreJobKind, api.RestoreJobLabel, marker.Started); err != nil {
+				log.Error("could not record how the restore ended", "job", marker.JobID, "error", err)
+			}
+		}
 		if err := backup.RemoveMarker(info.Path); err != nil {
 			log.Warn("restore completed but its marker could not be removed", "error", err)
 		} else {
@@ -703,8 +711,9 @@ func (e restoredStateError) Unwrap() error      { return e.err }
 func (restoredStateError) Is(target error) bool { return target == errRestoredState }
 
 // rollbackRestore puts the pre-restore snapshot back as the database and records
-// backup.failed (stage restore_boot) in its audit chain. The audit entry is best
-// effort: a rollback that worked is not undone because the note about it did not.
+// backup.failed (stage restore_boot) in its audit chain. It also ends the
+// restore's job as failed. Both notes are best effort: a rollback that worked is
+// not undone because a note about it did not.
 func rollbackRestore(ctx context.Context, cfg config.Config, log *slog.Logger, dir string, m backup.Marker, cause error) error {
 	if err := backup.RollbackRestore(dir, m); err != nil {
 		return err
@@ -720,6 +729,13 @@ func rollbackRestore(ctx context.Context, cfg config.Config, log *slog.Logger, d
 		return nil
 	}
 	defer func() { _ = st.Close() }()
+	// The old database holds the job's row, running or interrupted; the marking of interrupted rows in the start that
+	// follows leaves an ended row alone, so this outcome stays (D-30).
+	if m.JobID != "" {
+		if err := jobstore.New(st, nil, log).RestoreRolledBack(context.WithoutCancel(ctx), m.JobID, api.RestoreJobKind, api.RestoreJobLabel, m.Started); err != nil {
+			log.Error("could not record how the restore ended", "job", m.JobID, "error", err)
+		}
+	}
 	if err := audit.NewWriter(st, vlt, log, nil).Record(ctx, audit.Entry{
 		Actor:      audit.SystemRestore,
 		Action:     audit.ActionBackupFailed,

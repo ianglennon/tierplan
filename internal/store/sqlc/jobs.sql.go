@@ -167,6 +167,35 @@ func (q *Queries) InsertJob(ctx context.Context, arg InsertJobParams) error {
 	return err
 }
 
+const insertRestoreDone = `-- name: InsertRestoreDone :exec
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, NULL, '', '', ?, ?, ?, ?, 0)
+ON CONFLICT (id) DO NOTHING
+`
+
+type InsertRestoreDoneParams struct {
+	ID         string
+	Kind       string
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Items      string
+}
+
+// The job of a restore after a good start on the restored database, which holds no row of it: a restore leaves the jobs
+// out. A row that is there means the database is the one from before, so it is left as it is (D-30). The job is nobody's.
+func (q *Queries) InsertRestoreDone(ctx context.Context, arg InsertRestoreDoneParams) error {
+	_, err := q.db.ExecContext(ctx, insertRestoreDone,
+		arg.ID,
+		arg.Kind,
+		arg.State,
+		arg.CreatedAt,
+		arg.FinishedAt,
+		arg.Items,
+	)
+	return err
+}
+
 const listRunningJobs = `-- name: ListRunningJobs :many
 SELECT id, items, shortened
 FROM jobs
@@ -201,4 +230,34 @@ func (q *Queries) ListRunningJobs(ctx context.Context) ([]ListRunningJobsRow, er
 		return nil, err
 	}
 	return items, nil
+}
+
+const upsertRestoreRolledBack = `-- name: UpsertRestoreRolledBack :exec
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, NULL, '', '', ?, ?, ?, ?, 0)
+ON CONFLICT (id) DO UPDATE SET
+  state = excluded.state, finished_at = excluded.finished_at, items = excluded.items, shortened = excluded.shortened
+`
+
+type UpsertRestoreRolledBackParams struct {
+	ID         string
+	Kind       string
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Items      string
+}
+
+// The job of a restore that was rolled back. The database is the one from before, whose row reads running or interrupted:
+// it is overwritten, an ended row or not (D-30).
+func (q *Queries) UpsertRestoreRolledBack(ctx context.Context, arg UpsertRestoreRolledBackParams) error {
+	_, err := q.db.ExecContext(ctx, upsertRestoreRolledBack,
+		arg.ID,
+		arg.Kind,
+		arg.State,
+		arg.CreatedAt,
+		arg.FinishedAt,
+		arg.Items,
+	)
+	return err
 }
