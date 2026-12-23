@@ -3,7 +3,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 
-import { BULK_CHUNK } from "@/api/containers";
+import { BULK_CHUNK, isNoAnswer } from "@/api/containers";
 import {
   type ImageRemoveAnswer,
   type ImageRemoveError,
@@ -37,6 +37,8 @@ import { useT } from "@/i18n/use-t";
 import {
   toastError,
   toastErrorWithAction,
+  toastInfo,
+  toastInfoWithAction,
   toastSuccess,
   toastSuccessWithAction,
 } from "@/lib/toast";
@@ -83,6 +85,7 @@ interface Failure {
 // was left alone, so it is "skipped" and not an error.
 function outcomeOf(r: ImageRemoveAnswer | undefined): BulkReportRow["result"] {
   if (!r) return "failed";
+  if (r.refused) return isNoAnswer(r.refused.status) ? "unknown" : "failed";
   if (r.result === "done") return "done";
   if (r.result === "skipped" || r.code === "image_in_use") return "skipped";
   return "failed";
@@ -179,20 +182,40 @@ export function DeleteImagesDialog({
         at += 1;
         const result = outcomeOf(r);
         let reason = "";
+        let code: string | undefined = r?.code;
         if (!r) reason = t("images.remove.errors.generic");
-        else if (r.locked) reason = t("images.bulk.lockedLater", { env: envName });
+        else if (r.refused) {
+          if (result === "unknown") reason = t("images.bulk.noAnswer");
+          else {
+            // Worded as a single request's refusal; the agent's policy keeps its code, which
+            // is what draws the agent's notice.
+            const failure = requestFailure(t, r.refused);
+            reason = failure.message;
+            if (failure.agentPolicy) code = "agent_policy_denied";
+          }
+        } else if (r.locked) reason = t("images.bulk.lockedLater", { env: envName });
         else if (result === "skipped" || r.code === "name_added" || r.code === "not_found") {
           reason = heldFull(t, r, node.name);
         } else if (result === "failed") {
           reason = reasonOf(t, line.name, node.name, r).message;
         }
-        return { ...line, result, reason, code: r?.code };
+        return { ...line, result, reason, code };
       }),
     };
   }
 
-  // The one toast a bulk comes to.
-  function messageOf(done: number, failed: number, skipped: number): string {
+  // The one toast a bulk comes to. Copies with no answer are counted apart from the failed.
+  function messageOf(done: number, failed: number, skipped: number, unknown: number): string {
+    if (unknown > 0) {
+      return [
+        t("images.bulk.someDone", { done }),
+        failed > 0 ? t("images.bulk.failedPart", { count: failed }) : "",
+        skipped > 0 ? t("actions.toast.skipped", { count: skipped }) : "",
+        t("actions.toast.noAnswer", { count: unknown }),
+      ]
+        .filter(Boolean)
+        .join(", ");
+    }
     if (failed === 0) {
       if (skipped === 0) return t("images.bulk.done", { count: done });
       if (done === 0) return t("images.bulk.allSkipped", { count: skipped });
@@ -208,15 +231,21 @@ export function DeleteImagesDialog({
       report.rows.filter((r) => r.result === result).length;
     const failed = of("failed");
     const skipped = of("skipped");
-    const message = messageOf(of("done"), failed, skipped);
-    if (!onDetails || failed + skipped === 0) {
-      if (failed === 0) toastSuccess(message);
-      else toastError(message);
+    const unknown = of("unknown");
+    const message = messageOf(of("done"), failed, skipped, unknown);
+    // No answer is neither a success nor a failure: it has the neutral toast.
+    const kind = failed > 0 ? "error" : unknown > 0 ? "info" : "success";
+    if (!onDetails || failed + skipped + unknown === 0) {
+      ({ error: toastError, info: toastInfo, success: toastSuccess })[kind](message);
       return;
     }
     const show = () => onDetails(report);
-    if (failed === 0) toastSuccessWithAction(message, t("actions.toast.details"), show);
-    else toastErrorWithAction(message, t("actions.toast.details"), show);
+    const withAction = {
+      error: toastErrorWithAction,
+      info: toastInfoWithAction,
+      success: toastSuccessWithAction,
+    }[kind];
+    withAction(message, t("actions.toast.details"), show);
     // Something that was sent was not deleted: that has to be read, not found. A copy that was
     // never sent was said before the person confirmed.
     if (report.rows.some((r, i) => !copies[i]?.node.blocked && r.result !== "done")) show();

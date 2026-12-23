@@ -35,6 +35,17 @@ export class ActionRequestError extends Error {
   }
 }
 
+// isNoAnswer says whether a request's status means nothing is known of what it did: the
+// connection dropped (no status), or a proxy stopped waiting for the server, which sees a sent
+// write through. That is not a failure.
+export function isNoAnswer(status: number): boolean {
+  return status === 0 || status === 504;
+}
+
+// ContainerActionAnswer is one target's answer. refused is the client's own: the target went in
+// a later request that came back with no result for it, and this says what that request came to.
+export type ContainerActionAnswer = ContainerActionResult & { refused?: ActionRequestError };
+
 // The most targets one request takes (the server refuses more with 422).
 export const BULK_CHUNK = 25;
 
@@ -120,7 +131,7 @@ export async function postContainerAction(
 // The results of a bulk, one per target in the order asked. bulkId is the ID the
 // server grouped the audit rows of the operation under (D-14), when it made one:
 // a single target with none sent has no bulk.
-export type BulkResults = ContainerActionResult[] & { bulkId?: string };
+export type BulkResults = ContainerActionAnswer[] & { bulkId?: string };
 
 // runBulk runs one action (or a remove) on any number of containers. The server
 // takes 25 at a time, so a longer list goes out in chunks one after the other
@@ -130,7 +141,8 @@ export type BulkResults = ContainerActionResult[] & { bulkId?: string };
 // the first included: it is what makes a remove of one container a bulk, which
 // the server holds to the bulk rules (D-22). The results are merged in the order
 // asked. If the first chunk is refused as a whole, that is thrown; if a later
-// one is, its targets are answered as failed and the earlier chunks stand.
+// one is, its targets are answered as failed, with what the request came to, and
+// the earlier chunks stand.
 //
 // force is one flag for a whole request. forced says, target by target, which of them
 // a forced bulk remove means: the others go in requests of their own without it, so a
@@ -188,6 +200,8 @@ async function runChunks(
       });
     } catch (e) {
       if (first) throw e;
+      // post throws nothing else.
+      const refused = e as ActionRequestError;
       chunk.at.forEach((i, n) => {
         const t = asked[n] as ContainerActionTarget;
         results[i] = {
@@ -196,6 +210,7 @@ async function runChunks(
           name: t.id,
           result: "failed",
           code: "action_failed",
+          refused,
         };
       });
     }

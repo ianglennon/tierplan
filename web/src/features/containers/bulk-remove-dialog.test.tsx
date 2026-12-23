@@ -556,3 +556,59 @@ describe("bulk Remove: the results", () => {
     expect(toastType("Removed 9, 1 failed, 2 skipped")).toBe("error");
   });
 });
+
+// A forced remove goes in two requests: the stopped containers first, then the running ones. The
+// first is answered and the second is not, or is refused.
+describe("bulk Remove: a later request without a result", () => {
+  async function removeBoth(second: () => Response | Promise<Response>) {
+    answer = (req) => (req.body?.force ? second() : allDone(req));
+    mount([row("a"), running("b")]);
+    const dialog = await dialogOf("Remove 2 containers?");
+    fireEvent.click(forceBox(dialog) as HTMLElement);
+    press(dialog, "Remove 2 containers");
+    return screen.findByRole("dialog", { name: "Remove results" });
+  }
+  const problem = (status: number, type?: string) => () =>
+    Response.json({ status, type }, { status });
+  const cellsOfSecond = (dialog: HTMLElement) =>
+    [...(within(dialog).getAllByRole("row")[2] as HTMLTableRowElement).cells]
+      .slice(2)
+      .map((c) => c.textContent);
+  const toastType = (text: string) =>
+    screen.getByText(text).closest("[data-sonner-toast]")?.getAttribute("data-type");
+
+  it.each([
+    ["the connection drops", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a proxy gives up waiting", () => new Response("<html>504</html>", { status: 504 })],
+  ])("says there was no answer, and counts it apart, when %s", async (_, second) => {
+    const dialog = await removeBoth(second);
+    expect(cellsOfSecond(dialog)).toEqual([
+      "No answer",
+      "No answer, so it may have been removed. The list shows what happened.",
+    ]);
+    expect(screen.getByText("Removed 1, 1 with no answer")).toBeTruthy();
+    expect(toastType("Removed 1, 1 with no answer")).toBe("info");
+    expect(screen.queryByText(/failed/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Details", hidden: true })).toBeTruthy();
+  });
+
+  it("words a permission that was withdrawn as a single remove does", async () => {
+    const dialog = await removeBoth(problem(403));
+    expect(cellsOfSecond(dialog)).toEqual([
+      "Failed",
+      "You no longer have permission to do that. Your access may have changed.",
+    ]);
+    expect(screen.getByText("Removed 1, 1 failed")).toBeTruthy();
+  });
+
+  it("keeps the agent's notice when its policy refused the request", async () => {
+    const dialog = await removeBoth(problem(502, "agent_policy_denied"));
+    expect(cellsOfSecond(dialog)).toEqual(["Failed", "This host's agent needs an update"]);
+    expect(within(dialog).getByRole("alert")).toBeTruthy();
+  });
+
+  it("calls a server fault a server fault", async () => {
+    const dialog = await removeBoth(problem(500));
+    expect(cellsOfSecond(dialog)[1]).toContain("Something went wrong on the server.");
+  });
+});

@@ -161,6 +161,22 @@ describe("runBulk", () => {
     expect(results).toHaveLength(30);
     expect(results.slice(0, 25).every((r) => r.result === "done")).toBe(true);
     expect(results.slice(25).every((r) => r.result === "failed")).toBe(true);
+    // What the later request came to is kept, so the page can word it.
+    expect(results.slice(25).map((r) => r.refused?.status)).toEqual([500, 500, 500, 500, 500]);
+    expect(results.slice(0, 25).some((r) => r.refused)).toBe(false);
+  });
+
+  it("keeps the problem type, or that there was no answer, of a later chunk", async () => {
+    const first = answer;
+    answer = (n, req) => {
+      if (n === 1) return first(n, req);
+      if (n === 2)
+        return Response.json({ status: 403, type: "agent_policy_denied" }, { status: 403 });
+      throw new TypeError("Failed to fetch");
+    };
+    const results = await runBulk("e1", { kind: "action", action: "stop" }, targets(60));
+    expect(results[25]?.refused).toMatchObject({ status: 403, type: "agent_policy_denied" });
+    expect(results[50]?.refused?.status).toBe(0);
   });
 });
 

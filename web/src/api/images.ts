@@ -145,7 +145,12 @@ export type ImageRemoveCode = NonNullable<ImageRemoveResult["code"]>;
 
 // One target's answer. locked is the client's own: the target went in a later chunk that the
 // server refused because another operation holds the environment, so nothing was done to it.
-export type ImageRemoveAnswer = ImageRemoveResult & { locked?: boolean };
+// refused is the client's own too: a later chunk came back with no result for it for any other
+// reason, or with none at all, and this says which.
+export type ImageRemoveAnswer = ImageRemoveResult & {
+  locked?: boolean;
+  refused?: ImageRemoveError;
+};
 
 // The results of a remove, one per target in the order asked. bulkId is the ID the audit rows
 // of the operation are grouped under: the one sent, or the one the server made. A single target
@@ -237,8 +242,9 @@ export interface ImageRemoveOptions {
 // list goes out in chunks one after the other, all under one bulk ID, so all the audit rows of
 // one operation share it. The results are merged in the order asked. If the first chunk is
 // refused as a whole, that is thrown; if a later one is, its targets are answered as failed and
-// the earlier chunks stand, and one refused by the environment's operation lock says so in
-// locked: each chunk takes the lock on its own. It never retries: a remove whose answer was
+// the earlier chunks stand. One refused by the environment's operation lock says so in locked
+// (each chunk takes the lock on its own), any other carries the error in refused. It never
+// retries: a remove whose answer was
 // lost may have happened (P2 D-42).
 export async function removeImages(
   envId: string,
@@ -255,9 +261,11 @@ export async function removeImages(
       results.push(...answer.results);
     } catch (e) {
       if (at === 0) throw e;
-      const locked = e instanceof ImageRemoveError && e.operationLocked;
+      // postRemove throws nothing else.
+      const refused = e as ImageRemoveError;
+      const why = refused.operationLocked ? { locked: true } : { refused };
       for (const t of chunk) {
-        results.push({ ...t, result: "failed", code: "action_failed", ...(locked && { locked }) });
+        results.push({ ...t, result: "failed", code: "action_failed", ...why });
       }
     }
     options.onProgress?.(at + chunk.length);

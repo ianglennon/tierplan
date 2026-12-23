@@ -48,6 +48,8 @@
         "unpause_other": "Unpaused {{count}} containers."
       },
       "partial": "{{verb}} {{done}}, {{failed}} failed",
+      "someDone": "{{verb}} {{done}}",
+      "noAnswer": "{{count}} with no answer",
       "skipped": "{{count}} skipped",
       "nothingRemoved_one": "Nothing was removed. {{count}} container was skipped.",
       "nothingRemoved_other": "Nothing was removed. {{count}} containers were skipped.",
@@ -77,6 +79,8 @@
       "permission": "You no longer have permission to do that. Your access may have changed.",
       "generic": "Something went wrong on the server. Try again, and check the TierPlan logs if it keeps happening.",
       "lost": "The connection dropped before TierPlan answered. The list shows whether it happened.",
+      "noAnswer": "No answer, so it may have been done. The list shows what happened.",
+      "noAnswerRemove": "No answer, so it may have been removed. The list shows what happened.",
       "confirmation": "Type the container's name to confirm this.",
       "host_read_only": "This host is read-only. Changes are turned off on the host itself, so TierPlan can only read from it.",
       "container_running": "{{name}} is running. Tick Force to remove it.",
@@ -325,6 +329,7 @@
       "done": "Done",
       "failed": "Failed",
       "skipped": "Skipped",
+      "unknown": "No answer",
       "audit": "View in audit log",
       "close": "Close results"
     }

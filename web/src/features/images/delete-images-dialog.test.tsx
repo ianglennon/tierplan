@@ -397,6 +397,47 @@ describe("DeleteImagesDialog", () => {
     );
   });
 
+  it.each([
+    [
+      "there is no answer",
+      () => Promise.reject(new TypeError("Failed to fetch")),
+      "Deleted 25, 5 with no answer",
+      "No answer",
+      "No answer, so it may have been deleted. The list shows what happened.",
+    ],
+    [
+      "a proxy gives up waiting",
+      () => new Response(null, { status: 504 }),
+      "Deleted 25, 5 with no answer",
+      "No answer",
+      "No answer, so it may have been deleted. The list shows what happened.",
+    ],
+    [
+      "the permission was withdrawn",
+      () => Response.json({ status: 403 }, { status: 403 }),
+      "Deleted 25, 5 failed",
+      "Failed",
+      "You no longer have permission to do that. Your access may have changed.",
+    ],
+    [
+      "the agent refused by its policy",
+      () => Response.json({ status: 502, type: "agent_policy_denied" }, { status: 502 }),
+      "Deleted 25, 5 failed",
+      "Failed",
+      "This host's agent needs an update",
+    ],
+  ])("words a later chunk for which %s", async (_, second, toasted, result, reason) => {
+    answer = (req, call) => (call === 1 ? doneAll(req) : second());
+    const dialog = await mount(rowsOf(30));
+    confirm(dialog, "Delete 30 images");
+    expect(await screen.findByText(toasted)).toBeTruthy();
+    const report = await results();
+    expect(within(report).getAllByText(reason, { selector: "td" })).toHaveLength(5);
+    expect(within(report).getAllByText(result, { selector: "td" })).toHaveLength(5);
+    const notice = within(report).queryByRole("alert");
+    expect(notice !== null).toBe(reason === "This host's agent needs an update");
+  });
+
   it("says Nothing to have been deleted without a lock as an ordinary refusal", async () => {
     answer = () => Response.json({ title: "Forbidden", status: 403 }, { status: 403 });
     const dialog = await mount(rowsOf(2));

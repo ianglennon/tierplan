@@ -8,7 +8,9 @@ import {
   ActionRequestError,
   type BulkBody,
   type BulkResults,
+  type ContainerActionAnswer,
   type ContainerActionResult,
+  isNoAnswer,
   useBulkAction,
 } from "@/api/containers";
 import type { ContainerRow } from "@/api/resources";
@@ -54,6 +56,7 @@ import {
   toastError,
   toastErrorWithAction,
   toastInfo,
+  toastInfoWithAction,
   toastSuccess,
   toastSuccessWithAction,
 } from "@/lib/toast";
@@ -153,6 +156,26 @@ export function requestReasonOf(t: Translate, err: unknown): string {
   return failureOf(t, err).message;
 }
 
+// lateOutcome is how a container reads whose later request came back with no result: with no
+// answer it may have been done; refused, it is worded as a single request's refusal is, and the
+// agent's policy keeps its code, which is what draws the agent's notice.
+function lateOutcome(
+  t: Translate,
+  verb: PendingVerb,
+  err: ActionRequestError,
+): Pick<BulkReportRow, "result" | "reason" | "code"> {
+  if (isNoAnswer(err.status)) {
+    const key = verb === "remove" ? "noAnswerRemove" : "noAnswer";
+    return { result: "unknown", reason: t(`actions.refusal.${key}`) };
+  }
+  const failure = failureOf(t, err);
+  return {
+    result: "failed",
+    reason: failure.message,
+    code: failure.agentPolicy ? "agent_policy_denied" : "action_failed",
+  };
+}
+
 // useBulkRunner sends one action for any number of containers and keeps the
 // rows' transitional labels honest: they are marked when the request goes out,
 // and a container that did not get it done is taken off at once (D-13). It
@@ -203,9 +226,9 @@ export function reportOf(
   verb: PendingVerb,
   rows: readonly ContainerRow[],
   sent: readonly ContainerRow[],
-  results: readonly ContainerActionResult[] & { bulkId?: string },
+  results: readonly ContainerActionAnswer[] & { bulkId?: string },
 ): BulkReport {
-  const answered = new Map<ContainerRow, ContainerActionResult | undefined>();
+  const answered = new Map<ContainerRow, ContainerActionAnswer | undefined>();
   sent.forEach((r, i) => {
     answered.set(r, results[i]);
   });
@@ -230,6 +253,9 @@ export function reportOf(
           reason: t("actions.refusal.generic"),
         };
       }
+      if (result.refused) {
+        return { name: r.name, node: r.node, ...lateOutcome(t, verb, result.refused) };
+      }
       const own = verb === "remove" ? removeReason(t, r, result.code) : undefined;
       const outcome =
         verb === "remove" && result.code === "container_running" ? "skipped" : result.result;
@@ -246,8 +272,9 @@ export function reportOf(
 
 // toastBulk sums a bulk up in one toast: "Stopped 28 containers.", with
 // "2 skipped" after it, or when some failed "Stopped 28, 2 failed, 2 skipped"
-// with a Details button that opens the results. A bulk Remove offers Details
-// for anything left behind, skipped too, and says so when nothing went.
+// with a Details button that opens the results. Those with no answer are counted
+// apart from the failed. A bulk Remove offers Details for anything left behind,
+// skipped too, and says so when nothing went.
 export function toastBulk(
   t: Translate,
   report: BulkReport,
@@ -257,16 +284,17 @@ export function toastBulk(
   const done = count("done");
   const failed = count("failed");
   const skipped = count("skipped");
+  const unknown = count("unknown");
   const removing = report.verb === "remove";
+  const verb = t(`actions.past.${report.verb}`);
   const tail = skipped > 0 ? t("actions.toast.skipped", { count: skipped }) : "";
+  const unanswered = unknown > 0 ? t("actions.toast.noAnswer", { count: unknown }) : "";
+  const list = (...parts: string[]) => parts.filter(Boolean).join(", ");
   let message: string;
   if (failed > 0) {
-    message = [
-      t("actions.toast.partial", { verb: t(`actions.past.${report.verb}`), done, failed }),
-      tail,
-    ]
-      .filter(Boolean)
-      .join(", ");
+    message = list(t("actions.toast.partial", { verb, done, failed }), tail, unanswered);
+  } else if (unknown > 0) {
+    message = list(t("actions.toast.someDone", { verb, done }), unanswered, tail);
   } else if (removing && done === 0 && skipped > 0) {
     message = t("actions.toast.nothingRemoved", { count: skipped });
   } else {
@@ -275,14 +303,20 @@ export function toastBulk(
       .join(" ");
   }
   const details =
-    onDetails && (failed > 0 || (removing && skipped > 0)) ? () => onDetails(report) : undefined;
+    onDetails && (failed > 0 || unknown > 0 || (removing && skipped > 0))
+      ? () => onDetails(report)
+      : undefined;
+  // No answer is neither a success nor a failure: it has the neutral toast.
+  const kind = failed > 0 ? "error" : unknown > 0 ? "info" : "success";
   if (details) {
-    const withAction = failed > 0 ? toastErrorWithAction : toastSuccessWithAction;
+    const withAction = {
+      error: toastErrorWithAction,
+      info: toastInfoWithAction,
+      success: toastSuccessWithAction,
+    }[kind];
     withAction(message, t("actions.toast.details"), details);
-  } else if (failed > 0) {
-    toastError(message);
   } else {
-    toastSuccess(message);
+    ({ error: toastError, info: toastInfo, success: toastSuccess })[kind](message);
   }
 }
 

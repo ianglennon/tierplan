@@ -24,7 +24,8 @@ import { cn } from "@/lib/utils";
 export interface BulkReportRow {
   name: string;
   node: string;
-  result: "done" | "failed" | "skipped";
+  // "unknown" got no answer: it may have been done, so it is neither done nor failed.
+  result: "done" | "failed" | "skipped" | "unknown";
   reason: string;
   // The code behind a failure, kept so the dialog can tell an agent that needs an
   // update from the rest.
