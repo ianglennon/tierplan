@@ -86,6 +86,7 @@ type StackDeployRequest struct {
 // StackDeployInput is the path and body of the deploy route.
 type StackDeployInput struct {
 	StackPathInput
+	JobStartParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      StackDeployRequest
 }
@@ -101,6 +102,7 @@ type StackRollbackRequest struct {
 // StackRollbackInput is the path and the optional body of the roll back route.
 type StackRollbackInput struct {
 	StackPathInput
+	JobStartParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	// Body is a pointer so that it is optional: a roll back with no body restores the previous version.
 	Body *StackRollbackRequest
@@ -114,11 +116,13 @@ type StackDeployBody struct {
 	httpx.JobLink
 	JobID    string `json:"jobId" doc:"The deploy job: read it at GET .../deploys/{jobId}"`
 	Revision int64  `json:"revision" doc:"The number of the revision the deploy took from the draft"`
+	JobOutcome
 }
 
 // StackDeployOutput wraps StackDeployBody for huma.
 type StackDeployOutput struct {
 	httpx.JobLocation
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         StackDeployBody
 }
@@ -219,11 +223,14 @@ func (c *deployCancels) take(jobID string) string {
 	return who
 }
 
+// stackJobLimits is what the description of a route that starts a stack operation says of the two caps on running jobs.
+const stackJobLimits = "At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). "
+
 func registerStackDeploy(r *httpx.Router, d StacksDeps) {
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "deployStack", Method: http.MethodPost, Path: "/api/env/{envId}/stacks/{stackId}/deploys",
 		Summary: "Deploy a stack's draft",
-		Description: "Takes a revision from the draft and deploys it as a job, answering 202 with the job ID at once; the deploy goes on if the browser closes. " +
+		Description: "Takes a revision from the draft and deploys it as a job, answering, without wait, 202 with the job ID at once; the deploy goes on if the browser closes. " +
 			"draftVersion must be the version of the draft you reviewed, or the answer is 409 draft_changed. A draft that started from an older revision than the newest good one (someone deployed since) is 409 concurrent_unacknowledged unless acknowledgeConcurrent is true; a deploy never overwrites a newer one unseen. pins, when sent, are the review's: the deploy uses exactly those digests and makes no registry lookup (422 pins_invalid for one the server would not have chosen). " +
 			"On a standalone host the job checks the stack, pins each image the same way (a service that runs the text it is deployed with keeps its digest; a new or changed one is looked up on the host with the stored credential), pulls each image of a container it will create or recreate that the host does not have, with the stored credential and never the SDK's anonymous pull (a Pull step under the lookup with the bytes done of the total; a refused pull ends it with its pull_denied, pull_unauthorized, image_not_found, rate_limited or registry_tls code and nothing is created), and runs the Compose SDK's up over a guarded client: containers created, those whose configuration changed recreated, the others left alone, those of services the file no longer declares removed, and a wait until they run; they carry com.docker.compose.project and tierplan.stack.id, and tierplan.stack.image holds the image as written. A stack secret or config is written into the container, not mounted from a file. " +
 			"On a swarm the job checks the stack, looks up each image and pins it to a digest (the one the service runs, or a fresh lookup through a manager), creates the stack's networks, then its secrets and configs under names that end in a short hash of their content, then its services, through one manager, each once and never retried; each carries com.docker.stack.namespace and tierplan.stack.id, and each service com.docker.stack.image with the image as written. " +
@@ -231,7 +238,8 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"A secret or config that content changes replaces is removed at the end, once every service uses the new one. " +
 			"A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. " +
 			"A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. " +
-			"A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. At most 5 jobs of one user run at once (429 too_many_deploys). " +
+			"A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. " + stackJobLimits +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and the revision made for it reads failed. " +
 			"Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. " +
 			"Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). " +
 			"With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. " +
@@ -243,10 +251,10 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			return deployStack(ctx, d, in)
 		})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "rollbackStack", Method: http.MethodPost, Path: "/api/env/{envId}/stacks/{stackId}/rollback",
 		Summary: "Roll a stack back to a revision that ran well",
-		Description: "Redeploys a revision of the stack that ran well, as a job, answering 202 with the job ID at once. " +
+		Description: "Redeploys a revision of the stack that ran well, as a job, answering, without wait, 202 with the job ID at once. " +
 			"With no body, that is the newest revision whose deploy succeeded, or, when the newest revision is itself the one that runs, the good one before it. " +
 			"With revision, it is that one: any revision whose deploy ended good, the deployed one included (useful after a newer attempt failed). A revision that failed or is still deploying is 409 revision_not_good; one the stack does not hold is 404 revision_not_found. " +
 			"expectedDeployed is the number of the deployed revision the review was made against; if the stack was deployed again since, the answer is 409 deployed_changed and nothing is stored. " +
@@ -256,6 +264,8 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"Everything a deploy is judged on is judged again: a revision that uses host access is refused 403 privileged_compose below env Admin, a stack that no longer loads is 422, and while another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. " +
 			"A stack of a standalone host rolls back the same way, through the Compose SDK: the containers whose configuration differs are recreated from the images the revision stored, networks and volumes a later revision added stay on the host, and the foreign-project check is made before anything is written. " +
 			"With mode restore, the roll back puts the deployed revision back to undo what was changed outside the stack (drift): revision must be the deployed one (409 deployed_changed when it is not, 409 no_deployed_revision when the stack has none, 422 revision_required without it), it is audited as stack.deployed with the mode restore and the job's mode is restore. Everything else is a roll back's, and it is recorded as a revision of origin rollback restoring the deployed one. " +
+			stackJobLimits +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and the revision made for it reads failed. " +
 			"A roll back is only ever sent by a person; nothing rolls a stack back by itself. Needs stacks.deploy (Operator).",
 		Tags: []string{"stacks"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment},

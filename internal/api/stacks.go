@@ -123,6 +123,8 @@ type StacksDeps struct {
 	Checker  *rbac.Checker
 	// Jobs holds the deploys in progress. Nil answers 503 jobs_unavailable.
 	Jobs *jobs.Hub
+	// Starts is what the start routes share: the slots and the stop signal of their waits. Nil waits for no job.
+	Starts *JobStarts
 	// Scan is the scan-before-switch gate (phase 35) every stack deploy, stack update, git auto-deploy and webhook deploy asks
 	// through ops(). Nil means no gate: the deploy's scan step ends skipped.
 	Scan stackops.ScanGate

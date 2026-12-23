@@ -698,8 +698,9 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			f.jobHub = jobs.New(jobs.Options{})
 			t.Cleanup(f.jobHub.Close)
 		}
+		starts := api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		api.RegisterPulls(r, api.PullsDeps{
-			Starts:     api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log)),
+			Starts:     starts,
 			Aggregator: f.agg, Jobs: f.jobHub, Audit: f.aud, Checker: checker, Heartbeat: f.pullsHeartbeat,
 			Resolver:          registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			MaxStreamsPerUser: f.pullsMaxStreams, MaxLifetime: f.pullsMaxLifetime, NodeTimeout: f.pullsNodeTimeout, Log: log,
@@ -734,6 +735,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		}
 		stackDeps.Locks, stackDeps.Envs = f.stackLocks, f.envSvc
 		stackDeps.Scan = f.scanGate
+		stackDeps.Starts = starts
 		stackDeps.ScanReview = f.scanReview
 		if f.stackBeforeLock != nil {
 			stackDeps.Locks = beforeLock{Locks: f.stackLocks, before: f.stackBeforeLock}

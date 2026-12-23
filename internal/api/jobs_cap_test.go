@@ -13,6 +13,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/stackops"
 )
 
 // The cap answers of the start routes carry Retry-After (Phase 43, D-26); the scan interval answer does not.
@@ -121,6 +122,17 @@ type tokenCapRow struct {
 	setup               func(t *testing.T) (f *envFix, e envBody, path, body string)
 }
 
+// deployedStack is a stack named capped with a good deploy behind it, and the operator who deployed it.
+func deployedStack(t *testing.T) (*envFix, envBody, *roleCaller, stackAnswer) {
+	t.Helper()
+	f, e := stackEnv(t, nil)
+	admin := f.caller(t, e, "envadmin-1", "admin")
+	op := f.caller(t, e, "operator-1", "operator")
+	st := newStack(t, admin, "capped")
+	f.deployGood(t, op, st.ID, composeWebAndApi)
+	return f, e, op, st
+}
+
 // Every start route a token may call has a row here: at its three running jobs the token is told that the limit is its own,
 // and its owner can still start work in the browser (D-22, D-24). Plans 49-09 and 49-10 add the rows of the routes they
 // move onto the start helper.
@@ -132,6 +144,40 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			f, e := waitingPullEnv(t, dockertest.FakeConfig{}, nil)
 			return f, e, "images/pull", pullBusybox
 		}},
+		{"deploy", "operator", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			f, e := stackEnv(t, nil)
+			stackID, version := deployableStack(t, f, e)
+			return f, e, "stacks/" + stackID + "/deploys", `{"draftVersion":` + itoaT(version) + `}`
+		}},
+		{"roll back", "operator", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			f, e, op, st := deployedStack(t)
+			f.deployGood(t, op, st.ID, composeWeb128)
+			return f, e, rollbackPath(st.ID), ""
+		}},
+		{"stop", "operator", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			f, e, _, st := deployedStack(t)
+			return f, e, stopPath(st.ID), ""
+		}},
+		{"start", "operator", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			f, e, op, st := deployedStack(t)
+			rec := op.do(http.MethodPost, stopPath(st.ID), "")
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("stop: %d %s, want 202", rec.Code, rec.Body)
+			}
+			if j := f.awaitDeploy(t, startedJobID(t, rec)); j.State != jobs.JobDone {
+				t.Fatalf("stop job = %+v, want it done", j)
+			}
+			return f, e, startPath(st.ID), ""
+		}},
+		{"remove", "admin", "too_many_deploys", func(t *testing.T) (*envFix, envBody, string, string) {
+			t.Helper()
+			f, e, _, st := deployedStack(t)
+			return f, e, removePath(st.ID), removeBody("capped", false)
+		}},
 	}
 	const user, owner = "capped-1", "user:id-capped-1"
 	for _, row := range rows {
@@ -142,6 +188,10 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			tokenID, secret := mintModeToken(t, f.authFixture, user, "write")
 			fillTokensCap(t, f.jobHub, e.ID, owner, tokenID)
 			before := len(f.allJobs())
+			left := func() [2]int {
+				return [2]int{f.count(t, `SELECT COUNT(*) FROM stack_deploys`), f.count(t, `SELECT COUNT(*) FROM audit_log`)}
+			}
+			recorded := left()
 
 			// Waiting or not, the answer is the same, and a refused start keeps no wait slot.
 			for _, query := range []string{"", "?wait=true"} {
@@ -163,6 +213,14 @@ func TestTokenCapOnEveryStartRoute(t *testing.T) {
 			}
 			if n := len(f.allJobs()); n != before {
 				t.Errorf("the hub holds %d jobs, want the %d from before", n, before)
+			}
+			// A refused start leaves no lock, no revision that reads as still deploying and no record of a start.
+			assertNoLock(t, f, e.ID)
+			if n := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision' AND outcome = ?`, stackops.OutcomePending); n != 0 {
+				t.Errorf("%d revisions read as still deploying, want none", n)
+			}
+			if got := left(); got != recorded {
+				t.Errorf("deploy and audit rows went from %v to %v, want none for a refused start", recorded, got)
 			}
 			if rec := session.do(http.MethodPost, path, body); rec.Code != http.StatusAccepted {
 				t.Errorf("the owner's own start: %d %s, want 202", rec.Code, rec.Body)

@@ -129,7 +129,9 @@ func startRows() []startRow {
 }
 
 // behindStartHelper names the rows whose route goes through registerStart. A plan that moves a route adds its row.
-var behindStartHelper = map[string]bool{"pull": true}
+var behindStartHelper = map[string]bool{
+	"pull": true, "deploy": true, "roll back": true, "stop": true, "start": true, "remove": true,
+}
 
 // startCase is one way a row is sent: with a request put around the router or without.
 type startCase struct {
@@ -234,6 +236,30 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				t.Errorf("a deploy is on record: %+v (%v), want none", row, err)
 			}
 		},
+		"roll back": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if n := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision' AND outcome = ?`, stackops.OutcomePending); n != 0 {
+				t.Errorf("%d revisions read as still deploying, want none", n)
+			}
+		},
+		"stop": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if n := f.count(t, `SELECT COUNT(*) FROM stacks WHERE stopped = 0`); n != 1 {
+				t.Errorf("stacks that read as running = %d, want the one", n)
+			}
+		},
+		"start": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if n := f.count(t, `SELECT COUNT(*) FROM stacks WHERE stopped <> 0`); n != 1 {
+				t.Errorf("stopped stacks = %d, want the one, still stopped", n)
+			}
+		},
+		"remove": func(t *testing.T, f *envFix, _ envBody) {
+			t.Helper()
+			if n := f.count(t, `SELECT COUNT(*) FROM stacks`); n != 1 {
+				t.Errorf("stacks = %d, want the one that was not removed", n)
+			}
+		},
 		"service apply": func(t *testing.T, f *envFix, _ envBody) {
 			t.Helper()
 			if n := len(f.fake.ServiceUpdates()); n != 0 {
@@ -260,6 +286,8 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 					askedBy(f, q)
 				}
 				audited := f.count(t, `SELECT COUNT(*) FROM audit_log`)
+				deploys := f.count(t, `SELECT COUNT(*) FROM stack_deploys`)
+				before := len(f.jobHub.List(func(jobs.Job) bool { return true }))
 				record.fail.Store(true)
 
 				rec := send()
@@ -272,9 +300,13 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 					}
 					return
 				}
-				// Which answer the route gives for it is a later plan's; it is a refusal.
+				// A route of the start helper answers it 503 jobs_unavailable; the others, until they are on it, with a refusal of
+				// their own.
 				if rec.Code < http.StatusBadRequest {
 					t.Fatalf("start: %d %s, want a refusal", rec.Code, rec.Body)
+				}
+				if helped && (rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") != "2") {
+					t.Errorf("start: %d %v %s, want 503 jobs_unavailable with Retry-After 2", rec.Code, rec.Header(), rec.Body)
 				}
 				if got := rec.Header().Get("Location"); got != "" {
 					t.Errorf("Location = %q, want none on a refused start", got)
@@ -282,8 +314,11 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				if asked && !q.NotRecorded() {
 					t.Error("the request does not say its start was not recorded")
 				}
-				if left := f.jobHub.List(func(jobs.Job) bool { return true }); len(left) != 0 {
-					t.Errorf("the hub holds %+v, want no job", left)
+				if n := len(f.jobHub.List(func(jobs.Job) bool { return true })); n != before {
+					t.Errorf("the hub holds %d jobs, want the %d from before", n, before)
+				}
+				if got := f.count(t, `SELECT COUNT(*) FROM stack_deploys`); got != deploys {
+					t.Errorf("deploy rows went from %d to %d, want none for a start that was refused", deploys, got)
 				}
 				if held, ok := f.stackLocks.Held(e.ID); ok {
 					t.Errorf("the environment's lock is still held by %+v", held)
