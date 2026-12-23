@@ -102,6 +102,7 @@ type PullStartRequest struct {
 type PullStartInput struct {
 	EnvironmentPathInput
 	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      PullStartRequest
@@ -133,6 +134,7 @@ type PullStartBody struct {
 // PullStartOutput wraps PullStartBody for huma.
 type PullStartOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         PullStartBody

@@ -45,6 +45,36 @@ var jobStartNoWait = map[string]string{
 	jobLinkFleet:   "it starts several jobs, each with its own statusUrl",
 }
 
+// jobStartNoKey are the start routes that take no Idempotency-Key, for good (D-15). Every other start route does.
+var jobStartNoKey = map[string]string{
+	"applyRestore": "the restore restarts the server and replaces the database, the stored keys with it",
+}
+
+// jobStartKeyToMove are the starts that do not take the Idempotency-Key yet: plan 49-17 moves them, and 49-13 the fleet
+// run. It only shrinks: an entry whose route has the header fails the test.
+var jobStartKeyToMove = map[string]bool{
+	"applyServiceUpdate":      true,
+	"changeIngressVIP":        true,
+	"createService":           true,
+	"deployStack":             true,
+	"disableIngress":          true,
+	"disableIngressSelfRoute": true,
+	"disableIngressVIP":       true,
+	"enableIngress":           true,
+	"enableIngressSelfRoute":  true,
+	"enableIngressVIP":        true,
+	"issueACMECertificate":    true,
+	"removeStack":             true,
+	"renewACMECertificate":    true,
+	"rollbackStack":           true,
+	"runImageUpdate":          true,
+	"startJanitorRun":         true,
+	"startStack":              true,
+	"startVulnScan":           true,
+	"stopStack":               true,
+	jobLinkFleet:              true,
+}
+
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start
 // route's 202 answer has a jobId in its body but no statusUrl in that body or no Location and Retry-After
 // on the response (D-03). It also pins D-24 (the not-served list), D-22 (the fleet route) and D-25 (the
@@ -53,6 +83,9 @@ var jobStartNoWait = map[string]string{
 // It also asks each start route for wait and timeout and for the 200 of a wait that saw the job end (D-32): the parameters
 // with their bounds, job and statusUrl in the body, and no Location or Retry-After. The two routes of jobStartNoWait are the
 // only ones without them.
+//
+// And it asks each for the Idempotency-Key with what a repeat is answered (D-15, D-17): the header, the 409 and 422 and
+// Idempotency-Replayed on the answers. jobStartNoKey has none for good, jobStartKeyToMove none yet.
 func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	router := NewRouter(RouterDeps{})
 	oapi := router.API().OpenAPI()
@@ -71,6 +104,40 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	seenNotAJob := map[string]bool{}
 	seenFleet := false
 	seenNoWait := map[string]bool{}
+	seenNoKey := map[string]bool{}
+
+	// checkKey holds one start route to the key: what it lacks must be nothing, or it must be on one of the two lists.
+	checkKey := func(name string, op *huma.Operation) {
+		var header *huma.Param
+		for _, p := range op.Parameters {
+			if p.In == "header" && p.Name == "Idempotency-Key" {
+				header = p
+			}
+		}
+		_, never := jobStartNoKey[op.OperationID]
+		if never || jobStartKeyToMove[op.OperationID] {
+			seenNoKey[op.OperationID] = true
+			if header != nil {
+				t.Errorf("%s: it takes an Idempotency-Key and is on jobStartNoKey or jobStartKeyToMove: remove the entry (D-15)", name)
+			}
+			return
+		}
+		var lacks []string
+		if header == nil || header.Required {
+			lacks = append(lacks, "the optional Idempotency-Key header")
+		}
+		for _, status := range []string{"200", "409", "422"} {
+			if resp := op.Responses[status]; resp == nil || resp.Headers["Idempotency-Replayed"] == nil {
+				lacks = append(lacks, "a "+status+" answer with Idempotency-Replayed")
+			}
+		}
+		if resp := op.Responses["202"]; resp != nil && resp.Headers["Idempotency-Replayed"] != nil {
+			lacks = append(lacks, "a 202 without Idempotency-Replayed, as a repeat never answers one")
+		}
+		if len(lacks) > 0 {
+			t.Errorf("%s: a start route without %s (D-15, D-17): embed api.IdempotencyParams in its input", name, strings.Join(lacks, ", "))
+		}
+	}
 
 	// checkWait holds one start route, found by its 202, to the list: what it lacks for a wait must be nothing, or it must
 	// be on it.
@@ -167,6 +234,7 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 					t.Errorf("%s %s: a Location header on a multi-job answer (D-22)", name, status)
 				}
 				checkWait(name, op)
+				checkKey(name, op)
 				t.Logf("checked %s %s: the multi-job answer", name, status)
 				continue
 			}
@@ -210,6 +278,7 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 				t.Errorf("%s %s: no Retry-After header on the response (D-03)", name, status)
 			}
 			checkWait(name, op)
+			checkKey(name, op)
 			checked++
 			t.Logf("checked %s %s", name, status)
 		}
@@ -228,6 +297,16 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	for id, why := range jobStartNoWait {
 		if !seenNoWait[id] {
 			t.Errorf("jobStartNoWait names %s (%s) but it is no start route any more: remove or fix the entry", id, why)
+		}
+	}
+	for id, why := range jobStartNoKey {
+		if !seenNoKey[id] {
+			t.Errorf("jobStartNoKey names %s (%s) but it is no start route any more: remove or fix the entry", id, why)
+		}
+	}
+	for id := range jobStartKeyToMove {
+		if !seenNoKey[id] {
+			t.Errorf("jobStartKeyToMove names %s but it is no start route any more: remove or fix the entry", id)
 		}
 	}
 	if !seenFleet {

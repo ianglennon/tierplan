@@ -241,6 +241,8 @@ type authFixture struct {
 	jobWaitRecheck time.Duration
 	// jobRecord is what the unified job route reads for a job the hub does not have; nil for none.
 	jobRecord api.JobRecord
+	// jobNow is the clock an idempotency key's age is judged by; nil for the fixture's clock.
+	jobNow func() time.Time
 	// pullsHeartbeat, pullsMaxStreams and pullsMaxLifetime tune the pull stream, and
 	// pullsNodeTimeout the longest one node may pull; zero is the default.
 	jobHub           *jobs.Hub
@@ -888,7 +890,12 @@ func (f *authFixture) jobsDeps(hub *jobs.Hub, checker *rbac.Checker, log *slog.L
 	if f.jobWaits == nil {
 		f.jobWaits = api.NewJobWaits(0)
 	}
-	return api.JobsDeps{Hub: hub, Store: f.jobRecord, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled}
+	now := f.jobNow
+	if now == nil {
+		now = f.clk.now
+	}
+	return api.JobsDeps{Hub: hub, Store: f.jobRecord, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled,
+		IdempotencySecret: []byte("test-idempotency-secret-32-bytes"), Now: now}
 }
 
 func (f *authFixture) addUser(t *testing.T, name string, admin bool) string {

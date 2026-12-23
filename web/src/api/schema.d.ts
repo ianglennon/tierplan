@@ -1239,7 +1239,7 @@ export interface paths {
         put?: never;
         /**
          * Pull an image on the nodes of an environment
-         * @description Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and, without wait, answers 202 with the job ID at once; the pull goes on if the browser closes. A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once, and at most 3 jobs of any kind for one API token (429 too_many_pulls with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is pulled. Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on.
+         * @description Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and, without wait, answers 202 with the job ID at once; the pull goes on if the browser closes. A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once, and at most 3 jobs of any kind for one API token (429 too_many_pulls with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is pulled. Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["startPull"];
         delete?: never;
@@ -13543,6 +13543,51 @@ export interface components {
             /** @description What current and total count (bytes, services, tasks ...), or empty */
             unit: string;
         };
+        JobStartConflict: {
+            /**
+             * @description A human-readable explanation specific to this occurrence of the problem.
+             * @example Property foo is required but is missing.
+             */
+            detail?: string;
+            /** @description Optional list of individual error details */
+            errors?: components["schemas"]["ErrorDetail"][] | null;
+            /**
+             * Format: uri
+             * @description A URI reference that identifies the specific occurrence of the problem.
+             * @example https://example.com/error-log/abc123
+             */
+            instance?: string;
+            /** @description With job_running, the job the key started */
+            jobId?: string;
+            /** @description With job_running, every job of a key that started several */
+            jobs?: components["schemas"]["JobStartRef"][] | null;
+            /**
+             * Format: int64
+             * @description HTTP status code
+             * @example 400
+             */
+            status?: number;
+            /** @description With job_running, the job's status at GET /api/jobs/{jobId} */
+            statusUrl?: string;
+            /**
+             * @description A short, human-readable summary of the problem type. This value should not change between occurrences of the error.
+             * @example Bad Request
+             */
+            title?: string;
+            /**
+             * Format: uri
+             * @description A URI reference to human-readable documentation for the error.
+             * @default about:blank
+             * @example https://example.com/errors/example
+             */
+            type: string;
+        };
+        JobStartRef: {
+            /** @description The job's ID */
+            jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId} */
+            statusUrl: string;
+        };
         KeepBody: {
             /**
              * Format: int64
@@ -24273,7 +24318,10 @@ export interface operations {
                 /** @description How long to wait, in seconds, with wait=true; ignored without it */
                 timeout?: number;
             };
-            header?: never;
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -24286,10 +24334,11 @@ export interface operations {
             };
         };
         responses: {
-            /** @description With wait=true: the job ended in time, and job holds it */
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24306,6 +24355,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PullStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
