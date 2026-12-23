@@ -428,6 +428,36 @@ describe("bulk Remove: what a stack needs afterwards", () => {
   });
 });
 
+describe("bulk Remove: task containers of swarm services", () => {
+  const task = (name: string, state: ContainerRow["state"]) =>
+    row(name, { state, service: "web" });
+  const WARNING = "Swarm will replace";
+
+  it("says nothing of replacing for tasks that are over", async () => {
+    mount([task("a", "exited"), task("b", "dead"), row("c")]);
+    const dialog = await dialogOf("Remove 3 containers?");
+    expect(warnings(dialog)).toEqual([]);
+    expect(dialog.textContent).not.toContain(WARNING);
+  });
+
+  it("counts only the tasks that are running, paused or restarting", async () => {
+    mount([
+      task("a", "running"),
+      task("b", "paused"),
+      task("c", "restarting"),
+      task("d", "exited"),
+    ]);
+    expect(warnings(await dialogOf("Remove 4 containers?"))).toEqual([
+      "3 of these are tasks of swarm services. Swarm will replace them.",
+    ]);
+  });
+
+  it("says nothing to a single remove of a task that is over", async () => {
+    mount([task("a", "exited")], { bulk: false });
+    expect(warnings(await dialogOf("Remove a?"))).toEqual([]);
+  });
+});
+
 describe("the other actions from the bulk bar", () => {
   const one = () =>
     running("s1", { project: "shop", tierplanStackId: "s", stackNeedsDeploy: true });

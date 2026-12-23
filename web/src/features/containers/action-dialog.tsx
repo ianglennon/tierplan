@@ -418,7 +418,9 @@ export function ActionDialog({
   const nameMissing = own !== "" && !matchesName(typed, name);
   const blocked = pending || forceMissing || nameMissing;
 
-  const tasks = targets.filter((r) => r.service);
+  // Swarm replaces a task's container only while the task is still going: one that has exited
+  // belongs to a task that is over.
+  const tasks = targets.filter((r) => r.service && needsForce(r));
   // A container whose stack will need a deploy is warned of as that, not as part of a project.
   const deploy = verb === "remove" ? deployStacks(targets) : [];
   const projects = targets.filter((r) => r.project && !(verb === "remove" && r.stackNeedsDeploy));
