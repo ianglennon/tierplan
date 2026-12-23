@@ -359,6 +359,9 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				if helped && (rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") != "2") {
 					t.Errorf("start: %d %v %s, want 503 jobs_unavailable with Retry-After 2", rec.Code, rec.Header(), rec.Body)
 				}
+				if helped && problemDetail(t, rec) != notRecordedDetail {
+					t.Errorf("start: %s, want the detail %q", rec.Body, notRecordedDetail)
+				}
 				if got := rec.Header().Get("Location"); got != "" {
 					t.Errorf("Location = %q, want none on a refused start", got)
 				}

@@ -783,7 +783,7 @@ func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source str
 func (a *restoreAPI) startJob(ctx context.Context) (string, error) {
 	if a.Jobs == nil {
 		a.Log.Error("the restore has no job hub")
-		return "", jobsUnavailable(JobsDeps{}, nil)
+		return "", jobNotRecorded()
 	}
 	job, err := a.Jobs.StartFor(jobs.WithRequest(ctx, &jobs.Request{}), jobs.Spec{
 		Kind:  restoreJobKind,
@@ -791,7 +791,7 @@ func (a *restoreAPI) startJob(ctx context.Context) (string, error) {
 	}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() })
 	if err != nil {
 		a.Log.Error("could not start the job of the restore", "error", err)
-		return "", jobsUnavailable(JobsDeps{}, nil)
+		return "", jobNotRecorded()
 	}
 	return job.ID, nil
 }

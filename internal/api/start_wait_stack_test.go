@@ -325,6 +325,9 @@ func TestStartWaitStackSystemDeployRunsUnrecorded(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") != "2" {
 		t.Fatalf("a deploy that cannot be recorded: %d %v %s, want 503 jobs_unavailable with Retry-After 2", rec.Code, rec.Header(), rec.Body)
 	}
+	if got := problemDetail(t, rec); got != notRecordedDetail {
+		t.Errorf("detail = %q, want %q", got, notRecordedDetail)
+	}
 	if revs := f.revisions(t, st.ID); len(revs) != 1 || revs[0].Outcome != "failed" {
 		t.Errorf("revisions = %+v, want the one, failed", revs)
 	}

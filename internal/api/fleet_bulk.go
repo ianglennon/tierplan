@@ -279,7 +279,7 @@ func runFleetUpdates(ctx context.Context, d UpdatesDeps, p *rbac.Principal, in *
 
 	// A run in which nothing was started because a job could not be recorded is no answer about the workloads (D-08).
 	if q.NotRecorded() && len(q.JobIDs()) == 0 {
-		return FleetBulkRunBody{}, jobsUnavailable(JobsDeps{}, nil)
+		return FleetBulkRunBody{}, jobNotRecorded()
 	}
 
 	body := FleetBulkRunBody{BulkID: bulkID.String(), Jobs: []FleetBulkJob{}, Skipped: []FleetBulkRefused{}}

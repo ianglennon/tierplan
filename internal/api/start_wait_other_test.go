@@ -62,6 +62,9 @@ func TestStartWaitScanRefusedKeepsTheInterval(t *testing.T) {
 			if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") != "2" {
 				t.Fatalf("%q: %d %v %s, want 503 jobs_unavailable with Retry-After 2", query, rec.Code, rec.Header(), rec.Body)
 			}
+			if got := problemDetail(t, rec); got != notRecordedDetail {
+				t.Errorf("%q: detail = %q, want %q", query, got, notRecordedDetail)
+			}
 		}
 		if n := f.jobWaits.Held(); n != 0 {
 			t.Errorf("Held() = %d, want 0", n)
@@ -141,6 +144,9 @@ func TestJanitorRunRefusedStartLeavesNothingGoingOn(t *testing.T) {
 			rec := janitorWait(t, s, tick(preview.Items[0]), query)
 			if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") != "2" {
 				t.Fatalf("%q: %d %v %s, want 503 jobs_unavailable with Retry-After 2", query, rec.Code, rec.Header(), rec.Body)
+			}
+			if got := problemDetail(t, rec); got != notRecordedDetail {
+				t.Errorf("%q: detail = %q, want %q", query, got, notRecordedDetail)
 			}
 		}
 		if n := runningRuns(t, s); n != 0 {

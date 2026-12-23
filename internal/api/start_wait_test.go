@@ -37,6 +37,9 @@ func waitingPullEnv(t *testing.T, cfg dockertest.FakeConfig, tune func(*envFix))
 	return f, e
 }
 
+// notRecordedDetail is what a start whose job could not be recorded is told, written out here rather than taken from the code.
+const notRecordedDetail = "TierPlan could not record this job, so nothing was started. Try again shortly."
+
 // pullReq is the admin session's start of a pull, with the query appended.
 func (f *envFix) pullReq(e envBody, query string) authReq {
 	return authReq{method: http.MethodPost, path: "/api/env/" + e.ID + "/images/pull" + query, body: pullBusybox, cookie: f.cookie, csrf: f.csrf}
@@ -476,6 +479,9 @@ func TestStartWaitNotRecordedPullsNothing(t *testing.T) {
 		rec := f.call(t, f.pullReq(e, query))
 		if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" {
 			t.Fatalf("%q: %d %s, want 503 jobs_unavailable", query, rec.Code, rec.Body)
+		}
+		if got := problemDetail(t, rec); got != notRecordedDetail {
+			t.Errorf("%q: detail = %q, want %q", query, got, notRecordedDetail)
 		}
 		if got := rec.Header().Get("Retry-After"); got != "2" {
 			t.Errorf("%q: Retry-After = %q, want 2", query, got)

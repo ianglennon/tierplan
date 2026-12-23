@@ -800,6 +800,9 @@ func TestRestoreIsRefusedWhenItsJobCannotBeRecorded(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") == "" {
 		t.Fatalf("apply = %d %s (Retry-After %q), want 503 jobs_unavailable with Retry-After", rec.Code, rec.Body, rec.Header().Get("Retry-After"))
 	}
+	if got := problemDetail(t, rec); got != notRecordedDetail {
+		t.Errorf("detail = %q, want %q", got, notRecordedDetail)
+	}
 	if strings.Contains(rec.Body.String(), "test: no jobs") {
 		t.Errorf("the answer carries the database's error: %s", rec.Body)
 	}

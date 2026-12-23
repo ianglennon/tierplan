@@ -1210,6 +1210,9 @@ func TestFleetTokenRunThatCannotBeRecorded(t *testing.T) {
 		if rec.code != http.StatusServiceUnavailable || !strings.Contains(string(rec.body), `"type":"jobs_unavailable"`) {
 			t.Fatalf("%s: %d %s, want 503 jobs_unavailable", name, rec.code, rec.body)
 		}
+		if !strings.Contains(string(rec.body), `"detail":"`+notRecordedDetail+`"`) {
+			t.Errorf("%s: %s, want the detail %q", name, rec.body, notRecordedDetail)
+		}
 	}
 	// Signing in writes its own row, so only the rows of a run are looked for.
 	if n := f.count(t, `SELECT COUNT(*) FROM audit_log WHERE action LIKE 'image.%'`); n != 0 {

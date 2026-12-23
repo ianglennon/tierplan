@@ -136,14 +136,24 @@ func describeStart(r *httpx.Router, op *huma.Operation, bodyType reflect.Type) {
 	op.Responses = responses
 }
 
+// jobNotRecordedDetail is what a start whose job could not be recorded is told.
+const jobNotRecordedDetail = "TierPlan could not record this job, so nothing was started. Try again shortly."
+
+// jobNotRecorded is the answer of a start whose job could not be recorded, so nothing was started (D-08): 503
+// jobs_unavailable with Retry-After, in words about the start and not about reading a job.
+func jobNotRecorded() error {
+	return huma.ErrorWithHeaders(httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, jobNotRecordedDetail),
+		http.Header{"Retry-After": {httpx.JobRetryAfter}})
+}
+
 // startRefusal is the answer of a start whose handler failed with err. What the hub noted on the request outranks what the
 // handler made of the hub's error: a job that could not be recorded is 503 jobs_unavailable whatever the route calls it
 // (D-08), and a token at its own cap keeps the route's 429 and Retry-After with a detail that says whose limit it is
 // (D-24). Any other error passes through as it is.
-func startRefusal(d JobsDeps, q *jobs.Request, err error) error {
+func startRefusal(q *jobs.Request, err error) error {
 	switch {
 	case q.NotRecorded() && len(q.JobIDs()) == 0:
-		return jobsUnavailable(d, nil)
+		return jobNotRecorded()
 	case q.TokenCapped():
 		var model *huma.ErrorModel
 		if !errors.As(err, &model) || model.Status != http.StatusTooManyRequests {
@@ -206,7 +216,7 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 		}
 		out, err := handler(jobs.WithRequest(ctx, q), in)
 		if err != nil {
-			return nil, startRefusal(d, q, err)
+			return nil, startRefusal(q, err)
 		}
 		if out == nil {
 			return nil, nil
