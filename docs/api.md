@@ -229,6 +229,7 @@ An error answers with a status and a JSON body of type `application/problem+json
 | Status | Code | What it means | What to do |
 |---|---|---|---|
 | 400 | `token_in_query` | The request carried a token in its URL. | Send the token in the `Authorization: Bearer` header only. Treat the token as leaked: rotate or revoke it. |
+| 400 | `idempotency_key_invalid` | The `Idempotency-Key` header is empty, longer than 255 characters, sent twice, or holds something other than visible ASCII. Nothing was started. | Send one key, for example a UUID. |
 | 401 | none | No credential was sent. | Send the header. |
 | 401 | `invalid_token` | The token is wrong, unknown, revoked or expired, or its owner is disabled. The answer never says which; the audit log does. | Check the token, or make a new one. Do not retry the same token in a loop: every failure counts against the budget for failed attempts. |
 | 403 | `token_read_only` | A read-only token called a route that changes things. | Use a read and write token. |
@@ -242,13 +243,15 @@ An error answers with a status and a JSON body of type `application/problem+json
 | 409 | `draft_changed` | The draft is not at the version you named: someone saved or discarded it since you read it. | Read the draft again, look at it, and send the new version. |
 | 409 | `concurrent_unacknowledged` | Someone deployed this stack after the draft was started, and a deploy never overwrites a newer one unseen. | Look at what changed in TierPlan. Send `"acknowledgeConcurrent": true` only when you mean to deploy over it. |
 | 409 | `operation_locked` | Another operation holds this environment: a stack operation, an update, a janitor run or a bulk delete of unused images, among others. Nothing was started. | Wait until it ends and try again. The `detail` names it. A script run twice meets this. |
+| 409 | `job_running` | This request was sent before with this `Idempotency-Key`, and its job still runs. Nothing new was started. | Ask again after `Retry-After` seconds, or read the job at `statusUrl`. A fleet update run names its jobs in `jobs`. |
+| 422 | `idempotency_key_mismatch` | This `Idempotency-Key` was already used for another request. Nothing was started. | Use a new key for each new start, and send the same bytes when you repeat one. |
 | 429 | `rate_limited` | Too many failed token attempts from this address. | Wait `Retry-After` seconds, and fix the token. |
 | 429 | `too_many_deploys` | The owner already has the most jobs running at once. | Wait `Retry-After` seconds and start it again. |
 | 429 | `too_many_streams` | The owner already has the most waits and event streams open. | Close one, or wait `Retry-After` seconds. |
 | 503 | `jobs_unavailable` | The job's status could not be checked just now. This does not mean the job is gone. | Ask again after `Retry-After` seconds. |
 | 504 | `check_timed_out` | An update check took longer than 60 seconds. What it learned is kept. | It is safe to try again. |
 
-`429 rate_limited`, `429 too_many_deploys`, `429 too_many_streams` and `503 jobs_unavailable` carry a `Retry-After` header in whole seconds. No other answer in this table does. Other routes have codes of their own, and each operation of [the API reference](#the-api-reference) lists them.
+`409 job_running`, `429 rate_limited`, `429 too_many_deploys`, `429 too_many_streams` and `503 jobs_unavailable` carry a `Retry-After` header in whole seconds. No other answer in this table does. Other routes have codes of their own, and each operation of [the API reference](#the-api-reference) lists them.
 
 ## Limits
 
