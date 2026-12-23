@@ -111,6 +111,7 @@
       "clear": "Clear selection",
       "selectAll": "Select all {{count, number}}",
       "selecting": "Selecting…",
+      "reading": "Reading…",
       "start": "Start",
       "stop": "Stop…",
       "restart": "Restart",

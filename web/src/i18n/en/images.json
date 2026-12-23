@@ -358,6 +358,8 @@
       "changes_other": "{{count}} changes waiting",
       "showChanges": "Show changes",
       "selectEvery": "Couldn't read every image, so no more were selected. Try again.",
+      "readAgain": "Couldn't read the selected images again, so nothing was opened. Try again.",
+      "gone": "The selected images are already gone.",
       "results": {
         "title": "Delete results",
         "image": "Image"

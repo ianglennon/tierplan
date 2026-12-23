@@ -830,6 +830,138 @@ describe("ImageList a change to the selection while Select all reads", () => {
   });
 });
 
+describe("ImageList rows not shown are read again before the delete dialog", () => {
+  const AGAIN = "Couldn't read the selected images again, so nothing was opened. Try again.";
+  const removeButton = () =>
+    within(screen.getByRole("toolbar", { name: "Bulk actions" })).getByRole("button", {
+      name: /^(Remove…|Reading…)$/,
+    });
+
+  // Six rows, the list showing two, and all of them chosen.
+  async function allSix() {
+    listAnswer = paged(rows(6), 2);
+    mount();
+    const bar = await selectShown();
+    fireEvent.click(within(bar).getByRole("button", { name: "Select all 6" }));
+    expect(await screen.findByText("6 selected")).toBeTruthy();
+    urls = [];
+  }
+
+  it("builds the dialog from the new answer: gone rows out, names and holds as they are", async () => {
+    search = { unused: 1, q: "app" };
+    await allSix();
+    const after = rows(6)
+      .filter((_, i) => i !== 4)
+      .map((r) => {
+        if (r.id === `sha256:${hex(4)}`) return { ...r, repoTags: ["app-4:1", "app-4:new"] };
+        if (r.id === `sha256:${hex(6)}`) return heldImage(6);
+        return r;
+      });
+    listAnswer = paged(after, 2);
+    fireEvent.click(removeButton());
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 4 images?")).toBeTruthy();
+    expect(within(dialog).queryByText("app-5:1")).toBeNull();
+    expect(within(dialog).getByText("app-4:new")).toBeTruthy();
+    const held = within(dialog).getByText("app-6:1").closest("tr") as HTMLElement;
+    expect(held.getAttribute("data-skipped")).toBe("true");
+    expect(held.textContent).toContain("Skipped: named by stack shop");
+    // Read without the search and the chips: a row they no longer match is still there.
+    expect(offsets()).toEqual([0, 2, 4]);
+    for (const u of urls.filter((u) => u.includes("offset="))) {
+      expect(u).not.toContain("unused=");
+      expect(u).not.toContain("q=");
+    }
+  });
+
+  it("keeps a row whose copies changed", async () => {
+    swarmEnv = true;
+    await allSix();
+    const after = rows(6).map((r) =>
+      r.id === `sha256:${hex(5)}`
+        ? { ...r, node: "", nodeId: "", nodes: [node("node-1"), node("node-2")] }
+        : r,
+    );
+    listAnswer = paged(after, 2);
+    fireEvent.click(removeButton());
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Delete 7 images?")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(await screen.findByText("6 selected")).toBeTruthy();
+  });
+
+  it("is busy while it reads, and reads once", async () => {
+    await allSix();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = paged(rows(6), 2);
+    listAnswer = async (url) => {
+      await gate;
+      return answer(url);
+    };
+    const press = removeButton();
+    fireEvent.click(press);
+    await waitFor(() => expect(press.textContent).toBe("Reading…"));
+    expect(press.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(press);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await act(async () => {
+      release();
+    });
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    expect(offsets()).toEqual([0, 2, 4]);
+  });
+
+  it("says so when the read fails, and opens nothing on the old rows", async () => {
+    await allSix();
+    listAnswer = () => Response.json({}, { status: 500 });
+    fireEvent.click(removeButton());
+    expect(await screen.findByText(AGAIN)).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(removeButton().textContent).toBe("Remove…"));
+    expect(screen.getByText("6 selected")).toBeTruthy();
+  });
+
+  it("opens nothing when the selection was cleared during the read", async () => {
+    await allSix();
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const answer = paged(rows(6), 2);
+    listAnswer = async (url) => {
+      await gate;
+      return answer(url);
+    };
+    fireEvent.click(removeButton());
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByText(AGAIN)).toBeNull();
+  });
+
+  it("says they are gone when none is left", async () => {
+    await allSix();
+    listAnswer = paged([], 2);
+    fireEvent.click(removeButton());
+    expect(await screen.findByText("The selected images are already gone.")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("reads nothing when every selected row is shown", async () => {
+    mount();
+    fireEvent.click(await boxOf("app-1:1"));
+    fireEvent.click(removeButton());
+    expect(await screen.findByRole("alertdialog")).toBeTruthy();
+    expect(offsets()).toEqual([]);
+  });
+});
+
 describe("ImageList cap note", () => {
   it("says Select all still covers every match past 500 rows", async () => {
     listAnswer = paged(rows(3), 2, { total: 1203 });

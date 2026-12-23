@@ -430,8 +430,8 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
 
   // What the read below needs to know about the list as it is when the answer arrives, not as
   // it was when the button was pressed.
-  const latest = useRef({ filterKey, shownRows, rowStates, pending });
-  latest.current = { filterKey, shownRows, rowStates, pending };
+  const latest = useRef({ filterKey, shownRows, rowStates, pending, openRows });
+  latest.current = { filterKey, shownRows, rowStates, pending, openRows };
   const unmounted = useRef(false);
   useEffect(() => {
     unmounted.current = false;
@@ -484,6 +484,16 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
       reading.current = false;
       setSelecting(false);
     }
+  }
+
+  // readAll reads every container, whatever the filters, to see how the chosen ones are now:
+  // under a filter one that had started since would read as gone.
+  async function readAll(stale: () => boolean): Promise<Map<string, ContainerRow>> {
+    const all = await everyPage(async (offset) => {
+      if (stale()) throw new Error("the list changed");
+      return readContainersPage(envId, {}, offset);
+    }, rowKeyOf);
+    return new Map(all.map((r) => [rowKeyOf(r), r]));
   }
 
   // Live stats (D-31): one stream for the running rows on screen and in a group that is open,
@@ -752,6 +762,7 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
   // Start, Restart, Pause and Unpause run at once on the rows they apply to, and
   // sum up in one toast (D-06, D-07).
   async function runNow(verb: "start" | "restart" | "pause" | "unpause") {
+    taken.current += 1;
     const targets = selectedRows.filter((r) => eligibleFor(verb, r, { bulk: true }));
     try {
       const results = await runner.run(verb, targets);
@@ -775,10 +786,86 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
     rows: [],
   });
   const [dialogOpen, setDialogOpen] = useState(false);
-  function openDialog(verb: DialogVerb) {
-    setDialog({ verb, rows: selectedRows });
+  // Counts the bulk actions taken: a Remove still being read is given up when another is.
+  const taken = useRef(0);
+  function openDialog(verb: DialogVerb, rows: ContainerRow[] = selectedRows) {
+    taken.current += 1;
+    setDialog({ verb, rows });
     setDialogOpen(true);
   }
+
+  // Remove… on rows the list does not show reads the pages again and builds the dialog from
+  // that answer (D-21): gone rows drop out, and a name, a hold or a state is the present one.
+  // A read that fails opens nothing.
+  const preparing = useRef(false);
+  const [readingAgain, setReadingAgain] = useState(false);
+  async function openRemove() {
+    const picked = selectedRows;
+    if (picked.every((r) => shownKeys.has(rowKeyOf(r)))) {
+      openDialog("remove", picked);
+      return;
+    }
+    if (preparing.current) return;
+    preparing.current = true;
+    setReadingAgain(true);
+    taken.current += 1;
+    const at = taken.current;
+    const changed = staleFrom(selection.changes());
+    // A menu or dialog of a row, or another bulk action, is where the person is now.
+    const stale = () => changed() || taken.current !== at || latest.current.openRows.size > 0;
+    try {
+      const fresh = await readAll(stale);
+      if (stale()) return;
+      setExtra((prev) => prev.flatMap((r) => fresh.get(rowKeyOf(r)) ?? []));
+      const now = picked.flatMap((r) => fresh.get(rowKeyOf(r)) ?? []);
+      if (now.length === 0) toastInfo(t("containers.list.reread.gone"));
+      else openDialog("remove", now);
+    } catch {
+      if (!stale()) toastError(t("containers.list.reread.failed"));
+    } finally {
+      preparing.current = false;
+      setReadingAgain(false);
+    }
+  }
+
+  // The list's refetch does not refresh the rows it does not show. They are read again each
+  // time it is answered while one of them is chosen, so Select all stopped counts the
+  // containers as they are. A read that fails leaves them: Remove… reads once more.
+  const hiddenChosen = selectedRows.some((r) => !shownKeys.has(rowKeyOf(r)));
+  const refreshing = useRef(false);
+  const answeredSince = useRef(false);
+  const refreshHidden = useRef<() => Promise<void>>(async () => {});
+  refreshHidden.current = async () => {
+    if (!hiddenChosen) return;
+    if (refreshing.current) {
+      answeredSince.current = true;
+      return;
+    }
+    refreshing.current = true;
+    const stale = () => unmounted.current || latest.current.filterKey !== filterKey;
+    const held = extra;
+    try {
+      const fresh = await readAll(stale);
+      // Rows read since, by a button, are newer than these.
+      if (!stale()) {
+        setExtra((prev) =>
+          prev === held ? prev.flatMap((r) => fresh.get(rowKeyOf(r)) ?? []) : prev,
+        );
+      }
+    } catch {
+      // Nothing to say: nobody asked for this read.
+    } finally {
+      refreshing.current = false;
+      if (answeredSince.current) {
+        answeredSince.current = false;
+        void refreshHidden.current();
+      }
+    }
+  };
+  useEffect(() => {
+    void query.dataUpdatedAt;
+    void refreshHidden.current();
+  }, [query.dataUpdatedAt]);
 
   const actions: BulkAction[] = [
     {
@@ -823,7 +910,8 @@ export function ContainerList({ envId, search, onSearchChange }: ContainerListPr
       label: t("actions.bulk.remove"),
       reason: reasonFor("remove"),
       destructive: true,
-      onClick: () => openDialog("remove"),
+      pending: readingAgain,
+      onClick: () => void openRemove(),
     },
   ];
 

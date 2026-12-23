@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -408,6 +408,116 @@ describe("container list: a change to the selection while the pages are read", (
     await waitFor(() => expect(bar()).toBeNull());
     await answer();
     expect(bar()).toBeNull();
+  });
+});
+
+describe("container list: rows the list does not show are read again before Remove…", () => {
+  const AGAIN =
+    "Couldn't read the selected containers again, so nothing was opened. Try again.";
+  const removeButton = () =>
+    within(bar() as HTMLElement).getByRole("button", { name: /^(Remove…|Reading…)$/ });
+  const rowOf = (dialog: HTMLElement, name: string) =>
+    within(dialog).getByText(name).closest("tr") as HTMLTableRowElement;
+  const without = (...names: string[]) => MATCHES.filter((r) => !names.includes(r.name));
+
+  async function allStopped() {
+    await mount();
+    fireEvent.click(await named("Select all stopped (54)"));
+    await selected(54);
+    pageReads = [];
+  }
+
+  it("builds the dialog from the new answer: gone rows out, names and holds as they are", async () => {
+    await allStopped();
+    matching = () =>
+      without("late-1").map((r) => {
+        if (r.name === "late-2") return { ...r, name: "late-2-renamed" };
+        if (r.name === "late-3") return { ...r, kept: true };
+        if (r.name === "late-4") return { ...r, state: "running" as const };
+        return r;
+      });
+    fireEvent.click(removeButton());
+    // 54 chosen, one gone and one kept now.
+    const dialog = await screen.findByRole("alertdialog", { name: "Remove 52 containers?" });
+    expect(within(dialog).queryByText("late-1")).toBeNull();
+    expect(within(dialog).getByText("late-2-renamed")).toBeTruthy();
+    expect(rowOf(dialog, "late-3").hasAttribute("data-skipped")).toBe(true);
+    expect(rowOf(dialog, "late-3").textContent).toContain("Skipped: kept");
+    expect(rowOf(dialog, "late-4").textContent).toContain("Running. Needs Force.");
+    expect(pageReads.map((u) => u.search)).toEqual(["?offset=0", "?offset=50"]);
+  });
+
+  it("is busy while it reads, and reads once", async () => {
+    await allStopped();
+    const first = deferred();
+    pageAnswer = (offset) => (offset === 0 ? first.promise : undefined);
+    const press = removeButton();
+    fireEvent.click(press);
+    await waitFor(() => expect(press.textContent).toBe("Reading…"));
+    expect(press.getAttribute("aria-disabled")).toBe("true");
+    expect(press.querySelector('[data-slot="spinner"]')).not.toBeNull();
+    fireEvent.click(press);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(pageReads).toHaveLength(1);
+    first.resolve(pageOf(pageReads[0] as URL, 0));
+    expect(await screen.findByRole("alertdialog", { name: "Remove 54 containers?" })).toBeTruthy();
+  });
+
+  it("says so when the read fails, and opens nothing on the old rows", async () => {
+    await allStopped();
+    pageAnswer = () => Response.json({ status: 500 }, { status: 500 });
+    fireEvent.click(removeButton());
+    expect(await screen.findByText(AGAIN)).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(removeButton().textContent).toBe("Remove…"));
+    expect(screen.getByText("54 selected")).toBeTruthy();
+  });
+
+  it("opens nothing when the selection changed during the read", async () => {
+    await allStopped();
+    const first = deferred();
+    pageAnswer = () => first.promise;
+    fireEvent.click(removeButton());
+    await waitFor(() => expect(pageReads).toHaveLength(1));
+    fireEvent.click(box("job-06"));
+    await selected(53);
+    first.resolve(pageOf(pageReads[0] as URL, 0));
+    await waitFor(() => expect(removeButton().textContent).toBe("Remove…"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByText(AGAIN)).toBeNull();
+  });
+
+  it("says they are gone when none is left", async () => {
+    matching = () => [...running(PAGE), row("late-1")];
+    await mount(undefined, "up-01");
+    fireEvent.click(await named("Select all stopped (1)"));
+    await selected(1);
+    matching = () => running(PAGE);
+    fireEvent.click(removeButton());
+    expect(await screen.findByText("The selected containers are already gone.")).toBeTruthy();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
+  it("reads nothing when every selected row is shown", async () => {
+    await mount();
+    fireEvent.click(box("job-06"));
+    fireEvent.click(removeButton());
+    expect(await screen.findByRole("alertdialog", { name: "Remove 1 container?" })).toBeTruthy();
+    expect(pageReads).toHaveLength(0);
+  });
+
+  it("does not count a row removed elsewhere as selected once the list is read again", async () => {
+    await allStopped();
+    expect(busy()).toBe("true");
+    // One that is not shown goes and another stops, so the server's count stays 54.
+    matching = () => [...without("late-1"), row("late-7")];
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await selected(53);
+    await named("Select all stopped (54)");
+    expect(busy()).toBeNull();
   });
 });
 

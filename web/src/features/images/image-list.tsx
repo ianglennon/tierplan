@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "rea
 
 import { environmentsQuery } from "@/api/environments";
 import { useAllReadOnly } from "@/api/pulls";
-import { type ImageRow, imagesQuery } from "@/api/resources";
+import { type ImageFilters, type ImageRow, imagesQuery } from "@/api/resources";
 import { NoPermission } from "@/components/full-page-state";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { NewItemsPill } from "@/components/new-items-pill";
@@ -75,7 +75,7 @@ import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { everyPage } from "@/lib/every-page";
 import { formatBytes } from "@/lib/format";
-import { toastError } from "@/lib/toast";
+import { toastError, toastInfo } from "@/lib/toast";
 import { z } from "@/lib/zod-config";
 
 // A chip that is on. A router reads `dangling=1` as the number 1, so both it and the text are
@@ -524,8 +524,8 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
 
   // What the read below needs to know about the list as it is when the answer arrives, not as
   // it was when "Select all" was pressed.
-  const latest = useRef({ resetKey, shownRows, rowStates, pending });
-  latest.current = { resetKey, shownRows, rowStates, pending };
+  const latest = useRef({ resetKey, shownRows, rowStates, pending, openRows });
+  latest.current = { resetKey, shownRows, rowStates, pending, openRows };
   const unmounted = useRef(false);
   useEffect(() => {
     unmounted.current = false;
@@ -550,10 +550,10 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
   const selectedRows = [...shownRows, ...extra.filter((r) => !shownKeys.has(rowKeyOf(r)))].filter(
     (r) => selection.isSelected(rowKeyOf(r)),
   );
-  function startDelete() {
+  function openDelete(picked: readonly ImageRow[]) {
     setDialog({
       open: true,
-      rows: selectedRows.map((r) => ({
+      rows: picked.map((r) => ({
         rowKey: rowKeyOf(r),
         imageId: r.id,
         shortId: r.shortId || r.id.replace(/^sha256:/, "").slice(0, 12),
@@ -573,6 +573,59 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
     unmounted.current ||
     latest.current.resetKey !== resetKey ||
     selectionRef.current.changes() !== started;
+  // One page of the images, read now. A page that fails is not tried again: the reads that use
+  // this take all pages or none.
+  const readPage = (filters: ImageFilters) =>
+    queryClient.fetchQuery({
+      ...imagesQuery(envId, filters),
+      staleTime: 0,
+      gcTime: 0,
+      retry: false,
+    });
+  // What tells a row from another when both were read at different times: merged, a swarm's row
+  // is one image, and its key changes with the number of its copies.
+  const identityOf = (i: ImageRow) => (perNode ? rowKeyOf(i) : i.id);
+
+  // Remove… on rows the list does not show reads the pages again and builds the dialog from
+  // that answer (D-13): gone rows drop out, and names and holds are the present ones. It reads
+  // without the search and the chips, so a row they no longer match is there with its new name
+  // or hold. A read that fails opens nothing.
+  const preparing = useRef(false);
+  const [readingAgain, setReadingAgain] = useState(false);
+  async function startDelete() {
+    const picked = selectedRows;
+    if (picked.every((r) => shownKeys.has(rowKeyOf(r)))) {
+      openDelete(picked);
+      return;
+    }
+    if (preparing.current) return;
+    preparing.current = true;
+    setReadingAgain(true);
+    const changed = staleFrom(selection.changes());
+    // A menu or dialog of a row is where the person is now.
+    const stale = () => changed() || latest.current.openRows.size > 0;
+    try {
+      const all = await everyPage(async (offset) => {
+        if (stale()) throw new Error("the list changed");
+        return readPage({ node, view, offset });
+      }, rowKeyOf);
+      if (stale()) return;
+      const fresh = new Map(all.map((r) => [identityOf(r), r]));
+      const now = picked.flatMap((r) => fresh.get(identityOf(r)) ?? []);
+      const shown = new Set(latest.current.shownRows.map(rowKeyOf));
+      // A row whose key changed stays chosen under its new one.
+      wanted.current = now.map(rowKeyOf);
+      setExtra(now.filter((r) => !shown.has(rowKeyOf(r))));
+      if (now.length === 0) toastInfo(t("images.bulk.gone"));
+      else openDelete(now);
+    } catch {
+      if (!stale()) toastError(t("images.bulk.readAgain"));
+    } finally {
+      preparing.current = false;
+      setReadingAgain(false);
+    }
+  }
+
   // selectEvery adds every row that matches the filters and has a copy that can go to the
   // selection, the ones the list does not show included (D-12). It reads every page first, one
   // at a time, and chooses nothing from a read that did not finish.
@@ -586,12 +639,7 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
       const all = await everyPage(async (offset) => {
         // No further pages of a list nobody is looking at.
         if (stale()) throw new Error("the list changed");
-        return queryClient.fetchQuery({
-          ...imagesQuery(envId, { node, q: search.q, dangling, unused, view, offset }),
-          staleTime: 0,
-          gcTime: 0,
-          retry: false,
-        });
+        return readPage({ node, q: search.q, dangling, unused, view, offset });
       }, rowKeyOf);
       if (stale()) return;
       const now = latest.current;
@@ -996,7 +1044,8 @@ export function ImageList({ envId, search, onSearchChange }: ImageListProps) {
                   label: t("images.bulk.remove"),
                   destructive: true,
                   reason: bulkReason,
-                  onClick: bulkReason ? () => {} : startDelete,
+                  pending: readingAgain,
+                  onClick: bulkReason ? () => {} : () => void startDelete(),
                 },
               ]}
               onClear={clearSelection}

@@ -27,6 +27,10 @@
       "collapseAll": "Collapse all groups",
       "expandAll": "Expand all groups",
       "clearFilters": "Clear filters",
+      "reread": {
+        "failed": "Couldn't read the selected containers again, so nothing was opened. Try again.",
+        "gone": "The selected containers are already gone."
+      },
       "stopped": {
         "label": "Select all stopped",
         "labelCount": "Select all stopped ({{count, number}})",
