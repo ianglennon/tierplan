@@ -38,7 +38,7 @@ type fakeStarter struct {
 	calls []vulnscan.StartRequest
 }
 
-func (s *fakeStarter) Start(_ context.Context, req vulnscan.StartRequest) (jobs.Job, error) {
+func (s *fakeStarter) Start(ctx context.Context, req vulnscan.StartRequest) (jobs.Job, error) {
 	s.mu.Lock()
 	s.calls = append(s.calls, req)
 	err := s.err
@@ -62,7 +62,7 @@ func (s *fakeStarter) Start(_ context.Context, req vulnscan.StartRequest) (jobs.
 			}
 		}
 	}
-	return s.hub.Start(jobs.Spec{
+	return s.hub.StartFor(ctx, jobs.Spec{
 		Kind: vulnscan.JobKind, EnvID: req.EnvID, Owner: req.Owner, Items: specs,
 		Meta: map[string]string{"scope": scopeKind(req.Scope), "image": req.Scope.Image, "platform": req.Scope.Platform, "stack": req.Scope.Stack, "force": boolText(req.Force)},
 	}, run)
@@ -111,6 +111,7 @@ func newScanJobsFix(t *testing.T) *scanJobsFix {
 	f.starter = &fakeStarter{hub: f.hub}
 	f.vulnscan.OnDemand = f.starter
 	f.vulnscan.Jobs = f.hub
+	f.jobHub = f.hub
 	f.h = f.build(t)
 	return f
 }
@@ -305,7 +306,8 @@ func TestVulnScanOnDemandRefusals(t *testing.T) {
 func TestVulnScanOnDemandRefusalKeepsTheSlot(t *testing.T) {
 	t.Parallel()
 	f := newScanJobsFix(t)
-	for _, err := range []error{vulnscan.ErrScanningOff, vulnscan.ErrNothingToScan, vulnscan.ErrBadScope, jobs.ErrTooMany, errors.New("audit write failed")} {
+	for _, err := range []error{vulnscan.ErrScanningOff, vulnscan.ErrNothingToScan, vulnscan.ErrBadScope, jobs.ErrTooMany, jobs.ErrTooManyForToken, jobs.ErrNotRecorded,
+		errors.New("audit write failed")} {
 		f.starter.mu.Lock()
 		f.starter.err = err
 		f.starter.mu.Unlock()

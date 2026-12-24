@@ -18,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 )
 
 // These tests keep docs/threat-model.md honest about API tokens and service accounts (Phase 45, DOC-10, D-33 to
@@ -35,10 +36,10 @@ const (
 	tmOverviewSection = "API tokens and service accounts at a glance"
 
 	// tmLastRisk is the highest number the page must reach. A later phase adds its own and the test follows.
-	tmLastRisk = 107
+	tmLastRisk = 108
 )
 
-// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45 and 48 wrote (D-33). Text under a heading
+// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45, 48 and 49 wrote (D-33). Text under a heading
 // may be corrected when a later phase makes it stale; the heading and the number stay, so a link, an audit note or a
 // review comment that says "risk 94" keeps meaning the same thing.
 var tmPinnedHeadings = map[int]string{
@@ -58,6 +59,7 @@ var tmPinnedHeadings = map[int]string{
 	105: "**The removal of dead tokens after 90 days trusts the server's clock (accepted; AR-44-03).**",
 	106: "**Homepage sends its token to whatever answers at TierPlan's address (accepted; T-45-20).**",
 	107: "**An image that only something outside TierPlan expects can be deleted (accepted).**",
+	108: "**Two tokens of one owner can fill the owner's five running jobs together (accepted; D-25).**",
 }
 
 // tmCorrected are the corrections that Phase 44 made necessary, kept under their old numbers (D-33): since
@@ -161,8 +163,8 @@ func hasItem(items []tmRisk, n int, letter string) bool {
 }
 
 // TestDocsThreatModelRisks: the numbered items of "Residual risks" are one sequence from 1 with no gap and no
-// repeat (68a after 68 the one exception), risks 92 to 107 keep the headings written here, and the last number is
-// 107 or more. Each way of breaking it is tried on a copy of the page and must be seen.
+// repeat (68a after 68 the one exception), risks 92 to 108 keep the headings written here, and the last number is
+// 108 or more. Each way of breaking it is tried on a copy of the page and must be seen.
 func TestDocsThreatModelRisks(t *testing.T) {
 	t.Parallel()
 	doc := docText(t, threatModelDoc)
@@ -441,16 +443,19 @@ func tmPhaseSection(n int) string { return "What Phase " + strconv.Itoa(n) + " a
 // tmBoundaryRow starts the row of the trust-boundary table for a script or a dashboard with a token.
 const tmBoundaryRow = "| A script or a dashboard with an API token to the API |"
 
-// checkThreatPhases reports what is missing from the way the page tells its reader about Phases 40 to 45: a
-// "What Phase N adds" heading for each, in order and before the overview and the residual risks, the range of
+// tmPhases are the phases whose sections the page must have, in the order they stand in it.
+var tmPhases = []int{40, 41, 42, 43, 44, 45, 48, 49}
+
+// checkThreatPhases reports what is missing from the way the page tells its reader about Phases 40 to 45, 48
+// and 49: a "What Phase N adds" heading for each, in order and before the overview and the residual risks, the range of
 // risks that Phase 45 added (101) in the sentence that opens the residual risks, one sentence for each phase in
-// the introduction and the title, a row for a script or a dashboard with a token in the trust-boundary table, an
+// the introduction and the title (Phases 40 to 45 as one range), a row for a script or a dashboard with a token in the trust-boundary table, an
 // in-page link that has no heading, and anything on the page that is shaped like a token. It is empty when the
 // page is whole.
 func checkThreatPhases(doc string) []string {
 	var bad []string
 	last := -1
-	for n := 40; n <= 45; n++ {
+	for _, n := range tmPhases {
 		at := regexp.MustCompile(`(?m)^## ` + tmPhaseSection(n)).FindStringIndex(doc)
 		if at == nil {
 			bad = append(bad, fmt.Sprintf("the page has no %q heading", "## "+tmPhaseSection(n)))
@@ -474,8 +479,13 @@ func checkThreatPhases(doc string) []string {
 	if !strings.Contains(title, "Phases 40 to 45") {
 		bad = append(bad, `the title does not name "Phases 40 to 45"`)
 	}
+	for _, n := range []int{48, 49} {
+		if !strings.Contains(title, fmt.Sprintf("Phase %d:", n)) {
+			bad = append(bad, fmt.Sprintf(`the title does not name "Phase %d"`, n))
+		}
+	}
 	intro, _, _ := strings.Cut(doc, "\n## ")
-	for n := 40; n <= 45; n++ {
+	for _, n := range tmPhases {
 		if !strings.Contains(intro, fmt.Sprintf("Phase %d is described in", n)) {
 			bad = append(bad, fmt.Sprintf("the introduction has no sentence that starts %q", fmt.Sprintf("Phase %d is described in", n)))
 		}
@@ -501,7 +511,7 @@ func checkThreatPhases(doc string) []string {
 	return bad
 }
 
-// TestDocsThreatModelPhases: the page has a "What Phase N adds" section for each of Phases 40 to 45 in order,
+// TestDocsThreatModelPhases: the page has a "What Phase N adds" section for each of Phases 40 to 45, 48 and 49 in order,
 // says in the sentence that opens the residual risks that 101 and later are new in Phase 45, names each phase in
 // the title and the introduction, has the trust-boundary row for a token, links only to headings it has, and
 // shows nothing shaped like a token. Each way of failing is tried on a copy and must be seen.
@@ -520,6 +530,9 @@ func TestDocsThreatModelPhases(t *testing.T) {
 		"Phase 45 section renamed":   {"## What Phase 45 adds", "## The reference", `no "## What Phase 45 adds" heading`},
 		"title without the phases":   {"and Phases 40 to 45: ", "and ", `does not name "Phases 40 to 45"`},
 		"no sentence for Phase 43":   {"Phase 43 is described in", "Phase 43 is in", "has no sentence that starts"},
+		"no sentence for Phase 49":   {"Phase 49 is described in", "Phase 49 is in", "has no sentence that starts"},
+		"Phase 49 section renamed":   {"## What Phase 49 adds", "## Jobs", `no "## What Phase 49 adds" heading`},
+		"title without Phase 49":     {"and Phase 49: ", "and ", `does not name "Phase 49"`},
 		"range sentence without 101": {"101 to 106 are new in Phase 45", "100 to 106 are new in Phase 45", "does not say that 101"},
 		"no boundary row":            {tmBoundaryRow, "| A script |", "no row for a script or a dashboard"},
 		"a link to no heading":       {"](#api-tokens-and-service-accounts-at-a-glance)", "](#api-tokens-at-a-glance)", "which has no such heading"},
@@ -563,6 +576,7 @@ func tmNumberRows(t *testing.T) []guidePhrase {
 	const (
 		p43 = "What Phase 43 adds: job status and waiting"
 		p44 = "What Phase 44 adds: admin oversight, restore and expiry"
+		p49 = "What Phase 49 adds: results that survive a restart and starts that can be repeated"
 	)
 	retention := int(auth.TokenRetention.Hours() / 24)
 	return []guidePhrase{
@@ -572,16 +586,23 @@ func tmNumberRows(t *testing.T) []guidePhrase {
 		{p43, fmt.Sprintf("a service account has its own %d", jobs.DefaultMaxRunningPerUser)},
 		{p43, "kept for " + guideWords(jobs.DefaultRetention)},
 		{p43, fmt.Sprintf("at most %d jobs are held", jobs.DefaultMaxRetained)},
+		{p43, fmt.Sprintf("one API token has at most %d of them", jobs.DefaultMaxRunningPerToken)},
 		{p44, "removed for good " + guideWords(auth.TokenRetention) + " after the first of the two"},
 		{p44, fmt.Sprintf("warns %s, %s and %s before a token expires and for %s after",
 			accessDays(access.TokenWarnFirst), accessDays(access.TokenWarnSecond), accessDays(access.TokenWarnFinal), accessDays(access.TokenExpiredLinger))},
 		{tmRisksSection, "removed for good " + guideWords(auth.TokenRetention) + " after the first of the two"},
 		{tmRisksSection, fmt.Sprintf("a clock 120 days ahead removes every token that was due to expire in the next %d days", 120-retention)},
-		{tmRisksSection, "a job is kept in memory for " + guideWords(jobs.DefaultRetention) + " after it ends"},
+		{tmRisksSection, "a job's record is kept for " + accessDays(jobstore.Retention) + " after it ends"},
+		{p49, "kept for " + accessDays(jobstore.Retention) + " after it ends"},
+		{p49, "the " + jobCount(jobstore.MaxEnded) + " newest ended jobs"},
+		{p49, "never one that ended in the last " + guideWords(jobstore.MinRetention)},
+		{p49, "known for " + guideWords(jobstore.KeyLifetime) + " from its first use"},
+		{p49, fmt.Sprintf("at most %d running jobs for one API token, of the %d its owner may have", jobs.DefaultMaxRunningPerToken, jobs.DefaultMaxRunningPerUser)},
+		{tmRisksSection, fmt.Sprintf("One token stops at %d of the %d", jobs.DefaultMaxRunningPerToken, jobs.DefaultMaxRunningPerUser)},
 	}
 }
 
-// TestDocsThreatModelNumbers: the numbers of the Phase 43 and Phase 44 sections and of risks 104 and 105 are
+// TestDocsThreatModelNumbers: the numbers of the Phase 43, 44 and 49 sections and of risks 104, 105 and 108 are
 // the constants of the code, so a limit that moves is seen here and not left in a page that decides whether a
 // token is safe to hand out. Each row is changed in a copy of the page and must be seen.
 func TestDocsThreatModelNumbers(t *testing.T) {

@@ -26,7 +26,8 @@ const (
 
 // JobLocation is the output mixin of an answer that starts one job: embed it in the output struct
 // and JobLink in its Body, and Register fills Location, Retry-After and statusUrl from the body's
-// JobID (D-03). No handler sets them by hand.
+// JobID (D-03). No handler sets them by hand. An answer whose int Status field is 200, as a start
+// that waited for its job to end, gets statusUrl only: there is nothing left to poll (D-12).
 type JobLocation struct {
 	Location   string `header:"Location" doc:"The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId"`
 	RetryAfter string `header:"Retry-After" doc:"Seconds to wait before the first poll. Sent when the answer carries a jobId"`
@@ -34,7 +35,7 @@ type JobLocation struct {
 
 // JobsRetryAfter is the output mixin of an answer that starts several jobs (D-22): the body holds a
 // slice whose elements embed JobLink and have a JobID, and each gets its own statusUrl. There is no
-// single Location for such an answer.
+// single Location for such an answer. An answer whose int Status field is 200 gets no Retry-After.
 type JobsRetryAfter struct {
 	RetryAfter string `header:"Retry-After" doc:"Seconds to wait before the first poll. Sent when at least one job started"`
 }
@@ -113,6 +114,8 @@ type linkPlan struct {
 	locationPath, retryPath []int
 	// body: the index of Body in the output.
 	bodyIdx int
+	// the index of the output's int Status, or -1.
+	codeIdx int
 	// single shape: the body's JobID and StatusURL.
 	jobIDIdx  int
 	statusIdx int
@@ -147,7 +150,10 @@ func planLink(route string, out reflect.Type) *linkPlan {
 	if body.Kind() != reflect.Struct {
 		fail("the output embeds a job link mixin but its Body is not a struct")
 	}
-	p := &linkPlan{bodyIdx: bf.Index[0]}
+	p := &linkPlan{bodyIdx: bf.Index[0], codeIdx: -1}
+	if f, ok := s.FieldByName("Status"); ok && len(f.Index) == 1 && f.Type.Kind() == reflect.Int {
+		p.codeIdx = f.Index[0]
+	}
 
 	if locIdx >= 0 {
 		p.locationPath = []int{locIdx, 0}
@@ -218,6 +224,9 @@ func linkJob[I, O any](r *Router, route string, h func(context.Context, *I) (*O,
 			}
 			link := r.JobStatusURL(id)
 			body.Field(p.statusIdx).Field(0).SetString(link)
+			if p.codeIdx >= 0 && ov.Field(p.codeIdx).Int() == http.StatusOK {
+				return out, nil
+			}
 			ov.FieldByIndex(p.locationPath).SetString(link)
 			ov.FieldByIndex(p.retryPath).SetString(JobRetryAfter)
 			return out, nil
@@ -239,7 +248,8 @@ func linkJob[I, O any](r *Router, route string, h func(context.Context, *I) (*O,
 			el.Field(p.elemStatus).Field(0).SetString(r.JobStatusURL(id))
 			started = true
 		}
-		if started {
+		// An answer of 200 with jobs is a repeat whose jobs have all ended (D-18): nothing is left to poll.
+		if started && (p.codeIdx < 0 || ov.Field(p.codeIdx).Int() != http.StatusOK) {
 			ov.FieldByIndex(p.retryPath).SetString(JobRetryAfter)
 		}
 		return out, nil

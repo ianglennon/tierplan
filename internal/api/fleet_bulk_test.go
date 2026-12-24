@@ -1035,3 +1035,255 @@ func TestBulkMaxItems(t *testing.T) {
 		t.Errorf("services written = %d, want none", n)
 	}
 }
+
+// A fleet update with an API token (plan 49-10, D-08, D-22, D-23): the token's limit of three holds across the environments of
+// one run, and a run that cannot be recorded says so.
+
+// envRecord is a Persister that cannot record the start of a job of the environment in bad, or of any job when bad is "*".
+type envRecord struct{ bad atomic.Value }
+
+func (p *envRecord) Started(_ context.Context, j jobs.Job) error {
+	if bad, _ := p.bad.Load().(string); bad == "*" || bad == j.EnvID {
+		return errors.New("the database is read-only")
+	}
+	return nil
+}
+
+func (p *envRecord) Ended(context.Context, jobs.Job) error { return nil }
+
+// tokenFleet is heldFleet for a test that keeps every job running to its end.
+func tokenFleet(t *testing.T, n int, tune func(*envFix)) (f *agentFix, envIDs []string, items []map[string]any) {
+	t.Helper()
+	f, envIDs, items, _ = heldFleet(t, n, tune)
+	return f, envIDs, items
+}
+
+// heldFleet is n environments with one workload each that has an update on offer: the local host with the container app, and
+// swarms reached through their agents with the service web. The host holds its pulls and each swarm its service writes until
+// that environment is released or the test ends, so a job that started stays running. release[i] is for envIDs[i]. tune
+// sets a field of the fixture before its routes are built; nil changes nothing.
+func heldFleet(t *testing.T, n int, tune func(*envFix)) (f *agentFix, envIDs []string, items []map[string]any, release []func()) {
+	t.Helper()
+	holds := make([]chan struct{}, n)
+	for i := range holds {
+		ch := make(chan struct{})
+		holds[i] = ch
+		release = append(release, sync.OnceFunc(func() { close(ch) }))
+	}
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}, "team/app": {digest: updDigest('b')}})
+	host := containerEngine(plainContainer())
+	host.PullHold = holds[0]
+	f = newAgentFixHost(t, "unix://"+dockertest.NewFake(t, host).SocketPath())
+	f.clusters = envs.NewClusters(f.svc, f.snaps, envs.ClusterOptions{Now: f.clk.now})
+	f.svc.WithClusters(f.clusters)
+	f.updateHeads = heads
+	f.updateApplier = func(a *updates.Applier) { a.Clock = &instantClock{now: time.Unix(1_700_000_000, 0)} }
+	if tune != nil {
+		tune(f.envFix)
+	}
+	f.h = f.build(t)
+	local := f.add(t)
+	f.awaitFirstProbe(t, local.ID)
+	envIDs = []string{local.ID}
+	items = []map[string]any{bulkItem(local.ID, "container", "app", nil)}
+
+	for i := 1; i < n; i++ {
+		num, hold := strconv.Itoa(i), holds[i]
+		env := f.srv.NewEnvironment(t, "Swarm "+num)
+		cfg := swarmManagerEngine(plainService("web", 'a'))
+		// Each swarm has a node and a cluster of its own, or the server takes it for one it already manages.
+		node := "node-" + num
+		cfg.Hostname, cfg.SwarmNodeID, cfg.SwarmClusterID, cfg.TasksFollowWrites = "mgr-"+num, node, "cluster-"+num, true
+		// A service update pulls nothing on the manager, so the job is held at its write.
+		cfg.OnWrite = func(write string) {
+			if strings.Contains(write, "/services/") {
+				<-hold
+			}
+		}
+		cfg.NodeRows[0].ID, cfg.NodeRows[0].Hostname = node, "mgr-"+num
+		f.connect(t, env, cfg, &wire.Facts{
+			EngineID: "ENG:mgr-" + num, Hostname: "mgr-" + num, EngineReachable: true, EngineVersion: "29.1.0",
+			Swarm: &wire.SwarmFacts{State: "active", NodeID: node, ClusterID: "cluster-" + num, Control: true},
+		})
+		f.whenState(t, env.ID, "online")
+		envIDs = append(envIDs, env.ID)
+		items = append(items, bulkItem(env.ID, "service", "web", nil))
+	}
+	for _, id := range envIDs {
+		if rec := f.checkNow(t, envBody{ID: id}); rec.code != http.StatusOK {
+			t.Fatalf("check now %s: %d %s", id, rec.code, rec.body)
+		}
+	}
+	// Registered last, so it runs first: the held calls end before the engines are closed.
+	t.Cleanup(func() {
+		for _, let := range release {
+			let()
+		}
+	})
+	return f, envIDs, items, release
+}
+
+// operatorToken is a user who is Operator of every environment given, with a write token of theirs and their session.
+func operatorToken(t *testing.T, f *agentFix, envIDs []string) (tokenID string, bearer func(body string) *envRec, session func(body string) *envRec) {
+	t.Helper()
+	f.addUser(t, "olive", false)
+	for _, id := range envIDs {
+		f.addEnvRole(t, "olive", id, "operator")
+	}
+	tokenID, secret := mintModeToken(t, f.authFixture, "olive", "write")
+	bearer = func(body string) *envRec {
+		t.Helper()
+		rec := f.call(t, authReq{method: http.MethodPost, path: "/api/fleet/updates/run", body: body,
+			headers: map[string]string{"Authorization": "Bearer " + secret}})
+		out := &envRec{rec.Code, rec.Body.Bytes(), ""}
+		if rec.Code >= http.StatusBadRequest {
+			out.ptyp = problemType(t, rec)
+		}
+		return out
+	}
+	session = func(body string) *envRec {
+		t.Helper()
+		return f.bulkAsUser(t, "olive", "/api/fleet/updates/run", body)
+	}
+	return tokenID, bearer, session
+}
+
+// countReasons is how many skipped items carry each reason.
+func countReasons(skipped []bulkSkipped) map[string]int {
+	out := map[string]int{}
+	for _, s := range skipped {
+		out[s.Reason]++
+	}
+	return out
+}
+
+// Five environments and one token give exactly three jobs; its owner in the browser then still starts up to five in all.
+func TestFleetTokenStartsThreeEnvironments(t *testing.T) {
+	t.Parallel()
+	f, envIDs, items := tokenFleet(t, 5, nil)
+	_, bearer, session := operatorToken(t, f, envIDs)
+
+	rec := bearer(bulkBody(items...))
+	if rec.code != http.StatusAccepted {
+		t.Fatalf("the token's run: %d %s, want 202", rec.code, rec.body)
+	}
+	ans := decode[bulkAnswer](t, rec)
+	if len(ans.Jobs) != 3 || len(ans.Skipped) != 2 || countReasons(ans.Skipped)["too_many_jobs"] != 2 {
+		t.Fatalf("answer = %s, want three jobs and two workloads too_many_jobs", rec.body)
+	}
+	started := map[string]bool{}
+	for _, j := range ans.Jobs {
+		started[j.EnvID] = true
+	}
+	for _, id := range envIDs {
+		if h, held := f.stackLocks.Held(id); held != started[id] {
+			t.Errorf("the lock of %s is held = %v by %+v, want it held exactly where a job started", id, held, h)
+		}
+	}
+
+	rec = session(bulkBody(items...))
+	if rec.code != http.StatusAccepted {
+		t.Fatalf("the owner's run: %d %s, want 202", rec.code, rec.body)
+	}
+	if ans := decode[bulkAnswer](t, rec); len(ans.Jobs) != 2 {
+		t.Errorf("the owner's run = %s, want jobs in the two environments the token could not start in", rec.body)
+	}
+}
+
+// Each job the token already has running takes one of its three.
+func TestFleetTokenCountsItsRunningJobs(t *testing.T) {
+	t.Parallel()
+	f, envIDs, items := tokenFleet(t, 2, nil)
+	tokenID, bearer, _ := operatorToken(t, f, envIDs)
+	for range jobs.DefaultMaxRunningPerToken - 1 {
+		ctx := jobs.WithRequest(context.Background(), &jobs.Request{TokenID: tokenID})
+		if _, err := f.jobHub.StartFor(ctx, jobs.Spec{Kind: "pull", EnvID: envIDs[0], Owner: "user:id-olive"}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() }); err != nil {
+			t.Fatalf("starting a job of the token: %v", err)
+		}
+	}
+
+	rec := bearer(bulkBody(items...))
+	if rec.code != http.StatusAccepted {
+		t.Fatalf("the token's run: %d %s, want 202", rec.code, rec.body)
+	}
+	if ans := decode[bulkAnswer](t, rec); len(ans.Jobs) != 1 || len(ans.Skipped) != 1 || ans.Skipped[0].Reason != "too_many_jobs" {
+		t.Errorf("answer = %s, want one job and one workload too_many_jobs", rec.body)
+	}
+}
+
+// A run in which nothing could be recorded is 503 jobs_unavailable and leaves nothing behind.
+func TestFleetTokenRunThatCannotBeRecorded(t *testing.T) {
+	t.Parallel()
+	record := &envRecord{}
+	f, envIDs, items := tokenFleet(t, 2, func(f *envFix) {
+		f.jobHub = jobs.New(jobs.Options{Store: record})
+		t.Cleanup(f.jobHub.Close)
+	})
+	_, bearer, session := operatorToken(t, f, envIDs)
+	record.bad.Store("*")
+
+	for name, send := range map[string]func(string) *envRec{"token": bearer, "session": session} {
+		rec := send(bulkBody(items...))
+		if rec.code != http.StatusServiceUnavailable || !strings.Contains(string(rec.body), `"type":"jobs_unavailable"`) {
+			t.Fatalf("%s: %d %s, want 503 jobs_unavailable", name, rec.code, rec.body)
+		}
+		if !strings.Contains(string(rec.body), `"detail":"`+notRecordedDetail+`"`) {
+			t.Errorf("%s: %s, want the detail %q", name, rec.body, notRecordedDetail)
+		}
+	}
+	// Signing in writes its own row, so only the rows of a run are looked for.
+	if n := f.count(t, `SELECT COUNT(*) FROM audit_log WHERE action LIKE 'image.%'`); n != 0 {
+		t.Errorf("%d image audit rows, want none", n)
+	}
+	if n := len(f.jobHub.List(func(jobs.Job) bool { return true })); n != 0 {
+		t.Errorf("the hub holds %d jobs, want none", n)
+	}
+	if n := f.count(t, `SELECT COUNT(*) FROM image_update_runs`); n != 0 {
+		t.Errorf("%d update runs are on record, want none", n)
+	}
+	for _, id := range envIDs {
+		if h, held := f.stackLocks.Held(id); held {
+			t.Errorf("the lock of %s is held by %+v, want it free", id, h)
+		}
+	}
+}
+
+// A 503 of the fleet run says when to try again.
+func TestFleetTokenRunThatCannotBeRecordedSendsRetryAfter(t *testing.T) {
+	t.Parallel()
+	record := &envRecord{}
+	f, _, items := tokenFleet(t, 1, func(f *envFix) {
+		f.jobHub = jobs.New(jobs.Options{Store: record})
+		t.Cleanup(f.jobHub.Close)
+	})
+	record.bad.Store("*")
+
+	rec := f.call(t, authReq{method: http.MethodPost, path: "/api/fleet/updates/run", body: bulkBody(items...), cookie: f.cookie, csrf: f.csrf})
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "2" {
+		t.Errorf("%d Retry-After=%q %s, want 503 with Retry-After 2", rec.Code, rec.Header().Get("Retry-After"), rec.Body)
+	}
+}
+
+// When some environments started, the workloads of the one that could not be recorded are skipped for that reason.
+func TestFleetTokenRunRecordedInOneEnvironmentOnly(t *testing.T) {
+	t.Parallel()
+	record := &envRecord{}
+	f, envIDs, items := tokenFleet(t, 2, func(f *envFix) {
+		f.jobHub = jobs.New(jobs.Options{Store: record})
+		t.Cleanup(f.jobHub.Close)
+	})
+	_, bearer, _ := operatorToken(t, f, envIDs)
+	record.bad.Store(envIDs[1])
+
+	rec := bearer(bulkBody(items...))
+	if rec.code != http.StatusAccepted {
+		t.Fatalf("%d %s, want 202", rec.code, rec.body)
+	}
+	ans := decode[bulkAnswer](t, rec)
+	if len(ans.Jobs) != 1 || ans.Jobs[0].EnvID != envIDs[0] || len(ans.Skipped) != 1 || ans.Skipped[0].EnvID != envIDs[1] || ans.Skipped[0].Reason != "jobs_unavailable" {
+		t.Errorf("answer = %s, want a job in the first environment and the second's workload jobs_unavailable", rec.body)
+	}
+	if h, held := f.stackLocks.Held(envIDs[1]); held {
+		t.Errorf("the lock of the environment that was not recorded is held by %+v", h)
+	}
+}

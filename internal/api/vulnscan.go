@@ -50,6 +50,8 @@ type VulnScanDeps struct {
 	OnDemand VulnScanStarter
 	// Jobs is the hub the scans run in, read by the job routes. Nil makes them 503.
 	Jobs *jobs.Hub
+	// Starts is what the start routes share: the start takes wait=true through it. Nil leaves the wait nothing to wait on.
+	Starts *JobStarts
 	// Heartbeat is how often an idle stream gets a ping, MaxLifetime the longest one stream lives and MaxStreamsPerUser how
 	// many scan streams one person may hold open. Zero takes the defaults.
 	Heartbeat, MaxLifetime time.Duration

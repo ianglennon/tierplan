@@ -97,6 +97,9 @@ func runBackup(cmd *cobra.Command, out string, allowBroken bool) error {
 	if err != nil {
 		return fail(err)
 	}
+	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return fail(err)
+	}
 	dbPath := filepath.Join(cfg.DataDir, store.DatabaseFile)
 	if _, err := os.Stat(dbPath); err != nil {
 		return fail(fmt.Errorf("no database at %s: set TIERPLAN_DATA_DIR to the directory TierPlan stores its data in", dbPath))

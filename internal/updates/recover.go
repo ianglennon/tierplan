@@ -24,8 +24,9 @@ import (
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
 
-// Recovery after a restart (plan 12-24, IMG-07, D-12, D-14, RESEARCH Pitfall 13). The jobs and the operation lock are memory only, so
-// an update that was running when TierPlan stopped is not running now, whatever its run row says. On startup every run that is
+// Recovery after a restart (plan 12-24, IMG-07, D-12, D-14, RESEARCH Pitfall 13). A running job and the operation
+// lock do not outlive their process, so an update that was running when TierPlan stopped is not running now,
+// whatever its run row says. On startup every run that is
 // still queued or running is found and rolled back the way any failed update is: a plain service gets its previous digest back, a
 // plain container gets its old container back (renamed back and started, the replacement removed) and a stack goes back to the
 // revision before the update. The run then reads rolled_back, or rollback_failed, with the restart named as the reason.

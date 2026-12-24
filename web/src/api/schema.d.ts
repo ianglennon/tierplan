@@ -195,7 +195,7 @@ export interface paths {
         put?: never;
         /**
          * Restore an uploaded backup over this instance
-         * @description Replaces everything in this TierPlan with the uploaded backup. The backup is opened, migrated to this version, re-keyed to this instance's master key and verified on a private copy first; nothing live changes until all of that has worked. Then TierPlan saves the current database as backups/prerestore-<time>.db, swaps the restored one in and restarts itself. The answer is 202 and TierPlan is unreachable for a moment; everyone is signed out, including the caller. confirm must be this instance's name (422 confirm_mismatch). The same refusals as the check apply and leave everything as it was, and 429 rate_limited when the caller has used their attempts. Audited in the restored log as audit.reanchored then backup.restored; a refused restore is recorded in this log as backup.failed (stage restore_apply) with a reason. Needs backup.manage.
+         * @description Replaces everything in this TierPlan with the uploaded backup. The backup is opened, migrated to this version, re-keyed to this instance's master key and verified on a private copy first; nothing live changes until all of that has worked. Then TierPlan saves the current database as backups/prerestore-<time>.db, swaps the restored one in and restarts itself. The answer is 202 and TierPlan is unreachable for a moment; everyone is signed out, including the caller. confirm must be this instance's name (422 confirm_mismatch). The same refusals as the check apply and leave everything as it was, and 429 rate_limited when the caller has used their attempts. Audited in the restored log as audit.reanchored then backup.restored; a refused restore is recorded in this log as backup.failed (stage restore_apply) with a reason. From the moment it is accepted the restore is a job: the 202 carries jobId, statusUrl, Location and Retry-After. The restore signs everyone out, so how it ended is read after the restart, by a signed-in instance admin of the instance that is then running; a token cannot read it. This route offers neither wait=true nor an Idempotency-Key. 503 jobs_unavailable when the job cannot be recorded, and nothing is replaced. Needs backup.manage.
          */
         post: operations["applyRestore"];
         delete?: never;
@@ -1239,7 +1239,7 @@ export interface paths {
         put?: never;
         /**
          * Pull an image on the nodes of an environment
-         * @description Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and answers 202 with the job ID at once; the pull goes on if the browser closes. A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once (429 too_many_pulls). Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment.
+         * @description Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and, without wait, answers 202 with the job ID at once; the pull goes on if the browser closes. A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once, and at most 3 jobs of any kind for one API token (429 too_many_pulls with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is pulled. Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["startPull"];
         delete?: never;
@@ -1563,7 +1563,7 @@ export interface paths {
         put?: never;
         /**
          * Switch ingress off for a swarm or standalone environment
-         * @description Refused while routes are live; otherwise answers 202 with a job's ID at once. Every switch-off first releases TierPlan's own route when it is on in the environment (the first item, self_route; it ends self_route_release_failed with every later item not run when it fails, and ingress stays on). On a swarm the job then runs in this order: remove the virtual IP when the environment has one (its keepalived service, the wait for every node to release the address, its key secret and its row), which is the first item, virtual_ip, and ends vip_remove_failed with every later item not run when it fails, so the proxies are never removed under a running keepalived and ingress stays on; then stop serving routes (ingress is switched off and the proxies' sessions are closed), remove the proxy service and wait for its tasks to be gone, wipe the certificate cache volume on every node through that node's agent, remove the ingress network, remove the tierplan-self network unless TierPlan is still on it (self_network; a failure ends disable_self_network_failed), remove the join token secrets, disable the join token (its hash and audit stay) and remove the proxy node rows. A node whose agent is not connected, or whose volume could not be removed, is named in the volumes step's result and is wiped when its agent reconnects. Claims and certificates are not touched. Running it again after a failure finishes what is left. 409 ingress_routes_live while a claim with routes exists, listing each hostname and path with its stack in errors; 409 ingress_paused while a restore's pause stands; On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. 409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 operation_locked while another operation holds the environment. Nothing is written when it is refused. Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Refused while routes are live; otherwise answers 202 with a job's ID at once. Every switch-off first releases TierPlan's own route when it is on in the environment (the first item, self_route; it ends self_route_release_failed with every later item not run when it fails, and ingress stays on). On a swarm the job then runs in this order: remove the virtual IP when the environment has one (its keepalived service, the wait for every node to release the address, its key secret and its row), which is the first item, virtual_ip, and ends vip_remove_failed with every later item not run when it fails, so the proxies are never removed under a running keepalived and ingress stays on; then stop serving routes (ingress is switched off and the proxies' sessions are closed), remove the proxy service and wait for its tasks to be gone, wipe the certificate cache volume on every node through that node's agent, remove the ingress network, remove the tierplan-self network unless TierPlan is still on it (self_network; a failure ends disable_self_network_failed), remove the join token secrets, disable the join token (its hash and audit stay) and remove the proxy node rows. A node whose agent is not connected, or whose volume could not be removed, is named in the volumes step's result and is wiped when its agent reconnects. Claims and certificates are not touched. Running it again after a failure finishes what is left. 409 ingress_routes_live while a claim with routes exists, listing each hostname and path with its stack in errors; 409 ingress_paused while a restore's pause stands; On a standalone host the job removes the proxy container, the ingress network, the tierplan-self network (after TierPlan's own container leaves it) and the cache volume through the host's one node; a network another container still uses fails the job, naming it. 409 ingress_host_unreachable on a standalone host whose agent is not connected; 409 ingress_foreign_container on a standalone host whose proxy project holds a container that is not the proxy; 409 operation_locked while another operation holds the environment. Nothing is written when it is refused. Audited as ingress.disabled, ingress.join_token_disabled, ingress.node_removed, ingress.wipe_queued and ingress.wipe_done. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["disableIngress"];
         delete?: never;
@@ -1731,7 +1731,7 @@ export interface paths {
         put?: never;
         /**
          * Switch ingress on for a swarm or standalone environment
-         * @description Runs the preflight again, then, as a job answered with 202 and its ID at once, makes the join token's swarm secret, the ingress network and the global proxy service and switches ingress on. Existing stacks are not changed: a stack must be redeployed to be attached to the ingress network. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream; enrolment and readiness of the proxy nodes are read through the ingress status and the node list. On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. 409 ingress_preflight_refused when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). Audited as ingress.enabled when the job switches it on. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Runs the preflight again, then, as a job answered with 202 and its ID at once, makes the join token's swarm secret, the ingress network and the global proxy service and switches ingress on. Existing stacks are not changed: a stack must be redeployed to be attached to the ingress network. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream; enrolment and readiness of the proxy nodes are read through the ingress status and the node list. On a standalone host the job makes the join token, brings up the compose project tierplan-ingress (one proxy container, a bridge network and the cache volume) through the host's one node and switches ingress on. 409 ingress_preflight_refused when the preflight refuses, with each finding's code and items in errors (ingress_host_unreachable on a standalone host whose agent is not connected); 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). Audited as ingress.enabled when the job switches it on. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["enableIngress"];
         delete?: never;
@@ -1899,12 +1899,12 @@ export interface paths {
         put?: never;
         /**
          * Switch TierPlan's own route on
-         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job (ingress_self_route_enable) runs the preview's checks again as its first item, self_check, and a refusal ends it there with the refusing item's reason as the code (for example host_taken, vip_ingress_off, self_route_already_on or self_route_not_here) before anything is written. Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 operation_locked while another operation holds the environment, naming it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job (ingress_self_route_enable) runs the preview's checks again as its first item, self_check, and a refusal ends it there with the refusing item's reason as the code (for example host_taken, vip_ingress_off, self_route_already_on or self_route_not_here) before anything is written. Otherwise self_claim stores the hostname for TierPlan with its audit entry (ingress.self_route_enabled), and self_network waits for the ingress to report the tierplan-self network. The job ends done once the claim is stored, even when the route is not served yet. Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 operation_locked while another operation holds the environment, naming it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["enableIngressSelfRoute"];
         /**
          * Switch TierPlan's own route off
-         * @description Answers 202 with a job's ID at once. The job (ingress_self_route_disable) waits up to 30 seconds for the environment's operation lock, which a stack operation may hold, then releases the hostname, with the lock or without it, with its audit entry (ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 self_route_not_on when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Answers 202 with a job's ID at once. The job (ingress_self_route_disable) waits up to 30 seconds for the environment's operation lock, which a stack operation may hold, then releases the hostname, with the lock or without it, with its audit entry (ingress.self_route_disabled) as self_release, then reports from the ingress's next pass whether the tierplan-self network was removed or kept (self_network). No state of the route, the engine, the certificate or the environment stops it: TierPlan stays reachable on its direct address. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 409 self_route_not_on when TierPlan's own route is not on in this environment; another operation holding the environment never refuses it. Needs ingress.manage on the environment and an instance admin. A caller who holds ingress.manage but is not an instance admin is refused 403 instance_admin_required and the refusal is audited as permission.denied. 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         delete: operations["disableIngressSelfRoute"];
         options?: never;
@@ -1986,17 +1986,17 @@ export interface paths {
         get: operations["getIngressVIP"];
         /**
          * Change the address or the router ID of a swarm's virtual IP
-         * @description The body is the whole configuration, as the preview takes it: an address, and a router ID or none to derive it from the cluster ID again. Takes the environment's operation lock, runs every check of the preview again on the new request and answers 202 with a job's ID at once. The job updates the keepalived service, waits until every node runs it and only then stores the new address with its audit entry (ingress.vip_changed). A wait that runs out of time (10 minutes) or is cancelled ends its item failed or cancelled and the address is stored all the same, since swarm carries on; an update that swarm stopped or rolled back is not stored. The key and its secret are kept: a change never rotates them. An address change rolls one node at a time and a router ID change removes the service and creates it again, which the preview says first. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, and switching it off again finishes the removal; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description The body is the whole configuration, as the preview takes it: an address, and a router ID or none to derive it from the cluster ID again. Takes the environment's operation lock, runs every check of the preview again on the new request and answers 202 with a job's ID at once. The job updates the keepalived service, waits until every node runs it and only then stores the new address with its audit entry (ingress.vip_changed). A wait that runs out of time (10 minutes) or is cancelled ends its item failed or cancelled and the address is stored all the same, since swarm carries on; an update that swarm stopped or rolled back is not stored. The key and its secret are kept: a change never rotates them. An address change rolls one node at a time and a router ID change removes the service and creates it again, which the preview says first. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, as for the enable, and an address that is not an address with its prefix length (from /8 to /32) is 422 vip_address_invalid; a virtual IP whose switch-off failed part way is 409 vip_removal_pending, and switching it off again finishes the removal; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         put: operations["changeIngressVIP"];
         /**
          * Switch the virtual IP on for a swarm
-         * @description Takes the environment's operation lock, runs every check of the preview again and answers 202 with a job's ID at once. The job makes the VRRP key, stores it as a swarm secret, creates the global keepalived service and stores the address with its audit entry (ingress.vip_enabled). Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, and each refusing finding in errors: vip_swarm_only, vip_ingress_off, ingress_paused, vip_already_enabled, vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Takes the environment's operation lock, runs every check of the preview again and answers 202 with a job's ID at once. The job makes the VRRP key, stores it as a swarm secret, creates the global keepalived service and stores the address with its audit entry (ingress.vip_enabled). Follow it at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. A refusal is 409 with the finding's code as the type and the server's sentence as the detail, and each refusing finding in errors: vip_swarm_only, vip_ingress_off, ingress_paused, vip_already_enabled, vip_privileged_not_allowed (naming TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES=true, with each manager and its state in errors), vip_not_unicast, vip_is_network_or_broadcast, vip_outside_node_subnet, vip_is_node_address, vip_in_use_by_environment, vip_overlaps_docker, vip_router_id_in_use, vip_ipv6_unsupported and vip_name_taken. An address that is not an address with its prefix length, from /8 to /32, is 422 vip_address_invalid. 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. TierPlan never sets the privileged-services setting itself: every manager's agent must already allow it. The answer and the job never carry the VRRP key. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["enableIngressVIP"];
         /**
          * Switch a swarm's virtual IP off
-         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again.
+         * @description Takes the environment's operation lock and answers 202 with a job's ID at once. The job removes the keepalived service, waits for every node to release the address, removes the key's swarm secret and deletes the stored row with its audit entry (ingress.vip_disabled). A step that fails leaves the row switched off and names what is left in the swarm; switching off again finishes it. Follow the job at GET /api/env/{envId}/ingress/jobs/{jobId} or its stream. 404 vip_not_enabled when the environment has no virtual IP; 409 operation_locked while another operation holds the environment, naming it. Nothing is written when it is refused. Needs ingress.manage on the environment (its Admin). 429 too_many_deploys, with Retry-After, when you already have 5 jobs running; wait for one of them to finish and try again. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         delete: operations["disableIngressVIP"];
         options?: never;
@@ -2195,7 +2195,7 @@ export interface paths {
         put?: never;
         /**
          * Clean the environment now
-         * @description Removes the items ticked in a preview, and answers 202 with the run and its job at once; the clean-up goes on if the browser closes. The run takes the environment's operation lock, the one a deploy takes, and only while it removes. While a stack operation holds it this answers 409 operation_locked and starts nothing. With the lock held it plans again from a fresh read of every node and removes the ticked items that are removable now, each once and never more: an item that is not on the fresh plan, or whose container is no longer exited or has gained the tierplan.keep label, is left alone and the run records it. An item the engine refuses because something uses it is kept, recorded as such and not tried again; one that fails is recorded with a code and not tried again either. A container is removed through the agent of its node, without force and without its volumes. Networks are removed after the containers, each judged again from a fresh read made then and removed by the very code the Address space page's delete uses: the network's whole inspect is saved in the audit log first, one remove is sent, and the audit rows carry the source janitor and the person who started the run. A network the engine says is in use is kept; one that is no longer orphaned or unused is left alone; while a node is not reporting no network is removed. The job has one item for each removal. Needs janitor.run (Env Admin) on the environment.
+         * @description Removes the items ticked in a preview, and answers 202 with the run and its job at once; the clean-up goes on if the browser closes. The run takes the environment's operation lock, the one a deploy takes, and only while it removes. While a stack operation holds it this answers 409 operation_locked and starts nothing. With the lock held it plans again from a fresh read of every node and removes the ticked items that are removable now, each once and never more: an item that is not on the fresh plan, or whose container is no longer exited or has gained the tierplan.keep label, is left alone and the run records it. An item the engine refuses because something uses it is kept, recorded as such and not tried again; one that fails is recorded with a code and not tried again either. A container is removed through the agent of its node, without force and without its volumes. Networks are removed after the containers, each judged again from a fresh read made then and removed by the very code the Address space page's delete uses: the network's whole inspect is saved in the audit log first, one remove is sent, and the audit rows carry the source janitor and the person who started the run. A network the engine says is in use is kept; one that is no longer orphaned or unused is left alone; while a node is not reporting no network is removed. The job has one item for each removal. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_jobs with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. A start refused for either is not kept in the history. Needs janitor.run (Env Admin) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["startJanitorRun"];
         delete?: never;
@@ -2911,7 +2911,7 @@ export interface paths {
         put?: never;
         /**
          * Create a service
-         * @description Creates one standalone service from a full spec, once and never retried; the tasks start in the swarm, so the answer is 201. The spec is decoded strictly, the host-escalation policy runs on the whole of it, the image is required and resolved to its digest (a failed lookup is 422 image_unresolved and nothing is created), and one create is sent with the registry credential and without the engine's own registry lookup. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is created; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If the service cannot be created, every object this request made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, 422 spec_rejected, with Docker's words, for a spec Docker refuses, 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already, and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage for a kind it would create. Problems, all before anything is created: 409 service_name_taken for a name a service has; 422 image_required for no image; 422 name_invalid for a name that is not 1 to 63 letters, numbers, dot, dash or underscore; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at; 422 placeholder_unmatched for a <hidden> in the spec; 422 stack_label_reserved for a com.docker.stack. label; 422 image_unresolved when the tag cannot be resolved to a digest (a new service is never created unpinned); 409 not_a_swarm for a standalone host; 403 privileged_service, with each finding in errors, when the caller is below env Admin and the spec asks for host access. No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A create the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId.
+         * @description Creates one standalone service from a full spec, once and never retried; the tasks start in the swarm, so the answer is 201. The spec is decoded strictly, the host-escalation policy runs on the whole of it, the image is required and resolved to its digest (a failed lookup is 422 image_unresolved and nothing is created), and one create is sent with the registry credential and without the engine's own registry lookup. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is created; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If the service cannot be created, every object this request made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, 422 spec_rejected, with Docker's words, for a spec Docker refuses, 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already, and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage for a kind it would create. Problems, all before anything is created: 409 service_name_taken for a name a service has; 422 image_required for no image; 422 name_invalid for a name that is not 1 to 63 letters, numbers, dot, dash or underscore; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at; 422 placeholder_unmatched for a <hidden> in the spec; 422 stack_label_reserved for a com.docker.stack. label; 422 image_unresolved when the tag cannot be resolved to a digest (a new service is never created unpinned); 409 not_a_swarm for a standalone host; 403 privileged_service, with each finding in errors, when the caller is below env Admin and the spec asks for host access. No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A create the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is made. wait only matters when the answer carries a jobId: a create that needs no job answers 201 at once, as without wait. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["createService"];
         delete?: never;
@@ -2995,7 +2995,7 @@ export interface paths {
         put?: never;
         /**
          * Apply a full service spec
-         * @description Sends a full service spec once and never retried; the rollout continues in the swarm, so the answer is 202. In one write on a manager it inspects the service fresh, refuses a version that is not the one sent, merges the masked values back, runs the host-escalation policy on the merged spec that will be forwarded, resolves the digest when the image changed (a failed lookup is 422 image_unresolved and nothing is sent) and sends one update with the version and the registry credential. Two applies racing on one service: Docker's version check lets one through and the other gets 409 service_changed; neither is retried, and sending the same version twice makes the second 409. Also 422 nothing_to_apply for a spec equal to the current one, 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, and 422 spec_rejected, with Docker's words, for a spec Docker refuses. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is updated; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If anything after the first creation fails, every object this apply made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already (nothing is retried), and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage (Env Admin) for a kind it would create. Problems, all before anything is sent: 409 service_changed when the version is not the current one; 409 stack_owned for a service a stack owns; 409 ingress_owned for TierPlan's ingress proxy service; 404 service_not_found; 409 not_a_swarm for a standalone host; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at, whoever sends it; 422 placeholder_unmatched for a <hidden> with no current value behind it; 422 placeholder_reserved when a caller who may reveal secrets sends <hidden>; 422 name_immutable and 422 mode_immutable for a changed name or kind of mode; 422 stack_label_reserved for a com.docker.stack. label the service did not have; 403 privileged_service, with each finding in errors, when a caller below env Admin sends host access (a bind outside /srv, /mnt and /media or of a runtime socket, a local volume that binds a relative host path or one outside those roots, or mounts a filesystem type other than tmpfs or a network share, a named pipe, an added capability, SELinux disabled or spc_t, seccomp unconfined or custom, AppArmor disabled, the host network, a plugin runtime). 403 secret_reveal_required, with each added reference in errors, when a caller without secrets.reveal adds a secret the service does not use (compared by the engine's secret ID, a name being resolved through the swarm's secret list); No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A spec that sets the label tierplan.component, on the service or on its container, and a staged secret or config that sets it, are refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a spec that switches the image to a digest the service does not run answers 202 with jobId and nothing written yet: the write runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then updates the service with that same pinned reference. Every refusal above that is read before anything is written is still answered here. A spec that keeps the running digest, an environment that is not checked and a server with no gate answer as before, with no jobId. A job the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused; the job writes the row of a write it ran.
+         * @description Sends a full service spec once and never retried; the rollout continues in the swarm, so the answer is 202. In one write on a manager it inspects the service fresh, refuses a version that is not the one sent, merges the masked values back, runs the host-escalation policy on the merged spec that will be forwarded, resolves the digest when the image changed (a failed lookup is 422 image_unresolved and nothing is sent) and sends one update with the version and the registry credential. Two applies racing on one service: Docker's version check lets one through and the other gets 409 service_changed; neither is retried, and sending the same version twice makes the second 409. Also 422 nothing_to_apply for a spec equal to the current one, 422 objects_missing for a network, secret or config the spec names that does not exist and was not sent in objects, and 422 spec_rejected, with Docker's words, for a spec Docker refuses. The networks, secrets and configs in objects are created first, networks then secrets then configs, their IDs are written into the spec's references, and then the service is updated; each is audited as network.created, secret.created or config.created with source service_apply, never with a value. If anything after the first creation fails, every object this apply made is removed again in reverse order (audited with source service_apply_cleanup); the problem's detail says so and its errors carry the reason on its own (location reason) and the objects as removed and notRemoved, each as kind:name. A staged network is read back after its create until the swarm has allocated it: one still not allocated after about 20 seconds is removed again by its ID, the objects made before it are removed as for any failed object create, no service is created or updated and the answer is 422 network_not_allocated naming the network; the audit log holds network.created with code not_allocated (source service_apply) and network.removed with source allocation_check, and the step of that network carries the code not_allocated. Also 422 too_many_objects for more than 16 objects, 422 object_duplicate for the same kind and name twice, the name, value, labels, templating and subnet problems of the secrets, configs and networks routes for a bad object, 409 name_taken when an object's name exists already (nothing is retried), and 403 object_permission, before anything is created, for a caller without networks.manage, secrets.manage or configs.manage (Env Admin) for a kind it would create. Problems, all before anything is sent: 409 service_changed when the version is not the current one; 409 stack_owned for a service a stack owns; 409 ingress_owned for TierPlan's ingress proxy service; 404 service_not_found; 409 not_a_swarm for a standalone host; 422 spec_invalid (the decoder's message) for a spec that does not decode strictly into a swarm service spec, or for a secret reference whose SecretName is not the name of the secret its SecretID points at, whoever sends it; 422 placeholder_unmatched for a <hidden> with no current value behind it; 422 placeholder_reserved when a caller who may reveal secrets sends <hidden>; 422 name_immutable and 422 mode_immutable for a changed name or kind of mode; 422 stack_label_reserved for a com.docker.stack. label the service did not have; 403 privileged_service, with each finding in errors, when a caller below env Admin sends host access (a bind outside /srv, /mnt and /media or of a runtime socket, a local volume that binds a relative host path or one outside those roots, or mounts a filesystem type other than tmpfs or a network share, a named pipe, an added capability, SELinux disabled or spc_t, seccomp unconfined or custom, AppArmor disabled, the host network, a plugin runtime). 403 secret_reveal_required, with each added reference in errors, when a caller without secrets.reveal adds a secret the service does not use (compared by the engine's secret ID, a name being resolved through the swarm's secret list); No answer, error or audit row carries a value of the environment, the command line, the health check or the log options for a caller without secrets.reveal, or the value of a staged secret or config. A spec that sets the label tierplan.component, on the service or on its container, and a staged secret or config that sets it, are refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a spec that switches the image to a digest the service does not run answers 202 with jobId and nothing written yet: the write runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then updates the service with that same pinned reference. Every refusal above that is read before anything is written is still answered here. A spec that keeps the running digest, an environment that is not checked and a server with no gate answer as before, with no jobId. A job the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused; the job writes the row of a write it ran. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is written. wait only matters when the answer carries a jobId: a change that needs no job answers 202 without one at once, as without wait. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["applyServiceUpdate"];
         delete?: never;
@@ -3343,7 +3343,7 @@ export interface paths {
         put?: never;
         /**
          * Deploy a stack's draft
-         * @description Takes a revision from the draft and deploys it as a job, answering 202 with the job ID at once; the deploy goes on if the browser closes. draftVersion must be the version of the draft you reviewed, or the answer is 409 draft_changed. A draft that started from an older revision than the newest good one (someone deployed since) is 409 concurrent_unacknowledged unless acknowledgeConcurrent is true; a deploy never overwrites a newer one unseen. pins, when sent, are the review's: the deploy uses exactly those digests and makes no registry lookup (422 pins_invalid for one the server would not have chosen). On a standalone host the job checks the stack, pins each image the same way (a service that runs the text it is deployed with keeps its digest; a new or changed one is looked up on the host with the stored credential), pulls each image of a container it will create or recreate that the host does not have, with the stored credential and never the SDK's anonymous pull (a Pull step under the lookup with the bytes done of the total; a refused pull ends it with its pull_denied, pull_unauthorized, image_not_found, rate_limited or registry_tls code and nothing is created), and runs the Compose SDK's up over a guarded client: containers created, those whose configuration changed recreated, the others left alone, those of services the file no longer declares removed, and a wait until they run; they carry com.docker.compose.project and tierplan.stack.id, and tierplan.stack.image holds the image as written. A stack secret or config is written into the container, not mounted from a file. On a swarm the job checks the stack, looks up each image and pins it to a digest (the one the service runs, or a fresh lookup through a manager), creates the stack's networks, then its secrets and configs under names that end in a short hash of their content, then its services, through one manager, each once and never retried; each carries com.docker.stack.namespace and tierplan.stack.id, and each service com.docker.stack.image with the image as written. A service is done when it converges, not when the swarm took it: the job polls each service every 2 seconds, up to TIERPLAN_STACK_CONVERGE_TIMEOUT (10 minutes by default), until its tasks run on its current spec and its update completed. A secret or config that content changes replaces is removed at the end, once every service uses the new one. A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. At most 5 jobs of one user run at once (429 too_many_deploys). Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. A deploy the vulnerability gate refuses (vuln_blocked, vuln_unverified) can be sent again with vulnOverride, a reason and the content keys the refusal named. Before anything starts the route refuses an override from a caller without vulns.override on the environment (403 vuln_override_forbidden), where the environment turns overrides off (409 vuln_override_not_allowed), with a reason that is blank or over 500 characters once trimmed (422 vuln_override_reason) and with no key, or one that does not parse (422 vuln_override_keys); the gate judges it again when the deploy holds the lock. An automatic deploy never carries one. Writes one stack.deployed audit row, with the mode and the result, when the job ends. Needs stacks.deploy (Operator).
+         * @description Takes a revision from the draft and deploys it as a job, answering, without wait, 202 with the job ID at once; the deploy goes on if the browser closes. draftVersion must be the version of the draft you reviewed, or the answer is 409 draft_changed. A draft that started from an older revision than the newest good one (someone deployed since) is 409 concurrent_unacknowledged unless acknowledgeConcurrent is true; a deploy never overwrites a newer one unseen. pins, when sent, are the review's: the deploy uses exactly those digests and makes no registry lookup (422 pins_invalid for one the server would not have chosen). On a standalone host the job checks the stack, pins each image the same way (a service that runs the text it is deployed with keeps its digest; a new or changed one is looked up on the host with the stored credential), pulls each image of a container it will create or recreate that the host does not have, with the stored credential and never the SDK's anonymous pull (a Pull step under the lookup with the bytes done of the total; a refused pull ends it with its pull_denied, pull_unauthorized, image_not_found, rate_limited or registry_tls code and nothing is created), and runs the Compose SDK's up over a guarded client: containers created, those whose configuration changed recreated, the others left alone, those of services the file no longer declares removed, and a wait until they run; they carry com.docker.compose.project and tierplan.stack.id, and tierplan.stack.image holds the image as written. A stack secret or config is written into the container, not mounted from a file. On a swarm the job checks the stack, looks up each image and pins it to a digest (the one the service runs, or a fresh lookup through a manager), creates the stack's networks, then its secrets and configs under names that end in a short hash of their content, then its services, through one manager, each once and never retried; each carries com.docker.stack.namespace and tierplan.stack.id, and each service com.docker.stack.image with the image as written. A service is done when it converges, not when the swarm took it: the job polls each service every 2 seconds, up to TIERPLAN_STACK_CONVERGE_TIMEOUT (10 minutes by default), until its tasks run on its current spec and its update completed. A secret or config that content changes replaces is removed at the end, once every service uses the new one. A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and no revision is kept. Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. A deploy the vulnerability gate refuses (vuln_blocked, vuln_unverified) can be sent again with vulnOverride, a reason and the content keys the refusal named. Before anything starts the route refuses an override from a caller without vulns.override on the environment (403 vuln_override_forbidden), where the environment turns overrides off (409 vuln_override_not_allowed), with a reason that is blank or over 500 characters once trimmed (422 vuln_override_reason) and with no key, or one that does not parse (422 vuln_override_keys); the gate judges it again when the deploy holds the lock. An automatic deploy never carries one. Writes one stack.deployed audit row, with the mode and the result, when the job ends. Needs stacks.deploy (Operator). With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["deployStack"];
         delete?: never;
@@ -3735,7 +3735,7 @@ export interface paths {
         put?: never;
         /**
          * Remove a stack
-         * @description Removes everything the stack owns as a job, answering 202 with the job ID at once: its services or containers, then a bounded wait until its tasks or containers are gone, then its networks, then its own secrets and configs, then the volumes the request names, then the definition. External networks, secrets, configs and volumes are never touched, and a volume is deleted only when the request names it and it carries this stack's labels on that node. The name must be typed exactly (422 confirm_mismatch). With keepDefinition the files, variables and revisions stay and the stack reads Not deployed. A failure part-way leaves what was removed removed and keeps the definition. Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked and nothing is stored. A stack that is gone is 404. Writes one stack.removed audit row when the job ends. Needs stacks.delete (Env Admin).
+         * @description Removes everything the stack owns as a job, answering, without wait, 202 with the job ID at once: its services or containers, then a bounded wait until its tasks or containers are gone, then its networks, then its own secrets and configs, then the volumes the request names, then the definition. External networks, secrets, configs and volumes are never touched, and a volume is deleted only when the request names it and it carries this stack's labels on that node. The name must be typed exactly (422 confirm_mismatch). With keepDefinition the files, variables and revisions stay and the stack reads Not deployed. A failure part-way leaves what was removed removed and keeps the definition. Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked and nothing is stored. A stack that is gone is 404. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. Writes one stack.removed audit row when the job ends. Needs stacks.delete (Env Admin). With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["removeStack"];
         delete?: never;
@@ -3875,7 +3875,7 @@ export interface paths {
         put?: never;
         /**
          * Roll a stack back to a revision that ran well
-         * @description Redeploys a revision of the stack that ran well, as a job, answering 202 with the job ID at once. With no body, that is the newest revision whose deploy succeeded, or, when the newest revision is itself the one that runs, the good one before it. With revision, it is that one: any revision whose deploy ended good, the deployed one included (useful after a newer attempt failed). A revision that failed or is still deploying is 409 revision_not_good; one the stack does not hold is 404 revision_not_found. expectedDeployed is the number of the deployed revision the review was made against; if the stack was deployed again since, the answer is 409 deployed_changed and nothing is stored. It takes a revision of its own from it (the files, the variables and the images it ran, recorded as origin rollback with restored_from naming the revision it restored) and runs the same swarm deploy on it, so it is audited as stack.deployed with the mode rollback, the revision and restoredFrom. It uses exactly the images that revision ran and looks nothing up: a tag that has moved since is not followed. The draft is not touched. A stack with no earlier version that ran well is 409 no_previous_version. Everything a deploy is judged on is judged again: a revision that uses host access is refused 403 privileged_compose below env Admin, a stack that no longer loads is 422, and while another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. A stack of a standalone host rolls back the same way, through the Compose SDK: the containers whose configuration differs are recreated from the images the revision stored, networks and volumes a later revision added stay on the host, and the foreign-project check is made before anything is written. With mode restore, the roll back puts the deployed revision back to undo what was changed outside the stack (drift): revision must be the deployed one (409 deployed_changed when it is not, 409 no_deployed_revision when the stack has none, 422 revision_required without it), it is audited as stack.deployed with the mode restore and the job's mode is restore. Everything else is a roll back's, and it is recorded as a revision of origin rollback restoring the deployed one. A roll back is only ever sent by a person; nothing rolls a stack back by itself. Needs stacks.deploy (Operator).
+         * @description Redeploys a revision of the stack that ran well, as a job, answering, without wait, 202 with the job ID at once. With no body, that is the newest revision whose deploy succeeded, or, when the newest revision is itself the one that runs, the good one before it. With revision, it is that one: any revision whose deploy ended good, the deployed one included (useful after a newer attempt failed). A revision that failed or is still deploying is 409 revision_not_good; one the stack does not hold is 404 revision_not_found. expectedDeployed is the number of the deployed revision the review was made against; if the stack was deployed again since, the answer is 409 deployed_changed and nothing is stored. It takes a revision of its own from it (the files, the variables and the images it ran, recorded as origin rollback with restored_from naming the revision it restored) and runs the same swarm deploy on it, so it is audited as stack.deployed with the mode rollback, the revision and restoredFrom. It uses exactly the images that revision ran and looks nothing up: a tag that has moved since is not followed. The draft is not touched. A stack with no earlier version that ran well is 409 no_previous_version. Everything a deploy is judged on is judged again: a revision that uses host access is refused 403 privileged_compose below env Admin, a stack that no longer loads is 422, and while another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. A stack of a standalone host rolls back the same way, through the Compose SDK: the containers whose configuration differs are recreated from the images the revision stored, networks and volumes a later revision added stay on the host, and the foreign-project check is made before anything is written. With mode restore, the roll back puts the deployed revision back to undo what was changed outside the stack (drift): revision must be the deployed one (409 deployed_changed when it is not, 409 no_deployed_revision when the stack has none, 422 revision_required without it), it is audited as stack.deployed with the mode restore and the job's mode is restore. Everything else is a roll back's, and it is recorded as a revision of origin rollback restoring the deployed one. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and no revision is kept. A roll back is only ever sent by a person; nothing rolls a stack back by itself. Needs stacks.deploy (Operator). With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["rollbackStack"];
         delete?: never;
@@ -3935,7 +3935,7 @@ export interface paths {
         put?: never;
         /**
          * Start a stopped stack
-         * @description Brings a stopped stack back as a job, answering 202 with the job ID and whether it recreates services. It brings back the last version that was deployed, never the saved draft and never a newer image: on a swarm each service is scaled back to the count it remembered and the label removed, and a service a stop removed is created again from the last good revision with the image digest it ran; on a standalone host the Compose SDK starts the stopped containers and a stack file's secrets and configs are written into each again before it starts. A start that creates services is judged by the host-access policy for the caller, as a deploy is: below env Admin it is refused 403 privileged_compose when the revision uses host access. A stack that is not stopped is 409 not_stopped. While another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. Writes one stack.started audit row when the job ends. Needs stacks.deploy (Operator).
+         * @description Brings a stopped stack back as a job, answering, without wait, 202 with the job ID and whether it recreates services. It brings back the last version that was deployed, never the saved draft and never a newer image: on a swarm each service is scaled back to the count it remembered and the label removed, and a service a stop removed is created again from the last good revision with the image digest it ran; on a standalone host the Compose SDK starts the stopped containers and a stack file's secrets and configs are written into each again before it starts. A start that creates services is judged by the host-access policy for the caller, as a deploy is: below env Admin it is refused 403 privileged_compose when the revision uses host access. A stack that is not stopped is 409 not_stopped. While another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is started. Writes one stack.started audit row when the job ends. Needs stacks.deploy (Operator). With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["startStack"];
         delete?: never;
@@ -3955,7 +3955,7 @@ export interface paths {
         put?: never;
         /**
          * Stop a stack
-         * @description Parks the stack as a job, answering 202 with the job ID at once. On a swarm every replicated service is scaled to 0 and its count is remembered in the service-level label tierplan.stack.stopped-replicas (the label is not part of the task template, so no task is replaced), and the global and job services are removed. On a standalone host the Compose SDK stops the stack's containers. Networks, volumes, secrets and configs are never removed. The stack is marked stopped once everything has stopped; a stop that fails stops where it failed and what already stopped stays stopped. A stack that is stopped already, was never deployed or has nothing running is 409 nothing_running. Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked naming it and nothing is stored. Writes one stack.stopped audit row when the job ends. Needs stacks.deploy (Operator).
+         * @description Parks the stack as a job, answering, without wait, 202 with the job ID at once. On a swarm every replicated service is scaled to 0 and its count is remembered in the service-level label tierplan.stack.stopped-replicas (the label is not part of the task template, so no task is replaced), and the global and job services are removed. On a standalone host the Compose SDK stops the stack's containers. Networks, volumes, secrets and configs are never removed. The stack is marked stopped once everything has stopped; a stop that fails stops where it failed and what already stopped stays stopped. A stack that is stopped already, was never deployed or has nothing running is 409 nothing_running. Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked naming it and nothing is stored. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is stopped. Writes one stack.stopped audit row when the job ends. Needs stacks.deploy (Operator). With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["stopStack"];
         delete?: never;
@@ -4259,7 +4259,7 @@ export interface paths {
         put?: never;
         /**
          * Update a service to its newer image
-         * @description Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job and answers 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.
+         * @description Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, then updates the service to it as a job and answers, without wait, 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, 409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. A service of a stack TierPlan manages, and kind stack (every service of the stack with an update available, leaving out the skipped and ignored ones), are updated as a new revision of the stack instead: the revision is the newest good one with only those services' images changed, deployed in the stack's own job, so History, roll back and drift stay right. The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is updated, and a revision made for a stack's update reads failed. Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["runImageUpdate"];
         delete?: never;
@@ -4579,7 +4579,7 @@ export interface paths {
         put?: never;
         /**
          * Scan an image, a stack or the whole environment now
-         * @description Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 invalid_scan_scope. With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. Scanning that is off for the environment is 409 scanning_off; a scope that matches no image the environment holds is 422 nothing_to_scan. One start per person per environment every 10 seconds: another is 429 too_many_requests and starts nothing. A start that is refused (409, 422, or the 429 below) starts nothing and does not use the slot. A person who already has the most scan jobs running is 429 too_many_scans. Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment.
+         * @description Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 invalid_scan_scope. With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. Scanning that is off for the environment is 409 scanning_off; a scope that matches no image the environment holds is 422 nothing_to_scan. One start per person per environment every 10 seconds: another is 429 too_many_requests and starts nothing. A start that is refused (409, 422, the 429 below or the 503) starts nothing and does not use the slot. At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_scans with Retry-After; the detail says when the limit is the token's). 503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is scanned. Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["startVulnScan"];
         delete?: never;
@@ -4955,7 +4955,7 @@ export interface paths {
         put?: never;
         /**
          * Update the selected workloads across environments
-         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.
+         * @description Updates the chosen services and containers to the newest version of their image, in one action: one job for each environment, which takes the environment's operation lock once and updates its workloads one at a time, so a workload whose update fails is put back by itself and the job goes on with the next. Every workload is judged by the server, for the caller, as it is now: the caller needs services.control on its environment (and containers.control for a container, and stacks.deploy for a service of a stack TierPlan manages, which is updated as its own 'update images' revision of that stack inside the job), and only a workload whose update is available now is taken (a skipped, ignored, rolled back, running or held back one is not_selectable, and a rolled back version is never retried here). Each workload's newest version is asked of the registry again when its turn comes, and one that moved since expect is skipped as moved. A workload that is not taken is named in skipped and the others go on. While a job waits, its workloads read queued, then updating. At most 500 workloads. One bulk ID ties together the audit entries image.updated, image.update_failed and image.update_rolled_back of every workload, and each job ends with one image.bulk_updated entry. Answers 202 when at least one job started, each job with its statusUrl at GET /api/jobs/{jobId} and a Retry-After header, and 200 with no job when every workload was skipped. At most 5 jobs of one user run at once, and at most 3 for one API token: a token's run starts jobs in at most three environments, one less for each job the token already has running, and the workloads of the other environments are too_many_jobs. Which environments are started is not promised. 503 jobs_unavailable with Retry-After when no job started because one could not be recorded; when other environments did start, the workloads of those that could not be recorded are skipped jobs_unavailable. The route takes no wait: follow each job at its statusUrl. Once the request is accepted the run goes on if the client disconnects, for at most 2 minutes, and less when TierPlan is stopping: the workloads of an environment it did not get to are skipped jobs_unavailable. Open to every signed-in person; what they may update is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment), or, in an update run, their session or API token ended before it got there. not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: nothing was started for that workload, because TierPlan could not record its job or, in an update run, could not check the caller's credential, ran out of time or was stopping before it got to its environment. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice: one key covers all jobs of the run. While any of them runs, a repeat answers 409 job_running with the envId, jobId and statusUrl of each in jobs, and Retry-After. Once all have ended, interrupted included, a repeat answers 200 with the first answer: the same jobs and the same skipped workloads. The selection is not judged again, so to try again, the skipped workloads too, use a new key. A repeat names only the environments you can see now: the jobs and the skipped workloads of the others are left out of it, those skipped as no_permission aside. If TierPlan lost the first answer, that 200 has the jobs with their environments, and an empty bulkId and skipped list. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["runFleetUpdates"];
         delete?: never;
@@ -4975,7 +4975,7 @@ export interface paths {
         put?: never;
         /**
          * Skip the offered version of the selected workloads across environments
-         * @description Hides the version of its image each chosen service or container is offered now, until the tag points at a newer one, as skipping one does, for many at once. Needs updates.manage (an Environment Admin) on each environment: a workload in an environment where the caller lacks it is refused no_permission and the others are skipped. A workload that has no update available now is refused not_selectable. One audit entry image.update_skipped for each workload, all with the same bulk ID in the detail bulk. At most 500 workloads. Open to every signed-in person; what they may skip is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller already has the most jobs running.
+         * @description Hides the version of its image each chosen service or container is offered now, until the tag points at a newer one, as skipping one does, for many at once. Needs updates.manage (an Environment Admin) on each environment: a workload in an environment where the caller lacks it is refused no_permission and the others are skipped. A workload that has no update available now is refused not_selectable. One audit entry image.update_skipped for each workload, all with the same bulk ID in the detail bulk. At most 500 workloads. Open to every signed-in person; what they may skip is judged for each workload. Reasons: no_permission: the caller may not do this to that workload there (or may not see the environment), or, in an update run, their session or API token ended before it got there. not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: nothing was started for that workload, because TierPlan could not record its job or, in an update run, could not check the caller's credential, ran out of time or was stopping before it got to its environment.
          */
         post: operations["skipFleetUpdates"];
         delete?: never;
@@ -5239,7 +5239,7 @@ export interface paths {
         put?: never;
         /**
          * Get a Let's Encrypt certificate for the public address
-         * @description Orders a certificate for the names the public address and the agent address say now, in the background. 202 with a job id to follow on the run stream; 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered (and Let's Encrypt is served again if it had been stopped). 422 acme_refused lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds). Needs settings.write.
+         * @description Orders a certificate for the names the public address and the agent address say now, in the background. 202 with a job id and its statusUrl; The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 200 reused with the certificate's expiry when it already covers exactly these names and is not yet due, in which case nothing is ordered (and Let's Encrypt is served again if it had been stopped). 422 acme_refused lists every refusal with its code and data (errors[].message is the code, errors[].value the data) and nothing reaches the CA; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off (the variable's name is the detail; nothing is ordered). 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["issueACMECertificate"];
         delete?: never;
@@ -5279,7 +5279,7 @@ export interface paths {
         put?: never;
         /**
          * Renew the Let's Encrypt certificate now
-         * @description Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id to follow on the run stream. 409 acme_not_active when Let's Encrypt is not in use or there is no certificate; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off. 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds). Needs settings.write.
+         * @description Renews the certificate at once, for the names it already carries, and names it as the one it replaces when the CA supports that. 202 with a job id and its statusUrl. The job can be followed at statusUrl by a signed-in instance admin and on the run stream. 409 acme_not_active when Let's Encrypt is not in use or there is no certificate; 409 acme_no_account before an account is registered; 409 acme_locked while TIERPLAN_ACME=off fixes Let's Encrypt off. 409 acme_paused after a restore, 409 acme_cert_files while certificate files are set, 409 acme_run_active while a run is in progress, 429 acme_blocked while the CA has asked TierPlan to wait or three runs failed within the hour (reason told_to_wait or failure_guard, the instant it reopens in errors[0].value, and a Retry-After header in seconds), 429 too_many_jobs with a Retry-After header while you already have 5 jobs running. Needs settings.write. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
          */
         post: operations["renewACMECertificate"];
         delete?: never;
@@ -5518,7 +5518,7 @@ export interface paths {
         };
         /**
          * A job's status
-         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. Open to sessions and to read and write tokens. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
+         * @description The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. A job's status can be read for 7 days after it ends. Only the 5,000 newest ended jobs are kept, so when there are many an older one is dropped sooner, but never one that ended in the last 24 hours. A restart of TierPlan does not lose it, and a job that was running when TierPlan stopped reads interrupted. A large result read later can come back without its detail texts and results, and then says shortened. A 404 job_not_found means the job is unknown, is no longer kept, or is not visible to you; the answer is the same in every case. A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. A token sees a job only in an environment it can still reach, its owner's jobs included. A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate and the restore of a backup, is shown only to a signed-in instance admin and never to a token, whoever started it. Open to sessions and to tokens, read-only ones included. With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out.
          */
         get: operations["getJob"];
         put?: never;
@@ -9691,10 +9691,10 @@ export interface components {
              * @description Why it was not taken
              * @enum {string}
              */
-            reason: "no_permission" | "not_selectable" | "offline" | "locked" | "moved" | "not_updatable" | "too_many_jobs";
+            reason: "no_permission" | "not_selectable" | "offline" | "locked" | "moved" | "not_updatable" | "too_many_jobs" | "jobs_unavailable";
         };
         FleetBulkRunBody: {
-            /** @description The ID that ties every audit entry of the selection together (detail bulk) */
+            /** @description The ID that ties every audit entry of the selection together (detail bulk). Empty only in the answer to a repeat whose first answer TierPlan lost */
             bulkId: string;
             /** @description One job for each environment that had workloads to update */
             jobs: components["schemas"]["FleetBulkJob"][] | null;
@@ -10987,10 +10987,14 @@ export interface components {
             trigger: "admin" | "schedule" | "resume";
         };
         HTTPSACMERunStartBody: {
-            /** @description The run's job; follow it on GET /api/https/acme/runs/{jobId}/stream. Left out when reused */
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
+            /** @description The run's job; follow it at statusUrl or on GET /api/https/acme/runs/{jobId}/stream. Left out when reused */
             jobId?: string;
             /** @description True when the stored certificate already covers the names and is not yet due for renewal, so no order was placed */
             reused: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
             /**
              * Format: date-time
              * @description When that certificate expires; set only when reused
@@ -11959,6 +11963,8 @@ export interface components {
             volumes: components["schemas"]["IngressDisableNodeBody"][] | null;
         };
         IngressDisableStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The disable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -12035,6 +12041,8 @@ export interface components {
             subnet?: string;
         };
         IngressEnableStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The enable job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -12375,6 +12383,8 @@ export interface components {
             hostname: string;
         };
         IngressSelfRouteStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -12662,6 +12672,8 @@ export interface components {
             routerId?: number;
         };
         IngressVIPStartBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job: read it at GET /api/env/{envId}/ingress/jobs/{jobId} or follow its stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -13355,6 +13367,8 @@ export interface components {
             items: components["schemas"]["JanitorItemRef"][] | null;
         };
         JanitorRunStartedBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job that does the removing: follow it in the jobs list, one item for each removal */
             jobId: string;
             /** @description The ID of this run */
@@ -13464,7 +13478,7 @@ export interface components {
         JobBody: {
             /** @description When the job started, RFC 3339 UTC */
             createdAt: string;
-            /** @description The environment the job works on */
+            /** @description The environment the job works on, empty for a job of the whole instance */
             envId: string;
             /** @description When the job ended, RFC 3339 UTC, empty while it runs */
             finishedAt: string;
@@ -13472,13 +13486,15 @@ export interface components {
             id: string;
             /** @description The job's items, in order */
             items: components["schemas"]["JobItemBody"][] | null;
-            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert */
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate) or backup_restore (a restore of a backup from Settings) */
             kind: string;
+            /** @description True when the stored job was too large and the detail texts, and then the results, of its items were left out */
+            shortened?: boolean;
             /**
-             * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished
+             * @description running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended
              * @enum {string}
              */
-            state: "running" | "done" | "partial" | "failed" | "cancelled";
+            state: "running" | "done" | "partial" | "failed" | "cancelled" | "interrupted";
         };
         JobItemBody: {
             /** @description A stable word for how an item failed or was not run, empty otherwise */
@@ -13526,6 +13542,53 @@ export interface components {
             total: number;
             /** @description What current and total count (bytes, services, tasks ...), or empty */
             unit: string;
+        };
+        JobStartConflict: {
+            /**
+             * @description A human-readable explanation specific to this occurrence of the problem.
+             * @example Property foo is required but is missing.
+             */
+            detail?: string;
+            /** @description Optional list of individual error details */
+            errors?: components["schemas"]["ErrorDetail"][] | null;
+            /**
+             * Format: uri
+             * @description A URI reference that identifies the specific occurrence of the problem.
+             * @example https://example.com/error-log/abc123
+             */
+            instance?: string;
+            /** @description With job_running, the job the key started */
+            jobId?: string;
+            /** @description With job_running, every job of a fleet update run or of another key that started several; a fleet update run names the jobs of the environments you can see */
+            jobs?: components["schemas"]["JobStartRef"][] | null;
+            /**
+             * Format: int64
+             * @description HTTP status code
+             * @example 400
+             */
+            status?: number;
+            /** @description With job_running, the job's status at GET /api/jobs/{jobId} */
+            statusUrl?: string;
+            /**
+             * @description A short, human-readable summary of the problem type. This value should not change between occurrences of the error.
+             * @example Bad Request
+             */
+            title?: string;
+            /**
+             * Format: uri
+             * @description A URI reference to human-readable documentation for the error.
+             * @default about:blank
+             * @example https://example.com/errors/example
+             */
+            type: string;
+        };
+        JobStartRef: {
+            /** @description The environment's ID, in the answer to a repeat of a fleet update run; left out otherwise */
+            envId?: string;
+            /** @description The job's ID */
+            jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId} */
+            statusUrl: string;
         };
         KeepBody: {
             /**
@@ -14731,6 +14794,8 @@ export interface components {
         PullStartBody: {
             /** @description The credential the pull uses, or null for an anonymous pull */
             credential: components["schemas"]["PullCredentialBody"] | null;
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The ID of the pull job. GET /api/pulls/{jobId} reads it and GET /api/pulls/{jobId}/stream follows it */
             jobId: string;
             /** @description The nodes the pull runs on, one item each */
@@ -14905,6 +14970,8 @@ export interface components {
             usedOutside: number;
         };
         RemoveStackBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses. It stays readable after the stack is gone */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -15059,8 +15126,12 @@ export interface components {
             windowMinutes: number;
         };
         RestoreApplyBody: {
+            /** @description The job of the restore. After the restart a signed-in instance admin reads how it ended at statusUrl */
+            jobId: string;
             /** @description Always true: TierPlan is swapping the database and restarting, and everyone is signed out */
             restarting: boolean;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         RestoreApplyInputBody: {
             /** @description The name of this instance, typed to confirm that everything in it is replaced */
@@ -15720,6 +15791,8 @@ export interface components {
             digest: string;
             /** @description The image the service now names: tag@sha256:digest when the tag was resolved */
             image: string;
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description Left out unless set. Set when the image is checked for vulnerabilities first: the write then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been written yet, image, digest and pinned say what the job will write, and steps and cleanup are empty. The answer is 202 either way */
             jobId?: string;
             /** @description True when TierPlan resolved the tag and wrote the digest into the spec */
@@ -15779,6 +15852,8 @@ export interface components {
             id: string;
             /** @description The image the service was created with: tag@sha256:digest when the tag was resolved */
             image: string;
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description Left out unless set. Set, with the answer 202, when the image is checked for vulnerabilities first: the create then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been made yet, id is empty, image, digest and pinned say what the job will create, and steps and cleanup are empty */
             jobId?: string;
             /** @description The service's name */
@@ -16510,6 +16585,10 @@ export interface components {
             /** @description True when TIERPLAN_PUBLIC_URL fixes the public URL */
             publicUrlLocked: boolean;
         };
+        SetupRestoreApplyBody: {
+            /** @description Always true: TierPlan is swapping the database and restarting, and everyone is signed out */
+            restarting: boolean;
+        };
         SetupRestoreApplyInputBody: {
             /** @description The passphrase the backup was made with */
             passphrase: string;
@@ -16746,6 +16825,8 @@ export interface components {
             start?: string;
         };
         StackDeployBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The deploy job: read it at GET .../deploys/{jobId} */
             jobId: string;
             /**
@@ -17651,6 +17732,8 @@ export interface components {
             unmanaged: number;
         };
         StackLifecycleBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses */
             jobId: string;
             /** @description True for a start that has to create services again (a global or job service a stop removed), which the page follows in the console; a start that only scales opens nothing. Always false for a stop */
@@ -19625,6 +19708,8 @@ export interface components {
             toDigest: string;
         };
         UpdateRunBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The update's job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. For a stack, or a service of a stack TierPlan manages, the job is the stack's own deploy: follow it at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId} */
             jobId: string;
             /** @description Left out unless set: the stack whose new revision the update deploys. The job is then the stack's deploy job */
@@ -21306,6 +21391,8 @@ export interface components {
              * @description How many scans the job holds: one for each distinct image content and platform in scope
              */
             items: number;
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
             /** @description The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream */
             jobId: string;
             /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
@@ -22007,6 +22094,8 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -24225,8 +24314,16 @@ export interface operations {
     };
     startPull: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -24239,6 +24336,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PullStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -24249,6 +24357,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PullStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -24847,8 +24977,16 @@ export interface operations {
     };
     disableIngress: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -24857,6 +24995,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressDisableStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -24867,6 +25016,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressDisableStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -25218,8 +25389,16 @@ export interface operations {
     };
     enableIngress: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -25232,6 +25411,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressEnableStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25242,6 +25432,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressEnableStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -25564,8 +25776,16 @@ export interface operations {
     };
     enableIngressSelfRoute: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -25578,6 +25798,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressSelfRouteStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25588,6 +25819,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressSelfRouteStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -25603,8 +25856,16 @@ export interface operations {
     };
     disableIngressSelfRoute: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -25613,6 +25874,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressSelfRouteStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25623,6 +25895,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressSelfRouteStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -25774,8 +26068,16 @@ export interface operations {
     };
     changeIngressVIP: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -25788,6 +26090,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25798,6 +26111,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -25813,8 +26148,16 @@ export interface operations {
     };
     enableIngressVIP: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -25827,6 +26170,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25837,6 +26191,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -25852,8 +26228,16 @@ export interface operations {
     };
     disableIngressVIP: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -25862,6 +26246,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -25872,6 +26267,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IngressVIPStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -26352,8 +26769,16 @@ export interface operations {
     };
     startJanitorRun: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -26366,6 +26791,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JanitorRunStartedBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -26376,6 +26812,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JanitorRunStartedBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -27933,8 +28391,16 @@ export interface operations {
     };
     createService: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -27947,6 +28413,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceCreateBody"];
+                };
+            };
             /** @description Created */
             201: {
                 headers: {
@@ -27969,6 +28446,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceCreateBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -28128,8 +28627,16 @@ export interface operations {
     };
     applyServiceUpdate: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -28144,6 +28651,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceApplyBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -28154,6 +28672,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ServiceApplyBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -28846,8 +29386,16 @@ export interface operations {
     };
     deployStack: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -28862,6 +29410,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StackDeployBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -28872,6 +29431,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StackDeployBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -29659,8 +30240,16 @@ export interface operations {
     };
     removeStack: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -29675,6 +30264,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RemoveStackBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -29685,6 +30285,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoveStackBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -29922,8 +30544,16 @@ export interface operations {
     };
     rollbackStack: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -29938,6 +30568,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StackDeployBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -29948,6 +30589,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StackDeployBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -30033,8 +30696,16 @@ export interface operations {
     };
     startStack: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -30045,6 +30716,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StackLifecycleBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -30055,6 +30737,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StackLifecycleBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -30070,8 +30774,16 @@ export interface operations {
     };
     stopStack: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -30082,6 +30794,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StackLifecycleBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -30092,6 +30815,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StackLifecycleBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -30658,8 +31403,16 @@ export interface operations {
     };
     runImageUpdate: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -30672,6 +31425,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateRunBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -30682,6 +31446,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateRunBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -31397,8 +32183,16 @@ export interface operations {
     };
     startVulnScan: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The environment ID */
                 envId: string;
@@ -31411,6 +32205,17 @@ export interface operations {
             };
         };
         responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VulnScanStartedBody"];
+                };
+            };
             /** @description Accepted */
             202: {
                 headers: {
@@ -31421,6 +32226,28 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["VulnScanStartedBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -32131,7 +32958,10 @@ export interface operations {
     runFleetUpdates: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -32141,10 +32971,11 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Nothing was started: every workload is named in skipped */
+            /** @description Nothing was started: every workload is named in skipped. Also a repeat of a request with an Idempotency-Key whose jobs have all ended */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32160,6 +32991,27 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FleetBulkRunBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -32767,21 +33619,64 @@ export interface operations {
     };
     issueACMECertificate: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Either the stored certificate already covers the names, so no run was started and reused is true, or, with wait=true, the run ended in time and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPSACMERunStartBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPSACMERunStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -32831,21 +33726,64 @@ export interface operations {
     };
     renewACMECertificate: {
         parameters: {
-            query?: never;
-            header?: never;
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description OK */
+            /** @description Either the stored certificate already covers the names, so no run was started and reused is true, or, with wait=true, the run ended in time and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
             200: {
                 headers: {
                     "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPSACMERunStartBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPSACMERunStartBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
@@ -35428,7 +36366,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RestoreApplyBody"];
+                    "application/json": components["schemas"]["SetupRestoreApplyBody"];
                 };
             };
             /** @description Error */

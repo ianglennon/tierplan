@@ -24,32 +24,53 @@ import (
 )
 
 // problemJobNotFound is the one problem code of every job the unified route does not show: unknown,
-// expired, dropped, lost on a restart, not served or not visible to the caller (Phase 43, D-08, D-17).
+// no longer kept, not served or not visible to the caller (Phase 43, D-08, D-17).
 const problemJobNotFound = "job_not_found"
 
 // jobRestoreKind is the kind of the restore job that runs on a private hub of its own, never on the shared one
 // (internal/api/updates_stack.go). It has no environment and is named here so the table says it is not served.
 const jobRestoreKind = "stack.restore"
 
+// restoreJobKind is the kind of the restore of a backup from Settings, a job of the whole instance (D-28, D-29). It is not
+// jobRestoreKind, which is the step of an image update.
+const restoreJobKind = "backup_restore"
+
+// RestoreJobKind and RestoreJobLabel are the kind and the one item's label of the restore of a backup, for the start after
+// it, which writes how it ended (D-30).
+const (
+	RestoreJobKind  = restoreJobKind
+	RestoreJobLabel = "Restore the backup"
+)
+
 // jobRouteDescription is the OpenAPI description of GET /api/jobs/{jobId} (D-17, D-29, D-31, D-33).
 const jobRouteDescription = "The status of one job: its state and each item's progress and result. Poll it at the statusUrl a start route answers. " +
-	"Job status is kept in memory only, for 10 minutes after the job ends, and only the 200 newest jobs are held, so a finished job can be dropped sooner when many are held. " +
-	"It is lost when TierPlan restarts. A 404 job_not_found means the job is unknown, has expired or been dropped, was lost when TierPlan restarted, or is not visible to you; the answer is the same in every case. " +
+	"A job's status can be read for 7 days after it ends. Only the 5,000 newest ended jobs are kept, so when there are many an older one is dropped sooner, but never one that ended in the last 24 hours. " +
+	"A restart of TierPlan does not lose it, and a job that was running when TierPlan stopped reads interrupted. A large result read later can come back without its detail texts and results, and then says shortened. " +
+	"A 404 job_not_found means the job is unknown, is no longer kept, or is not visible to you; the answer is the same in every case. " +
 	"A 503 jobs_unavailable means the status could not be checked right now, not that the job is gone: try again after the Retry-After, during a wait too. " +
 	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
 	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
-	"Jobs that belong to no environment, such as the runs that get TierPlan's own HTTPS certificate and restores, are not served here. " +
-	"Open to sessions and to read and write tokens. " +
+	"A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate and the restore of a backup, is shown only to a signed-in instance admin and never to a token, whoever started it. " +
+	"Open to sessions and to tokens, read-only ones included. " +
 	"With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. " +
 	"A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. " +
 	"A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, " +
 	"and answers at once with the status as it stands when the server stops. The wait lasts at most 50 seconds and answers 202 with the current status when it times out."
 
+// JobRecord reads a job from what was recorded of it, for one the hub no longer holds (JOB-01).
+type JobRecord interface {
+	// Get is the recorded job of that ID, and false when there is none. It has no Meta.
+	Get(ctx context.Context, id string) (jobs.Job, bool, error)
+}
+
 // JobsDeps are the dependencies of the unified job status route.
 type JobsDeps struct {
 	// Hub is the job hub every start route puts its job in. Nil answers 503 jobs_unavailable.
 	Hub *jobs.Hub
-	// Checker decides who sees the job's environment. Nil leaves only a session's own jobs readable.
+	// Store is read for a job the hub does not have. Nil leaves only the hub's jobs readable.
+	Store JobRecord
+	// Checker decides who sees the job's environment and who is an instance admin. Nil leaves only a session's own jobs of
+	// an environment readable, and no job of the whole instance.
 	Checker *rbac.Checker
 	Log     *slog.Logger
 	// Waits holds the open waits of ?wait=true: their slots and the stop signal. Nil makes RegisterJobs use NewJobWaits(0).
@@ -60,6 +81,28 @@ type JobsDeps struct {
 	recheck func(ctx context.Context, d JobsDeps, p *rbac.Principal, id string) error
 	// TokensEnabled reports whether API tokens are turned on, so a wait ended by the off switch answers 403. Nil means on.
 	TokensEnabled func() bool
+	// IdempotencySecret is the key under which a start's Idempotency-Key and request are stored as HMACs. With none, or
+	// with a Store that keeps no keys, a start that sends a key is 503 jobs_unavailable and starts nothing.
+	IdempotencySecret []byte
+	// Now is the clock a key's age is judged by. Nil means time.Now.
+	Now func() time.Time
+}
+
+// withDefaults is d with what was left out filled in, for the job route and the start routes alike.
+func (d JobsDeps) withDefaults() JobsDeps {
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
+	if d.Waits == nil {
+		d.Waits = NewJobWaits(0)
+	}
+	if d.RecheckEvery <= 0 {
+		d.RecheckEvery = defaultJobWaitRecheck
+	}
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	return d
 }
 
 // JobPathInput is the path of the unified job route.
@@ -92,12 +135,13 @@ type JobItemBody struct {
 // owner or its output lines, which hold request data and identities that must not cross.
 type JobBody struct {
 	ID         string        `json:"id" doc:"The job's ID"`
-	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind or ingress-cert"`
-	EnvID      string        `json:"envId" doc:"The environment the job works on"`
-	State      string        `json:"state" enum:"running,done,partial,failed,cancelled" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, and cancelled when it was stopped before any item finished"`
+	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate) or backup_restore (a restore of a backup from Settings)"`
+	EnvID      string        `json:"envId" doc:"The environment the job works on, empty for a job of the whole instance"`
+	State      string        `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended"`
 	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
 	FinishedAt string        `json:"finishedAt" doc:"When the job ended, RFC 3339 UTC, empty while it runs"`
 	Items      []JobItemBody `json:"items" doc:"The job's items, in order"`
+	Shortened  bool          `json:"shortened,omitempty" doc:"True when the stored job was too large and the detail texts, and then the results, of its items were left out"`
 }
 
 // JobOutput wraps JobBody for huma. Status is 200, or 202 when a wait timed out or the server is stopping; Location and
@@ -113,8 +157,13 @@ type JobOutput struct {
 // jobRule is what the unified route knows of one kind of job. It holds no permission: per D-31 anyone who can see the job's
 // environment reads every served kind there, and the per-kind routes keep their own, narrower rules (D-06).
 type jobRule struct {
-	// notServed says the route never shows jobs of this kind: they have no environment (D-08 step 1, D-24).
+	// notServed says the route never shows jobs of this kind (D-08 step 1).
 	notServed bool
+	// instance says a job of this kind is about the whole server, not one environment: only a session of an instance admin
+	// reads it, never a token (Phase 49, D-26).
+	instance bool
+	// state is the state an answer gives the job; nil for the job's own.
+	state func(jobs.Job) string
 	// scrub removes what only the job's starter may see; nil for none (D-27, D-33).
 	scrub func(jobs.Job) jobs.Job
 }
@@ -134,7 +183,8 @@ var jobRules = map[string]jobRule{
 	vulnscan.JobKind:    {},
 	janitor.JobKind:     {},
 	ingresscert.JobKind: {},
-	acme.JobKind:        {notServed: true},
+	acme.JobKind:        {instance: true, state: acmeJobState},
+	restoreJobKind:      {instance: true},
 	jobRestoreKind:      {notServed: true},
 }
 
@@ -169,16 +219,43 @@ func scrubServiceResults(j jobs.Job) jobs.Job {
 	return j
 }
 
+// acmeJobState is the state an ACME run reads on the unified route: the one its own stream gives an ended run, since the hub
+// ends a run whose account step was skipped as partial (D-39). A running and an interrupted run keep the job's own state.
+func acmeJobState(j jobs.Job) string {
+	if !j.Finished() || j.State == jobs.JobInterrupted {
+		return j.State
+	}
+	return acmeRunState(j)
+}
+
 // jobVisible reports whether the caller may read the job on the unified route, and whether it does as the job's owner. The order
-// is D-08 with D-31 as its last step: a kind that is not served, or a job with no environment, is never visible; a token must
-// still reach the job's environment after narrowing, its owner's jobs included; the owner sees the job; anyone else needs
-// environments.read on the job's environment. A session is not narrowed (D-23).
+// is D-08 with D-31 as its last step: a kind that is not served or not known is never visible; a job of the whole instance is
+// visible to a session of an instance admin and to nobody else, its starter included (D-26); any other job with no environment
+// is never visible; a token must still reach the job's environment after narrowing, its owner's jobs included; the owner sees
+// the job; anyone else needs environments.read on the job's environment. A session is not narrowed (D-23).
 //
 // A lookup that fails is an error, not a denial: the caller gets 503 jobs_unavailable, never the 404 that tells a script its
 // job is gone (review WR-01). D-08's one 404 covers the denials only.
 func jobVisible(ctx context.Context, d JobsDeps, p *rbac.Principal, job jobs.Job) (visible, owner bool, err error) {
 	rule, ok := jobRuleFor(job.Kind)
-	if !ok || rule.notServed || job.EnvID == "" {
+	if !ok || rule.notServed {
+		return false, false, nil
+	}
+	if rule.instance {
+		if p.Type != rbac.PrincipalUser || p.Token != nil || d.Checker == nil {
+			return false, false, nil
+		}
+		// Asked at every read and every recheck of a wait, so an admin who lost the flag loses the job (T-49-10).
+		a, err := d.Checker.Access(ctx, p)
+		if err != nil {
+			return false, false, err
+		}
+		if !a.Active || !a.InstanceAdmin {
+			return false, false, nil
+		}
+		return true, job.Owner == stackJobOwner(p), nil
+	}
+	if job.EnvID == "" {
 		return false, false, nil
 	}
 	if p.Token != nil {
@@ -206,11 +283,11 @@ func jobVisible(ctx context.Context, d JobsDeps, p *rbac.Principal, job jobs.Job
 	return dec.Allowed, false, nil
 }
 
-// jobsUnavailable is the answer when the job hub is missing or a visibility lookup failed: 503 jobs_unavailable with a
-// Retry-After, so a script tries again instead of taking its job for gone. A lookup error is logged here.
+// jobsUnavailable is the answer when the job hub is missing, or the recorded job or a visibility lookup could not be read:
+// 503 jobs_unavailable with a Retry-After, so a script tries again instead of taking its job for gone. The error is logged here.
 func jobsUnavailable(d JobsDeps, err error) error {
 	if err != nil {
-		d.Log.Warn("a job's visibility could not be checked", "error", err)
+		d.Log.Warn("a job's status could not be checked", "error", err)
 	}
 	return huma.ErrorWithHeaders(httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Job status is not available right now."),
 		http.Header{"Retry-After": {httpx.JobRetryAfter}})
@@ -220,7 +297,7 @@ func jobsUnavailable(d JobsDeps, err error) error {
 // Cache-Control: no-store comes from the route's operation middleware.
 func jobNotFound() error {
 	return httpx.Problem(http.StatusNotFound, problemJobNotFound,
-		"This job is not here: it is unknown, it has expired or been dropped, it was lost when TierPlan restarted, or it is not visible to you.")
+		"This job is not here: it is unknown, it is no longer kept, or it is not visible to you. A job is kept for 7 days after it ends; only the 5,000 newest ended jobs are kept, and one that ended in the last 24 hours is never dropped for that.")
 }
 
 // jobBody is the whitelisted body of a job, field by field.
@@ -228,7 +305,7 @@ func jobBody(j jobs.Job) JobBody {
 	b := JobBody{
 		ID: j.ID, Kind: j.Kind, EnvID: j.EnvID, State: j.State,
 		CreatedAt: rfc3339(j.CreatedAt), FinishedAt: rfc3339(j.FinishedAt),
-		Items: make([]JobItemBody, 0, len(j.Items)),
+		Items: make([]JobItemBody, 0, len(j.Items)), Shortened: j.Shortened,
 	}
 	for _, it := range j.Items {
 		res := it.Result
@@ -246,15 +323,7 @@ func jobBody(j jobs.Job) JobBody {
 // RegisterJobs registers GET /api/jobs/{jobId}, one read route over the job hub that a script polls to follow any job
 // (Phase 43, JOB-02, JOB-04).
 func RegisterJobs(r *httpx.Router, d JobsDeps) {
-	if d.Log == nil {
-		d.Log = slog.Default()
-	}
-	if d.Waits == nil {
-		d.Waits = NewJobWaits(0)
-	}
-	if d.RecheckEvery <= 0 {
-		d.RecheckEvery = defaultJobWaitRecheck
-	}
+	d = d.withDefaults()
 	httpx.Register(r, huma.Operation{
 		OperationID: "getJob", Method: http.MethodGet, Path: "/api/jobs/{jobId}",
 		Summary: "A job's status", Description: jobRouteDescription, Tags: []string{"jobs"},
@@ -288,7 +357,15 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 			if d.Hub == nil {
 				return nil, jobsUnavailable(d, nil)
 			}
+			// The hub is the authority for the jobs it holds; the record answers for the others (D-01). A recorded job goes
+			// through the same visibility and scrub rules as one from the hub.
 			job, ok := d.Hub.Get(in.JobID)
+			if !ok && d.Store != nil {
+				var err error
+				if job, ok, err = d.Store.Get(ctx, in.JobID); err != nil {
+					return nil, jobsUnavailable(d, err)
+				}
+			}
 			if !ok {
 				return nil, jobNotFound()
 			}
@@ -307,8 +384,13 @@ func RegisterJobs(r *httpx.Router, d JobsDeps) {
 }
 
 // jobAnswer is the output for a job the caller may read: the job as the starter or anyone else sees it, with the status.
+// job is a copy, so the state its kind gives it never reaches the hub's job or the record.
 func jobAnswer(job jobs.Job, owner bool, status int) *JobOutput {
-	if rule, _ := jobRuleFor(job.Kind); !owner && rule.scrub != nil {
+	rule, _ := jobRuleFor(job.Kind)
+	if rule.state != nil {
+		job.State = rule.state(job)
+	}
+	if !owner && rule.scrub != nil {
 		job = rule.scrub(job)
 	}
 	return &JobOutput{Status: status, CacheControl: "no-store", Body: jobBody(job)}

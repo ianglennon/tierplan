@@ -309,7 +309,7 @@ func (od *OnDemand) Start(ctx context.Context, req StartRequest) (jobs.Job, erro
 
 	// The run waits for the audit row: nothing is queued until it is written.
 	ready := make(chan bool, 1)
-	job, err := od.Jobs.Start(spec, func(ctx context.Context, r *jobs.Reporter) {
+	job, err := od.Jobs.StartFor(ctx, spec, func(ctx context.Context, r *jobs.Reporter) {
 		select {
 		case ok := <-ready:
 			if !ok {

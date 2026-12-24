@@ -52,6 +52,8 @@ type UpdateRunRequest struct {
 // UpdateRunInput is the path and body of the update route.
 type UpdateRunInput struct {
 	EnvironmentPathInput
+	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      UpdateRunRequest
@@ -62,11 +64,14 @@ type UpdateRunBody struct {
 	httpx.JobLink
 	JobID   string `json:"jobId" doc:"The update's job: follow it at GET /api/env/{envId}/update-jobs/{jobId} or its stream. For a stack, or a service of a stack TierPlan manages, the job is the stack's own deploy: follow it at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}"`
 	StackID string `json:"stackId,omitempty" doc:"Left out unless set: the stack whose new revision the update deploys. The job is then the stack's deploy job"`
+	JobOutcome
 }
 
 // UpdateRunOutput wraps UpdateRunBody for huma.
 type UpdateRunOutput struct {
 	httpx.JobLocation
+	JobReplay
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         UpdateRunBody
 }
@@ -127,12 +132,12 @@ func registerUpdateRun(r *httpx.Router, d UpdatesDeps) {
 	if d.MaxStreamsPerUser <= 0 {
 		d.MaxStreamsPerUser = defaultMaxStreams
 	}
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "runImageUpdate", Method: http.MethodPost, Path: "/api/env/{envId}/updates/run",
 		DefaultStatus: http.StatusAccepted,
 		Summary:       "Update a service to its newer image",
 		Description: "Asks the registry for the digest of the service's tag now, refuses with 409 update_moved (and the refreshed digest) when it is not the one in expect, " +
-			"then updates the service to it as a job and answers 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. " +
+			"then updates the service to it as a job and answers, without wait, 202 with the job's jobId and its statusUrl (GET /api/jobs/{jobId}, also the Location header; Retry-After says how long to wait before the first poll): the image is pulled on the nodes that run its tasks, the service is changed in nothing but its image, and the update waits for the new tasks to run. " +
 			"The digest deployed is always the one the server read. 409 operation_locked when another operation holds the environment, 409 nothing_to_update when the service runs the newest version already, " +
 			"409 not_updatable (code agent, job_mode, managed_by_stack, pinned_in_file, not_from_registry, compose_unmanaged, task_container or ambiguous_name), 409 update_check_failed when the registry could not be asked, 409 previously_failed when an update to this version failed before and the request does not carry force, 404 not_found when the service is not there. " +
 			"force true is a person's choice to try that version again, for this one service or container: it is ignored for a workload that has no failed update and for kind stack, and it needs the same permissions as any update. A forced update that works forgets the failure. A version whose pull failed (nothing was changed) is retried the same way. " +
@@ -140,6 +145,8 @@ func registerUpdateRun(r *httpx.Router, d UpdatesDeps) {
 			"The answer then carries the stackId and the job is followed at GET /api/env/{envId}/stacks/{stackId}/deploys/{jobId}. A stack from a git repository keeps its commit and its automatic deploys. A stack that was only found on the engine is 409 adopt_first. Needs stacks.deploy as well for a stack. " +
 			"A plain container (kind container) is recreated with the same settings and the new image: the replacement is created first, so a refusal changes nothing, then the old container is stopped and renamed, the replacement takes its name and starts, and only when it runs (and is healthy, when it has a health check) is the old container removed, without its volumes. If the replacement does not come up it is removed and the old container is put back and started. A container of a Compose project TierPlan does not manage is 409 not_updatable compose_unmanaged (adopt the stack first); a container name that more than one node of the environment has is 409 not_updatable ambiguous_name (nothing is changed on any node; rename one of the containers); a container of a stack TierPlan manages is updated as that stack's service. A container needs containers.control as well. " +
 			"When a service or container update fails after the engine was changed, TierPlan puts the previous version back itself and the run ends rolled_back (or rollback_failed when that failed too); the digest that failed is then not offered again until the tag points at another. " +
+			stackJobLimits +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is updated, and a revision made for a stack's update reads failed. " +
 			"Audited as image.updated, or image.update_failed (and image.update_rolled_back when the previous version was put back) when it ends. Needs services.control (Operator) on the environment.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermServicesControl, Scope: rbac.ScopeEnvironment},
@@ -333,6 +340,9 @@ func updateRunProblem(d UpdatesDeps, env *httpx.Env, err error) error {
 		return httpx.Problem(http.StatusUnprocessableEntity, "", "That kind of workload can't be updated yet.")
 	case errors.Is(err, jobs.ErrTooMany):
 		return httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+	case errors.Is(err, jobs.ErrNotRecorded):
+		// Not the environment's fault, so it is not logged as one. The start helper words the answer (D-08).
+		return httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Updates are not available right now.")
 	}
 	return snapshotProblem(d.log(), env.ID, err)
 }

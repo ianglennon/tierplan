@@ -14,7 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
-// RolledBack is told that a person rolled a stack back and the revision of the roll back exists (D-22). A stack made from
+// RolledBack is told that a roll back a person asked for was accepted and is about to run (D-22). A stack made from
 // a repository whose automatic deploys are on would otherwise deploy the repository head over the restored version at the
 // next check, so the roll back and the pause are one action: auto-deploy is turned off with the pause reason rollback
 // and the number of the revision restored, the automation that ran it is forgotten, the state notes the event for the

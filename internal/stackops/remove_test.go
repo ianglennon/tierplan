@@ -5,6 +5,7 @@ package stackops_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -43,6 +44,16 @@ type removeStore struct {
 	mu      sync.Mutex
 	deleted []string
 	stopped map[string]bool
+	// vars are the variables of the stored definition; unreadable makes reading it fail.
+	vars       []stacks.Var
+	unreadable bool
+}
+
+func (s *removeStore) StoredSecrets(context.Context, string) (stacks.Masker, error) {
+	if s.unreadable {
+		return stacks.Masker{}, errors.New("the definition cannot be read")
+	}
+	return stacks.NewMasker(s.vars, nil), nil
 }
 
 func (s *removeStore) DeleteStackWithAutomations(_ context.Context, id string) error {

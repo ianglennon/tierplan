@@ -6,6 +6,7 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/access"
+	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/ingresscert"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/janitor"
@@ -108,11 +110,17 @@ func TestJobRouteFollowsATokenDeployToTheEnd(t *testing.T) {
 // returns its ID. A spec with no items gets one, "i1".
 func startFinishedJob(t *testing.T, f *envFix, spec jobs.Spec, result map[string]string) string {
 	t.Helper()
+	return startFinishedJobFor(context.Background(), t, f, spec, result)
+}
+
+// startFinishedJobFor is startFinishedJob for the request ctx carries, if any.
+func startFinishedJobFor(ctx context.Context, t *testing.T, f *envFix, spec jobs.Spec, result map[string]string) string {
+	t.Helper()
 	if len(spec.Items) == 0 {
 		spec.Items = []jobs.ItemSpec{{ID: "i1", Label: "one"}}
 	}
 	id := spec.Items[0].ID
-	job, err := f.jobHub.Start(spec, func(_ context.Context, rep *jobs.Reporter) {
+	job, err := f.jobHub.StartFor(ctx, spec, func(_ context.Context, rep *jobs.Reporter) {
 		rep.Finish(id, jobs.ItemDone, "", "", result)
 	})
 	if err != nil {
@@ -139,13 +147,15 @@ func jsonObjectKeys(t *testing.T, raw []byte) []string {
 	return keys
 }
 
-// The body is a whitelist (D-10): a job's Meta, owner and output never leave the hub, whatever the kind. Every served kind is
-// started with a sentinel in its Meta and read back.
+// The body is a whitelist (D-10): a job's Meta, owner, token and output never leave the hub, whatever the kind. Every served
+// kind is started by a token with a sentinel in its Meta and read back.
 func TestJobBodyNeverCarriesMetaOrOwner(t *testing.T) {
 	t.Parallel()
 	f, e := stackEnv(t, nil)
 	const sentinel = "SENTINEL-request-data-9f3a"
 	const owner = "user:id-admin"
+	const tokenID = "SENTINEL-token-id-51c2"
+	asToken := jobs.WithRequest(context.Background(), &jobs.Request{TokenID: tokenID})
 	kinds := []string{
 		"pull", "stack_deploy", "stack_remove", "stack_stop", "stack_start", "service_write", updates.JobKind, vulnscan.JobKind,
 		janitor.JobKind, ingressdeploy.JobKindEnable, ingressdeploy.JobKindEnsure, ingresscert.JobKind,
@@ -153,14 +163,17 @@ func TestJobBodyNeverCarriesMetaOrOwner(t *testing.T) {
 	wantTop := []string{"createdAt", "envId", "finishedAt", "id", "items", "kind", "state"}
 	wantItem := []string{"code", "count", "current", "detail", "done", "id", "kind", "label", "message", "parent", "result", "state", "total", "unit"}
 	for _, kind := range kinds {
-		id := startFinishedJob(t, f, jobs.Spec{Kind: kind, EnvID: e.ID, Owner: owner, Meta: map[string]string{"request": sentinel, "hostname": sentinel}},
+		id := startFinishedJobFor(asToken, t, f, jobs.Spec{Kind: kind, EnvID: e.ID, Owner: owner, Meta: map[string]string{"request": sentinel, "hostname": sentinel}},
 			map[string]string{"digest": "sha256:abc"})
+		if job, ok := f.jobHub.Get(id); !ok || job.TokenID != tokenID {
+			t.Fatalf("%s: the hub's job names the token %q, want the one that started it", kind, job.TokenID)
+		}
 		rec := f.call(t, authReq{method: http.MethodGet, path: "/api/jobs/" + id, cookie: f.cookie, csrf: f.csrf})
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: %d %s, want 200", kind, rec.Code, rec.Body)
 		}
 		body := rec.Body.String()
-		for _, bad := range []string{sentinel, `"meta"`, `"owner"`, owner, `"output"`, `"subs"`} {
+		for _, bad := range []string{sentinel, `"meta"`, `"owner"`, owner, `"tokenId"`, tokenID, `"output"`, `"subs"`} {
 			if strings.Contains(body, bad) {
 				t.Errorf("%s: the body holds %q: %s", kind, bad, body)
 			}
@@ -270,13 +283,13 @@ func TestJobRouteAnswersTheSame404ForEveryHiddenJob(t *testing.T) {
 	}
 
 	otherUsers := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: e.ID, Owner: "user:id-operator-1"}, nil)
-	noEnvironment := startFinishedJob(t, f, jobs.Spec{Kind: "acme", EnvID: e.ID, Owner: "user:id-operator-1"}, nil)
+	wholeInstance := startFinishedJob(t, f, jobs.Spec{Kind: "acme", EnvID: e.ID, Owner: "user:id-operator-1"}, nil)
 	elsewhere := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: "env-elsewhere", Owner: "user:id-operator-1"}, nil)
 
 	cases := []struct{ name, secret, id string }{
 		{"an ID the hub never held", operatorRead, "00000000-0000-7000-8000-000000000000"},
 		{"another user's job read by a user with no role", nobodyRead, otherUsers},
-		{"a kind that is not served, with an environment", operatorRead, noEnvironment},
+		{"a job of the whole instance read with a token, although it names an environment", operatorRead, wholeInstance},
 		{"a token narrowed away from the job's environment", listedSecret, elsewhere},
 	}
 	var first []byte
@@ -308,6 +321,79 @@ func TestJobRouteAnswersTheSame404ForEveryHiddenJob(t *testing.T) {
 	}
 	if cc := rec.Header().Values("Cache-Control"); len(cc) != 1 || cc[0] != "no-store" {
 		t.Errorf("the 422's Cache-Control = %v, want one no-store", cc)
+	}
+}
+
+// fakeRecord is a record of jobs the hub no longer holds: its jobs by ID, or the error every read answers.
+type fakeRecord struct {
+	jobs map[string]jobs.Job
+	err  error
+}
+
+func (r fakeRecord) Get(_ context.Context, id string) (jobs.Job, bool, error) {
+	if r.err != nil {
+		return jobs.Job{}, false, r.err
+	}
+	job, ok := r.jobs[id]
+	return job, ok, nil
+}
+
+// A record that cannot be read says nothing about the job, so the answer is 503 with a Retry-After and never the 404 that
+// tells a script its job is gone. A job the hub holds does not need the record.
+func TestJobRouteAnswers503WhenTheRecordCannotBeRead(t *testing.T) {
+	t.Parallel()
+	f, e := stackEnvTuned(t, func(f *envFix) { f.jobRecord = fakeRecord{err: errors.New("database is locked")} })
+	_, secret := mintModeToken(t, f.authFixture, "admin", "read")
+
+	rec := getJobAs(t, f, secret, "00000000-0000-7000-8000-000000000000")
+	if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("a record that fails: %d %s, want 503 jobs_unavailable with a Retry-After", rec.Code, rec.Body)
+	}
+	held := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: e.ID, Owner: "user:id-admin"}, nil)
+	if rec := getJobAs(t, f, secret, held); rec.Code != http.StatusOK {
+		t.Fatalf("a job the hub holds: %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// The unified route answers for a job of an earlier run of the server from the record; the per-kind status routes are the
+// hub's alone and answer 404 for it, as they did before there was a record (D-10).
+func TestJobOfAnEarlierRunIsNotServedByThePerKindRoutes(t *testing.T) {
+	t.Parallel()
+	// Each route's own code proves that the route was reached and refused the job, and not that there is no such route.
+	routes := []struct{ kind, path, code string }{
+		{"pull", "/api/pulls/", "pull_not_found"},
+		{"service_write", "/api/env/{env}/service-jobs/", "service_job_not_found"},
+		{updates.JobKind, "/api/env/{env}/update-jobs/", "update_job_not_found"},
+		{vulnscan.JobKind, "/api/env/{env}/vulns/scan/jobs/", "vuln_scan_job_not_found"},
+	}
+	record := fakeRecord{jobs: map[string]jobs.Job{}}
+	heads := newScriptedHeads(map[string]headAnswer{"team/web": {digest: updDigest('b')}})
+	f, e := updateEnvTuned(t, heads, func(f *envFix) {
+		f.jobRecord = record
+		f.jobHub = jobs.New(jobs.Options{})
+		t.Cleanup(f.jobHub.Close)
+		f.vulnscan = &api.VulnScanDeps{Jobs: f.jobHub}
+	}, nil, plainService("web", 'a'))
+	_, secret := mintModeToken(t, f.authFixture, "admin", "read")
+	for _, r := range routes {
+		id := "earlier-" + r.kind
+		record.jobs[id] = jobs.Job{
+			ID: id, Kind: r.kind, EnvID: e.ID, Owner: "user:id-admin", State: jobs.JobDone,
+			CreatedAt: f.clk.t, FinishedAt: f.clk.t, Items: []jobs.Item{},
+		}
+		if rec := getJobAs(t, f, secret, id); rec.Code != http.StatusOK {
+			t.Errorf("%s on the unified route: %d %s, want 200", r.kind, rec.Code, rec.Body)
+		}
+		path := strings.Replace(r.path, "{env}", e.ID, 1) + id
+		rec := f.call(t, authReq{method: http.MethodGet, path: path, cookie: f.cookie, csrf: f.csrf})
+		if rec.Code != http.StatusNotFound || problemType(t, rec) != r.code {
+			t.Errorf("%s: GET %s = %d %s, want 404 %s", r.kind, path, rec.Code, rec.Body, r.code)
+		}
+	}
+	// A wait on an ended job answers at once, from the record too.
+	rec := f.bearerDo(t, secret, http.MethodGet, "/api/jobs/earlier-pull?wait=true", "")
+	if rec.Code != http.StatusOK || f.jobWaits.Held() != 0 {
+		t.Errorf("a wait on a recorded job: %d %s with %d waits held, want 200 and none", rec.Code, rec.Body, f.jobWaits.Held())
 	}
 }
 

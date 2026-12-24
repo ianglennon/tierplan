@@ -21,6 +21,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/instance"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
@@ -79,6 +81,10 @@ type RestoreDeps struct {
 	// data-directory lock still held, and restart. It reports false when a restart
 	// is already pending.
 	Restart func(swap func(context.Context) error) bool
+	// Jobs is the shared job hub. A restore from Settings is a job in it from the moment it is accepted, and its ID goes
+	// into the restore-pending marker so that the next start can write how it ended (D-29, D-30). The wizard's restore
+	// starts none. Nil refuses the Settings restore 503 jobs_unavailable.
+	Jobs *jobs.Hub
 	// Limiter throttles the Settings check and restore per user ID, right and
 	// wrong attempts alike, so a stolen session cannot try passphrases against an
 	// uploaded backup at the speed of the key derivation alone. The wizard has
@@ -167,15 +173,30 @@ type RestoreSummaryOutput struct {
 	Body         RestoreSummaryBody
 }
 
-// RestoreApplyBody answers an accepted restore.
+// RestoreApplyBody answers an accepted restore from Settings.
 type RestoreApplyBody struct {
-	Restarting bool `json:"restarting" doc:"Always true: TierPlan is swapping the database and restarting, and everyone is signed out"`
+	httpx.JobLink
+	Restarting bool   `json:"restarting" doc:"Always true: TierPlan is swapping the database and restarting, and everyone is signed out"`
+	JobID      string `json:"jobId" doc:"The job of the restore. After the restart a signed-in instance admin reads how it ended at statusUrl"`
 }
 
 // RestoreApplyOutput wraps RestoreApplyBody for huma.
 type RestoreApplyOutput struct {
+	httpx.JobLocation
 	CacheControl string `header:"Cache-Control"`
 	Body         RestoreApplyBody
+}
+
+// SetupRestoreApplyBody answers an accepted restore from the setup wizard. It names no job: the wizard has no session that
+// could read one (D-31), and its route is open to whoever holds the setup token.
+type SetupRestoreApplyBody struct {
+	Restarting bool `json:"restarting" doc:"Always true: TierPlan is swapping the database and restarting, and everyone is signed out"`
+}
+
+// SetupRestoreApplyOutput wraps SetupRestoreApplyBody for huma.
+type SetupRestoreApplyOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         SetupRestoreApplyBody
 }
 
 // restoreUploadBody is what a stored upload answers.
@@ -267,7 +288,10 @@ func RegisterRestore(r *httpx.Router, d RestoreDeps) {
 			"itself. The answer is 202 and TierPlan is unreachable for a moment; everyone is signed out, including the caller. " +
 			"confirm must be this instance's name (422 " + problemConfirmMismatch + "). The same refusals as the check apply and leave " +
 			"everything as it was, and 429 " + problemRateLimited + " when the caller has used their attempts. Audited in the restored log as " +
-			"audit.reanchored then backup.restored; a refused restore is recorded in this log as backup.failed (stage restore_apply) with a reason. Needs backup.manage.",
+			"audit.reanchored then backup.restored; a refused restore is recorded in this log as backup.failed (stage restore_apply) with a reason. " +
+			"From the moment it is accepted the restore is a job: the 202 carries jobId, statusUrl, Location and Retry-After. The restore signs everyone out, " +
+			"so how it ended is read after the restart, by a signed-in instance admin of the instance that is then running; a token cannot read it. " +
+			"This route offers neither wait=true nor an Idempotency-Key. 503 " + problemJobsUnavail + " when the job cannot be recorded, and nothing is replaced. Needs backup.manage.",
 		Tags: []string{"backup"},
 	}, need, func(ctx context.Context, in *RestoreApplyInput) (*RestoreApplyOutput, error) {
 		p := httpx.PrincipalFrom(ctx)
@@ -283,7 +307,11 @@ func RegisterRestore(r *httpx.Router, d RestoreDeps) {
 			a.auditRefusal(ctx, audit.ActionBackupFailed, restoreSourceUI, p.AuditActor(), in.UserAgent, err)
 			return nil, err
 		}
-		return a.apply(ctx, in.Body.UploadID, in.Body.Passphrase, restoreSourceUI, p.AuditActor(), in.UserAgent, nil)
+		jobID, err := a.apply(ctx, in.Body.UploadID, in.Body.Passphrase, restoreSourceUI, p.AuditActor(), in.UserAgent, nil)
+		if err != nil {
+			return nil, err
+		}
+		return &RestoreApplyOutput{CacheControl: "no-store", Body: RestoreApplyBody{Restarting: true, JobID: jobID}}, nil
 	})
 
 	// The wizard: the same three steps, open to the holder of the setup token for
@@ -332,13 +360,13 @@ func RegisterRestore(r *httpx.Router, d RestoreDeps) {
 		Description: "The setup wizard's restore. Needs the setup token; 409 " + problemSetupComplete + " once any user exists. " +
 			"Validates and prepares the backup as the Settings restore does, swaps it in and restarts; the restored accounts then sign in.",
 		Tags: []string{"setup"},
-	}, rbac.Public, func(ctx context.Context, in *SetupRestoreApplyInput) (*RestoreApplyOutput, error) {
+	}, rbac.Public, func(ctx context.Context, in *SetupRestoreApplyInput) (*SetupRestoreApplyOutput, error) {
 		if err := a.Setup.checkAccess(ctx, in.UserAgent, in.Body.SetupToken); err != nil {
 			return nil, err
 		}
 		// The gate is asked once more at the last moment: an admin created while the
 		// backup was being prepared would be replaced without being asked.
-		return a.apply(ctx, in.Body.UploadID, in.Body.Passphrase, restoreSourceWizard, audit.Actor{Type: audit.ActorAnonymous}, in.UserAgent, func(ctx context.Context) error {
+		_, err := a.apply(ctx, in.Body.UploadID, in.Body.Passphrase, restoreSourceWizard, audit.Actor{Type: audit.ActorAnonymous}, in.UserAgent, func(ctx context.Context) error {
 			needs, err := a.Setup.Gate.Check(ctx)
 			if err != nil {
 				return err
@@ -348,6 +376,10 @@ func RegisterRestore(r *httpx.Router, d RestoreDeps) {
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
+		return &SetupRestoreApplyOutput{CacheControl: "no-store", Body: SetupRestoreApplyBody{Restarting: true}}, nil
 	})
 }
 
@@ -657,18 +689,19 @@ func (a *restoreAPI) publicURLDiffers(backupURL, requestOrigin string) bool {
 
 // apply validates and prepares the upload on a private copy, then hands the
 // server the swap to run once it has stopped. recheck, when set, runs after the
-// preparation and before the restart is requested. A refusal is audited.
-func (a *restoreAPI) apply(ctx context.Context, id, passphrase, source string, actor audit.Actor, userAgent string, recheck func(context.Context) error) (*RestoreApplyOutput, error) {
-	out, err := a.applyUpload(ctx, id, passphrase, source, recheck)
+// preparation and before the restart is requested. It returns the ID of the job of the restore, empty for the wizard's,
+// which has none. A refusal is audited.
+func (a *restoreAPI) apply(ctx context.Context, id, passphrase, source string, actor audit.Actor, userAgent string, recheck func(context.Context) error) (string, error) {
+	jobID, err := a.applyUpload(ctx, id, passphrase, source, recheck)
 	if err != nil {
 		a.auditRefusal(ctx, audit.ActionBackupFailed, source, actor, userAgent, err)
 	}
-	return out, err
+	return jobID, err
 }
 
-func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source string, recheck func(context.Context) error) (*RestoreApplyOutput, error) {
+func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source string, recheck func(context.Context) error) (string, error) {
 	if !a.busy.TryLock() {
-		return nil, a.restoreProblem("apply", backup.ErrRestoreBusy)
+		return "", a.restoreProblem("apply", backup.ErrRestoreBusy)
 	}
 	// Held for good once the restart is requested: the process is going away, and a
 	// second restore must not start in the meantime.
@@ -681,46 +714,84 @@ func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source str
 
 	schema, err := store.TargetSchema()
 	if err != nil {
-		return nil, a.restoreProblem("target schema", err)
+		return "", a.restoreProblem("target schema", err)
 	}
 	f, err := a.Uploads.Open(id)
 	if err != nil {
-		return nil, a.restoreProblem("open the upload", err)
+		return "", a.restoreProblem("open the upload", err)
 	}
 	staged, err := backup.Stage(ctx, f, []byte(passphrase), a.DataDir, schema)
 	_ = f.Close()
 	if err != nil {
-		return nil, a.restoreProblem("stage", err)
+		return "", a.restoreProblem("stage", err)
 	}
 	// Prepare removes the staged copy itself when it fails.
 	started := a.Now()
 	if err := staged.Prepare(ctx, a.Vault, backup.PrepareOptions{Source: source, AppVersion: a.AppVersion, Now: a.Now}); err != nil {
-		return nil, a.restoreProblem("prepare", err)
+		return "", a.restoreProblem("prepare", err)
 	}
 	if recheck != nil {
 		if err := recheck(ctx); err != nil {
 			staged.Discard()
 			var em *huma.ErrorModel
 			if errors.As(err, &em) {
-				return nil, err
+				return "", err
 			}
-			return nil, a.restoreProblem("recheck", err)
+			return "", a.restoreProblem("recheck", err)
+		}
+	}
+
+	// Every check has passed: from here the Settings restore is a job (D-29). It is written before the restart is asked
+	// for, so the database that is about to be replaced already holds it.
+	jobID := ""
+	if source == restoreSourceUI {
+		if jobID, err = a.startJob(ctx); err != nil {
+			staged.Discard()
+			return "", err
 		}
 	}
 
 	swap := func(ctx context.Context) error {
 		// The marker is written before the database is replaced, so a restored
 		// database can never be live without its rollback record.
-		if _, err := staged.SwapWithMarker(ctx, a.DataDir, started); err != nil {
+		if _, err := staged.SwapWithMarker(ctx, a.DataDir, started, jobID); err != nil {
 			return err
 		}
 		a.Uploads.Remove(id)
 		return nil
 	}
 	if !a.Restart(swap) {
+		if jobID != "" {
+			_ = a.Jobs.Cancel(jobID) // it has only just started, and there is nothing left for it to wait for
+		}
 		staged.Discard()
-		return nil, a.restoreProblem("restart", backup.ErrRestoreBusy)
+		return "", a.restoreProblem("restart", backup.ErrRestoreBusy)
 	}
 	accepted = true
-	return &RestoreApplyOutput{CacheControl: "no-store", Body: RestoreApplyBody{Restarting: true}}, nil
+	if jobID != "" {
+		// The Settings page does not show the ID, so the log is where an admin finds it after signing in again.
+		a.Log.Info("restore accepted, TierPlan restarts to swap the database in", "job", jobID)
+	}
+	return jobID, nil
+}
+
+// startJob starts the job of a restore from Settings and returns its ID. It belongs to nobody (D-31): a restore signs
+// everyone out and the accounts may differ afterwards, so it is read by ID, by any instance admin of the instance that is
+// then running. Its owner being empty also keeps it clear of the caps of the admin who asks. The run only waits: the work
+// is the swap, which happens once the server has stopped, and stopping ends the job as interrupted until the next start
+// writes how it went (D-30). A job that cannot be recorded refuses the restore (D-08).
+func (a *restoreAPI) startJob(ctx context.Context) (string, error) {
+	if a.Jobs == nil {
+		a.Log.Error("the restore has no job hub")
+		return "", jobNotRecorded()
+	}
+	job, err := a.Jobs.StartFor(jobs.WithRequest(ctx, &jobs.Request{}), jobs.Spec{
+		Kind:  restoreJobKind,
+		Items: []jobs.ItemSpec{{ID: jobstore.RestoreItemID, Label: RestoreJobLabel}},
+	}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() })
+	if err != nil {
+		a.Log.Error("could not start the job of the restore", "error", err)
+		return "", jobNotRecorded()
+	}
+	return job.ID, nil
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/swarmops"
 )
@@ -204,7 +205,7 @@ func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, e
 	if w.mode == serviceModeCreate {
 		verb = "Create"
 	}
-	job, err := d.Jobs.Start(jobs.Spec{
+	job, err := d.Jobs.StartFor(ctx, jobs.Spec{
 		Kind: serviceJobKind, EnvID: envID, Owner: stackJobOwner(p), Meta: meta,
 		Items: []jobs.ItemSpec{
 			{ID: itemServiceImage, Label: "Look up the image", Kind: stackops.KindStep},
@@ -216,6 +217,10 @@ func startServiceWrite(ctx context.Context, d ServicesDeps, p *rbac.Principal, e
 	case errors.Is(err, jobs.ErrTooMany):
 		run.end()
 		return "", httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
+	case errors.Is(err, jobs.ErrNotRecorded):
+		// The hub has logged it. The start helper words the answer (D-08).
+		run.end()
+		return "", httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Service changes are not available right now.")
 	case err != nil:
 		run.end()
 		d.Log.Error("could not start the job of a service write", "environment", envID, "service", w.name, "error", err)
@@ -300,9 +305,11 @@ func (j *serviceWriteRun) run(jctx context.Context, r *jobs.Reporter) {
 	auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), j.w.details(out, actionDone), actionDone)
 	j.settled.Store(true)
 	result := map[string]string{"serviceId": out.serviceID}
-	if raw, merr := json.Marshal(serviceWriteBody(out)); merr == nil {
-		result[serviceResultBody] = string(raw)
-	}
+	body := serviceWriteBody(out)
+	putJSON(result, serviceResultBody, body)
+	stored := maps.Clone(result)
+	putJSON(stored, serviceResultBody, storedWriteBody(body, storedMask(out)))
+	r.StoreResult(itemServiceWrite, stored)
 	// The lock is free before the job reads as finished.
 	j.end()
 	r.Finish(itemServiceWrite, jobs.ItemDone, "", "", result)
@@ -431,6 +438,8 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		state         = jobs.ItemFailed
 		result        map[string]string
 		refusal       *serviceGateRefused
+		// worded is the problem of the failure, when it has one.
+		worded *ServiceJobProblemBody
 	)
 	switch {
 	case errors.As(err, &refusal):
@@ -450,9 +459,9 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		problem = withCleanup(problem, j.verb(), out.name, out.Cleanup)
 		message = serviceFailureSentence(code, j.w.mode)
 		result = map[string]string{}
-		if raw, merr := json.Marshal(problemBody(problem)); merr == nil {
-			result[serviceResultProblem] = string(raw)
-		}
+		pb := problemBody(problem)
+		worded = &pb
+		putJSON(result, serviceResultProblem, pb)
 	}
 
 	// Before the lock is freed, so no other operation meets the images being removed.
@@ -470,6 +479,11 @@ func (j *serviceWriteRun) fail(out serviceWritten, err error) {
 		auditServiceAction(j.reqCtx, j.d, j.p, j.envID, j.w.userAgent, j.w.action, out.serviceID, j.w.asked(out), details, code)
 	}
 	j.settled.Store(true)
+	if worded != nil {
+		stored := maps.Clone(result)
+		putJSON(stored, serviceResultProblem, storedProblem(*worded, storedMask(out)))
+		j.r.StoreResult(failed, stored)
+	}
 	// The lock is free before the job reads as finished.
 	j.end()
 	reached := false
@@ -568,6 +582,46 @@ func problemBody(problem error) ServiceJobProblemBody {
 		}
 	}
 	return out
+}
+
+// storedMask hides what a kept copy of a write's result may not hold, whoever started the write: the result the hub holds shows
+// Docker's words as they are to a starter with secrets.reveal, but the record outlives the job by days and that permission may
+// be gone by then (D-47).
+func storedMask(out serviceWritten) func(string) string {
+	if out.Mask != nil {
+		return out.Mask
+	}
+	return redact.MaskTokens
+}
+
+// storedProblem is b as the record keeps it. The texts are masked before they are encoded, since a value can read differently
+// as JSON.
+func storedProblem(b ServiceJobProblemBody, mask func(string) string) ServiceJobProblemBody {
+	b.Detail = mask(b.Detail)
+	b.Errors = slices.Clone(b.Errors)
+	for i := range b.Errors {
+		b.Errors[i].Message = mask(b.Errors[i].Message)
+	}
+	return b
+}
+
+// storedWriteBody is b as the record keeps it: only its warnings hold Docker's words.
+func storedWriteBody(b ServiceCreateBody, mask func(string) string) ServiceCreateBody {
+	b.Warnings = slices.Clone(b.Warnings)
+	for i := range b.Warnings {
+		b.Warnings[i] = mask(b.Warnings[i])
+	}
+	return b
+}
+
+// putJSON sets key to v as JSON, and removes it when v cannot be encoded.
+func putJSON(m map[string]string, key string, v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		delete(m, key)
+		return
+	}
+	m[key] = string(raw)
 }
 
 // ServiceJobPathInput is the path of a job of a service write.

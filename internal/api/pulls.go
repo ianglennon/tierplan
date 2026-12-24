@@ -88,6 +88,8 @@ type PullsDeps struct {
 	MaxStreamsPerUser int
 	// NodeTimeout is how long one node may pull. Zero means pullNodeTimeout.
 	NodeTimeout time.Duration
+	// Starts is what the start routes share: the slots and the stop signal of their waits. Nil waits for no job.
+	Starts *JobStarts
 }
 
 // PullStartRequest is the body of POST /api/env/{envId}/images/pull.
@@ -99,6 +101,8 @@ type PullStartRequest struct {
 // PullStartInput is the path and body of the start route.
 type PullStartInput struct {
 	EnvironmentPathInput
+	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      PullStartRequest
@@ -120,6 +124,7 @@ type PullCredentialBody struct {
 // PullStartBody is the answer to a start.
 type PullStartBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID      string                       `json:"jobId" doc:"The ID of the pull job. GET /api/pulls/{jobId} reads it and GET /api/pulls/{jobId}/stream follows it"`
 	Ref        string                       `json:"ref" doc:"The normalised reference being pulled: nginx:1.27 is docker.io/library/nginx:1.27"`
 	Credential Nullable[PullCredentialBody] `json:"credential" doc:"The credential the pull uses, or null for an anonymous pull"`
@@ -129,6 +134,8 @@ type PullStartBody struct {
 // PullStartOutput wraps PullStartBody for huma.
 type PullStartOutput struct {
 	httpx.JobLocation
+	JobReplay
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         PullStartBody
 }
@@ -256,13 +263,14 @@ func RegisterPulls(r *httpx.Router, d PullsDeps) {
 		d.NodeTimeout = pullNodeTimeout
 	}
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "startPull", Method: http.MethodPost, Path: "/api/env/{envId}/images/pull",
 		Summary: "Pull an image on the nodes of an environment",
-		Description: "Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and answers 202 with the job ID at once; the pull goes on if the browser closes. " +
+		Description: "Starts a pull of the image on every node of the environment, or on the nodes named in nodeIds, and, without wait, answers 202 with the job ID at once; the pull goes on if the browser closes. " +
 			"A node that is not connected to TierPlan gets an item of its own that fails with node_unreachable, and a node whose host is read-only fails with host_read_only without a call to its engine: neither stops the others. " +
 			"The reference is normalised first: nginx:1.27 becomes docker.io/library/nginx:1.27 and no tag means latest. " +
-			"An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once (429 too_many_pulls). " +
+			"An unparsable reference is 422 ref_invalid and starts nothing. At most 5 pulls of one user run at once, and at most 3 jobs of any kind for one API token (429 too_many_pulls with Retry-After; the detail says when the limit is the token's). " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is pulled. " +
 			"Each node pulls once, is never retried, and writes one image.pulled audit row. Needs images.pull (Operator) on the environment.",
 		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermImagesPull, Scope: rbac.ScopeEnvironment},
@@ -588,7 +596,7 @@ func startPull(ctx context.Context, d PullsDeps, in *PullStartInput) (*PullStart
 		d: d, actor: p.AuditActor(), envID: env.ID, ref: ref, userAgent: in.UserAgent,
 		ip: httpx.ClientIP(ctx), nodes: nodes, audit: reqCtx, header: header, used: used,
 	}
-	job, err := d.Jobs.Start(spec, run.run)
+	job, err := d.Jobs.StartFor(ctx, spec, run.run)
 	if errors.Is(err, jobs.ErrTooMany) {
 		return nil, httpx.TooManyJobs(problemTooManyPulls, "You already have 5 pulls running. Wait for one to finish.")
 	}

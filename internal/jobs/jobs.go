@@ -11,13 +11,17 @@
 // free-form, so a later kind of job needs no change here (Phase 5, D-26).
 //
 // A job runs on a context the hub owns, not on the request that started it: closing
-// the browser or the stream never stops it. State is in memory only. A finished job is
-// kept for Options.Retention so a returning browser can read how it ended, a server
-// restart ends every running job, and the audit log is the durable record.
+// the browser or the stream never stops it. The hub is the authority for the jobs it
+// holds, and it holds them in memory: a finished job is kept for Options.Retention so a
+// returning browser can read how it ended, and a server restart ends every running job.
+// A Persister (Options.Store), when there is one, keeps the start and the end of each job
+// beyond the process: it answers for a job the hub no longer holds, and reads one that a
+// restart cut off as interrupted. The audit log is still the durable record of who did what.
 //
 // The hub stores exactly what a caller puts in Spec and Item. A caller must never put
 // a credential, a registry header or a response body in Meta, Message or Result: every
-// byte of a job is sent to the browsers that may see it.
+// byte of a job is sent to the browsers that may see it, and a Persister writes its
+// items to disk.
 package jobs
 
 import (
@@ -50,13 +54,16 @@ const (
 // item is done, partial when some are and some are not, failed when none is and one
 // failed, and cancelled when none is done and none failed. A job that was cancelled while
 // it ran ends cancelled when no item finished, whatever else happened to the rest, and
-// partial when some did.
+// partial when some did. It is interrupted when the server stopped before it had ended
+// (D-05), whatever the items would otherwise make it: the server was stopping while it
+// ran (see Hub.endLocked), or the process died and the job was read back from a Persister.
 const (
-	JobRunning   = "running"
-	JobDone      = "done"
-	JobPartial   = "partial"
-	JobFailed    = "failed"
-	JobCancelled = "cancelled"
+	JobRunning     = "running"
+	JobDone        = "done"
+	JobPartial     = "partial"
+	JobFailed      = "failed"
+	JobCancelled   = "cancelled"
+	JobInterrupted = "interrupted"
 )
 
 // The types of an Event.
@@ -77,13 +84,21 @@ const (
 	CodeCancelled = "cancelled"
 )
 
-// messageCancelled is the sentence for CodeCancelled: built here, never from a remote answer.
-const messageCancelled = "Cancelled before it finished."
+// The sentences of the items the hub ends: built here, never from a remote answer.
+const (
+	messageCancelled = "Cancelled before it finished."
+	messageStopped   = "TierPlan stopped before this step finished."
+)
 
 // Errors returned by the hub.
 var (
 	// ErrTooMany means the owner already has the most jobs running at once.
 	ErrTooMany = errors.New("jobs: too many running jobs")
+	// ErrTooManyForToken means the token that asked already has the most jobs one token may have running. It is an
+	// ErrTooMany too.
+	ErrTooManyForToken = fmt.Errorf("%w for this token", ErrTooMany)
+	// ErrNotRecorded means a request asked for a job whose start could not be written, so it was not started (D-08).
+	ErrNotRecorded = errors.New("jobs: the job could not be recorded")
 	// ErrNotFound means there is no job of that ID: it never existed, or it finished
 	// longer ago than the hub keeps it.
 	ErrNotFound = errors.New("jobs: no such job")
@@ -159,23 +174,31 @@ type Item struct {
 	Subs  []Sub `json:"subs"`
 	// Result is what a finished item produced: a digest, for a pull.
 	Result map[string]string `json:"result"`
+	// StoredResult is what a Persister keeps in place of Result, for a result that holds more than may be stored; nil when
+	// Result is stored as it is. No answer of any route shows it. Reporter.StoreResult sets it.
+	StoredResult map[string]string `json:"-"`
 }
 
 // Job is a job as a reader sees it. A Job returned by the hub is a copy: changing it
 // changes nothing in the hub.
 type Job struct {
-	ID         string            `json:"id"`
-	Kind       string            `json:"kind"`
-	EnvID      string            `json:"envId"`
-	Owner      string            `json:"owner"`
+	ID    string `json:"id"`
+	Kind  string `json:"kind"`
+	EnvID string `json:"envId"`
+	Owner string `json:"owner"`
+	// TokenID is the ID of the API token that started the job, empty when none did. No answer of any route shows it.
+	TokenID    string            `json:"-"`
 	Meta       map[string]string `json:"meta"`
 	State      string            `json:"state"`
 	CreatedAt  time.Time         `json:"createdAt"`
 	FinishedAt time.Time         `json:"finishedAt"`
 	Items      []Item            `json:"items"`
+	// Shortened says that texts of the items were left out of the record this job was read from, because it was too large
+	// to store whole. Only a record sets it: a hub never does, and its own copy is whole.
+	Shortened bool `json:"shortened,omitempty"`
 }
 
-// Finished reports whether the job has ended.
+// Finished reports whether the job has ended, in whichever way: every state but running is an end, interrupted included.
 func (j Job) Finished() bool { return j.State != JobRunning }
 
 // Output is one line of a job's output log: what the job did, in words, as it did it. Seq is the
@@ -207,6 +230,9 @@ const (
 	DefaultMaxRetained = 200
 	// DefaultMaxRunningPerUser is the most jobs one owner may have running.
 	DefaultMaxRunningPerUser = 5
+	// DefaultMaxRunningPerToken is the most jobs one API token may have running. It is below the owner's, whose every job
+	// counts, a token's included, so that one token never takes all of its owner's slots (D-22).
+	DefaultMaxRunningPerToken = 3
 )
 
 // Options tune the hub. A zero field takes its default.
@@ -218,6 +244,8 @@ type Options struct {
 	MaxRetained int
 	// MaxRunningPerUser is the most jobs one owner may have running. Default DefaultMaxRunningPerUser (5).
 	MaxRunningPerUser int
+	// MaxRunningPerToken is the most jobs one API token may have running. Default DefaultMaxRunningPerToken (3).
+	MaxRunningPerToken int
 	// Coalesce is the shortest gap between two events of one item that Reporter.Update
 	// publishes; the latest state is always published once the gap has passed.
 	// Default 250 ms.
@@ -231,6 +259,12 @@ type Options struct {
 	OutputRing int
 	// Now is the clock for creation and retention. Default time.Now.
 	Now func() time.Time
+	// Store is told when each job starts and ends. Nil, the default, writes nothing.
+	Store Persister
+	// Stopping reports that the hub's owner is stopping, which it may be before it closes the hub: a job cut off from then on
+	// ends interrupted (D-43). It is called with the hub's lock held, so it must be quick and must not call the hub. Nil, the
+	// default, means never; BeginStop and Close say the same.
+	Stopping func() bool
 }
 
 func (o Options) withDefaults() Options {
@@ -242,6 +276,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.MaxRunningPerUser <= 0 {
 		o.MaxRunningPerUser = DefaultMaxRunningPerUser
+	}
+	if o.MaxRunningPerToken <= 0 {
+		o.MaxRunningPerToken = DefaultMaxRunningPerToken
 	}
 	if o.Coalesce <= 0 {
 		o.Coalesce = 250 * time.Millisecond
@@ -268,23 +305,50 @@ type Hub struct {
 	mu     sync.Mutex
 	jobs   map[string]*entry
 	closed bool
+	// stopBegun is set by BeginStop.
+	stopBegun bool
+	// ends are the ended jobs whose end the writer has still to record, oldest first. written is closed by the writer when it
+	// returns, having emptied them or given up, and is nil while no writer is at work.
+	ends    []endWrite
+	written chan struct{}
+	// startTimeout bounds the write of a job's start. It is persistTimeout; a test lowers or raises it.
+	startTimeout time.Duration
+	// hurry is closed once by Close, to end the writer's wait for its next try. quit ends with giveUp, when Close has waited
+	// long enough: it stops the writer and the write it is in.
+	hurry     chan struct{}
+	hurryOnce sync.Once
+	quit      context.Context
+	giveUp    context.CancelFunc
+	// after is time.After, the timer of the writer's waits and of the drain's limit, and logger is where the writer reports,
+	// slog.Default() when nil. Tests replace both.
+	after  func(time.Duration) <-chan time.Time
+	logger *slog.Logger
 }
 
 // New builds a hub.
 func New(o Options) *Hub {
 	ctx, cancel := context.WithCancelCause(context.Background())
-	return &Hub{opt: o.withDefaults(), ctx: ctx, cancel: cancel, jobs: map[string]*entry{}}
+	quit, giveUp := context.WithCancel(context.Background())
+	return &Hub{
+		opt: o.withDefaults(), ctx: ctx, cancel: cancel, jobs: map[string]*entry{},
+		hurry: make(chan struct{}), quit: quit, giveUp: giveUp, after: time.After, startTimeout: persistTimeout,
+	}
 }
 
 // entry is a job with its event ring and subscribers. Every field is guarded by Hub.mu.
 type entry struct {
 	job    Job
 	cancel context.CancelFunc
-	// cancelRequested is set by Cancel, so the job ends cancelled rather than failed when
-	// no item finished.
+	// cancelRequested is set by a Cancel made while the hub was not stopping, a person's or a caller's own, so the job ends
+	// cancelled rather than failed when no item finished, and is never turned into an interrupted one.
 	cancelRequested bool
-	nextID          uint64
-	ring            []Event
+	// cut are the items that reached an end other than done while the hub was stopping. They are rewritten only when the job
+	// ends, so a run never reads back a state it did not set.
+	cut map[string]bool
+	// cutShort is set by Reporter.CutShort while the hub was stopping: the run left work undone that no item shows.
+	cutShort bool
+	nextID   uint64
+	ring     []Event
 	// outRing holds the output events, apart from ring, so a job that writes many lines never
 	// pushes the item events a resuming reader needs out of the ring.
 	outRing []Event
@@ -294,6 +358,9 @@ type entry struct {
 	last    map[string]time.Time
 	pending map[string]bool
 	timers  map[string]*time.Timer
+	// unwritten is set from the job's end until the Persister has recorded it. Until then the hub keeps the job, past its
+	// retention if it must, so that it answers for as long as the record does not.
+	unwritten bool
 }
 
 // sub is one subscriber. Its channel is closed when the job ends, when the subscriber
@@ -303,14 +370,34 @@ type sub struct {
 	closed bool
 }
 
-// Start registers the job and runs run on a goroutine of its own, with a context the hub
-// cancels on Cancel and Close. The job is returned as it stands before run starts. It is
-// ErrTooMany when the owner already has MaxRunningPerUser jobs running.
+// Start is StartFor for work the system starts on its own, which no person or token asked for: it is held by its owner's
+// cap alone. Work that a person or a token may ask for goes through StartFor.
+func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
+	return h.StartFor(context.Background(), spec, run)
+}
+
+// StartFor registers the job and runs run on a goroutine of its own, with a context the hub cancels on Cancel and Close.
+// The job is returned as it stands before run starts. It is ErrTooMany when the owner already has MaxRunningPerUser jobs
+// running, and ErrTooManyForToken when the token of the Request has MaxRunningPerToken running.
+//
+// Every start a person or a token may ask for goes through StartFor, with the request's context. ctx is only read for what
+// it carries, the Request set with WithRequest: run's context is made from the hub's own, so nothing of a request reaches a
+// run through it, and a client that leaves cannot cancel a job.
 //
 // run reports through r. When it returns, any item still waiting or running is ended
 // as cancelled (the context was cancelled) or failed with CodeInterrupted, so a job
-// always finishes.
-func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
+// always finishes. A job the stop of the server cut off ends interrupted instead (D-06).
+//
+// Options.Store is told of the start before run begins, so a slow Persister delays the start and its caller, though no
+// other job. The write has 5 seconds and does not end with ctx. Until it has returned the job is in the hub, holding its
+// slots, and can be read, watched and cancelled. A start it cannot record is refused when ctx carries a Request: it is
+// ErrNotRecorded, run is never called and the job is gone again. Without a Request the failure is logged and the job runs.
+func (h *Hub) StartFor(ctx context.Context, spec Spec, run func(ctx context.Context, r *Reporter)) (Job, error) {
+	req := RequestFrom(ctx)
+	tokenID := ""
+	if req != nil {
+		tokenID = req.TokenID
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return Job{}, fmt.Errorf("new job id: %w", err)
@@ -322,11 +409,23 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 	}
 	now := h.opt.Now()
 	h.sweepLocked(now)
-	running := 0
+	running, byToken := 0, 0
 	for _, e := range h.jobs {
-		if e.job.Owner == spec.Owner && !e.job.Finished() {
+		if e.job.Finished() {
+			continue
+		}
+		if e.job.Owner == spec.Owner {
 			running++
 		}
+		if tokenID != "" && e.job.TokenID == tokenID {
+			byToken++
+		}
+	}
+	// The token's cap is tested first, so a caller at both is told about its token's (D-24).
+	if tokenID != "" && byToken >= h.opt.MaxRunningPerToken {
+		h.mu.Unlock()
+		req.noteTokenCapped()
+		return Job{}, ErrTooManyForToken
 	}
 	if running >= h.opt.MaxRunningPerUser {
 		h.mu.Unlock()
@@ -334,10 +433,10 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 	}
 	for len(h.jobs) >= h.opt.MaxRetained && h.evictOldestFinishedLocked() {
 	}
-	ctx, cancel := context.WithCancel(h.ctx)
+	runCtx, cancel := context.WithCancel(h.ctx)
 	e := &entry{
 		job: Job{
-			ID: id.String(), Kind: spec.Kind, EnvID: spec.EnvID, Owner: spec.Owner,
+			ID: id.String(), Kind: spec.Kind, EnvID: spec.EnvID, Owner: spec.Owner, TokenID: tokenID,
 			Meta: maps.Clone(spec.Meta), State: JobRunning, CreatedAt: now,
 		},
 		cancel:  cancel,
@@ -360,6 +459,19 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 	h.wg.Add(1)
 	h.mu.Unlock()
 
+	// The start is recorded before the run begins, so a job's end is never written ahead of its start.
+	if err := h.recordStart(ctx, copyJob(snap)); err != nil {
+		if req != nil {
+			h.log().Error("could not record the start of a job, so it was not started", "job", snap.ID, "kind", snap.Kind, "error", err)
+			h.withdraw(e)
+			req.noteNotRecorded()
+			return Job{}, fmt.Errorf("%w: %w", ErrNotRecorded, err)
+		}
+		h.log().Error("could not record the start of a job", "job", snap.ID, "kind", snap.Kind, "error", err)
+	}
+	if req != nil {
+		req.noteStarted(snap.ID)
+	}
 	r := &Reporter{h: h, e: e}
 	go func() {
 		defer h.wg.Done()
@@ -372,11 +484,25 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 					slog.Error("a job panicked", "job", e.job.ID, "kind", e.job.Kind, "panic", fmt.Sprint(v), "stack", string(debug.Stack()))
 				}
 			}()
-			run(ctx, r)
+			run(runCtx, r)
 		}()
-		h.settle(e, ctx.Err() != nil)
+		h.settle(e, runCtx.Err() != nil)
 	}()
 	return snap, nil
+}
+
+// withdraw takes a job whose start was refused out of the hub again; its run has not begun and never will. Its slots are
+// free, whoever watches it or waits for it finds it gone, and Close no longer waits for it. It has not ended, so nothing
+// is written of its end.
+func (h *Hub) withdraw(e *entry) {
+	h.mu.Lock()
+	delete(h.jobs, e.job.ID)
+	for s := range e.subs {
+		closeSub(e, s)
+	}
+	h.mu.Unlock()
+	e.cancel()
+	h.wg.Done()
 }
 
 // Reporter publishes the progress of one job's items. It is safe to use from several
@@ -400,6 +526,18 @@ func (r *Reporter) Scoped(scope, parent string) *Reporter {
 // JobID is the ID of the job the reporter reports on, known to the run as soon as it
 // starts.
 func (r *Reporter) JobID() string { return r.e.job.ID }
+
+// CutShort says that the run was cut off before it got to all of its work, for a run whose items do not show it: one
+// whose later stage decides on its items only when the earlier ones have ended. When the hub is stopping, the job then
+// ends interrupted, and its items keep how they ended. It says nothing when the hub is not stopping, so a person's
+// cancel reads as the items do. It must be called before the last item ends.
+func (r *Reporter) CutShort() {
+	r.h.mu.Lock()
+	defer r.h.mu.Unlock()
+	if r.h.stoppingLocked() {
+		r.e.cutShort = true
+	}
+}
 
 func newItem(spec ItemSpec) Item {
 	return Item{
@@ -446,6 +584,7 @@ func (r *Reporter) Update(itemID string, fn func(*Item)) {
 	fn(it)
 	if terminal(it.State) {
 		// An update that ends the item is a finish; it is never delayed.
+		h.noteEndLocked(e, it)
 		h.publishItemLocked(e, itemID)
 		h.finishIfAllLocked(e)
 		return
@@ -485,8 +624,23 @@ func (r *Reporter) Finish(itemID, state, code, message string, result map[string
 	if result != nil {
 		it.Result = maps.Clone(result)
 	}
+	if terminal(it.State) {
+		h.noteEndLocked(e, it)
+	}
 	h.publishItemLocked(e, itemID)
 	h.finishIfAllLocked(e)
+}
+
+// StoreResult sets what a Persister keeps in place of the result the item is going to finish with. Call it before Finish:
+// an item that has ended is not changed.
+func (r *Reporter) StoreResult(itemID string, result map[string]string) {
+	h, e := r.h, r.e
+	itemID = r.scope + itemID
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if it := e.item(itemID); it != nil && !terminal(it.State) {
+		it.StoredResult = maps.Clone(result)
+	}
 }
 
 func terminal(state string) bool {
@@ -594,6 +748,23 @@ func closeSub(e *entry, s *sub) {
 	delete(e.subs, s)
 }
 
+// stoppingLocked reports whether the hub is closed, was told it is stopping, or its owner says it is.
+func (h *Hub) stoppingLocked() bool {
+	return h.closed || h.stopBegun || h.opt.Stopping != nil && h.opt.Stopping()
+}
+
+// noteEndLocked is called as an item reaches its final state. Whether the hub was stopping then has to be asked now: the job
+// may end much later.
+func (h *Hub) noteEndLocked(e *entry, it *Item) {
+	if it.State == ItemDone || !h.stoppingLocked() {
+		return
+	}
+	if e.cut == nil {
+		e.cut = map[string]bool{}
+	}
+	e.cut[it.ID] = true
+}
+
 // finishIfAllLocked ends the job when every item has ended.
 func (h *Hub) finishIfAllLocked(e *entry) {
 	if e.job.Finished() {
@@ -613,22 +784,43 @@ func (h *Hub) finishIfAllLocked(e *entry) {
 	}
 	switch {
 	case done == len(e.job.Items):
-		e.job.State = JobDone
+		h.endLocked(e, JobDone)
 	case done > 0:
-		e.job.State = JobPartial
+		h.endLocked(e, JobPartial)
 	case e.cancelRequested:
-		e.job.State = JobCancelled
+		h.endLocked(e, JobCancelled)
 	case failed > 0:
-		e.job.State = JobFailed
+		h.endLocked(e, JobFailed)
 	default:
-		e.job.State = JobCancelled
+		h.endLocked(e, JobCancelled)
 	}
+}
+
+// endLocked ends a running job in the given state, unless the server stopping cut it off: then it ends interrupted, and the
+// items the stop ended read as that, whichever way they were ended, by the run, by a manager's cancel or by Close (D-06,
+// D-43). The items that are done, and those that had ended before the stop, keep their state, code and result. A job
+// somebody cancelled before the stop began is not cut off by it. A job without items has nothing to say whether it got to its
+// end, so it is interrupted when the hub is stopping as it returns.
+func (h *Hub) endLocked(e *entry, state string) {
+	if !e.cancelRequested && (e.cutShort || len(e.cut) > 0 || len(e.job.Items) == 0 && h.stoppingLocked()) {
+		for i := range e.job.Items {
+			it := &e.job.Items[i]
+			if !e.cut[it.ID] {
+				continue
+			}
+			it.State, it.Code, it.Message = ItemFailed, CodeInterrupted, messageStopped
+			h.publishItemLocked(e, it.ID)
+		}
+		state = JobInterrupted
+	}
+	e.job.State = state
 	e.job.FinishedAt = h.opt.Now()
 	for id, t := range e.timers {
 		t.Stop()
 		delete(e.timers, id)
 	}
 	clear(e.pending)
+	h.queueEndLocked(e)
 	cp := copyJob(e.job)
 	h.emitLocked(e, Event{Type: EventDone, Job: &cp})
 	for s := range e.subs {
@@ -650,25 +842,23 @@ func (h *Hub) settle(e *entry, cancelled bool) {
 		} else {
 			it.State, it.Code, it.Message = ItemFailed, CodeInterrupted, "The job ended before this step finished."
 		}
+		h.noteEndLocked(e, it)
 		h.publishItemLocked(e, it.ID)
 	}
 	if len(e.job.Items) == 0 && !e.job.Finished() {
-		e.job.State = JobDone
-		e.job.FinishedAt = h.opt.Now()
-		cp := copyJob(e.job)
-		h.emitLocked(e, Event{Type: EventDone, Job: &cp})
-		for s := range e.subs {
-			closeSub(e, s)
-		}
+		h.endLocked(e, JobDone)
 		return
 	}
 	h.finishIfAllLocked(e)
 }
 
+// forgettable reports whether the hub may drop the job: it has ended and its end, if it is to be recorded, has been.
+func (e *entry) forgettable() bool { return e.job.Finished() && !e.unwritten }
+
 // sweepLocked forgets every finished job older than the retention.
 func (h *Hub) sweepLocked(now time.Time) {
 	for id, e := range h.jobs {
-		if e.job.Finished() && now.Sub(e.job.FinishedAt) >= h.opt.Retention {
+		if e.forgettable() && now.Sub(e.job.FinishedAt) >= h.opt.Retention {
 			delete(h.jobs, id)
 		}
 	}
@@ -679,7 +869,7 @@ func (h *Hub) sweepLocked(now time.Time) {
 func (h *Hub) evictOldestFinishedLocked() bool {
 	var oldest *entry
 	for _, e := range h.jobs {
-		if e.job.Finished() && (oldest == nil || e.job.FinishedAt.Before(oldest.job.FinishedAt)) {
+		if e.forgettable() && (oldest == nil || e.job.FinishedAt.Before(oldest.job.FinishedAt)) {
 			oldest = e
 		}
 	}
@@ -688,6 +878,24 @@ func (h *Hub) evictOldestFinishedLocked() bool {
 	}
 	delete(h.jobs, oldest.job.ID)
 	return true
+}
+
+// BeginStop marks the hub as stopping, without cancelling anything: what the owner stops next, before Close, ends its jobs
+// interrupted and not cancelled. The hub goes on starting and running jobs.
+func (h *Hub) BeginStop() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stopBegun = true
+}
+
+// DropMeta removes a key from a running job's Meta, for a fact that stopped being true after the job started. It changes
+// nothing for a job the hub does not hold or one that has ended.
+func (h *Hub) DropMeta(id, key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e, ok := h.jobs[id]; ok && !e.job.Finished() {
+		delete(e.job.Meta, key)
+	}
 }
 
 // Get returns a copy of the job, and false when the hub has none of that ID.
@@ -804,6 +1012,9 @@ func (h *Hub) Subscribe(ctx context.Context, id string, after uint64) (Job, <-ch
 // items it leaves unfinished end as cancelled with CodeCancelled, and the ones that had
 // finished keep their result. It is ErrFinished for a job that has ended, which it leaves
 // as it is, so cancelling twice changes nothing.
+//
+// A Cancel made while the hub is stopping is part of the stop, as when a background loop
+// ends its own job because the server is going away: the job ends interrupted (D-43).
 func (h *Hub) Cancel(id string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -815,7 +1026,9 @@ func (h *Hub) Cancel(id string) error {
 	if e.job.Finished() {
 		return ErrFinished
 	}
-	e.cancelRequested = true
+	if !h.stoppingLocked() {
+		e.cancelRequested = true
+	}
 	e.cancel()
 	return nil
 }
@@ -848,8 +1061,11 @@ func (h *Hub) Wait(ctx context.Context, id string) (Job, error) {
 	}
 }
 
-// Close cancels every running job, waits for their runs to return and closes every
-// subscription. The hub starts nothing afterwards.
+// Close cancels every running job, which ends interrupted unless somebody had cancelled it
+// (D-06), waits for their runs to return, closes every
+// subscription and waits, for at most 5 seconds in all, until the end of each job has been
+// recorded. An end that could not be written by then is given up and counted in the log.
+// The hub starts nothing afterwards.
 func (h *Hub) Close() {
 	h.mu.Lock()
 	h.closed = true
@@ -857,12 +1073,13 @@ func (h *Hub) Close() {
 	h.cancel(ErrHubClosed)
 	h.wg.Wait()
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	for _, e := range h.jobs {
 		for s := range e.subs {
 			closeSub(e, s)
 		}
 	}
+	h.mu.Unlock()
+	h.drainEnds()
 }
 
 func copyItem(it Item) Item {
@@ -874,6 +1091,7 @@ func copyItem(it Item) Item {
 	if it.Result == nil {
 		it.Result = map[string]string{}
 	}
+	it.StoredResult = maps.Clone(it.StoredResult)
 	return it
 }
 

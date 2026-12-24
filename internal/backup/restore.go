@@ -412,6 +412,13 @@ func (s *Staged) rewrite(ctx context.Context, st *store.Store, export, target *v
 	if _, err := tx.ExecContext(ctx, "DELETE FROM api_tokens"); err != nil {
 		return fmt.Errorf("drop the restored API tokens: %w", err)
 	}
+	// The record of jobs and their idempotency keys do not travel either (Phase 49, D-09), with the same second lock.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM jobs"); err != nil {
+		return fmt.Errorf("drop the restored jobs: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM idempotency_keys"); err != nil {
+		return fmt.Errorf("drop the restored idempotency keys: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("prepare the staged database: %w", err)
 	}
@@ -424,7 +431,7 @@ func (s *Staged) rewrite(ctx context.Context, st *store.Store, export, target *v
 // database or the new one, never a mix. It returns the path of the pre-restore
 // snapshot, empty when there was no database to replace.
 func (s *Staged) Swap(ctx context.Context, dataDir string, now time.Time) (snapshotPath string, err error) {
-	return s.swap(ctx, dataDir, now, false)
+	return s.swap(ctx, dataDir, now, false, "")
 }
 
 // SwapWithMarker is Swap for a restore that the next start has to be able to
@@ -433,12 +440,13 @@ func (s *Staged) Swap(ctx context.Context, dataDir string, now time.Time) (snaps
 // so there is no moment at which a restored database is live without it. A
 // marker is also left if the process dies between that write and the rename;
 // the next start then finds the old database intact and removes the marker.
-// When the replacement fails the marker is taken away again.
-func (s *Staged) SwapWithMarker(ctx context.Context, dataDir string, now time.Time) (snapshotPath string, err error) {
-	return s.swap(ctx, dataDir, now, true)
+// When the replacement fails the marker is taken away again. jobID is the
+// restore's job, which goes into the marker, empty when it has none.
+func (s *Staged) SwapWithMarker(ctx context.Context, dataDir string, now time.Time, jobID string) (snapshotPath string, err error) {
+	return s.swap(ctx, dataDir, now, true, jobID)
 }
 
-func (s *Staged) swap(ctx context.Context, dataDir string, now time.Time, withMarker bool) (snapshotPath string, err error) {
+func (s *Staged) swap(ctx context.Context, dataDir string, now time.Time, withMarker bool, jobID string) (snapshotPath string, err error) {
 	defer s.Discard()
 	if !s.prepared {
 		return "", errors.New("the staged database has not been prepared")
@@ -469,7 +477,7 @@ func (s *Staged) swap(ctx context.Context, dataDir string, now time.Time, withMa
 		return "", fmt.Errorf("look for %s: %w", live, statErr)
 	}
 	if withMarker {
-		if err := WriteMarker(dataDir, snapshotPath, now); err != nil {
+		if err := WriteMarker(dataDir, snapshotPath, now, jobID); err != nil {
 			return "", err
 		}
 	}

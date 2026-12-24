@@ -172,6 +172,10 @@ type authFixture struct {
 	// updateApplier, when set, changes the applier of image updates the routes are built with (plan 12-15): a test
 	// sets its clock, its convergence timeout or the stacks it reads as managed.
 	updateApplier func(*updates.Applier)
+	// stackEnvs, when set, wraps the environment lookup of the stack and update routes, so a test can hold one.
+	stackEnvs func(httpx.EnvResolver) httpx.EnvResolver
+	// fleetRunTimeout is how long a fleet update run may take, zero for the default.
+	fleetRunTimeout time.Duration
 	// scanGate, when set, is the scan-before-switch gate the stack routes, the deployers and the image update applier are
 	// built with (plan 35-08); nil means no gate.
 	scanGate stackops.ScanGate
@@ -214,6 +218,8 @@ type authFixture struct {
 	stackDeps  api.StacksDeps
 	// stackBeforeJob is called in a deploy just before its job starts (plan 07-18).
 	stackBeforeJob func(context.Context)
+	// stackRolledBack, when set, takes the place of git sync's hook for an accepted roll back.
+	stackRolledBack func(context.Context, stackops.Stack, stackops.Snapshot, audit.Actor)
 	// stackBeforeLock is called just before a stack operation takes the environment's lock, which is after the
 	// operation read everything it judged the request with and before it writes anything (plan 24 review, IN-05).
 	stackBeforeLock func(envID string)
@@ -239,6 +245,10 @@ type authFixture struct {
 	// jobWaitRecheck is how often an open wait re-checks its credential, zero for the default.
 	jobWaits       *api.JobWaits
 	jobWaitRecheck time.Duration
+	// jobRecord is what the unified job route reads for a job the hub does not have; nil for none.
+	jobRecord api.JobRecord
+	// jobNow is the clock an idempotency key's age is judged by; nil for the fixture's clock.
+	jobNow func() time.Time
 	// pullsHeartbeat, pullsMaxStreams and pullsMaxLifetime tune the pull stream, and
 	// pullsNodeTimeout the longest one node may pull; zero is the default.
 	jobHub           *jobs.Hub
@@ -515,9 +525,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		if vs.Checker == nil {
 			vs.Checker = checker
 		}
+		vs.Starts = api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		api.RegisterVulnScan(r, vs)
 	}
-	api.RegisterHTTPS(r, f.https)
+	httpsDeps := f.https
+	httpsDeps.Starts = api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
+	api.RegisterHTTPS(r, httpsDeps)
 	api.RegisterLocalHost(r, f.localHost)
 	api.RegisterEnvironments(r, api.EnvironmentsDeps{
 		Envs: f.envSvc, Agents: agents.NewService(f.st, f.v, f.aud, f.clk.now), Instance: f.inst,
@@ -630,11 +643,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			p, err := janitorPolicies.Effective(ctx, envID)
 			return p.Grace, err
 		})
+		starts := api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 		// The janitor asks the stack records which stacks and projects still exist, as the server does.
 		janitorFacts := stackops.NetFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}, Locks: f.stackLocks}
 		janitorDeps := api.JanitorDeps{
 			Aggregator: f.agg, Clusters: addrClusters, Store: f.st, Audit: f.aud, Checker: checker, Locks: f.stackLocks, Jobs: f.jobHub,
-			Clock: janitorClock, Now: f.clk.now, Log: log, Runs: janitorRuns, Policies: janitorPolicies, AddressSpaces: addressSpaces, StackFacts: janitorFacts,
+			Starts: starts, Clock: janitorClock, Now: f.clk.now, Log: log, Runs: janitorRuns, Policies: janitorPolicies, AddressSpaces: addressSpaces, StackFacts: janitorFacts,
 			JanitorFacts: stackops.JanitorFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}},
 			Runner: &janitor.Runner{
 				Engine: api.NewJanitorEngine(f.agg, addrClusters, janitorFacts, janitor.KeepStore{St: f.st}, log, api.WithStackDeclarations(stackops.JanitorFacts{Repo: stackops.Repo{Store: f.st, Vault: f.v}}), api.WithEngineClock(f.clk.now)), Locks: f.stackLocks, Jobs: f.jobHub, Clock: janitorClock, Store: janitorRuns, Audit: f.aud, Log: log, Retention: janitorPolicies.Retention, Nodes: janitorPolicies.Nodes,
@@ -653,7 +667,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterServices(r, api.ServicesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Resolver: registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			AddressSpaces: addressSpaces, Audit: f.aud, Checker: checker, Store: f.st, AllocationWait: atOnceWait(), Updates: updateSvc,
-			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Log: log,
+			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Log: log,
 		})
 		// Schedules are read in UTC so that a test's expected time does not depend on the zone of the machine.
 		var applier *updates.Applier
@@ -697,6 +711,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			t.Cleanup(f.jobHub.Close)
 		}
 		api.RegisterPulls(r, api.PullsDeps{
+			Starts:     starts,
 			Aggregator: f.agg, Jobs: f.jobHub, Audit: f.aud, Checker: checker, Heartbeat: f.pullsHeartbeat,
 			Resolver:          registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			MaxStreamsPerUser: f.pullsMaxStreams, MaxLifetime: f.pullsMaxLifetime, NodeTimeout: f.pullsNodeTimeout, Log: log,
@@ -730,7 +745,14 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			f.stackLocks = stackops.NewLocks()
 		}
 		stackDeps.Locks, stackDeps.Envs = f.stackLocks, f.envSvc
+		if f.stackEnvs != nil {
+			stackDeps.Envs = f.stackEnvs(stackDeps.Envs)
+		}
+		if f.stackRolledBack != nil {
+			stackDeps.GitRolledBack = f.stackRolledBack
+		}
 		stackDeps.Scan = f.scanGate
+		stackDeps.Starts = starts
 		stackDeps.ScanReview = f.scanReview
 		if f.stackBeforeLock != nil {
 			stackDeps.Locks = beforeLock{Locks: f.stackLocks, before: f.stackBeforeLock}
@@ -747,7 +769,8 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		// The image update routes deploy a stack through the stack's own engine, so they hold the same deps and the same lock.
 		api.RegisterUpdates(r, api.UpdatesDeps{
 			Updates: updateSvc, Checker: checker, Store: f.st, Audit: f.aud, Policies: &updates.PolicyStore{Q: f.st.Q, W: f.st.Write},
-			Scheduler: &updates.Scheduler{Loc: time.UTC}, Applier: applier, Stacks: stackDeps, Now: f.clk.now, Log: log,
+			Scheduler: &updates.Scheduler{Loc: time.UTC}, Applier: applier, Stacks: stackDeps, Starts: starts, Now: f.clk.now, Log: log,
+			FleetRunTimeout: f.fleetRunTimeout,
 		})
 		// A git stack with auto-deploy on deploys through the same deployer a background service would use.
 		gitDeps.Sync.SetDeployer(api.NewStackDeployer(stackDeps).GitDeployer())
@@ -837,9 +860,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	}
 	api.RegisterIngressNodes(r, nodesDeps)
 	// The status derives TierPlan's own route through the stack routes' deps, as on a server.
-	api.RegisterIngressDeploy(r, api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log, Routes: f.stackDeps})
-	api.RegisterIngressVIP(r, api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log})
-	api.RegisterIngressSelfRoute(r, api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log})
+	ingressStarts := api.NewJobStarts(f.jobsDeps(f.ingressDeployJobs, checker, log))
+	ingressDeploy := api.IngressDeployDeps{Service: f.ingressDeploy, Jobs: f.ingressDeployJobs, Checker: checker, Log: log, Starts: ingressStarts}
+	api.RegisterIngressVIP(r, ingressDeploy)
+	api.RegisterIngressSelfRoute(r, ingressDeploy)
+	ingressDeploy.Routes = f.stackDeps
+	api.RegisterIngressDeploy(r, ingressDeploy)
 	api.RegisterGit(r, gitDeps)
 	api.RegisterGitHooks(r, api.GitHookDeps{
 		Repo: stackops.Repo{Store: f.st, Vault: f.v, Now: f.clk.now}, Sync: gitDeps.Sync, Access: f.access, Audit: f.aud, Log: log, Now: f.clk.now,
@@ -865,14 +891,24 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		jobHub = jobs.New(jobs.Options{})
 		t.Cleanup(jobHub.Close)
 	}
-	if f.jobWaits == nil {
-		f.jobWaits = api.NewJobWaits(0)
-	}
-	api.RegisterJobs(r, api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled})
+	api.RegisterJobs(r, f.jobsDeps(jobHub, checker, log))
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}
 	return r.Handler()
+}
+
+// jobsDeps are the dependencies of the job route and of the start routes, which share one set of waits.
+func (f *authFixture) jobsDeps(hub *jobs.Hub, checker *rbac.Checker, log *slog.Logger) api.JobsDeps {
+	if f.jobWaits == nil {
+		f.jobWaits = api.NewJobWaits(0)
+	}
+	now := f.jobNow
+	if now == nil {
+		now = f.clk.now
+	}
+	return api.JobsDeps{Hub: hub, Store: f.jobRecord, Checker: checker, Log: log, Waits: f.jobWaits, RecheckEvery: f.jobWaitRecheck, TokensEnabled: f.inst.APITokensEnabled,
+		IdempotencySecret: []byte("test-idempotency-secret-32-bytes"), Now: now}
 }
 
 func (f *authFixture) addUser(t *testing.T, name string, admin bool) string {

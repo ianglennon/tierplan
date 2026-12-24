@@ -297,6 +297,7 @@ func (d Deps) heldHostnames(ctx context.Context, envID string, st Stack) []strin
 // RemoveStore is the stored side of a removal: the stack's definition, which a removal deletes unless the person
 // keeps it, and its record of being stopped, which a kept definition no longer has. Repo is the one implementation.
 type RemoveStore interface {
+	secretReader
 	// DeleteStackWithAutomations deletes the stack with its drafts, revisions, files, variables and operations, and
 	// forgets the automations that run for it (its webhook and its auto-deploy), in one transaction.
 	DeleteStackWithAutomations(ctx context.Context, stackID string) error
@@ -356,8 +357,6 @@ type RemoveInput struct {
 	// ClaimActor is who the release of the stack's hostnames is recorded as (the principal's audit actor with its ID
 	// and display name, a "system:..." actor for an automatic removal). The zero value falls back to Caller.Actor.
 	ClaimActor audit.Actor
-	// Masker hides the stack's secret values in every text a remote system sent that the job keeps.
-	Masker stacks.Masker
 	// OnDone, when set, is called once with the result before the job's last item is finished, so a job that
 	// reads as finished has already been recorded by the caller.
 	OnDone func(RemoveResult)
@@ -419,10 +418,12 @@ type failure struct {
 // removal is one removal in progress: it reports on the job, remembers which items have ended and how the last
 // one will, which is only after the caller has recorded the result.
 type removal struct {
-	d      Deps
-	in     RemoveInput
-	r      *jobs.Reporter
-	mask   func(string) string
+	d    Deps
+	in   RemoveInput
+	r    *jobs.Reporter
+	mask func(string) string
+	// words are the engine's words about an error, empty when the stack's secrets could not be read (stackText).
+	words  func(error) string
 	order  []string
 	labels map[string]string
 	ended  map[string]bool
@@ -441,9 +442,10 @@ type removal struct {
 	failures map[string]failure
 }
 
-func (d Deps) newRemoval(in RemoveInput, r *jobs.Reporter) *removal {
+func (d Deps) newRemoval(ctx context.Context, in RemoveInput, r *jobs.Reporter) *removal {
 	specs := RemoveItemSpecs(in.Stack.Target, in.Volumes, in.KeepDefinition)
-	x := &removal{d: d, in: in, r: r, mask: in.Masker.Mask, ended: map[string]bool{}, labels: map[string]string{}, final: itemEnd{state: jobs.ItemDone}}
+	mask, words, _ := d.stackText(ctx, in.Store, in.Stack)
+	x := &removal{d: d, in: in, r: r, mask: mask, words: words, ended: map[string]bool{}, labels: map[string]string{}, final: itemEnd{state: jobs.ItemDone}}
 	for _, s := range specs {
 		x.order = append(x.order, s.ID)
 		x.labels[s.ID] = s.Label
@@ -488,7 +490,7 @@ func (x *removal) fail(id, code, name string, err error, result map[string]strin
 		x.res.Code, x.res.FailedStep, x.res.FailedName = code, id, name
 	}
 	if err != nil {
-		if words := engineWords(err); words != "" {
+		if words := x.words(err); words != "" {
 			x.r.Detail(id, x.mask(words))
 			x.line("Failed: " + x.labels[id] + ": " + words)
 		}
@@ -536,7 +538,7 @@ func (x *removal) cancelled() {
 //
 // The last item is finished only after in.OnDone returns.
 func (d Deps) Remove(ctx context.Context, in RemoveInput, r *jobs.Reporter) (res RemoveResult) {
-	x := d.newRemoval(in, r)
+	x := d.newRemoval(ctx, in, r)
 	// end completes the result (the counts of what stayed), tells the caller and finishes the last item.
 	defer func() { x.end(); res = x.res }()
 	owned, ok := x.check(ctx)

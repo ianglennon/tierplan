@@ -17,6 +17,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/access"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -100,6 +101,10 @@ func openHostTools(cmd *cobra.Command, command string) (*hostTools, func(), erro
 			"directory that holds %s (looked in %s)", vault.KeyFile, cfg.DataDir))
 	}
 	if err != nil {
+		return nil, nil, fail(err)
+	}
+
+	if err := backup.RollbackPending(cfg.DataDir); err != nil {
 		return nil, nil, fail(err)
 	}
 

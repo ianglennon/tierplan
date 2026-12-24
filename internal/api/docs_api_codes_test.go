@@ -33,6 +33,7 @@ var apiErrorCodes = []struct {
 	status int
 }{
 	{httpx.ProblemTokenInQuery, http.StatusBadRequest},
+	{problemKeyInvalid, http.StatusBadRequest},
 	{auth.InvalidTokenType, http.StatusUnauthorized},
 	{rbac.TokenReadOnly, http.StatusForbidden},
 	{rbac.TokenNotPermitted, http.StatusForbidden},
@@ -44,6 +45,8 @@ var apiErrorCodes = []struct {
 	{problemDraftChanged, http.StatusConflict},
 	{problemConcurrentUnacknowledged, http.StatusConflict},
 	{problemOperationLocked, http.StatusConflict},
+	{problemJobRunning, http.StatusConflict},
+	{problemKeyMismatch, http.StatusUnprocessableEntity},
 	{auth.ReasonRateLimited, http.StatusTooManyRequests},
 	{problemTooManyDeploys, http.StatusTooManyRequests},
 	{problemTooManyStreams, http.StatusTooManyRequests},

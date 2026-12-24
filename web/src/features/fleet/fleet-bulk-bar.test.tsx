@@ -308,6 +308,26 @@ describe("FleetBulkBar", () => {
     );
   });
 
+  it("says when TierPlan could not start the job of an environment", async () => {
+    answerRun = () =>
+      Response.json({
+        bulkId: "bulk1",
+        jobs: [{ envId: "e1", jobId: "j1" }],
+        skipped: [{ envId: "e2", kind: "container", name: "cache", reason: "jobs_unavailable" }],
+      } satisfies FleetBulkRunResult);
+    mount();
+    await tickAll3();
+    fireEvent.click(screen.getByRole("button", { name: "Update 3 selected" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Update 3 items" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/1 wasn't started: cache \(TierPlan could not start the job\)/),
+      ).toBeTruthy(),
+    );
+  });
+
   it("sends what the person read when the rows change under the open confirm", async () => {
     mount();
     await tickAll3();

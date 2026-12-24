@@ -205,7 +205,7 @@ func TestDNSSweepInTheSchedulerHoldsTheSlotAgainstRuns(t *testing.T) {
 	if _, err := e.mgr.RenewNow(ctx, "user:1"); !errors.Is(err, ErrRunActive) {
 		t.Errorf("RenewNow during the sweep = %v, want ErrRunActive", err)
 	}
-	if _, err := e.mgr.startRun(runParams{trigger: TriggerSchedule, challenge: ChallengeDNS01, req: OrderRequest{Kind: KindRenew}}); !errors.Is(err, ErrRunActive) {
+	if _, err := e.mgr.startRun(ctx, runParams{trigger: TriggerSchedule, challenge: ChallengeDNS01, req: OrderRequest{Kind: KindRenew}}); !errors.Is(err, ErrRunActive) {
 		t.Errorf("startRun during the sweep = %v, want ErrRunActive", err)
 	}
 	if st, err := e.mgr.Status(ctx); err != nil || st.ActiveRun != nil {

@@ -160,7 +160,11 @@ func (s *Service) runStandaloneEnable(ctx context.Context, r *jobs.Reporter, rel
 		run.release()
 		if !errors.Is(err, errSystemFailed) {
 			if detail != "" {
-				r.Detail(st.ids[0], detail)
+				var held []string
+				if run.tok != nil {
+					held = append(held, run.tok.Value)
+				}
+				r.Detail(st.ids[0], maskDetail(detail, held...))
 			}
 			r.Finish(st.ids[0], jobs.ItemFailed, code, codeMessages[code], nil)
 			for _, id := range st.ids[1:] {

@@ -57,6 +57,8 @@ type VulnScanStartBody struct {
 // StartVulnScanInput is the request of the start route.
 type StartVulnScanInput struct {
 	EnvironmentPathInput
+	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      VulnScanStartBody
@@ -65,6 +67,7 @@ type StartVulnScanInput struct {
 // VulnScanStartedBody is the answer of the start route.
 type VulnScanStartedBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID string `json:"jobId" doc:"The scan job: read it at GET /api/env/{envId}/vulns/scan/jobs/{jobId} or follow it at .../stream"`
 	Items int    `json:"items" minimum:"1" doc:"How many scans the job holds: one for each distinct image content and platform in scope"`
 }
@@ -72,6 +75,8 @@ type VulnScanStartedBody struct {
 // StartVulnScanOutput wraps VulnScanStartedBody for huma.
 type StartVulnScanOutput struct {
 	httpx.JobLocation
+	JobReplay
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         VulnScanStartedBody
 }
@@ -173,14 +178,16 @@ func registerVulnScanJobs(r *httpx.Router, d VulnScanDeps) {
 	}
 	// One start per person per environment in every vulnScanEvery: a whole-environment scan is the costly request.
 	limiter := &intervalLimiter{every: vulnScanEvery}
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "startVulnScan", Method: http.MethodPost, Path: "/api/env/{envId}/vulns/scan",
 		Summary: "Scan an image, a stack or the whole environment now",
 		Description: "Starts a scan of the images the environment holds as a job and answers 202 with the job ID and its item count at once; follow the job at GET .../vulns/scan/jobs/{jobId} or its stream. " +
 			"The body names exactly one scope: image (an image ID or a reference, with an optional platform), stack, or all; none, or more than one, is 422 " + problemInvalidScope + ". " +
 			"With force every image is scanned in full; without it an image whose stored result is current is left alone, and one that only needs a newer vulnerability DB is re-evaluated. " +
 			"Scanning that is off for the environment is 409 " + problemScanningOff + "; a scope that matches no image the environment holds is 422 " + problemNothingToScan + ". " +
-			"One start per person per environment every 10 seconds: another is 429 " + problemTooManyRequests + " and starts nothing. A start that is refused (409, 422, or the 429 below) starts nothing and does not use the slot. A person who already has the most scan jobs running is 429 " + problemTooManyScans + ". " +
+			"One start per person per environment every 10 seconds: another is 429 " + problemTooManyRequests + " and starts nothing. A start that is refused (409, 422, the 429 below or the 503) starts nothing and does not use the slot. " +
+			"At most 5 jobs of one user run at once, and at most 3 for one API token (429 " + problemTooManyScans + " with Retry-After; the detail says when the limit is the token's). " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is scanned. " +
 			"Writes one vuln.scan_started audit row. Needs vulns.scan (Operator) on the environment.",
 		Tags: []string{"images"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermVulnsScan, Scope: rbac.ScopeEnvironment},
@@ -278,6 +285,9 @@ func vulnScanStartProblem(err error) error {
 			"That is not something to scan. Name an image ID or reference (with an optional platform), a stack, or all images of the environment.")
 	case errors.Is(err, jobs.ErrTooMany):
 		return httpx.TooManyJobs(problemTooManyScans, "You already have the most scans running at once. Wait for one to finish.")
+	case errors.Is(err, jobs.ErrNotRecorded):
+		// The hub has logged it, and it is no fault of the scan service. The start helper words the answer (D-08).
+		return httpx.Problem(http.StatusServiceUnavailable, problemJobsUnavail, "Scans are not available right now.")
 	}
 	return nil
 }

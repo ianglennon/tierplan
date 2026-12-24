@@ -67,7 +67,8 @@ func TestACMERunAuditThroughTheServer(t *testing.T) {
 
 // The admin pressing Issue through the real server leaves one https.issue_requested row naming the signed-in admin and
 // the job the press started, written by the handler and visible on the audit page (Phase 17, SET-04). It proves the
-// production wiring of HTTPSDeps.Audit in the server.
+// production wiring of HTTPSDeps.Audit in the server. The admin then follows the run at the statusUrl the start answered,
+// which proves the run is on the hub the unified job route reads (Phase 49, D-27).
 func TestACMEIssueRequestAuditThroughTheServer(t *testing.T) {
 	r := newACMERig(t, acmetest.Options{}, nil)
 	r.opts = append(r.opts, WithTrustRoots(r.fake.IssuerPool()))
@@ -97,7 +98,27 @@ func TestACMEIssueRequestAuditThroughTheServer(t *testing.T) {
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal(body, &started) != nil || started.JobID == "" {
 		t.Fatalf("POST /api/https/acme/issue = %d %s, want 202 with a job", resp.StatusCode, body)
 	}
+	if want := "/api/jobs/" + started.JobID; started.StatusURL != want || resp.Header.Get("Location") != want {
+		t.Fatalf("statusUrl %q, Location %q, want %q", started.StatusURL, resp.Header.Get("Location"), want)
+	}
 	r.waitJob(started.JobID)
+
+	// The certificate is served now, so this client trusts the fake CA.
+	req, err = http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, r.base+started.StatusURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(cookie)
+	resp, err = r.client(r.fake.IssuerPool()).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var job api.JobBody
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &job) != nil || job.Kind != "acme" || job.State != "done" {
+		t.Fatalf("GET %s = %d %s, want 200 with the done acme job", started.StatusURL, resp.StatusCode, body)
+	}
 
 	// The certificate is served now, so the page's client trusts the fake CA.
 	req, err = http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, r.base+"/api/audit?action=https.issue_requested", nil)

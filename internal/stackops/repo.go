@@ -1101,6 +1101,25 @@ func (r Repo) RebaseDraft(ctx context.Context, stackID string, seq int64) error 
 	return nil
 }
 
+// RebaseDeployedDraft is RebaseDraft for the draft a deploy took, named by its ID: a save on top of it keeps the ID and is
+// rebased, while a draft discarded and written anew since started from something else and keeps its base.
+func (r Repo) RebaseDeployedDraft(ctx context.Context, draftID string, seq int64) error {
+	if _, err := r.Store.Q.SetDraftBaseSeqByID(ctx, sqlc.SetDraftBaseSeqByIDParams{BaseSeq: seq, ID: draftID}); err != nil {
+		return fmt.Errorf("rebase draft: %w", err)
+	}
+	return nil
+}
+
+// DeletePendingRevision removes a revision whose operation was refused before anything was tried, so the history, the
+// version a roll back offers and the next revision's number are as they were before it (LatestAttemptSeq would otherwise
+// count it as the last attempt). A revision that is not pending any more stays.
+func (r Repo) DeletePendingRevision(ctx context.Context, snapshotID string) error {
+	if _, err := r.Store.Q.DeletePendingRevision(ctx, snapshotID); err != nil {
+		return fmt.Errorf("delete pending revision: %w", err)
+	}
+	return nil
+}
+
 // RebaseDraftAt moves the base of the stack's draft forward to revision seq, when the draft is still at version, and
 // changes nothing else: not the version, the content or who saved it. A base that is already at or above seq stays
 // (it never moves backward) and that is not an error. A draft at another version, or no draft, is a *DraftConflictError
@@ -1291,7 +1310,7 @@ type InterruptedStack struct {
 
 // MarkInterrupted ends every operation still recorded as running as interrupted, and fails the
 // revision a deploy or an update of them had taken. The server runs it once, when the store is open
-// and before it serves anything: the jobs and the operation lock are in memory, so an operation that
+// and before it serves anything: a running job and the operation lock do not outlive their process, so an operation that
 // was running when the server stopped is not running now, and the swarm may be partly updated. The
 // stack then reads Deploy failed and offers a roll back (Open Q5). It returns the stacks whose deploy,
 // update or roll back it ended, once each, read inside the same transaction before the operations were

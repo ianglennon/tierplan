@@ -149,6 +149,18 @@ func StillAuthorizedErr(ctx context.Context) (bool, error) {
 	return fn(ctx)
 }
 
+// WithCredentialRecheck is ctx in which StillAuthorized judges the caller's credential alone, as it does on a self-service
+// read such as the job route: not the permission, the environment or the write class of the route that let the request in.
+// A start route waits for its job with it: the job has started, so only a credential that has ended may end the wait with a
+// refusal (Phase 49, D-13, D-41). A context that did not come through Guarded is returned as it is. route is for the log.
+func (r *Router) WithCredentialRecheck(ctx context.Context, route string) context.Context {
+	p := PrincipalFrom(ctx)
+	if _, guarded := ctx.Value(recheckKey{}).(func(context.Context) (bool, error)); !guarded || p == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, recheckKey{}, r.recheck(route, http.MethodGet, p, rbac.SelfServiceRead, ""))
+}
+
 // recheck builds the closure Guarded stores for StillAuthorized: the same checks
 // authorize makes, in the same order (session, token, visibility, environment,
 // then permission), for this principal, requirement, method and environment. A

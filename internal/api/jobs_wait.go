@@ -85,14 +85,51 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 	if w.isStopping() {
 		return waitAsItStands(ctx, r, d, p, job.ID)
 	}
-	release, ok := w.limiter.acquire(string(p.Type) + ":" + p.ID)
+	release, err := acquireSlot(w, p)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
+	final, own, err := awaitJob(ctx, d, p, job.ID, timeout)
+	switch {
+	case err == nil:
+		return jobAnswer(final, own, http.StatusOK), nil
+	case errors.Is(err, errWaitTimeout), errors.Is(err, errWaitStopping):
+		return waitAsItStands(ctx, r, d, p, job.ID)
+	case errors.Is(err, errWaitCredential):
+		return nil, credentialEnded(d, p)
+	case errors.Is(err, errWaitHidden), errors.Is(err, jobs.ErrNotFound):
+		return nil, jobNotFound()
+	case ctx.Err() != nil:
+		// The client left: nothing is written, and the job runs on.
+		return nil, ctx.Err()
+	}
+	return nil, jobsUnavailable(d, nil)
+}
+
+// acquireSlot takes one of the principal's wait slots, which the waits of the job route and the waiting starts share (D-13).
+// With none free it returns the 429. The function it returns gives the slot back; call it exactly once, with defer.
+func acquireSlot(w *JobWaits, p *rbac.Principal) (release func(), err error) {
+	free, ok := w.limiter.acquire(string(p.Type) + ":" + p.ID)
 	if !ok {
 		return nil, httpx.TooManyJobs(problemTooManyStreams, "You already have the most waits and streams open. Close one and try again.")
 	}
-	defer release()
 	w.held.Add(1)
-	defer w.held.Add(-1)
+	return func() {
+		w.held.Add(-1)
+		free()
+	}, nil
+}
 
+// awaitJob holds until the job has ended and returns it, with whether the caller sees it as its owner, or returns why the
+// wait ended first: errWaitTimeout, errWaitStopping, errWaitCredential (the credential is no longer valid), errWaitHidden
+// (the caller no longer sees the job), errWaitUnavailable (that could not be checked), jobs.ErrNotFound (the hub does not
+// have the job), jobs.ErrHubClosed, or the context's own error when the client left. It takes no slot: the caller holds one.
+func awaitJob(ctx context.Context, d JobsDeps, p *rbac.Principal, id string, timeout time.Duration) (job jobs.Job, owner bool, err error) {
+	if d.Hub == nil {
+		return jobs.Job{}, false, jobs.ErrNotFound
+	}
 	wctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	tctx, tcancel := context.WithTimeoutCause(wctx, timeout, errWaitTimeout)
@@ -110,7 +147,7 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 	go func() {
 		defer watchers.Done()
 		select {
-		case <-w.stopping:
+		case <-d.Waits.stopping:
 			cancel(errWaitStopping)
 		case <-tctx.Done():
 		}
@@ -127,7 +164,7 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 				// The recheck runs on the wait's own context, so it ends with the wait and never holds the answer or the slot
 				// past the timeout (review WR-02). A recheck cut short because the wait ended is not a verdict: the wait's
 				// cause is already set, and nothing is added to it.
-				cause := recheck(tctx, d, p, job.ID)
+				cause := recheck(tctx, d, p, id)
 				if tctx.Err() != nil {
 					return
 				}
@@ -143,37 +180,28 @@ func waitForJob(ctx context.Context, r *httpx.Router, d JobsDeps, p *rbac.Princi
 		watchers.Wait()
 	}()
 
-	final, err := d.Hub.Wait(tctx, job.ID)
+	final, err := d.Hub.Wait(tctx, id)
 	switch {
 	case err == nil:
 		// The job ended. The caller may have lost sight of it since the last tick (Pitfall 6).
 		visible, own, verr := jobVisible(ctx, d, p, final)
 		if verr != nil {
-			return nil, jobsUnavailable(d, verr)
+			d.Log.Warn("a job's status could not be checked", "error", verr)
+			return jobs.Job{}, false, errWaitUnavailable
 		}
-		if visible {
-			return jobAnswer(final, own, http.StatusOK), nil
+		if !visible {
+			return jobs.Job{}, false, errWaitHidden
 		}
-		return nil, jobNotFound()
-	case errors.Is(err, jobs.ErrNotFound):
-		return nil, jobNotFound()
-	case errors.Is(err, jobs.ErrHubClosed):
-		return nil, jobsUnavailable(d, nil)
+		return final, own, nil
+	case errors.Is(err, jobs.ErrNotFound), errors.Is(err, jobs.ErrHubClosed):
+		return jobs.Job{}, false, err
 	case ctx.Err() != nil:
-		// The client left: nothing is written, and the job runs on.
-		return nil, ctx.Err()
+		return jobs.Job{}, false, ctx.Err()
 	}
-	switch context.Cause(tctx) {
-	case errWaitTimeout, errWaitStopping:
-		return waitAsItStands(ctx, r, d, p, job.ID)
-	case errWaitCredential:
-		return nil, credentialEnded(d, p)
-	case errWaitHidden:
-		return nil, jobNotFound()
-	case errWaitUnavailable:
-		return nil, jobsUnavailable(d, nil)
+	if cause := context.Cause(tctx); cause != nil {
+		return jobs.Job{}, false, cause
 	}
-	return nil, jobsUnavailable(d, nil)
+	return jobs.Job{}, false, err
 }
 
 // recheckWait is one tick: it returns why the wait must end, or nil. The credential is checked as a stream's heartbeat checks

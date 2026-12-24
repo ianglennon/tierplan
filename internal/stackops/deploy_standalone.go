@@ -823,7 +823,7 @@ func (e *composeEvents) container(ev dockerx.ComposeEvent) {
 	}
 	if ev.Failed {
 		row[ev.Name] = "failed"
-		detail := jobs.Clean(ev.Text, e.prog.mask)
+		detail := e.prog.engineText(ev.Text)
 		// The row keeps working until the deploy ends: an event is not the answer, and a deploy the SDK
 		// reports as done is not failed because one of its events was worded as an error.
 		e.prog.r.Update(id, func(it *jobs.Item) {

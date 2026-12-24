@@ -187,7 +187,7 @@ func (e *vipRun) wipe() {
 func (e *vipRun) stopVIP(item, state, code string, detail ...string) {
 	e.release()
 	if len(detail) > 0 && detail[0] != "" {
-		e.r.Detail(item, detail[0])
+		e.r.Detail(item, maskDetail(detail[0]))
 	}
 	msg := vipCodeMessages[code]
 	if msg == "" {

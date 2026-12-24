@@ -70,6 +70,9 @@ type HTTPSDeps struct {
 	HSTS HTTPSHSTS
 	// Jobs is the hub the Let's Encrypt run jobs live in; the run stream follows them.
 	Jobs *jobs.Hub
+	// Starts is what issue and renew share with the other start routes: the wait slots and the job route's dependencies. Nil
+	// answers a wait with the plain 202.
+	Starts *JobStarts
 	// Audit writes the audit rows of the admin's Let's Encrypt requests (Phase 17, SET-04). Nil writes no rows, which
 	// only test fixtures that do not read the log leave; the server always sets it.
 	Audit *audit.Writer

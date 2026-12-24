@@ -38,6 +38,8 @@ const (
 // start brings back the last deployed version, so neither is given anything to restore.
 type StackLifecycleInput struct {
 	StackPathInput
+	JobStartParams
+	IdempotencyParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 }
 
@@ -46,23 +48,28 @@ type StackLifecycleBody struct {
 	httpx.JobLink
 	JobID     string `json:"jobId" doc:"The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses"`
 	Recreates bool   `json:"recreates" doc:"True for a start that has to create services again (a global or job service a stop removed), which the page follows in the console; a start that only scales opens nothing. Always false for a stop"`
+	JobOutcome
 }
 
 // StackLifecycleOutput wraps StackLifecycleBody for huma.
 type StackLifecycleOutput struct {
 	httpx.JobLocation
+	JobReplay
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         StackLifecycleBody
 }
 
 func registerStackLifecycle(r *httpx.Router, d StacksDeps) {
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "stopStack", Method: http.MethodPost, Path: "/api/env/{envId}/stacks/{stackId}/stop",
 		Summary: "Stop a stack",
-		Description: "Parks the stack as a job, answering 202 with the job ID at once. On a swarm every replicated service is scaled to 0 and its count is remembered in the service-level label tierplan.stack.stopped-replicas (the label is not part of the task template, so no task is replaced), and the global and job services are removed. On a standalone host the Compose SDK stops the stack's containers. Networks, volumes, secrets and configs are never removed. " +
+		Description: "Parks the stack as a job, answering, without wait, 202 with the job ID at once. On a swarm every replicated service is scaled to 0 and its count is remembered in the service-level label tierplan.stack.stopped-replicas (the label is not part of the task template, so no task is replaced), and the global and job services are removed. On a standalone host the Compose SDK stops the stack's containers. Networks, volumes, secrets and configs are never removed. " +
 			"The stack is marked stopped once everything has stopped; a stop that fails stops where it failed and what already stopped stays stopped. " +
 			"A stack that is stopped already, was never deployed or has nothing running is 409 nothing_running. " +
 			"Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked naming it and nothing is stored. " +
+			stackJobLimits +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is stopped. " +
 			"Writes one stack.stopped audit row when the job ends. Needs stacks.deploy (Operator).",
 		Tags: []string{"stacks"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment},
@@ -70,12 +77,14 @@ func registerStackLifecycle(r *httpx.Router, d StacksDeps) {
 			return lifecycleStack(ctx, d, in, stackops.LifecycleStop)
 		})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "startStack", Method: http.MethodPost, Path: "/api/env/{envId}/stacks/{stackId}/start",
 		Summary: "Start a stopped stack",
-		Description: "Brings a stopped stack back as a job, answering 202 with the job ID and whether it recreates services. It brings back the last version that was deployed, never the saved draft and never a newer image: on a swarm each service is scaled back to the count it remembered and the label removed, and a service a stop removed is created again from the last good revision with the image digest it ran; on a standalone host the Compose SDK starts the stopped containers and a stack file's secrets and configs are written into each again before it starts. " +
+		Description: "Brings a stopped stack back as a job, answering, without wait, 202 with the job ID and whether it recreates services. It brings back the last version that was deployed, never the saved draft and never a newer image: on a swarm each service is scaled back to the count it remembered and the label removed, and a service a stop removed is created again from the last good revision with the image digest it ran; on a standalone host the Compose SDK starts the stopped containers and a stack file's secrets and configs are written into each again before it starts. " +
 			"A start that creates services is judged by the host-access policy for the caller, as a deploy is: below env Admin it is refused 403 privileged_compose when the revision uses host access. " +
 			"A stack that is not stopped is 409 not_stopped. While another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. " +
+			stackJobLimits +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is started. " +
 			"Writes one stack.started audit row when the job ends. Needs stacks.deploy (Operator).",
 		Tags: []string{"stacks"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment},
@@ -171,7 +180,6 @@ func lifecycleStack(ctx context.Context, d StacksDeps, in *StackLifecycleInput, 
 	var lres stackops.LifecycleResult
 	input := stackops.LifecycleInput{
 		EnvID: env.ID, NodeID: node, Stack: st, Caller: caller, Store: repo,
-		Masker: stacks.NewMasker(nil, nil),
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, mode: mode, kind: mode, userAgent: in.UserAgent, jobKind: kind,

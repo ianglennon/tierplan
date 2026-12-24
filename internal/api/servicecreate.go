@@ -45,6 +45,8 @@ type ServiceCreateReviewInput struct {
 // ServiceCreateInput is the path and body of the create route.
 type ServiceCreateInput struct {
 	EnvironmentPathInput
+	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      ServiceCreateRequest
@@ -53,6 +55,7 @@ type ServiceCreateInput struct {
 // ServiceCreateBody is what a create made.
 type ServiceCreateBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID    string                 `json:"jobId,omitempty" doc:"Left out unless set. Set, with the answer 202, when the image is checked for vulnerabilities first: the create then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been made yet, id is empty, image, digest and pinned say what the job will create, and steps and cleanup are empty"`
 	ID       string                 `json:"id" doc:"The ID the swarm gave the new service; empty while a job has yet to make it"`
 	Name     string                 `json:"name" doc:"The service's name"`
@@ -68,6 +71,7 @@ type ServiceCreateBody struct {
 // because the image is checked for vulnerabilities first. Never cached.
 type ServiceCreateOutput struct {
 	httpx.JobLocation
+	JobReplay
 	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         ServiceCreateBody
@@ -101,7 +105,7 @@ func registerServiceCreate(r *httpx.Router, d ServicesDeps) {
 			return &ServiceReviewOutput{CacheControl: "no-store", Body: body}, nil
 		})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "createService", Method: http.MethodPost, Path: "/api/env/{envId}/services",
 		Summary: "Create a service",
 		Description: "Creates one standalone service from a full spec, once and never retried; the tasks start in the swarm, so the answer is 201. " +
@@ -114,7 +118,10 @@ func registerServiceCreate(r *httpx.Router, d ServicesDeps) {
 			"A create the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. " +
 			"Needs services.manage (Env Admin) on the environment. Every attempt is audited as service.created, with result failure and the code when it was refused. " +
 			"A spec that sets the label tierplan.component, on the service or on its container, is refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. " +
-			"In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId.",
+			"In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a create answers 202 with jobId and nothing made yet: it runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then makes the objects and the service with that same pinned reference; the job writes the service.created row. Every refusal above that is read before anything is made is still answered here. An environment that is not checked and a server with no gate answer 201 as before, with no jobId. " +
+			"At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is made. " +
+			"wait only matters when the answer carries a jobId: a create that needs no job answers 201 at once, as without wait.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusCreated, MaxBodyBytes: maxApplyBody,
 		Responses: map[string]*huma.Response{
 			"202": {

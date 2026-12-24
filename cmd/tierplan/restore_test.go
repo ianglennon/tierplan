@@ -411,3 +411,35 @@ func TestRestoreWhileAnotherHolderHasTheLockLeavesEverythingAsItWas(t *testing.T
 		}
 	}
 }
+
+// A marker of a half done rollback names files that are still to be moved: nothing may open or replace the database
+// before the server has finished. A marker of a restore that never got its start is replaced by the new restore.
+func TestCommandsAndARestoreMarker(t *testing.T) {
+	a, dir := liveInstallOn(t)
+	marker := filepath.Join(dir, backup.PendingMarker)
+	if err := os.WriteFile(marker, []byte(`{"state":"rolling_back"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(dir, store.DatabaseFile)
+	before := fileSum(t, db)
+
+	for _, args := range [][]string{{"restore", "--yes", a.file}, {"audit", "verify"}, {"key", "rotate"}} {
+		_, errOut, err := runCLIWith(t, dir, cliPass+"\n", "", args...)
+		if err == nil || !strings.Contains(errOut, "a restore was being rolled back") {
+			t.Errorf("%v = %v, stderr %q; want it refused", args, err, errOut)
+		}
+	}
+	if fileSum(t, db) != before {
+		t.Fatal("the database changed")
+	}
+
+	if err := backup.WriteMarker(dir, "", time.Now(), "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, errOut, err := runCLIWith(t, dir, cliPass+"\n", "", "restore", "--yes", a.file); err != nil {
+		t.Fatalf("restore --yes = %v, stderr %q", err, errOut)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the marker of the replaced restore is still there: the next start could undo this one")
+	}
+}

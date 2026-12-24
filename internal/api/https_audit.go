@@ -51,7 +51,8 @@ func (d HTTPSDeps) audit(ctx context.Context, ua, action string, err error, deta
 
 // reasonOf is the closed-vocabulary reason of a refused request: the problem type it was answered with, or the class
 // of a CA failure. It never reads a problem's Detail or errors[].Value, which can echo what the admin typed or what the
-// CA said. A 500 and anything that is not a problem is "internal".
+// CA said. A 500 and anything that is not a problem is "internal"; a run whose job could not be recorded keeps its
+// problem type, though it is a 503.
 func reasonOf(err error) string {
 	var m *huma.ErrorModel
 	if !errors.As(err, &m) { // also unwraps the huma.ErrorWithHeaders that blockedProblem returns
@@ -61,6 +62,9 @@ func reasonOf(err error) string {
 		if len(m.Errors) > 0 && m.Errors[0] != nil && m.Errors[0].Message != "" {
 			return m.Errors[0].Message
 		}
+		return m.Type
+	}
+	if m.Type == problemJobsUnavail {
 		return m.Type
 	}
 	if m.Status >= 500 || m.Type == "" || m.Type == "about:blank" {

@@ -4,8 +4,10 @@
 package backup_test
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +21,7 @@ func TestMarkerRoundTripsAndIsPrivate(t *testing.T) {
 	}
 	started := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	snap := filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db")
-	if err := backup.WriteMarker(dir, snap, started); err != nil {
+	if err := backup.WriteMarker(dir, snap, started, ""); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(dir, backup.PendingMarker))
@@ -44,6 +46,57 @@ func TestMarkerRoundTripsAndIsPrivate(t *testing.T) {
 	}
 	if err := backup.RemoveMarker(dir); err != nil {
 		t.Fatalf("RemoveMarker twice: %v", err)
+	}
+}
+
+// A version before the restore was a job wrote these two fields and no more. It is written here as text, so that the test
+// cannot pass by reading back what the code of today writes.
+func TestMarkerFromAnOlderVersionReadsBack(t *testing.T) {
+	dir := t.TempDir()
+	old := `{"snapshot":"prerestore-20260304T050607Z.db","started":"2026-03-04T05:06:07Z"}`
+	if err := os.WriteFile(filepath.Join(dir, backup.PendingMarker), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m, pending, err := backup.ReadMarker(dir)
+	if err != nil || !pending {
+		t.Fatalf("ReadMarker = %v, %v; want pending", pending, err)
+	}
+	if m.Snapshot != "prerestore-20260304T050607Z.db" || !m.Started.Equal(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)) || m.JobID != "" {
+		t.Fatalf("marker = %+v, want the snapshot, its time and no job", m)
+	}
+}
+
+// The job's ID travels in the marker (D-30). A version that knows no job reads the same file and ignores the field, and a
+// marker without a job has no field at all.
+func TestMarkerCarriesTheJobOfTheRestore(t *testing.T) {
+	dir := t.TempDir()
+	started := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	raw := func() []byte {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, backup.PendingMarker)) //nolint:gosec // a fixed name in the test's directory
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if err := backup.WriteMarker(dir, "", started, "job-1"); err != nil {
+		t.Fatal(err)
+	}
+	if m, pending, err := backup.ReadMarker(dir); err != nil || !pending || m.JobID != "job-1" {
+		t.Fatalf("ReadMarker = %+v, %v, %v; want the job", m, pending, err)
+	}
+	var older struct {
+		Snapshot string    `json:"snapshot"`
+		Started  time.Time `json:"started"`
+	}
+	if err := json.Unmarshal(raw(), &older); err != nil || !older.Started.Equal(started) {
+		t.Fatalf("an older version reads %+v, %v", older, err)
+	}
+	if err := backup.WriteMarker(dir, "", started, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw()), "jobId") {
+		t.Fatalf("a marker without a job says %s", raw())
 	}
 }
 
@@ -81,7 +134,7 @@ func TestRollbackPutsTheSnapshotBackAndDropsTheRestoredJournal(t *testing.T) {
 	write("tierplan.db-wal", "journal")
 	write("tierplan.db-shm", "shm")
 	write("backups/prerestore-20260304T050607Z.db", "old")
-	if err := backup.WriteMarker(dir, filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db"), time.Now()); err != nil {
+	if err := backup.WriteMarker(dir, filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db"), time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	m, _, _ := backup.ReadMarker(dir)
@@ -92,7 +145,10 @@ func TestRollbackPutsTheSnapshotBackAndDropsTheRestoredJournal(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "tierplan.db")); string(got) != "old" { //nolint:gosec // a file in the test directory
 		t.Fatalf("tierplan.db = %q, want the snapshot", got)
 	}
-	for _, gone := range []string{"tierplan.db-wal", "tierplan.db-shm", backup.PendingMarker, "backups/prerestore-20260304T050607Z.db"} {
+	if m, pending, err := backup.ReadMarker(dir); !pending || err != nil || m.State != backup.MarkerRolledBack {
+		t.Errorf("marker = %+v, %v, %v; want it kept as rolled back until the outcome is recorded", m, pending, err)
+	}
+	for _, gone := range []string{"tierplan.db-wal", "tierplan.db-shm", "backups/prerestore-20260304T050607Z.db"} {
 		if _, err := os.Stat(filepath.Join(dir, gone)); err == nil {
 			t.Errorf("%s still exists", gone)
 		}
@@ -104,7 +160,7 @@ func TestRollbackWithoutASnapshotOnDiskChangesNothing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tierplan.db"), []byte("restored"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := backup.WriteMarker(dir, filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db"), time.Now()); err != nil {
+	if err := backup.WriteMarker(dir, filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db"), time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	m, _, _ := backup.ReadMarker(dir)
@@ -124,7 +180,7 @@ func TestRollbackOfARestoreThatReplacedNothingRemovesTheRestoredDatabase(t *test
 	if err := os.WriteFile(filepath.Join(dir, "tierplan.db"), []byte("restored"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := backup.WriteMarker(dir, "", time.Now()); err != nil {
+	if err := backup.WriteMarker(dir, "", time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	m, _, _ := backup.ReadMarker(dir)
@@ -150,7 +206,7 @@ func TestRollbackMovesTheSnapshotsWriteAheadLogBackWithIt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := backup.WriteMarker(dir, filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db"), time.Now()); err != nil {
+	if err := backup.WriteMarker(dir, filepath.Join(dir, "backups", "prerestore-20260304T050607Z.db"), time.Now(), ""); err != nil {
 		t.Fatal(err)
 	}
 	m, _, _ := backup.ReadMarker(dir)

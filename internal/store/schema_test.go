@@ -770,8 +770,8 @@ func TestAPITokensArriveOnA00053Database(t *testing.T) {
 	if from != 53 {
 		t.Fatalf("migrated from %d, want 53", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 57 {
-		t.Fatalf("SchemaVersion = %d, %v; want 57", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 58 {
+		t.Fatalf("SchemaVersion = %d, %v; want 58", v, err)
 	}
 	for _, name := range []string{"api_tokens", "api_token_envs"} {
 		if !hasTable(t, s, name) {
@@ -967,8 +967,8 @@ func TestAPITokenRotationColumnsArriveOnA00054Database(t *testing.T) {
 	if from != 54 {
 		t.Fatalf("migrated from %d, want 54", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 57 {
-		t.Fatalf("SchemaVersion = %d, %v; want 57", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 58 {
+		t.Fatalf("SchemaVersion = %d, %v; want 58", v, err)
 	}
 
 	t.Run("the migrated token still authenticates", func(t *testing.T) {

@@ -188,7 +188,7 @@ func (a *Applier) StartBulk(ctx context.Context, req BulkRequest) (string, []Bul
 	for _, w := range works {
 		total += w.weight
 	}
-	job, err := a.Jobs.Start(jobs.Spec{
+	job, err := a.Jobs.StartFor(ctx, jobs.Spec{
 		Kind: JobKind, EnvID: req.EnvID, Owner: req.Owner, Meta: meta, Items: items,
 	}, func(jctx context.Context, r *jobs.Reporter) {
 		defer release()

@@ -381,8 +381,9 @@ func TestOnlyTheFirstRestartRequestIsAccepted(t *testing.T) {
 // pendingRestore sets a data directory up as a swap leaves it: the old database
 // saved under backups/, a database that carries a schema newer than this binary
 // as tierplan.db, and the restore-pending marker. The old database holds the
-// admin "oldadmin"; the new one holds a setting the old one lacks.
-func pendingRestore(t *testing.T) (dir, snapshot string) {
+// admin "oldadmin"; the new one holds a setting the old one lacks. Each seed
+// runs on the old server before it closes, so what it writes is in the snapshot.
+func pendingRestore(t *testing.T, seed ...func(*Server)) (dir, snapshot string) {
 	t.Helper()
 	ctx := context.Background()
 	dir = t.TempDir() + "/data"
@@ -391,6 +392,9 @@ func pendingRestore(t *testing.T) (dir, snapshot string) {
 		t.Fatal(err)
 	}
 	seedAdmin(t, old, "oldadmin")
+	for _, fn := range seed {
+		fn(old)
+	}
 	if err := old.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +421,7 @@ func pendingRestore(t *testing.T) (dir, snapshot string) {
 	if err := st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := backup.WriteMarker(dir, snapshot, now); err != nil {
+	if err := backup.WriteMarker(dir, snapshot, now, ""); err != nil {
 		t.Fatal(err)
 	}
 	return dir, snapshot

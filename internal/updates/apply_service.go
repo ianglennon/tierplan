@@ -17,6 +17,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
@@ -330,7 +331,10 @@ func (a *Applier) updateService(ctx context.Context, r *jobs.Reporter, req Reque
 		r.Add(jobs.ItemSpec{ID: ItemRollback, Label: "Roll back to the previous version", Kind: stackops.KindStep})
 		r.Add(jobs.ItemSpec{ID: ItemRollbackWait, Label: "Wait for the previous version to run", Kind: stackops.KindStep})
 		if text := firstText(last.DeadErr, last.Err, last.Message); text != "" {
-			r.Detail(item, text)
+			// The job is stored and shown to everyone who sees the environment, so the service's own values are hidden
+			// whoever asked for the update. spec is the one sent; the one before it differs in the image alone, so its values
+			// are these too.
+			r.Detail(item, redact.MaskTokens(redact.ScrubServiceText(text, spec)))
 		}
 		if item == ItemHealth {
 			r.Finish(ItemWait, jobs.ItemDone, "", "", map[string]string{"running": strconv.Itoa(last.Running)})

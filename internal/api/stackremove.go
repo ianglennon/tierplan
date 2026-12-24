@@ -76,6 +76,8 @@ type RemoveStackRequest struct {
 // RemoveStackInput is the path and body of the remove route.
 type RemoveStackInput struct {
 	StackPathInput
+	JobStartParams
+	IdempotencyParams
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      RemoveStackRequest
 }
@@ -84,11 +86,14 @@ type RemoveStackInput struct {
 type RemoveStackBody struct {
 	httpx.JobLink
 	JobID string `json:"jobId" doc:"The job: read it at GET .../deploys/{jobId}, the same console route a deploy uses. It stays readable after the stack is gone"`
+	JobOutcome
 }
 
 // RemoveStackOutput wraps RemoveStackBody for huma.
 type RemoveStackOutput struct {
 	httpx.JobLocation
+	JobReplay
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         RemoveStackBody
 }
@@ -105,13 +110,15 @@ func registerStackRemove(r *httpx.Router, d StacksDeps) {
 			return removalPreview(ctx, d, in)
 		})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "removeStack", Method: http.MethodPost, Path: "/api/env/{envId}/stacks/{stackId}/remove",
 		Summary: "Remove a stack",
-		Description: "Removes everything the stack owns as a job, answering 202 with the job ID at once: its services or containers, then a bounded wait until its tasks or containers are gone, then its networks, then its own secrets and configs, then the volumes the request names, then the definition. " +
+		Description: "Removes everything the stack owns as a job, answering, without wait, 202 with the job ID at once: its services or containers, then a bounded wait until its tasks or containers are gone, then its networks, then its own secrets and configs, then the volumes the request names, then the definition. " +
 			"External networks, secrets, configs and volumes are never touched, and a volume is deleted only when the request names it and it carries this stack's labels on that node. " +
 			"The name must be typed exactly (422 confirm_mismatch). With keepDefinition the files, variables and revisions stay and the stack reads Not deployed. A failure part-way leaves what was removed removed and keeps the definition. " +
 			"Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked and nothing is stored. A stack that is gone is 404. " +
+			stackJobLimits +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. " +
 			"Writes one stack.removed audit row when the job ends. Needs stacks.delete (Env Admin).",
 		Tags: []string{"stacks"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermStacksDelete, Scope: rbac.ScopeEnvironment},
@@ -250,7 +257,7 @@ func removeStack(ctx context.Context, d StacksDeps, in *RemoveStackInput) (*Remo
 	var rres stackops.RemoveResult
 	input := stackops.RemoveInput{
 		EnvID: env.ID, NodeID: node, Stack: st, Volumes: volumes, KeepDefinition: in.Body.KeepDefinition,
-		Caller: stackops.Caller{Principal: p, Actor: p.Name}, ClaimActor: claimActorOf(p), Store: repo, Masker: stacks.NewMasker(nil, nil),
+		Caller: stackops.Caller{Principal: p, Actor: p.Name}, ClaimActor: claimActorOf(p), Store: repo,
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, mode: stackops.ModeRemove, kind: stackops.ModeRemove, userAgent: in.UserAgent, jobKind: stackRemoveJobKind,

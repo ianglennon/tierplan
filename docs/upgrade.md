@@ -142,6 +142,14 @@ environment table in the [README](../README.md)). TierPlan then starts at 5 minu
 the lifetime in steps over the following weeks while the certificate stays trusted, up to one
 year. It starts again at 5 minutes after a restore from a backup.
 
+## Scripts that start jobs
+
+A script, a CI job or a dashboard that starts deploys, pulls, scans or other jobs through the API may notice these after an upgrade:
+
+- **One API token can have at most 3 jobs running at once**, where it was 5 before. This holds for a service account's token too. Its owner can still have 5 running in all. A script that starts more with one token gets `429` with `Retry-After` for the fourth: give it a second token, or let it wait for a job to end.
+- **A job can end `interrupted`.** TierPlan stopped while the job ran. A script that checks for `done` needs no change. One that lists the states it expects should add this one.
+- **The result of a job is kept for 7 days and survives a restart**, so a script can read it later. A start can also be sent again without starting anything twice: see [Sending a start again](api.md#sending-a-start-again).
+
 ## After the upgrade
 
 - Agents reconnect on their own. Give them a short grace period, then look at Settings,

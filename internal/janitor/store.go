@@ -122,6 +122,9 @@ var ErrEvidenceNotFound = errors.New("janitor: no evidence for this item")
 type RunStore interface {
 	// CreateRun puts a run on record. It is called before the run removes anything.
 	CreateRun(ctx context.Context, run Run) error
+	// DiscardRun takes back the record of a run that never started. A run that has a job or has ended is
+	// ErrRunNotFound and stays.
+	DiscardRun(ctx context.Context, runID string) error
 	// SetState moves a run that is not over to a state and gives it its job. It changes nothing
 	// of a run that has ended.
 	SetState(ctx context.Context, runID, state, jobID string) error
@@ -169,6 +172,18 @@ func (s *SQLStore) CreateRun(ctx context.Context, run Run) error {
 	})
 	if err != nil {
 		return fmt.Errorf("record the janitor run: %w", err)
+	}
+	return nil
+}
+
+// DiscardRun implements RunStore.
+func (s *SQLStore) DiscardRun(ctx context.Context, runID string) error {
+	n, err := s.St.Q.DiscardJanitorRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("discard the janitor run: %w", err)
+	}
+	if n == 0 {
+		return ErrRunNotFound
 	}
 	return nil
 }

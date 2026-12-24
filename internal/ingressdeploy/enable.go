@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,9 +21,11 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/netspace"
+	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/proto/ingresswire"
 )
 
 // JobKindEnable is the kind of the job that enables an environment's ingress.
@@ -126,13 +129,39 @@ func (e *LockedError) Error() string {
 // stepError is a step that failed: the item's code and the cause, which is logged and not put in a job.
 type stepError struct {
 	code string
-	// detail is the engine's own words, safe to show; empty for the token step.
+	// detail is the engine's own words, or a sentence of TierPlan's; empty for the token step. It is masked (maskDetail)
+	// before it reaches a job.
 	detail string
 	err    error
 }
 
 func (e *stepError) Error() string { return e.code + ": " + e.err.Error() }
 func (e *stepError) Unwrap() error { return e.err }
+
+// The forms of the two secrets of the ingress that an engine could repeat: a join token of a proxy or an agent (the prefix,
+// the environment and the secret), and the content of the virtual IP's key file (KeepalivedSecretContent).
+var (
+	joinTokenShape = regexp.MustCompile(`(?:` + regexp.QuoteMeta(ingresswire.TokenPrefix) + `|` +
+		regexp.QuoteMeta(ingresswire.AgentTokenPrefix) + `)[0-9A-Za-z-]+_[0-9A-Za-z_-]{16,}`)
+	keyFileShape = regexp.MustCompile(`hex:[0-9A-Fa-f]{64}`)
+)
+
+// minMaskDetail is the shortest given value maskDetail replaces: a shorter one cannot be told from the words around it.
+const minMaskDetail = 4
+
+// maskDetail hides what is secret in a text before it becomes a job item's detail, which is stored and shown to everyone who
+// sees the environment: the given values, which are what the run holds at that point, then any join token or key file content
+// by its form, since a run does not keep those for longer than it has to, and any TierPlan API token.
+func maskDetail(text string, secrets ...string) string {
+	for _, v := range secrets {
+		if len(v) >= minMaskDetail {
+			text = strings.ReplaceAll(text, v, redact.Placeholder)
+		}
+	}
+	text = joinTokenShape.ReplaceAllString(text, redact.Placeholder)
+	text = keyFileShape.ReplaceAllString(text, redact.Placeholder)
+	return redact.MaskTokens(text)
+}
 
 // live is what the swarm holds of the ingress objects.
 type live struct {
@@ -303,7 +332,7 @@ func (s *Service) startEnable(ctx context.Context, kind, owner string, info EnvI
 		return "", &PreflightError{Findings: findings}
 	}
 	attached := make(chan struct{})
-	job, err := s.d.Jobs.Start(jobs.Spec{Kind: kind, EnvID: envID, Owner: owner, Items: items},
+	job, err := s.d.Jobs.StartFor(ctx, jobs.Spec{Kind: kind, EnvID: envID, Owner: owner, Items: items},
 		func(jctx context.Context, r *jobs.Reporter) {
 			defer release()
 			select {
@@ -405,7 +434,7 @@ func (s *Service) clearEnableFailed(ctx context.Context, envID string) {
 func (e *enableRun) stop(item, state, code, detail string) {
 	e.release()
 	if detail != "" {
-		e.r.Detail(item, detail)
+		e.r.Detail(item, maskDetail(detail))
 	}
 	msg := codeMessages[code]
 	if code == jobs.CodeCancelled {

@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -61,6 +62,10 @@ func runAuditVerify(cmd *cobra.Command) error {
 			"directory that holds %s (looked in %s)", vault.KeyFile, cfg.DataDir))
 	}
 	if err != nil {
+		return fail(err)
+	}
+
+	if err := backup.RollbackPending(cfg.DataDir); err != nil {
 		return fail(err)
 	}
 

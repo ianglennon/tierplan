@@ -11,11 +11,13 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,11 +30,14 @@ import (
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/instance"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/internal/vault"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The restore routes (plan 03-25, D-30): upload, check and apply.
@@ -66,7 +71,7 @@ func (f *authFixture) restoreDeps(log *slog.Logger) api.RestoreDeps {
 	return api.RestoreDeps{
 		Uploads: h.uploads, Vault: f.v, Audit: f.aud, Instance: f.inst,
 		Limiter: auth.NewIPLimiter(12*time.Second, burst, 10*time.Minute, f.clk.now),
-		DataDir: f.dataInfo.Path, AppVersion: "v9.9.9", Now: f.clk.now, Log: log,
+		DataDir: f.dataInfo.Path, AppVersion: "v9.9.9", Now: f.clk.now, Log: log, Jobs: f.jobHub,
 		Restart: func(swap func(context.Context) error) bool {
 			if h.refuse {
 				return false
@@ -75,6 +80,16 @@ func (f *authFixture) restoreDeps(log *slog.Logger) api.RestoreDeps {
 			return true
 		},
 	}
+}
+
+// restoreJobs gives the fixture the job hub the Settings restore starts its job in and the job route reads, with the job
+// record behind it as the server has, and builds the routes again with it.
+func (f *authFixture) restoreJobs(t *testing.T) *jobs.Hub {
+	t.Helper()
+	f.jobHub = jobs.New(jobs.Options{Store: jobstore.New(f.st, nil, slog.New(slog.DiscardHandler))})
+	t.Cleanup(f.jobHub.Close)
+	f.h = f.build(t)
+	return f.jobHub
 }
 
 // makeBackup builds a backup of a second instance: its own database and master
@@ -223,6 +238,7 @@ func TestRestoreApplyByAnInstanceAdminSwapsInTheBackupOnceTheServerHasStopped(t 
 	t.Parallel()
 	f := newAuthFixture(t, config.Config{})
 	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
 	cookie, csrf := f.signIn(t, "admin", false)
 	id := uploadedID(t, f.upload(t, cookie, csrf, makeBackup(t, "Old lab", "oldadmin", "")))
 
@@ -256,6 +272,9 @@ func TestRestoreApplyByAnInstanceAdminSwapsInTheBackupOnceTheServerHasStopped(t 
 	m, pending, err := backup.ReadMarker(f.dataInfo.Path)
 	if err != nil || !pending {
 		t.Fatalf("marker after the swap = %+v, %v, %v", m, pending, err)
+	}
+	if started := hub.List(nil); len(started) != 1 || m.JobID != started[0].ID {
+		t.Fatalf("the marker names the job %q, want the one job of the accepted restore: %+v", m.JobID, started)
 	}
 	if left, _ := filepath.Glob(filepath.Join(f.dataInfo.Path, "restore-staging", "*")); len(left) != 0 {
 		t.Fatalf("the swap left %v in the staging directory", left)
@@ -304,6 +323,7 @@ func TestRestoreApplyWhenARestartIsAlreadyPendingDiscardsThePreparedCopy(t *test
 	t.Parallel()
 	f := newAuthFixture(t, config.Config{})
 	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
 	cookie, csrf := f.signIn(t, "admin", false)
 	id := uploadedID(t, f.upload(t, cookie, csrf, makeBackup(t, "Old lab", "oldadmin", "")))
 	f.restoreDeps(slog.New(slog.DiscardHandler)) // creates the hook
@@ -316,6 +336,18 @@ func TestRestoreApplyWhenARestartIsAlreadyPendingDiscardsThePreparedCopy(t *test
 	left, _ := filepath.Glob(filepath.Join(f.dataInfo.Path, "restore-staging", "r-*"))
 	if len(left) != 0 {
 		t.Fatalf("a refused restart left a staged database: %v", left)
+	}
+	// The job that was started for it has no restart to wait for, so it is cancelled and nobody is told of it.
+	started := hub.List(nil)
+	if len(started) != 1 {
+		t.Fatalf("jobs after a refused restart = %d, want the one that was started and cancelled", len(started))
+	}
+	ended, err := hub.Wait(testsupport.Context(t), started[0].ID)
+	if err != nil || ended.State != jobs.JobCancelled {
+		t.Fatalf("the job of a refused restart = %q (%v), want cancelled", ended.State, err)
+	}
+	if strings.Contains(rec.Body.String(), ended.ID) {
+		t.Fatalf("the refusal names the job: %s", rec.Body)
 	}
 }
 
@@ -576,6 +608,7 @@ func TestRestoreTwoConcurrentAppliesOfOneUploadGiveOne202AndOne409(t *testing.T)
 	t.Parallel()
 	f := newAuthFixture(t, config.Config{})
 	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
 	cookie, csrf := f.signIn(t, "admin", false)
 	id := uploadedID(t, f.upload(t, cookie, csrf, makeBackup(t, "Old lab", "oldadmin", "")))
 
@@ -614,6 +647,182 @@ func TestRestoreTwoConcurrentAppliesOfOneUploadGiveOne202AndOne409(t *testing.T)
 	if len(f.restore.swaps) != 1 {
 		t.Fatalf("restarts requested = %d, want 1", len(f.restore.swaps))
 	}
+	if n := len(hub.List(nil)); n != 1 {
+		t.Fatalf("jobs after two restores at once = %d, want the accepted one's only", n)
+	}
+}
+
+// restoreAccepted is the part of the Settings restore's 202 that names its job.
+type restoreAccepted struct {
+	Restarting bool   `json:"restarting"`
+	JobID      string `json:"jobId"`
+	StatusURL  string `json:"statusUrl"`
+}
+
+// readyRestore is a signed-in instance admin of "Home lab" with a backup uploaded, and the apply that restores it.
+func readyRestore(t *testing.T, f *authFixture) (cookie string, apply func() *httptest.ResponseRecorder) {
+	t.Helper()
+	cookie, csrf := f.signIn(t, "admin", false)
+	id := uploadedID(t, f.upload(t, cookie, csrf, makeBackup(t, "Old lab", "oldadmin", "")))
+	return cookie, func() *httptest.ResponseRecorder {
+		t.Helper()
+		return f.restoreCall(t, cookie, csrf, "apply", map[string]string{"uploadId": id, "passphrase": restorePass, "confirm": "Home lab"})
+	}
+}
+
+func TestRestoreApplyAnswersTheJobThatASignedInAdminReads(t *testing.T) {
+	t.Parallel()
+	f := newAuthFixture(t, config.Config{})
+	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
+	cookie, apply := readyRestore(t, f)
+	_, secret := mintModeToken(t, f, "admin", "read")
+
+	rec := apply()
+	var got restoreAccepted
+	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &got) != nil || !got.Restarting || got.JobID == "" {
+		t.Fatalf("apply = %d %s, want 202 restarting with a jobId", rec.Code, rec.Body)
+	}
+	if got.StatusURL != "/api/jobs/"+got.JobID || rec.Header().Get("Location") != got.StatusURL || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("statusUrl %q, Location %q, Retry-After %q for the job %s", got.StatusURL, rec.Header().Get("Location"), rec.Header().Get("Retry-After"), got.JobID)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q", cc)
+	}
+	// The page does not show the ID, so the log names it (docs/backup.md).
+	if logs := f.logs.String(); !strings.Contains(logs, `"msg":"restore accepted, TierPlan restarts to swap the database in","job":"`+got.JobID+`"`) {
+		t.Errorf("the log does not name the job of the accepted restore: %s", logs)
+	}
+
+	job, ok := hub.Get(got.JobID)
+	if !ok {
+		t.Fatal("the hub does not have the job")
+	}
+	if job.Kind != "backup_restore" || job.State != jobs.JobRunning || job.EnvID != "" || job.Owner != "" || job.TokenID != "" {
+		t.Errorf("job = kind %q state %q env %q owner %q token %q, want a running backup_restore that is nobody's", job.Kind, job.State, job.EnvID, job.Owner, job.TokenID)
+	}
+	if len(job.Items) != 1 || job.Items[0].ID != "restore" || job.Items[0].Label != "Restore the backup" {
+		t.Errorf("items = %+v, want the one item of the restore", job.Items)
+	}
+	// Its row is written before the restart is requested, so the database that is replaced already holds it.
+	var rows int
+	if err := f.st.Read.QueryRow(`SELECT COUNT(*) FROM jobs WHERE id = ? AND kind = 'backup_restore' AND env_id IS NULL AND owner = '' AND token_id = ''`, got.JobID).Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("stored rows of the job = %d (%v), want 1", rows, err)
+	}
+
+	read := f.call(t, authReq{method: http.MethodGet, path: got.StatusURL, cookie: cookie})
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"kind":"backup_restore"`) || !strings.Contains(read.Body.String(), `"state":"running"`) {
+		t.Errorf("the admin's session reads the job = %d %s, want 200 running", read.Code, read.Body)
+	}
+	if byToken := f.bearerDo(t, secret, http.MethodGet, got.StatusURL, ""); byToken.Code != http.StatusNotFound || problemType(t, byToken) != "job_not_found" {
+		t.Errorf("a token of that admin reads the job = %d %s, want 404 job_not_found", byToken.Code, byToken.Body)
+	}
+}
+
+// The restore job is nobody's, so it is not counted against the caps of the admin who asks for it.
+func TestRestoreApplyIsNotHeldBackByTheAdminsRunningJobs(t *testing.T) {
+	t.Parallel()
+	f := newAuthFixture(t, config.Config{})
+	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
+	_, apply := readyRestore(t, f)
+	for i := range jobs.DefaultMaxRunningPerUser {
+		if _, err := hub.Start(jobs.Spec{Kind: "pull", Owner: "user:id-admin"}, func(ctx context.Context, _ *jobs.Reporter) { <-ctx.Done() }); err != nil {
+			t.Fatalf("job %d: %v", i+1, err)
+		}
+	}
+	if rec := apply(); rec.Code != http.StatusAccepted || !strings.Contains(rec.Body.String(), `"jobId"`) {
+		t.Fatalf("apply with five jobs running = %d %s, want 202 with a jobId", rec.Code, rec.Body)
+	}
+}
+
+func TestRestoreRefusedStartsNoJob(t *testing.T) {
+	t.Parallel()
+	f := newAuthFixture(t, config.Config{})
+	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
+	cookie, csrf := f.signIn(t, "admin", false)
+	apply := func(id, passphrase, confirm string) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.restoreCall(t, cookie, csrf, "apply", map[string]string{"uploadId": id, "passphrase": passphrase, "confirm": confirm})
+	}
+	refused := func(name string, rec *httptest.ResponseRecorder, code int, problem string) {
+		t.Helper()
+		if rec.Code != code || problemType(t, rec) != problem {
+			t.Errorf("%s = %d %s, want %d %s", name, rec.Code, rec.Body, code, problem)
+		}
+		if strings.Contains(rec.Body.String(), "jobId") || rec.Header().Get("Location") != "" {
+			t.Errorf("%s names a job: %s", name, rec.Body)
+		}
+		if started := hub.List(nil); len(started) != 0 {
+			t.Errorf("%s started a job: %+v", name, started)
+		}
+	}
+
+	junk := uploadedID(t, f.upload(t, cookie, csrf, []byte("this is not a backup of anything at all")))
+	refused("a file that is not a backup", apply(junk, restorePass, "Home lab"), http.StatusUnprocessableEntity, "not_a_backup")
+	// One upload waits at a time, so the junk goes before the backup comes.
+	if rec := f.discardUpload(t, cookie, csrf); rec.Code != http.StatusNoContent {
+		t.Fatalf("discard = %d %s", rec.Code, rec.Body)
+	}
+	id := uploadedID(t, f.upload(t, cookie, csrf, makeBackup(t, "Old lab", "oldadmin", "")))
+	refused("the wrong name", apply(id, restorePass, "Old lab"), http.StatusUnprocessableEntity, "confirm_mismatch")
+	refused("the wrong passphrase", apply(id, "not the passphrase 123", "Home lab"), http.StatusUnprocessableEntity, "backup_unreadable")
+	if len(f.restore.swaps) != 0 {
+		t.Fatalf("a refused restore requested %d restarts", len(f.restore.swaps))
+	}
+
+	// Another restore under way: the accepted one has its job and the second adds none.
+	if rec := apply(id, restorePass, "Home lab"); rec.Code != http.StatusAccepted {
+		t.Fatalf("apply = %d %s", rec.Code, rec.Body)
+	}
+	if rec := apply(id, restorePass, "Home lab"); rec.Code != http.StatusConflict || problemType(t, rec) != "restore_busy" {
+		t.Errorf("a second restore = %d %s, want 409 restore_busy", rec.Code, rec.Body)
+	}
+	if n := len(hub.List(nil)); n != 1 {
+		t.Errorf("jobs = %d, want the accepted restore's only", n)
+	}
+}
+
+// A restore whose job cannot be written is refused before anything is swapped (D-08), and leaves nothing that would stand in
+// the way of the next one.
+func TestRestoreIsRefusedWhenItsJobCannotBeRecorded(t *testing.T) {
+	t.Parallel()
+	f := newAuthFixture(t, config.Config{})
+	f.inst.Apply("Home lab", "")
+	hub := f.restoreJobs(t)
+	_, apply := readyRestore(t, f)
+	if _, err := f.st.Write.Exec(`CREATE TRIGGER no_jobs BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, 'test: no jobs'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := apply()
+	if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("apply = %d %s (Retry-After %q), want 503 jobs_unavailable with Retry-After", rec.Code, rec.Body, rec.Header().Get("Retry-After"))
+	}
+	if got := problemDetail(t, rec); got != notRecordedDetail {
+		t.Errorf("detail = %q, want %q", got, notRecordedDetail)
+	}
+	if strings.Contains(rec.Body.String(), "test: no jobs") {
+		t.Errorf("the answer carries the database's error: %s", rec.Body)
+	}
+	if len(f.restore.swaps) != 0 {
+		t.Fatal("a restart was requested for a restore that has no record")
+	}
+	if started := hub.List(nil); len(started) != 0 {
+		t.Errorf("a job is left in the hub: %+v", started)
+	}
+	noTrace(t, f.dataInfo.Path, true)
+	if got := f.audits(t, "backup.failed"); len(got) != 1 || got[0].Reason != "failed" || got[0].Result != "failure" {
+		t.Errorf("backup.failed = %+v, want one failure with the reason failed", got)
+	}
+
+	if _, err := f.st.Write.Exec(`DROP TRIGGER no_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := apply(); rec.Code != http.StatusAccepted {
+		t.Fatalf("the next restore = %d %s, want 202", rec.Code, rec.Body)
+	}
 }
 
 // wizardFixture is a fresh install: no user yet, a setup token, and the restore
@@ -626,6 +835,8 @@ type wizardFixture struct {
 	dataDir string
 	restore *restoreHook
 	clk     *fakeClock
+	// jobs is the hub the restore routes are given: the wizard's restore must leave it empty.
+	jobs *jobs.Hub
 }
 
 func newWizardFixture(t *testing.T) *wizardFixture {
@@ -649,10 +860,12 @@ func newWizardFixture(t *testing.T) *wizardFixture {
 	token, _ := auth.ReadTokenFile(dataDir)
 	clk := &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	hook := &restoreHook{uploads: backup.NewUploads(dataDir, 0)}
+	hub := jobs.New(jobs.Options{})
+	t.Cleanup(hub.Close)
 
 	r := httpx.New(httpx.Options{Auditor: aud, Logger: log, PublicOrigin: inst.PublicOrigin})
 	api.RegisterRestore(r, api.RestoreDeps{
-		Uploads: hook.uploads, Vault: v, Audit: aud, Instance: inst, DataDir: dataDir, AppVersion: "v9.9.9", Now: clk.now, Log: log,
+		Uploads: hook.uploads, Vault: v, Audit: aud, Instance: inst, DataDir: dataDir, AppVersion: "v9.9.9", Now: clk.now, Log: log, Jobs: hub,
 		Setup: api.SetupDeps{
 			Gate: gate, Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, clk.now),
 			Audit: aud, Store: st, Instance: inst, Log: log,
@@ -665,7 +878,7 @@ func newWizardFixture(t *testing.T) *wizardFixture {
 	if err := httpx.VerifyAllGuarded(r); err != nil {
 		t.Fatal(err)
 	}
-	return &wizardFixture{h: r.Handler(), st: st, v: v, token: token, dataDir: dataDir, restore: hook, clk: clk}
+	return &wizardFixture{h: r.Handler(), st: st, v: v, token: token, dataDir: dataDir, restore: hook, clk: clk, jobs: hub}
 }
 
 func (w *wizardFixture) upload(t *testing.T, token string, file []byte) *httptest.ResponseRecorder {
@@ -730,6 +943,37 @@ func TestWizardRestoreWithTheSetupTokenUploadsChecksAndRestoresOnAFreshInstall(t
 	var source string
 	if err := st.Read.QueryRow(`SELECT json_extract(details, '$.source') FROM audit_log WHERE action = 'backup.restored'`).Scan(&source); err != nil || source != "wizard" {
 		t.Fatalf("backup.restored source = %q, %v, want wizard", source, err)
+	}
+}
+
+// The wizard's restore has no session, so nobody could read a job of it (D-31): it starts none, and its answer on the public
+// route stays exactly what it was.
+func TestWizardRestoreStartsNoJob(t *testing.T) {
+	t.Parallel()
+	w := newWizardFixture(t)
+	id := uploadedID(t, w.upload(t, w.token, makeBackup(t, "Old lab", "oldadmin", "")))
+
+	rec := w.call(t, "apply", map[string]string{"setupToken": w.token, "uploadId": id, "passphrase": restorePass})
+	if rec.Code != http.StatusAccepted || rec.Body.String() != "{\"restarting\":true}\n" {
+		t.Fatalf("apply = %d %q, want 202 with restarting alone", rec.Code, rec.Body)
+	}
+	names := slices.Sorted(maps.Keys(rec.Header()))
+	want := []string{"Cache-Control", "Content-Security-Policy", "Content-Type", "Referrer-Policy", "X-Content-Type-Options"}
+	if !slices.Equal(names, want) || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("headers = %v with Cache-Control %q, want %v with no-store", names, rec.Header().Get("Cache-Control"), want)
+	}
+	if started := w.jobs.List(nil); len(started) != 0 {
+		t.Errorf("the wizard's restore started a job: %+v", started)
+	}
+	if len(w.restore.swaps) != 1 {
+		t.Fatalf("restarts requested = %d, want 1", len(w.restore.swaps))
+	}
+	if err := w.restore.swaps[0](context.Background()); err != nil {
+		t.Fatalf("swap: %v", err)
+	}
+	m, pending, err := backup.ReadMarker(w.dataDir)
+	if err != nil || !pending || m.JobID != "" {
+		t.Fatalf("marker = %+v, %v, %v; want one without a job", m, pending, err)
 	}
 }
 

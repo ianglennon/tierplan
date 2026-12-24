@@ -148,6 +148,20 @@ func (q *Queries) DeleteJanitorNodePolicy(ctx context.Context, arg DeleteJanitor
 	return result.RowsAffected()
 }
 
+const discardJanitorRun = `-- name: DiscardJanitorRun :execrows
+DELETE FROM janitor_runs WHERE id = ? AND finished_at = 0 AND job_id = ''
+`
+
+// Takes back the record of a run whose job was refused: it never started. A run that has a job or has
+// ended is never deleted by this.
+func (q *Queries) DiscardJanitorRun(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, discardJanitorRun, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const finishJanitorRun = `-- name: FinishJanitorRun :execrows
 UPDATE janitor_runs
 SET state = ?, reason = ?, finished_at = ?,

@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/api"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/jobs"
@@ -663,5 +664,118 @@ func TestACMEStreamRefusesOtherJobsAndCarriesNoSecrets(t *testing.T) {
 				t.Errorf("no failed step carries a class code: %+v", done.Items)
 			}
 		}
+	}
+}
+
+// linkedRun requires a 202 that links the run it started: the job's ID, its status URL in the body and in Location, and a
+// Retry-After. It returns the two.
+func linkedRun(t *testing.T, rec *httptest.ResponseRecorder) (id, statusURL string) {
+	t.Helper()
+	id = startRun(t, rec)
+	var b api.HTTPSACMERunStartBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	want := "/api/jobs/" + id
+	if b.StatusURL != want || rec.Header().Get("Location") != want || rec.Header().Get("Retry-After") != "2" {
+		t.Fatalf("statusUrl %q, Location %q, Retry-After %q; want %q, %q and 2",
+			b.StatusURL, rec.Header().Get("Location"), rec.Header().Get("Retry-After"), want, want)
+	}
+	return id, b.StatusURL
+}
+
+// followRun reads the status URL as the admin who started the run and requires the ACME job in the state.
+func (f *acmeFix) followRun(t *testing.T, statusURL, state string) {
+	t.Helper()
+	rec := f.get(t, statusURL)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s: %d %s, want 200", statusURL, rec.Code, rec.Body)
+	}
+	var job api.JobBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.Kind != acme.JobKind || job.EnvID != "" || job.State != state {
+		t.Errorf("GET %s: kind %q, envId %q, state %q; want %q, none and %q", statusURL, job.Kind, job.EnvID, job.State, acme.JobKind, state)
+	}
+}
+
+// Issue and renew link the job they started, which the admin follows on the unified route to its end; a certificate that is
+// already in place has no job to link (D-27, D-39).
+func TestHTTPSACMERunAnswersLinkTheJob(t *testing.T) {
+	t.Parallel()
+	f := newACMEFix(t, acmeOpts{})
+	f.register(t, "")
+	release := f.fake.HoldFinalize()
+
+	id, statusURL := linkedRun(t, f.issue(t))
+	f.followRun(t, statusURL, jobs.JobRunning)
+	f.releaseFinalize(t, release)
+	f.awaitRun(t, id)
+	// The account step was skipped, so the hub's copy is partial and the answer says done.
+	f.followRun(t, statusURL, jobs.JobDone)
+
+	rec := f.issue(t)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("issue with the certificate in place: %d %s, want 200", rec.Code, rec.Body)
+	}
+	var reused map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &reused); err != nil {
+		t.Fatal(err)
+	}
+	if reused["reused"] != true || reused["jobId"] != nil || reused["statusUrl"] != nil {
+		t.Errorf("answer = %s, want reused with no jobId and no statusUrl", rec.Body)
+	}
+	for _, h := range []string{"Location", "Retry-After"} {
+		if got := rec.Header().Get(h); got != "" {
+			t.Errorf("a reused certificate carries %s %q, want none", h, got)
+		}
+	}
+
+	f.clock.Advance(time.Minute)
+	id, statusURL = linkedRun(t, f.send(t, http.MethodPost, "/api/https/acme/renew", ""))
+	f.awaitRun(t, id)
+	f.followRun(t, statusURL, jobs.JobDone)
+}
+
+// An admin with five jobs running is told so, with a Retry-After; no run starts and the audit row records the refusal
+// (D-40).
+func TestHTTPSACMERunAtTheJobCapIs429(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, path, action string
+		prepare            func(t *testing.T, f *acmeFix)
+	}{
+		{"issue", "/api/https/acme/issue", audit.ActionHTTPSIssueRequested, func(t *testing.T, f *acmeFix) { f.register(t, "") }},
+		{"renew", "/api/https/acme/renew", audit.ActionHTTPSRenewRequested, func(t *testing.T, f *acmeFix) { f.issued(t) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newACMEFix(t, acmeOpts{})
+			tc.prepare(t, f)
+			orders := f.ordersSeen()
+			fillOwnersCap(t, f.hub, "", "user:id-admin")
+
+			rec := f.send(t, http.MethodPost, tc.path, "")
+			assertRefusedAtCap(t, rec, "too_many_jobs")
+			if got, want := problemDetail(t, rec), "You already have 5 jobs running. Wait for one to finish."; got != want {
+				t.Errorf("detail = %q, want %q", got, want)
+			}
+			if n := f.ordersSeen(); n != orders {
+				t.Errorf("the CA saw %d orders after a refused start, want %d", n, orders)
+			}
+			if got := f.status(t).ACME.ActiveRun; got != nil {
+				t.Errorf("a refused start left a run: %+v", got)
+			}
+			var refused []httpsRow
+			for _, row := range rowsOf(f.httpsRows(t), tc.action) {
+				if row.Result == "failure" {
+					refused = append(refused, row)
+				}
+			}
+			if len(refused) != 1 || refused[0].Reason != "too_many_jobs" {
+				t.Errorf("refusal rows of %s = %+v, want one with reason too_many_jobs", tc.action, refused)
+			}
+		})
 	}
 }

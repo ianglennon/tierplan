@@ -47,6 +47,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/shells"
@@ -309,6 +310,16 @@ func NewRouter(d RouterDeps) *httpx.Router {
 		ingressConnect = http.NotFoundHandler()
 	}
 	r.IngressConnect(ingressConnect)
+	// The waits of the job route and of the start routes are one limiter and one stop signal, so both get the same JobWaits
+	// (D-13). A server sets it; a router built without one gets its own here. The routes that start a job share the one
+	// JobStarts, so it is made before any of them is registered.
+	if d.Jobs.Waits == nil {
+		d.Jobs.Waits = api.NewJobWaits(0)
+	}
+	starts := api.NewJobStarts(d.Jobs)
+	d.Pulls.Starts, d.Stacks.Starts, d.Updates.Starts = starts, starts, starts
+	d.VulnScan.Starts, d.Janitor.Starts, d.Services.Starts = starts, starts, starts
+	d.IngressDeploy.Starts, d.HTTPS.Starts = starts, starts
 	api.RegisterSystem(r, d.System)
 	api.RegisterSetup(r, d.Setup)
 	api.RegisterAuth(r, d.Auth)
@@ -612,6 +623,21 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		_ = backup.RemoveMarker(info.Path)
 		pending = false
 	}
+	// A rollback that an earlier process began is not a pending restore any more: it is finished, if it was cut short, and
+	// its outcome recorded. A marker that says the files are back moves and deletes nothing, since the database may have
+	// been in use since.
+	rolledBack := false
+	if pending && marker.State != "" {
+		if marker.State == backup.MarkerRollingBack {
+			log.Warn("finishing the rollback of a restore that was interrupted")
+			if rbErr := backup.RollbackRestore(info.Path, marker); rbErr != nil {
+				return nil, fmt.Errorf("finish rolling back a restore: %w", rbErr)
+			}
+		}
+		rolledBack, pending = true, false
+	}
+	// cause is why the rolled back restore could not start, when this process saw it.
+	var cause error
 	// Nothing staged or uploaded before this start is of any use to it.
 	if err := backup.ClearStaging(info.Path); err != nil {
 		log.Warn("could not clear the restore staging directory", "error", err)
@@ -625,16 +651,27 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		log.Error("the start failed for a reason unrelated to the restored data; the restore is kept and tried again at the next start", "error", err)
 	} else if err != nil && pending {
 		log.Error("the restored database could not start; going back to the pre-restore snapshot", "error", err)
-		if rbErr := rollbackRestore(ctx, cfg, log, info.Path, marker, err); rbErr != nil {
+		if rbErr := backup.RollbackRestore(info.Path, marker); rbErr != nil {
 			return nil, fmt.Errorf("%w (and going back to the snapshot failed: %w)", err, rbErr)
 		}
-		pending = false
+		rolledBack, pending, cause = true, false, err
 		srv, err = assemble(ctx, cfg, log, bo, info, unlock, socketPath)
 	}
 	if err != nil {
 		return nil, err
 	}
+	if rolledBack {
+		recordRollback(ctx, srv, log, info.Path, marker, cause)
+	}
 	if pending {
+		// The start was good on the database that is live, so the restore's job is told how it ended (D-30). It comes before
+		// the marker goes: a process that dies in between writes it again at the next start, which changes nothing. A failed
+		// write is logged and the marker still goes, since keeping it would let a later failure undo a restore that worked.
+		if marker.JobID != "" {
+			if err := jobstore.New(srv.store, nil, log).RestoreDone(context.WithoutCancel(ctx), marker.JobID, api.RestoreJobKind, api.RestoreJobLabel, marker.Started); err != nil {
+				log.Error("could not record how the restore ended", "job", marker.JobID, "error", err)
+			}
+		}
 		if err := backup.RemoveMarker(info.Path); err != nil {
 			log.Warn("restore completed but its marker could not be removed", "error", err)
 		} else {
@@ -701,35 +738,49 @@ func (e restoredStateError) Error() string      { return e.err.Error() }
 func (e restoredStateError) Unwrap() error      { return e.err }
 func (restoredStateError) Is(target error) bool { return target == errRestoredState }
 
-// rollbackRestore puts the pre-restore snapshot back as the database and records
-// backup.failed (stage restore_boot) in its audit chain. The audit entry is best
-// effort: a rollback that worked is not undone because the note about it did not.
-func rollbackRestore(ctx context.Context, cfg config.Config, log *slog.Logger, dir string, m backup.Marker, cause error) error {
-	if err := backup.RollbackRestore(dir, m); err != nil {
-		return err
+// causeNotRecorded stands for the cause of a rolled back restore when the process that saw it did not record it.
+const causeNotRecorded = "The restored database could not start, and the reason was not recorded at the time; see the log of that start."
+
+// recordRollback ends the job of a restore that was rolled back as failed and records backup.failed (stage restore_boot) in
+// the audit chain of the database that is live again. The marker goes only when both are written; otherwise the next start
+// writes what is missing, so the audit row can repeat after a crash but is not lost. The start goes on either way. cause is
+// nil when an earlier process saw it.
+func recordRollback(ctx context.Context, srv *Server, log *slog.Logger, dir string, m backup.Marker, cause error) {
+	ctx = context.WithoutCancel(ctx)
+	// The row of the job reads running or interrupted; this writes over it (D-30). A restore from the setup wizard has none.
+	recorded := true
+	if m.JobID != "" {
+		if err := jobstore.New(srv.store, nil, log).RestoreRolledBack(ctx, m.JobID, api.RestoreJobKind, api.RestoreJobLabel, m.Started); err != nil {
+			log.Error("could not record how the restore ended; the next start tries again", "job", m.JobID, "error", err)
+			recorded = false
+		}
 	}
-	vlt, err := vault.LoadOrCreate(cfg.EncryptionKey, dir, slog.New(slog.DiscardHandler))
-	if err != nil {
-		log.Error("could not record the failed restore: load the encryption key", "error", err)
-		return nil
+	if !m.Audited {
+		why := causeNotRecorded
+		if cause != nil {
+			why = cause.Error()
+		}
+		if err := srv.audit.Record(ctx, audit.Entry{
+			Actor:      audit.SystemRestore,
+			Action:     audit.ActionBackupFailed,
+			TargetType: "backup",
+			Result:     audit.ResultFailure,
+			Reason:     "restore_boot",
+			Details:    map[string]string{"stage": "restore_boot", "error": why},
+		}); err != nil {
+			log.Error("could not record the failed restore; the next start tries again", "error", err)
+			return
+		}
 	}
-	st, err := store.Open(ctx, dir)
-	if err != nil {
-		log.Error("could not record the failed restore: open the database", "error", err)
-		return nil
+	if !recorded {
+		if err := backup.MarkAudited(dir, m); err != nil {
+			log.Warn("could not note that the failed restore is in the audit log", "error", err)
+		}
+		return
 	}
-	defer func() { _ = st.Close() }()
-	if err := audit.NewWriter(st, vlt, log, nil).Record(ctx, audit.Entry{
-		Actor:      audit.SystemRestore,
-		Action:     audit.ActionBackupFailed,
-		TargetType: "backup",
-		Result:     audit.ResultFailure,
-		Reason:     "restore_boot",
-		Details:    map[string]string{"stage": "restore_boot", "error": cause.Error()},
-	}); err != nil {
-		log.Error("could not record the failed restore", "error", err)
+	if err := backup.RemoveMarker(dir); err != nil {
+		log.Warn("the restore was rolled back but its marker could not be removed", "error", err)
 	}
-	return nil
 }
 
 // The budget of failed bearer-token attempts, per client address (D-12, AM-07). An address may fail
@@ -780,8 +831,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 	log.Info("database ready", attrs...)
 
-	// The jobs and the operation lock are in memory, so a deploy that was running when the last process
-	// stopped is not running now. It ends interrupted, its revision failed, and its stack reads Deploy
+	// A running job and the operation lock do not outlive their process, so a deploy that was running when the
+	// last one stopped is not running now. It ends interrupted, its revision failed, and its stack reads Deploy
 	// failed and offers a roll back (Open Q5).
 	// The stacks it lists are the ones whose hostname claims may be the failed revision's; they are put back below, once
 	// the ingress store exists (D-45).
@@ -792,6 +843,23 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 	if len(interrupted) > 0 {
 		log.Warn("stack operations that were running when the server stopped were marked interrupted", "count", len(interrupted))
+	}
+
+	// A job still recorded as running belonged to a process that is gone as well. Before anything is served each is ended
+	// as interrupted, so none reads "running" for ever (D-06). The hub built below starts empty, so no slot is held for them.
+	jobStore := jobstore.New(st, nil, log)
+	cut, err := jobStore.MarkInterrupted(ctx)
+	if err != nil {
+		_ = st.Close()
+		return nil, restoredStateError{fmt.Errorf("mark interrupted jobs: %w", err)}
+	}
+	if cut > 0 {
+		log.Warn("jobs that were running when the server stopped were marked interrupted", "count", cut)
+	}
+	// What the record no longer keeps goes before it can be read. A table too large for a moment is not a reason to stay down,
+	// and the hourly run tries again.
+	if _, err := jobStore.Purge(ctx); err != nil {
+		log.Warn("could not remove old jobs", "error", err)
 	}
 
 	// The Compose SDK that deploys a standalone stack keeps process-wide state (its Docker CLI
@@ -1151,9 +1219,11 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 
 	shellRegistry := shells.NewRegistry(nil)
-	// The job hub holds the pulls in progress. It is memory only; the audit log is the
-	// record, and Close ends every running job before the database closes (D-26).
-	jobHub := jobs.New(jobs.Options{})
+	// The job hub holds the long-running work in memory. The job store keeps the start and the end of each job, so how it
+	// went can be read after a restart (JOB-01); the audit log is still the durable record of who did what. Close ends every
+	// running job and records its end before the database closes (D-26). A job cut off by the server stopping ends interrupted:
+	// the signal context and a requested restart say that it is, before anything closes the hub (D-43).
+	jobHub := jobs.New(jobs.Options{Store: jobStore, Stopping: func() bool { return ctx.Err() != nil || restart.pending() }})
 	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
 	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
@@ -1591,7 +1661,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
-		Jobs:             api.JobsDeps{Hub: jobHub, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled},
+		Jobs:             api.JobsDeps{Hub: jobHub, Store: jobStore, Checker: checker, Log: log, Waits: jobWaits, TokensEnabled: inst.APITokensEnabled, IdempotencySecret: vlt.Subkey(vault.LabelIdempotencyHMAC)},
 		Stacks:           stacksDeps,
 		Ingress:          api.IngressDeps{Store: ingressStore, DNSProviders: acmeDNS.Providers, Audit: aud, Checker: checker, CertSweep: certMgr.SweepNow, Log: log},
 		IngressCerts:     api.IngressCertDeps{Manager: certMgr, Store: certStore, Domains: ingressStore, Audit: aud, Checker: checker, Log: log},
@@ -1625,7 +1695,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Backup: api.BackupDeps{Store: st, Vault: vlt, Audit: aud, Instance: inst, DataDir: info.Path, Dir: backupDir, Scheduler: backups, AppVersion: buildinfo.Get().Version, MaxUploadBytes: cfg.BackupMaxUpload, Log: log},
 		Restore: api.RestoreDeps{
 			Uploads: backup.NewUploads(info.Path, cfg.BackupMaxUpload), Vault: vlt, Audit: aud, Instance: inst,
-			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log,
+			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log, Jobs: jobHub,
 			// Five tries at once, then one every 12 seconds, per signed-in user.
 			Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
 			Restart: func(swap func(context.Context) error) bool { return restart.request(RestartRequest{Swap: swap}) },
@@ -1777,6 +1847,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	srv.background.Go(func() { backups.Run(bg) })
 	// Expired sessions are refused on lookup; this hourly sweep only keeps the table small.
 	srv.background.Go(func() { auth.RunSessionCleanup(bg, st, cfg.SessionIdleTimeout, nil) })
+	// The record of jobs was purged as the server was built; this keeps it within its limits.
+	srv.background.Go(func() { jobStore.RunPurge(bg) })
 	// Suppressed anonymous refusals are written every minute, and once more when
 	// bg ends, which is before Close shuts the database.
 	srv.background.Go(func() { anonAudit.Run(bg, time.Minute) })
@@ -1922,6 +1994,9 @@ func (s *Server) shutdownGitSync() {
 // environment monitors, and releases the database. Run calls it on exit; it is
 // safe to call again.
 func (s *Server) Close() error {
+	// First, so that the jobs the background work ends as it stops read interrupted, not cancelled. A server can be closed
+	// without ever having had a stop signal.
+	s.jobs.BeginStop()
 	s.stopBackground()
 	s.background.Wait()
 	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the

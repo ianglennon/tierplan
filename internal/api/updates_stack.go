@@ -176,7 +176,7 @@ func updateStackImagesInJob(ctx context.Context, d StacksDeps, ap *updates.Appli
 	l.persist = persist
 	row, err := d.repo().StartDeploy(persist, st.ID, env.ID, l.kind, l.rev.Seq, r.JobID(), p.Name)
 	if err != nil {
-		_ = d.repo().SetOutcome(persist, l.rev.ID, stackops.OutcomeFailed, "", "")
+		dropRevision(persist, d, st.ID, l.rev)
 		return stackInternal(d, "record the deploy", env.ID, err)
 	}
 	l.deploy = &row
@@ -362,7 +362,7 @@ func (su *stackUpdate) revise(ctx context.Context, actor audit.Actor, bulk, user
 	} else {
 		runID, err := uuid.NewV7()
 		if err != nil {
-			_ = repo.SetOutcome(context.WithoutCancel(ctx), rev.ID, stackops.OutcomeFailed, "", "")
+			dropRevision(ctx, d, st.ID, rev)
 			return launch{}, stackInternal(d, "new run id", env.ID, err)
 		}
 		run.ID = runID.String()

@@ -106,6 +106,9 @@ type ServicesDeps struct {
 	// written, never written ungated.
 	Locks stackops.OperationLock
 	Jobs  *jobs.Hub
+	// Starts is what the start routes share: a create or change that runs as a job takes wait=true through it. Nil leaves
+	// the wait nothing to wait on.
+	Starts *JobStarts
 	// cancels remembers who cancelled which service job until the job ends and is audited. RegisterServices makes it, so the
 	// routes that start a job and the cancel route share one.
 	cancels *deployCancels

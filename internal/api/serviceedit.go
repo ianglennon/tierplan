@@ -90,6 +90,8 @@ type ServiceApplyRequest struct {
 // ServiceApplyInput is the path and body of the apply route.
 type ServiceApplyInput struct {
 	ServiceDetailInput
+	JobStartParams
+	IdempotencyParams
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
 	Body      ServiceApplyRequest
@@ -187,6 +189,7 @@ type ServiceCleanupBody struct {
 // ServiceApplyBody is what an apply sent.
 type ServiceApplyBody struct {
 	httpx.JobLink
+	JobOutcome
 	JobID    string                 `json:"jobId,omitempty" doc:"Left out unless set. Set when the image is checked for vulnerabilities first: the write then runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, nothing has been written yet, image, digest and pinned say what the job will write, and steps and cleanup are empty. The answer is 202 either way"`
 	Image    string                 `json:"image" doc:"The image the service now names: tag@sha256:digest when the tag was resolved"`
 	Digest   string                 `json:"digest" doc:"The digest the image is pinned to; empty when it names none"`
@@ -199,6 +202,8 @@ type ServiceApplyBody struct {
 // ServiceApplyOutput wraps ServiceApplyBody for huma.
 type ServiceApplyOutput struct {
 	httpx.JobLocation
+	JobReplay
+	Status       int
 	CacheControl string `header:"Cache-Control"`
 	Body         ServiceApplyBody
 }
@@ -252,7 +257,7 @@ func registerServiceEdit(r *httpx.Router, d ServicesDeps) {
 			return &ServiceReviewOutput{CacheControl: "no-store", Body: body}, nil
 		})
 
-	httpx.Register(r, huma.Operation{
+	registerStart(r, d.Starts, huma.Operation{
 		OperationID: "applyServiceUpdate", Method: http.MethodPost, Path: "/api/env/{envId}/services/{serviceId}/apply",
 		Summary: "Apply a full service spec",
 		Description: "Sends a full service spec once and never retried; the rollout continues in the swarm, so the answer is 202. " +
@@ -267,7 +272,10 @@ func registerServiceEdit(r *httpx.Router, d ServicesDeps) {
 			"A spec that sets the label tierplan.component, on the service or on its container, and a staged secret or config that sets it, are refused 422 ingress_component_label before anything is created: the label is TierPlan's own for its ingress objects. " +
 			"In an environment checked for vulnerabilities (scanning on, with an agent where one is needed), a spec that switches the image to a digest the service does not run answers 202 with jobId and nothing written yet: the write runs as a job to follow at GET /api/env/{envId}/service-jobs/{jobId}, which holds the environment's operation lock (409 when another operation holds it, 429 too_many_deploys at the limit of running jobs), resolves the image once, has it checked for vulnerabilities and then updates the service with that same pinned reference. Every refusal above that is read before anything is written is still answered here. A spec that keeps the running digest, an environment that is not checked and a server with no gate answer as before, with no jobId. " +
 			"A job the gate refused (vuln_blocked or vuln_unverified) can be sent again with vulnOverride, a reason and the refused keys. It is checked before anything is read, staged or written, in this order: 403 vuln_override_forbidden without vulns.override on the environment, 409 vuln_override_not_allowed where overrides are off or no gate is wired, 422 vuln_override_reason for a blank reason or one over 500 characters once trimmed, 422 vuln_override_keys for no key, more than 200 or one that does not parse. The gate judges the override again when the write holds the lock and audits it as vuln.override_used; the reason is kept nowhere else. " +
-			"Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused; the job writes the row of a write it ran.",
+			"Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.updated, with result failure and the code when it was refused; the job writes the row of a write it ran. " +
+			"At most 5 jobs of one user run at once, and at most 3 for one API token (429 too_many_deploys with Retry-After; the detail says when the limit is the token's). " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is written. " +
+			"wait only matters when the answer carries a jobId: a change that needs no job answers 202 without one at once, as without wait.",
 		Tags: []string{"environments"}, DefaultStatus: http.StatusAccepted, MaxBodyBytes: maxApplyBody,
 	}, rbac.Requirement{Perm: rbac.PermServicesControl, Scope: rbac.ScopeEnvironment},
 		func(ctx context.Context, in *ServiceApplyInput) (*ServiceApplyOutput, error) {

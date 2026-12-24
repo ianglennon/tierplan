@@ -38,6 +38,8 @@ type JanitorDeps struct {
 	Jobs   *jobs.Hub
 	Clock  stackops.Clock
 	Runner *janitor.Runner
+	// Starts is what the start routes share: Clean now takes wait=true through it. Nil leaves the wait nothing to wait on.
+	Starts *JobStarts
 	// Scheduler is the janitor's scheduler, which the status reads the next run from. Nil means the
 	// next run is worked out from the policy alone.
 	Scheduler *janitor.Scheduler

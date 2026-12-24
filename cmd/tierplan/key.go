@@ -71,6 +71,9 @@ func runKeyRotate(cmd *cobra.Command) error {
 		return fail(err)
 	}
 	defer func() { _ = release() }()
+	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return fail(err)
+	}
 
 	// Finish or discard what an earlier, interrupted rotation left, exactly as
 	// the server would on its next start.

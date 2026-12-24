@@ -5,9 +5,9 @@ package ingressrender
 
 import (
 	"bytes"
-	"reflect"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"

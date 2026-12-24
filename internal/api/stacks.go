@@ -123,6 +123,8 @@ type StacksDeps struct {
 	Checker  *rbac.Checker
 	// Jobs holds the deploys in progress. Nil answers 503 jobs_unavailable.
 	Jobs *jobs.Hub
+	// Starts is what the start routes share: the slots and the stop signal of their waits. Nil waits for no job.
+	Starts *JobStarts
 	// Scan is the scan-before-switch gate (phase 35) every stack deploy, stack update, git auto-deploy and webhook deploy asks
 	// through ops(). Nil means no gate: the deploy's scan step ends skipped.
 	Scan stackops.ScanGate
@@ -185,7 +187,7 @@ type StacksDeps struct {
 	// GitDeployed, when set, is told that a revision of a stack ended good, so that a git stack's settings and sync state
 	// follow what was deployed (gitsync.Service.Deployed). It does nothing for a revision not made from a repository.
 	GitDeployed func(ctx context.Context, stackID string, rev stackops.Snapshot)
-	// GitRolledBack, when set, is told that a person rolled a stack back and the revision of the roll back exists, so that
+	// GitRolledBack, when set, is told that a roll back a person asked for was accepted and is about to run, so that
 	// a git stack whose automatic deploys are on pauses them and the repository head is not deployed over the restored
 	// revision (gitsync.Service.RolledBack). It does nothing for a stack that is not from a repository.
 	GitRolledBack func(ctx context.Context, st stackops.Stack, rev stackops.Snapshot, actor audit.Actor)

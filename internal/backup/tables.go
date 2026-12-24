@@ -265,6 +265,10 @@ var Tables = map[string]Class{
 	// API tokens never travel: a restored instance starts with none (CP-9).
 	"api_tokens":     Excluded,
 	"api_token_envs": Excluded,
+	// The record of jobs and the idempotency keys of their starts (Phase 49, D-09): what this instance was doing, with
+	// keyed hashes made under its own master key. A restored instance starts with none.
+	"jobs":             Excluded,
+	"idempotency_keys": Excluded,
 
 	// Bookkeeping written by the export and restore code itself.
 	"app_meta":         Special, // instance identity and the audit-prune anchor; carried by hand
