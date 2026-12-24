@@ -388,7 +388,7 @@ func TestRestoreJob(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = first.Close() })
 		seedAdmin(t, first, "oldadmin")
-		first.Instance().Apply("Home lab", "")
+		nameInstance(t, first, "Home lab")
 		v := signInVia(t, first, "oldadmin")
 		rec := v.do(http.MethodPost, "/api/backup/restore/upload", "application/octet-stream", file)
 		var up struct {
