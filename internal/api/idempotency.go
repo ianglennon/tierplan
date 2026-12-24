@@ -102,6 +102,7 @@ const jobStartKeyDescription = " With an Idempotency-Key header the same request
 const jobKeyOwnDescription = " A key already used for another request is 422 idempotency_key_mismatch. " +
 	"A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. " +
 	"It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. " +
+	"A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. " +
 	"A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid."
 
 // describeKeyed adds to op, after the route's own description and answers, what a route that takes a key answers: the

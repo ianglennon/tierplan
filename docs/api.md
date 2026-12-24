@@ -81,7 +81,7 @@ This script starts a deploy of a stack that already exists, waits until the depl
 - `ENV_ID`, the environment's ID
 - `STACK_ID`, the stack's ID
 
-A fifth, `DEPLOY_KEY`, is optional: your own name for this deploy. Without it the script makes a random one.
+A fifth, `DEPLOY_KEY`, is optional: your own name for this deploy. Without it the script makes a random one. Either way it prints the key on standard error as it starts, so you have it if the script is stopped.
 
 You find the IDs with two read calls: `curl ... "$TIERPLAN_URL/api/environments" | jq '.items[] | {id, name}'` and `curl ... "$TIERPLAN_URL/api/env/$ENV_ID/stacks" | jq '.items[] | select(.managed) | {id, name}'`, sent with the same header as above. Only a stack that TierPlan manages has an ID to deploy.
 
@@ -145,6 +145,7 @@ version=$(jq -r '.version' "$tmp/b")
 # 2. Start the deploy and wait for it, with one request that is safe to send again. The key names
 # this deploy: TierPlan answers a repeat for the deploy the first request started.
 key=${DEPLOY_KEY:-deploy-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')}
+echo "DEPLOY_KEY=$key" >&2
 body=$(jq -cn --argjson v "$version" '{draftVersion: $v}')
 job_id=
 refused=0
@@ -216,7 +217,8 @@ Every call that starts a job, not only a deploy, takes `?wait=true` and an `Idem
 
 - **The key** is 1 to 255 visible ASCII characters without spaces, sent once. A UUID will do.
 - **A repeat** is the same method, path, query (`wait` and `timeout` aside) and body, byte for byte: the same JSON with other white space is another request, and answers `422 idempotency_key_mismatch`.
-- **What it answers.** While the job runs, `409 job_running` with `jobId`, `statusUrl`, `Location` and `Retry-After`. Once it has ended, interrupted included, `200` with the first answer and, in `job`, the ended job. If TierPlan lost the first answer, that 200 has `jobId`, `statusUrl` and `job`, and its other fields are empty. A repeat never answers 202, carries `Idempotency-Replayed: true`, and passes the same access checks as the first request.
+- **What it answers.** While the job runs, `409 job_running` with `jobId`, `statusUrl`, `Location` and `Retry-After`. Once it has ended, interrupted included, `200` with the first answer and, in `job`, the ended job. If TierPlan lost the first answer, that 200 has `jobId`, `statusUrl` and `job`, and its other fields are empty. A repeat never answers 202, carries `Idempotency-Replayed: true`, and passes the access checks of the route: your role on the environment and what your token may reach.
+- **While the first request is still being handled**, a repeat waits for it before it answers anything. It takes one of your 8 wait slots for that, whether or not you asked to wait, and answers `429 too_many_streams` when none is free. `timeout` does not bound this first wait, so `?wait=true&timeout=1` can take as long as the first request's own handling and then one second more.
 - **Whose key it is.** It belongs to the API token that sent it, or to the person for a signed-in browser. A rotated token keeps its keys. Another token that sends the same key starts its own job.
 - **How long.** TierPlan knows a key for 24 hours from its first use, also when the job still runs then. After that the same request starts again. Changing the master key with `tierplan key rotate`, or restoring a backup, makes TierPlan forget the earlier keys.
 - **Only a start that made a job is remembered.** After a refusal, or an answer that needed no job (a service change that could be written at once, a certificate that was already good), nothing is kept, so sending the request again applies it again.

@@ -406,6 +406,10 @@ func TestDocsAPIJobExample(t *testing.T) {
 			case !madeKey.MatchString(fake.key):
 				t.Errorf("the made key is %q, want one of 32 random hex digits", fake.key)
 			}
+			// The key is said as soon as it is chosen, so that a run cut off by hand or by a CI system can be followed.
+			if tc.wantStarts > 0 && !strings.HasPrefix(stderr.String(), "DEPLOY_KEY="+fake.key+"\n") {
+				t.Errorf("standard error does not begin with the key\n%s", report)
+			}
 			var sleeps []string
 			if b, err := os.ReadFile(sleepLog); err == nil { //nolint:gosec // G304: a file of this test's own temporary folder
 				sleeps = strings.Fields(string(b))
