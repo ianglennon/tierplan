@@ -175,6 +175,9 @@ func TestReleaseSwitchOffContactsNothing(t *testing.T) {
 	r.turn(t, false)
 	r.Restart("")
 	off("after a restart", false, false)
+	if n := len(r.registry.Requests()); n != sent {
+		t.Errorf("%d requests were sent while the check was off", n-sent)
+	}
 	// Turning it on starts a check, which is the one thing here that asks the registry again. The
 	// clock has not moved, so what it finds is what the first one found.
 	r.turn(t, true)

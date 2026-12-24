@@ -8,6 +8,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"strconv"
 	"sync"
 	"time"
 
@@ -141,7 +143,8 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		Method:      http.MethodPut,
 		Path:        "/api/settings/releases",
 		Summary:     "Turn the check for new TierPlan releases on or off",
-		Description: "While off, the server contacts nothing to look for releases of itself, a check that is running stops at its next request and stores nothing, and no result of an earlier check is told. " +
+		Description: "While off, the server contacts nothing to look for releases of itself, a check that is running is ended, its request in flight included, and stores nothing, and no result of an earlier check is told. " +
+			"Turning it on starts a check at once, unless one was started within the last minute; the answer then has checking true. " +
 			"The image update checks are not affected. Takes effect at once. A request for the value already stored answers 200 and is not audited. " +
 			"Each change is audited as settings.updated with release_check_from and release_check_to (on or off). " +
 			"While " + config.EnvReleaseCheck + " fixes the switch every write is refused with 409 " + problemReleaseCheckLocked +
@@ -191,6 +194,8 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 			return nil, fail("commit", err)
 		}
 		d.Instance.ApplyReleaseCheck(in.Body.Enabled)
+		// After the switch is in force: off ends the round under way, on starts one.
+		d.Releases.SwitchChanged(in.Body.Enabled)
 		return current(ctx)
 	})
 
@@ -201,17 +206,48 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		Summary:       "Check for a newer TierPlan release now",
 		DefaultStatus: http.StatusAccepted,
 		Description: "Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. " +
+			"One check a minute is started for the whole server, whoever asks, and a check the server made by itself counts: " +
+			"within a minute of the last start the answer is 429 " + problemTooManyRequests + " with Retry-After in seconds. " +
 			"409 " + problemReleaseCheckUnavailable + " when this server does not check for releases because of its build, and 409 " + problemReleaseCheckOff + " while the check is off. Needs settings.write; no API token holds it.",
-		Tags: []string{"settings"},
+		Tags:      []string{"settings"},
+		Responses: checkReleasesResponses(r),
 	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*ReleaseStateOutput, error) {
 		if d.Releases == nil {
 			return nil, unavailable()
 		}
-		if _, _, err := d.Releases.CheckNow(ctx); errors.Is(err, release.ErrOff) {
+		result, wait, err := d.Releases.CheckNow(ctx)
+		switch {
+		case errors.Is(err, release.ErrOff):
 			return nil, httpx.Problem(http.StatusConflict, problemReleaseCheckOff, "The check for new TierPlan releases is off.")
-		} else if err != nil {
+		case err != nil:
 			return nil, unavailable()
+		case result == release.CheckRefused:
+			// Rounded up, so that a caller that waits it out is let through.
+			seconds := strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10)
+			return nil, huma.ErrorWithHeaders(
+				httpx.Problem(http.StatusTooManyRequests, problemTooManyRequests, "A check was started less than a minute ago. Wait "+seconds+" seconds and try again."),
+				http.Header{"Retry-After": {seconds}})
 		}
 		return current(ctx)
 	})
+}
+
+// checkReleasesResponses are the error answers of POST /api/settings/releases/check: the 429 with its
+// Retry-After, and the answer for every other error, which huma adds by itself only to a route that
+// states none.
+func checkReleasesResponses(r *httpx.Router) map[string]*huma.Response {
+	problem := map[string]*huma.MediaType{"application/problem+json": {
+		Schema: r.API().OpenAPI().Components.Schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "ErrorModel"),
+	}}
+	return map[string]*huma.Response{
+		"429": {
+			Description: "A check was started less than a minute ago",
+			Headers: map[string]*huma.Param{"Retry-After": {
+				Description: "Seconds until a check can be started",
+				Schema:      &huma.Schema{Type: huma.TypeString},
+			}},
+			Content: problem,
+		},
+		"default": {Description: "Error", Content: problem},
+	}
 }

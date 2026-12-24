@@ -36,10 +36,18 @@ func WithReleaseCheck(o ReleaseCheckOptions) Option {
 	return func(b *buildOptions) { b.releaseCheck = o }
 }
 
+// WithoutReleaseScheduler keeps the scheduler of the release check from running, so that the server
+// looks for a newer release only when a person asks. It exists for tests, which must not depend on
+// when a round falls due. It is a Go option only: a production build calls Build without it, and a
+// release build then checks every 6 hours (D-02).
+func WithoutReleaseScheduler() Option {
+	return func(b *buildOptions) { b.noReleaseSched = true }
+}
+
 // buildReleases makes the release check of the running build. It starts nothing: Build runs it in
-// the background, where it waits to be asked. The check is on where the build rule and the switch of
-// inst both say so; the switch is asked on each use, from memory, so that a request that starts after
-// it went off is refused (D-20).
+// the background, where it waits to be asked, and its scheduler beside it. The check is on where the
+// build rule and the switch of inst both say so; the switch is asked on each use, from memory, so
+// that a request that starts after it went off is refused (D-20).
 func buildReleases(st *store.Store, inst *instance.Instance, dataDir string, o ReleaseCheckOptions, log *slog.Logger) *release.Service {
 	info := buildinfo.Get()
 	enabled := func() bool { return inst.ReleaseCheckEnabled() && (o.Enabled == nil || o.Enabled()) }

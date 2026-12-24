@@ -6372,7 +6372,7 @@ export interface paths {
         get: operations["getReleaseState"];
         /**
          * Turn the check for new TierPlan releases on or off
-         * @description While off, the server contacts nothing to look for releases of itself, a check that is running stops at its next request and stores nothing, and no result of an earlier check is told. The image update checks are not affected. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with release_check_from and release_check_to (on or off). While TIERPLAN_RELEASE_CHECK fixes the switch every write is refused with 409 release_check_locked, the fixed value included, and nothing is stored or audited. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
+         * @description While off, the server contacts nothing to look for releases of itself, a check that is running is ended, its request in flight included, and stores nothing, and no result of an earlier check is told. Turning it on starts a check at once, unless one was started within the last minute; the answer then has checking true. The image update checks are not affected. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with release_check_from and release_check_to (on or off). While TIERPLAN_RELEASE_CHECK fixes the switch every write is refused with 409 release_check_locked, the fixed value included, and nothing is stored or audited. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
          */
         put: operations["updateReleaseSettings"];
         post?: never;
@@ -6393,7 +6393,7 @@ export interface paths {
         put?: never;
         /**
          * Check for a newer TierPlan release now
-         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases because of its build, and 409 release_check_off while the check is off. Needs settings.write; no API token holds it.
+         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. One check a minute is started for the whole server, whoever asks, and a check the server made by itself counts: within a minute of the last start the answer is 429 too_many_requests with Retry-After in seconds. 409 release_check_unavailable when this server does not check for releases because of its build, and 409 release_check_off while the check is off. Needs settings.write; no API token holds it.
          */
         post: operations["checkReleases"];
         delete?: never;
@@ -36100,6 +36100,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description A check was started less than a minute ago */
+            429: {
+                headers: {
+                    /** @description Seconds until a check can be started */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
                 };
             };
             /** @description Error */
