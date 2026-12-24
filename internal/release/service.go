@@ -97,7 +97,7 @@ type Service struct {
 func New(o Options) *Service {
 	s := &Service{
 		store: o.Store,
-		build: BuildFrom(o.Version, o.SourceURL), userAgent: "tierplan/" + o.Version,
+		build: BuildFrom(o.Version, o.SourceURL), userAgent: userAgentOf(o.Version),
 		verifier: NewSigstore(), clock: o.Clock, log: o.Log, ended: o.Ended,
 		wake: make(chan struct{}, 1),
 	}
@@ -110,10 +110,10 @@ func New(o Options) *Service {
 	s.enabled = func() bool { return s.build.Unavailable == "" && (o.Enabled == nil || o.Enabled()) }
 	base := o.Transport
 	if base == nil {
-		base = newBase("tierplan/" + o.Version)
+		base = newBase(userAgentOf(o.Version))
 	}
 	s.guard = NewGuard(base, o.Version, s.enabled)
-	s.client = &http.Client{Transport: s.guard, Timeout: requestTimeout}
+	s.client = newClient(s.guard)
 	s.trust = newTrust(o.DataDir, s.client, o.EmbeddedRoot, s.log)
 	return s
 }
