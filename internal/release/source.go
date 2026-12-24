@@ -160,7 +160,9 @@ func (g ghcr) Digest(ctx context.Context, repository, tag string) (string, error
 }
 
 // Bundles walks from the image to its referrers and from each referrer to its bundle. ghcr.io has
-// no referrers API, so regclient reads the list from the tag sha256-<hex> of the image.
+// no referrers API, so regclient reads the list from the tag sha256-<hex> of the image. That tag can
+// still name a referrer that has been deleted. One that is not there, or whose bundle is not, is passed
+// over, as another may hold a valid signature; any other error ends the walk, since nothing is known then.
 func (g ghcr) Bundles(ctx context.Context, repository, digest string) ([][]byte, error) {
 	r, err := ref.New(repository)
 	if err != nil {
@@ -177,9 +179,20 @@ func (g ghcr) Bundles(ctx context.Context, repository, digest string) ([][]byte,
 			"repository", repository, "digest", digest, "referrers", len(referrers), "read", maxReferrers)
 		referrers = referrers[:maxReferrers]
 	}
+	gone := func(err error) bool {
+		if !errors.Is(err, errs.ErrNotFound) {
+			return false
+		}
+		g.log.Warn("release check: a referrer of an image is not there, so a signature it may have held is not seen",
+			"repository", repository, "digest", digest, "error", logText(err))
+		return true
+	}
 	var bundles [][]byte
 	for _, d := range referrers {
 		m, err := g.rc.ManifestGet(ctx, r.SetDigest(d.Digest.String()))
+		if gone(err) {
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("read a referrer of %s@%s: %w", repository, digest, err)
 		}
@@ -196,6 +209,9 @@ func (g ghcr) Bundles(ctx context.Context, repository, digest string) ([][]byte,
 				continue
 			}
 			bundle, err := g.blob(ctx, r, layer)
+			if gone(err) {
+				break
+			}
 			if err != nil {
 				return nil, fmt.Errorf("read a bundle of %s@%s: %w", repository, digest, err)
 			}

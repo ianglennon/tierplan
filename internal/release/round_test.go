@@ -650,6 +650,66 @@ func TestRoundRealNegatives(t *testing.T) {
 	}
 }
 
+// TestRoundReferrerThatIsGone: each image of v0.4.0 has two signatures, and one of them that the list
+// names and the registry no longer has does not hide the other. With both gone the image is not signed,
+// and any other fault on the way still says nothing of the release.
+func TestRoundReferrerThatIsGone(t *testing.T) {
+	manifest := func(req *http.Request) bool {
+		return strings.HasPrefix(req.URL.Path, "/v2/ianglennon/tierplan/manifests/sha256:")
+	}
+	// The server image is judged first, so its two are the first that are asked for.
+	bundle := func(req *http.Request) bool { return req.URL.Host == blobHost }
+	for _, tc := range []struct {
+		name   string
+		at     func(*http.Request) bool
+		gone   []int
+		status int
+		// code is why the round fails; verdict is what is stored of v0.4.0 when it does not.
+		code, verdict string
+	}{
+		{"the first manifest", manifest, []int{0}, http.StatusNotFound, "", statusVerified},
+		{"the second manifest", manifest, []int{1}, http.StatusNotFound, "", statusVerified},
+		{"the first bundle", bundle, []int{0}, http.StatusNotFound, "", statusVerified},
+		{"the second bundle", bundle, []int{1}, http.StatusNotFound, "", statusVerified},
+		{"both manifests", manifest, []int{0, 1}, http.StatusNotFound, "", statusUnverified},
+		{"both bundles", bundle, []int{0, 1}, http.StatusNotFound, "", statusUnverified},
+		{"a manifest that cannot be served now", manifest, []int{0}, http.StatusInternalServerError, CodeRegistryUnreachable, ""},
+		{"a bundle that may not be read", bundle, []int{0}, http.StatusForbidden, CodeRegistryRefused, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := releasetest.NewRegistry()
+			var seen []string
+			s, outcome := rounds(t, newTestClock(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tc.at(req) {
+					if !slices.Contains(seen, req.URL.Path) {
+						seen = append(seen, req.URL.Path)
+					}
+					if slices.Contains(tc.gone, slices.Index(seen, req.URL.Path)) {
+						return answer(req, tc.status, nil), nil
+					}
+				}
+				return registry.RoundTrip(req)
+			}))
+			var log bytes.Buffer
+			s.log = slog.New(slog.NewTextHandler(&log, nil))
+			s.round(testsupport.Context(t))
+			if outcome.Code != tc.code || (tc.code == "") != (outcome.Err == nil) || (outcome.Offer != "") != (tc.verdict == statusVerified) {
+				t.Fatalf("round: %+v, want the code %q and %q", *outcome, tc.code, tc.verdict)
+			}
+			if got := statuses(t, s.store)["v0.4.0"]; got != tc.verdict {
+				t.Errorf("v0.4.0 is stored as %q, want %q", got, tc.verdict)
+			}
+			passed := 0
+			if tc.status == http.StatusNotFound {
+				passed = len(tc.gone)
+			}
+			if n := strings.Count(log.String(), "a referrer of an image is not there"); n != passed {
+				t.Errorf("%d referrers are logged as passed over, want %d:\n%s", n, passed, log.String())
+			}
+		})
+	}
+}
+
 // TestRoundSameDigestTwice: the ingress repository serves the agent's genuine index under its own
 // tag. With the agent's genuine signatures beside it every signature check would pass, since a
 // signature names a digest and no repository. The four digests have to be four.
