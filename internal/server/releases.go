@@ -4,9 +4,12 @@
 package server
 
 import (
+	"log/slog"
 	"net/http"
 
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/store"
 )
 
 // ReleaseCheckOptions adjusts how the server checks for new releases of TierPlan. Every field is a
@@ -16,11 +19,29 @@ type ReleaseCheckOptions struct {
 	Transport http.RoundTripper
 	// EmbeddedRoot is the sigstore trusted root signatures are judged against. Nil is the one built in.
 	EmbeddedRoot []byte
+	// Enabled is a condition of the test's own for the check to be on, over the build rule. Nil is
+	// none. It cannot turn the check on in a build that never checks.
+	Enabled func() bool
+	// Clock is the time the check reads and waits on. Nil is the wall clock.
+	Clock release.Clock
 	// Ended is told what each round came to.
 	Ended func(release.Outcome)
 }
 
-// WithReleaseCheck sets ReleaseCheckOptions for Build.
+// WithReleaseCheck sets ReleaseCheckOptions for Build. It is a Go option only, like WithVulnDB: no
+// flag, setting or environment variable reaches it, so a production build checks over the network
+// and against the built-in trusted root.
 func WithReleaseCheck(o ReleaseCheckOptions) Option {
 	return func(b *buildOptions) { b.releaseCheck = o }
+}
+
+// buildReleases makes the release check of the running build. It starts nothing: Build runs it in
+// the background, where it waits to be asked.
+func buildReleases(st *store.Store, dataDir string, o ReleaseCheckOptions, log *slog.Logger) *release.Service {
+	info := buildinfo.Get()
+	return release.New(release.Options{
+		Store: st, DataDir: dataDir, Version: info.Version, SourceURL: info.SourceURL,
+		Enabled: o.Enabled, Transport: o.Transport, EmbeddedRoot: o.EmbeddedRoot, Clock: o.Clock,
+		Log: log, Ended: o.Ended,
+	})
 }

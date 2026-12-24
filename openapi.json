@@ -18649,6 +18649,69 @@
         },
         "type": "object"
       },
+      "ReleaseOfferBody": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReleaseStateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "checking": {
+            "description": "True while a check is running",
+            "type": "boolean"
+          },
+          "lastCheckAt": {
+            "description": "When the last check ended; absent when there has been none",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastErrorCode": {
+            "description": "Why the last check failed: unexpected_answer; empty when it did not fail",
+            "type": "string"
+          },
+          "lastOkAt": {
+            "description": "When the last check that did not fail ended; absent when there has been none",
+            "format": "date-time",
+            "type": "string"
+          },
+          "offer": {
+            "description": "The newest release above the running version whose images all exist and verify; null when there is none or nothing was checked yet",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseOfferBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "description": "The running version",
+            "type": "string"
+          },
+          "unavailableReason": {
+            "description": "Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check",
+            "type": "string"
+          }
+        },
+        "required": [
+          "running",
+          "unavailableReason",
+          "offer",
+          "lastErrorCode",
+          "checking"
+        ],
+        "type": "object"
+      },
       "RemovalPreviewBody": {
         "additionalProperties": false,
         "properties": {
@@ -62201,6 +62264,96 @@
           }
         ],
         "summary": "Count the runs a lower retention would delete",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases": {
+      "get": {
+        "description": "The release on offer and when the server last looked. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.",
+        "operationId": "getReleaseState",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get what is known of newer TierPlan releases",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases/check": {
+      "post": {
+        "description": "Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.",
+        "operationId": "checkReleases",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Check for a newer TierPlan release now",
         "tags": [
           "settings"
         ],

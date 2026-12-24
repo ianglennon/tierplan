@@ -6358,6 +6358,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get what is known of newer TierPlan releases
+         * @description The release on offer and when the server last looked. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
+         */
+        get: operations["getReleaseState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/releases/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check for a newer TierPlan release now
+         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.
+         */
+        post: operations["checkReleases"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -14933,6 +14973,32 @@ export interface components {
             agreeTos?: boolean;
             /** @description Where the CA may send expiry and account notices. Optional: without one no contact is sent */
             email?: string;
+        };
+        ReleaseOfferBody: {
+            /** @description The release, with its v, such as v0.5.0 */
+            version: string;
+        };
+        ReleaseStateBody: {
+            /** @description True while a check is running */
+            checking: boolean;
+            /**
+             * Format: date-time
+             * @description When the last check ended; absent when there has been none
+             */
+            lastCheckAt?: string;
+            /** @description Why the last check failed: unexpected_answer; empty when it did not fail */
+            lastErrorCode: string;
+            /**
+             * Format: date-time
+             * @description When the last check that did not fail ended; absent when there has been none
+             */
+            lastOkAt?: string;
+            /** @description The newest release above the running version whose images all exist and verify; null when there is none or nothing was checked yet */
+            offer: components["schemas"]["ReleaseOfferBody"] | null;
+            /** @description The running version */
+            running: string;
+            /** @description Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check */
+            unavailableReason: string;
         };
         RemovalPreviewBody: {
             /** @description The configs that carry this stack's own labels, by name on the swarm */
@@ -35916,6 +35982,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JanitorRetentionPreviewBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getReleaseState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    checkReleases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
                 };
             };
             /** @description Error */

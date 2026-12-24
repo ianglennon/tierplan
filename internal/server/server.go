@@ -1576,6 +1576,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	tokenUsage := auth.NewTokenUsage(st, log, bo.tokenClock)
 	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage, Enabled: inst.APITokensEnabled, Audit: aud, Log: log})
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
+	// The check for new TierPlan releases makes no request until someone asks for one.
+	releases := buildReleases(st, info.Path, bo.releaseCheck, log)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,
@@ -1688,7 +1690,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1867,6 +1869,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	srv.background.Go(func() { addressSpaces.Run(bg) })
 	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
 	srv.background.Go(func() { vdb.sched.Run(bg) })
+	// The release check makes the rounds a person asks for, and ends with the server.
+	srv.background.Go(func() { releases.Run(bg) })
 	// The scan service plans and runs the queued scans, the scheduler submits each environment's daily pass, the re-match
 	// loop follows each promoted DB and the sweep drops what no node has held for 30 days; all end with bg (D-14, D-25).
 	vulnScanSvc.start(bg, srv.background.Go)
