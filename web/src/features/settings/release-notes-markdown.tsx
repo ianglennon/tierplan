@@ -24,7 +24,10 @@ const KEY = "settings.about.updates.notes";
 const WEB_ADDRESS = /^https?:\/\//i;
 const webAddressOnly = (url: string) => (WEB_ADDRESS.test(url) ? url : "");
 
-const CELL = "min-w-32 border-b px-2 py-1 text-left align-top wrap-break-word";
+// Code in a cell breaks as the cell's own words do, so that a column is as wide as a name in it:
+// the table scrolls rather than the name being broken in two.
+const CELL =
+  "min-w-32 border-b px-2 py-1 text-left align-top wrap-break-word [&_code]:wrap-break-word";
 
 function Link({ href, children }: { href?: string; children?: React.ReactNode }) {
   const t = useT();
@@ -33,7 +36,8 @@ function Link({ href, children }: { href?: string; children?: React.ReactNode })
   if (Children.count(children) === 0) return null;
   return (
     <a href={href} target="_blank" rel="noopener noreferrer" className={linkClass}>
-      {children} <span className="sr-only">{t(`${KEY}.newTab`)}</span>
+      {children}
+      <span className="sr-only"> {t(`${KEY}.newTab`)}</span>
     </a>
   );
 }

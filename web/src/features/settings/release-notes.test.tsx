@@ -274,7 +274,8 @@ describe("the states of the release notes", () => {
     await loaded();
     const notes = within(region("v0.5.0"));
     const link = notes.getByRole("link", {
-      name: "Read the full notes on GitHub. (opens in a new tab)",
+      // jsdom joins the two with no space; a browser puts one.
+      name: /^Read the full notes on GitHub\. ?\(opens in a new tab\)$/,
     });
     expect(link.getAttribute("href")).toBe(`${SOURCE}/releases/tag/v0.5.0`);
     expect(link.getAttribute("target")).toBe("_blank");

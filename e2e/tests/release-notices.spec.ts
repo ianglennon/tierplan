@@ -179,6 +179,16 @@ test("an offered release with the real notes fits a 375px screen", async ({ page
   await expect(tables).toHaveCount(3);
   await expectNoSidewaysScroll(page, "About with the notes open");
 
+  // A name in a table is not broken in two: the table widens and scrolls instead.
+  const broken = await tables
+    .locator("code")
+    .evaluateAll((all) =>
+      all
+        .filter((el) => !/\s/.test(el.textContent ?? "") && el.getClientRects().length > 1)
+        .map((el) => el.textContent),
+    );
+  expect(broken, "names split over two lines").toEqual([]);
+
   // The widest table is wider than the screen, and scrolls inside its own wrapper.
   const widths = await tables.evaluateAll((all) => all.map((el) => el.scrollWidth));
   const widest = tables.nth(widths.indexOf(Math.max(...widths)));
@@ -344,10 +354,11 @@ test("the notes load their own script, under the policy and from this origin", a
   expect((await chunk).ok()).toBe(true);
   // Real notes with links and tables are on the screen, and nothing was asked of anyone else.
   const notes = section(page).getByRole("region", { name: `Release notes for ${OFFERED}` });
-  await expect(notes.getByRole("link", { name: /^Personal API tokens/ })).toHaveAttribute(
-    "href",
-    /^https:\/\/github\.com\//,
-  );
+  const link = notes.getByRole("link", {
+    name: "Personal API tokens (opens in a new tab)",
+    exact: true,
+  });
+  await expect(link).toHaveAttribute("href", /^https:\/\/github\.com\//);
   await expect(notes.getByRole("table").first()).toBeVisible();
   await expect(notes.locator("img")).toHaveCount(0);
   tracker.assertNoCspViolations();

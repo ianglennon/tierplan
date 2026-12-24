@@ -85,7 +85,8 @@ function Notes({ release, url }: { release: ReleaseNote; url: string }) {
             <p className="mt-2">
               {t(`${KEY}.truncated`)}{" "}
               <a href={url} target="_blank" rel="noopener noreferrer" className={linkClass}>
-                {t(`${KEY}.fullNotes`)} <span className="sr-only">{t(`${KEY}.newTab`)}</span>
+                {t(`${KEY}.fullNotes`)}
+                <span className="sr-only"> {t(`${KEY}.newTab`)}</span>
               </a>
             </p>
           ) : null}

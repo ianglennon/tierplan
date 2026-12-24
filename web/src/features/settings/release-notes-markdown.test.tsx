@@ -23,6 +23,11 @@ const REAL_NOTES = readFileSync(
 
 afterEach(cleanup);
 
+// jsdom has no layout, so it joins the words for a screen reader to the link's own with no space; a
+// browser, where those words are a box of their own, puts one (e2e/tests/release-notices.spec.ts).
+const newTab = (words: string) =>
+  new RegExp(`^${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} ?\\(opens in a new tab\\)$`);
+
 const draw = (text: string) =>
   render(<ReleaseNotesMarkdown text={text} />).container.firstElementChild as HTMLElement;
 
@@ -121,12 +126,21 @@ describe("links in release notes", () => {
     ["www.example.com", "http://www.example.com", "www.example.com"],
   ])("opens %j in a new tab and says so", (markdown, href, words) => {
     draw(markdown);
-    const link = screen.getByRole("link", { name: `${words} (opens in a new tab)` });
+    const link = screen.getByRole("link", { name: newTab(words) });
     expect(link.getAttribute("href")).toBe(href);
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(link.querySelector("span")?.getAttribute("class")).toBe("sr-only");
     hasClasses(link, "text-accent-ink focus-visible:ring-2");
+  });
+
+  // The words for a screen reader are not on the screen, so the space before them must not be
+  // either: it would stand between the link and a full stop after it.
+  it("leaves no space between a link and what follows it", () => {
+    draw("see [the docs](https://example.com/).");
+    const link = screen.getByRole("link", { name: newTab("the docs") });
+    expect(link.querySelector("span")?.previousSibling?.textContent).toBe("the docs");
+    expect(link.closest("p")?.textContent).toBe("see the docs (opens in a new tab).");
   });
 });
 
