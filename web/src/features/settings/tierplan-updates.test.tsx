@@ -69,6 +69,12 @@ const ONE_NOTE = {
   olderOmitted: false,
 };
 
+const MISSING_NOTE = {
+  releases: [{ version: "v0.4.0", body: "", truncated: false, missing: true }],
+  olderOmitted: false,
+};
+const MISSING = "TierPlan couldn't get these notes from GitHub. It tries again at a later check.";
+
 const answer =
   (body: unknown, status = 200) =>
   () =>
@@ -498,10 +504,7 @@ describe("the TierPlan updates section", () => {
 
   it("reads the notes again after a check, which may have got the ones that were missing", async () => {
     stateAnswer = answer(OFFERED);
-    notesAnswer = answer({
-      releases: [{ version: "v0.4.0", body: "", truncated: false, missing: true }],
-      olderOmitted: false,
-    });
+    notesAnswer = answer(MISSING_NOTE);
     checkAnswer = answer(OFFERED, 202);
     renderSection();
     await loaded();
@@ -618,6 +621,41 @@ describe("Check now", () => {
     await advance(20_000);
     expect(reads()).toBe(before);
   });
+
+  it.each([
+    ["shows them once they are there", ONE_NOTE, "Words of v0.4.0."],
+    ["says so once they were not to be had", MISSING_NOTE, MISSING],
+  ])(
+    "says the notes are loading while the check fetches them, and %s",
+    async (_name, end, said) => {
+      notesAnswer = answer(MISSING_NOTE);
+      renderSection();
+      await loaded();
+      stateAnswer = answer({ ...NEVER, checking: true });
+      fakeClock();
+      await press();
+      // The check stores the offer first and fetches the notes after it.
+      stateAnswer = answer({ ...OFFERED, checking: true });
+      await advance(2000);
+      await waitUnderFakeClock(() => expect(notesBlock()?.querySelector("h3")).toBeTruthy());
+      const loading = () =>
+        within(notesBlock() as HTMLElement).queryByText("Loading release notes…");
+      expect(loading()).toBeTruthy();
+      expect(screen.queryByText(MISSING)).toBeNull();
+
+      // The check is over and the notes are being read again: still nothing to say of them.
+      let release: (r: Response) => void = () => {};
+      notesAnswer = () => new Promise<Response>((resolve) => (release = resolve));
+      await finish(OFFERED);
+      await waitUnderFakeClock(() => expect(notesReads()).toBe(2));
+      expect(loading()).toBeTruthy();
+      expect(screen.queryByText(MISSING)).toBeNull();
+
+      await act(async () => release(Response.json(end)));
+      await waitUnderFakeClock(() => screen.getByText(said));
+      await waitUnderFakeClock(() => expect(loading()).toBeNull());
+    },
+  );
 
   it("announces the reason of a check that failed, with no toast", async () => {
     renderSection();
@@ -820,10 +858,7 @@ describe("the state while no check is seen running", () => {
   });
 
   it("reads the notes again after such a check, for the same offer", async () => {
-    notesAnswer = answer({
-      releases: [{ version: "v0.4.0", body: "", truncated: false, missing: true }],
-      olderOmitted: false,
-    });
+    notesAnswer = answer(MISSING_NOTE);
     await open(OFFERED);
     await waitUnderFakeClock(() => screen.getByText(/couldn't get these notes/));
     notesAnswer = answer(ONE_NOTE);

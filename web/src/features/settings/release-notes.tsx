@@ -4,7 +4,7 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { CatchBoundary } from "@tanstack/react-router";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { lazy, Suspense, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 
 import { type ReleaseNote, type ReleaseNotesList, releaseNotesQuery } from "@/api/releases";
 import { Button } from "@/components/ui/button";
@@ -62,11 +62,20 @@ function ChunkFailed() {
   );
 }
 
-// The notes of one release, whole, in a region that scrolls (D-44).
-function Notes({ release, url }: { release: ReleaseNote; url: string }) {
+// The notes of one release, whole, in a region that scrolls (D-44). Missing notes are not told as
+// such while the server can still be fetching them.
+function Notes({
+  release,
+  url,
+  fetching,
+}: {
+  release: ReleaseNote;
+  url: string;
+  fetching: boolean;
+}) {
   const t = useT();
   const { version, body, truncated, missing } = release;
-  if (missing) return <p>{t(`${KEY}.missing`)}</p>;
+  if (missing) return fetching ? <Loading /> : <p>{t(`${KEY}.missing`)}</p>;
   if (body === "") return <p>{t(`${KEY}.empty`)}</p>;
   return (
     <CatchBoundary getResetKey={() => version} errorComponent={ChunkFailed}>
@@ -98,7 +107,15 @@ function Notes({ release, url }: { release: ReleaseNote; url: string }) {
 
 // One release. Radix renders nothing inside a closed one, so its Markdown is not drawn until it is
 // opened.
-function Release({ release, newest }: { release: ReleaseNote; newest: boolean }) {
+function Release({
+  release,
+  newest,
+  fetching,
+}: {
+  release: ReleaseNote;
+  newest: boolean;
+  fetching: boolean;
+}) {
   const t = useT();
   const [open, setOpen] = useState(newest);
   const { version } = release;
@@ -129,20 +146,20 @@ function Release({ release, newest }: { release: ReleaseNote; newest: boolean })
         </a>
       </div>
       <CollapsibleContent>
-        <Notes release={release} url={url} />
+        <Notes release={release} url={url} fetching={fetching} />
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-function Body({ notes }: { notes: UseQueryResult<ReleaseNotesList> }) {
+function Body({ notes, fetching }: { notes: UseQueryResult<ReleaseNotesList>; fetching: boolean }) {
   const t = useT();
   if (notes.data) {
     const { releases, olderOmitted } = notes.data;
     return (
       <>
         {releases.map((release, i) => (
-          <Release key={release.version} release={release} newest={i === 0} />
+          <Release key={release.version} release={release} newest={i === 0} fetching={fetching} />
         ))}
         {olderOmitted ? (
           <p className="text-muted-foreground">
@@ -178,13 +195,20 @@ function Body({ notes }: { notes: UseQueryResult<ReleaseNotesList> }) {
 // The notes of every release above the running version up to the offered one, newest first, ten at
 // most, under a separator of their own (REL-04; D-27, D-28). The server sends them as text and the
 // browser never asks GitHub for them. With no release to list, nothing is drawn.
-export function ReleaseNotes({ offer }: { offer: string }) {
+//
+// checking says that a check is running. It stores the offer first and fetches the notes after it,
+// so an answer read meanwhile can lack notes that are on their way. That holds until the notes are
+// read again, which the section does when the check ends.
+export function ReleaseNotes({ offer, checking }: { offer: string; checking: boolean }) {
   const notes = useQuery(releaseNotesQuery(offer));
+  const readAt = Math.max(notes.dataUpdatedAt, notes.errorUpdatedAt);
+  const early = useRef<number | null>(null);
+  if (checking) early.current = readAt;
   if (notes.data?.releases.length === 0) return null;
   return (
     <div data-slot="release-notes" className="flex min-w-0 flex-col gap-4">
       <Separator />
-      <Body notes={notes} />
+      <Body notes={notes} fetching={checking || readAt === early.current} />
     </div>
   );
 }

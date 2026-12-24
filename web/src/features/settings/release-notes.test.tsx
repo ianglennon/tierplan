@@ -63,10 +63,10 @@ afterEach(() => {
   client.clear();
 });
 
-const draw = (Notes: typeof ReleaseNotes = ReleaseNotes) =>
+const draw = (Notes: typeof ReleaseNotes = ReleaseNotes, checking = false) =>
   render(
     <QueryClientProvider client={client}>
-      <Notes offer="v0.5.0" />
+      <Notes offer="v0.5.0" checking={checking} />
     </QueryClientProvider>,
   );
 
@@ -256,6 +256,16 @@ describe("the states of the release notes", () => {
     expect(screen.queryByRole("region")).toBeNull();
     expect(screen.queryByText("This release has no notes.")).toBeNull();
     expect(github("v0.5.0")).toBeTruthy();
+    fireEvent.click(trigger("v0.4.0"));
+    expect(await screen.findByText("Words of v0.4.0.")).toBeTruthy();
+  });
+
+  it("says missing notes are loading while a check runs, and draws those that are there", async () => {
+    serve(list([note("v0.5.0", { body: "", missing: true }), note("v0.4.0")]));
+    draw(ReleaseNotes, true);
+    await waitFor(() => expect(headings()).toHaveLength(2));
+    expect(screen.getByRole("status").textContent).toBe("Loading release notes…");
+    expect(screen.queryByText(/couldn't get these notes/)).toBeNull();
     fireEvent.click(trigger("v0.4.0"));
     expect(await screen.findByText("Words of v0.4.0.")).toBeTruthy();
   });

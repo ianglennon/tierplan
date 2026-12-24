@@ -362,7 +362,9 @@ function Answer({
           />
         </>
       ) : null}
-      {status.notes && state.offer ? <ReleaseNotes offer={state.offer.version} /> : null}
+      {status.notes && state.offer ? (
+        <ReleaseNotes offer={state.offer.version} checking={state.checking} />
+      ) : null}
     </>
   );
 }
