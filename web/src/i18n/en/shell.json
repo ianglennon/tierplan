@@ -79,6 +79,10 @@
       "bell": "Warnings",
       "bellCount_one": "Warnings, {{count}} item",
       "bellCount_other": "Warnings, {{count}} items",
+      "bellCountAndRelease_one": "Warnings, {{count}} item, and a new TierPlan release",
+      "bellCountAndRelease_other": "Warnings, {{count}} items, and a new TierPlan release",
+      "noticeOnly": "Notices, a new TierPlan release",
+      "noticesTitle": "Notices",
       "empty": "No warnings",
       "keyBackup": {
         "title": "Back up your encryption key.",

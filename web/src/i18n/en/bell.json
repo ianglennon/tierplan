@@ -1,5 +1,10 @@
 {
   "bell": {
+    "release": {
+      "title": "TierPlan {{version}} is available",
+      "body": "The release notes and the upgrade guide are linked in Settings > About.",
+      "view": "View in About"
+    },
     "env": {
       "offline": {
         "title": "{{name}} is offline",
