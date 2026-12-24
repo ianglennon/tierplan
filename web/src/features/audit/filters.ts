@@ -570,6 +570,20 @@ export function actionLabel(key: string, t: Translate, details?: Record<string, 
     const scope = details?.scope === "image" ? details.image : details?.workload;
     if (scope) return t(`audit.actions.${key}_named`, { scope });
   }
+  // The release check of TierPlan itself: a skip and its undo name the version, and a change of its switch says which
+  // way. An undo of a skip that could not be read has no version, and every other settings change keeps the plain label.
+  if (
+    (key === "release.version_skipped" || key === "release.version_unskipped") &&
+    details?.version
+  ) {
+    return t(`audit.actions.${key}_named`, { version: details.version });
+  }
+  if (key === "settings.updated" && details?.release_check_to === "on") {
+    return t("audit.actions.settings.release_check_on");
+  }
+  if (key === "settings.updated" && details?.release_check_to === "off") {
+    return t("audit.actions.settings.release_check_off");
+  }
   // An agent the server retired because its host enrolled again says so; any other revoke is plain.
   if (key === "agent.revoked" && details?.reason === "replaced") {
     return t("audit.actions.agent.revoked_replaced");

@@ -1103,7 +1103,7 @@ describe("actionLabel (vulnerability DB)", () => {
 });
 
 describe("actionLabel (release check)", () => {
-  const real = (key: string, options?: Record<string, string | number>) => {
+  const real = (key: string, options?: Record<string, unknown>) => {
     const parts = key.split(".");
     let node: unknown = audit;
     for (const part of parts) node = (node as Record<string, unknown>)?.[part];
