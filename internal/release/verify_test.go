@@ -46,9 +46,17 @@ func damaged(t *testing.T, bundle []byte) []byte {
 	if err := json.Unmarshal(bundle, &b); err != nil {
 		t.Fatal(err)
 	}
-	envelope := b["dsseEnvelope"].(map[string]any)
-	signature := envelope["signatures"].([]any)[0].(map[string]any)
-	sig := []byte(signature["sig"].(string))
+	envelope, _ := b["dsseEnvelope"].(map[string]any)
+	signatures, _ := envelope["signatures"].([]any)
+	if len(signatures) == 0 {
+		t.Fatal("the bundle has no DSSE signature")
+	}
+	signature, _ := signatures[0].(map[string]any)
+	text, _ := signature["sig"].(string)
+	if len(text) < 8 {
+		t.Fatal("the bundle has no signature text")
+	}
+	sig := []byte(text)
 	// A letter in the middle of the base64 text: the padding stays as it is.
 	i := len(sig) / 2
 	if sig[i] == 'A' {
@@ -142,6 +150,8 @@ func TestVerifyRefuses(t *testing.T) {
 		{"the digest of another image", NewSigstore(), "v0.4.0", otherDigest, bundles},
 		{"one byte of the digest changed", NewSigstore(), "v0.4.0", changed, bundles},
 		{"no bundle at all", NewSigstore(), "v0.4.0", digest, nil},
+		{"a bundle that is no JSON", NewSigstore(), "v0.4.0", digest, [][]byte{[]byte("<html>")}},
+		{"a bundle with nothing in it", NewSigstore(), "v0.4.0", digest, [][]byte{[]byte("{}")}},
 		{"a digest that is none", NewSigstore(), "v0.4.0", "latest", bundles},
 	}
 	for _, row := range rows {
