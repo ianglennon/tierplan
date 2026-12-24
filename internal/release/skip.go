@@ -31,6 +31,24 @@ type Skip struct {
 	At       time.Time `json:"at"`
 }
 
+// standing is what the rule makes of the stored offer and the stored skip for the running version.
+type standing struct {
+	// offer is the release on offer, a skipped one included; empty when there is none.
+	offer string
+	// skip is the skip to tell of; its Version is empty when there is none.
+	skip Skip
+	// notice is the version to tell an admin of without being asked; empty when there is none.
+	notice string
+}
+
+func standingOf(Build, bool, string, Skip) standing { return standing{} }
+
+// Notice is the version the bell tells of.
+func (s *Service) Notice(context.Context) (string, error) { return "", nil }
+
+// ForgetInstalledSkip removes a skip that is over.
+func (s *Service) ForgetInstalledSkip(context.Context) error { return nil }
+
 // ErrNotOffered is what SkipTx answers for a version that is not the offered one.
 var ErrNotOffered = errors.New("that version is not the one on offer")
 

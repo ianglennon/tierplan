@@ -155,6 +155,8 @@ type Server struct {
 	shells *shells.Registry
 	// jobs holds the image pulls in progress and the ones that finished a few minutes ago.
 	jobs *jobs.Hub
+	// releases is the check for new TierPlan releases.
+	releases *release.Service
 	// jobWaits holds the open waits of GET /api/jobs/{jobId}?wait=true. serve releases them when the server stops.
 	jobWaits *api.JobWaits
 	// stats samples the containers that browsers watch; closed with the server.
@@ -1766,6 +1768,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		restart:    restart,
 		listening:  listening,
 		refusals:   refusals,
+		releases:   releases,
 		tokenUsage: tokenUsage,
 		cfg:        cfg,
 		log:        log,

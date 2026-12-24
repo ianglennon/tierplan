@@ -86,6 +86,11 @@ type releaseState struct {
 	Offer             *struct {
 		Version string `json:"version"`
 	} `json:"offer"`
+	Skip *struct {
+		Version  string `json:"version"`
+		UserName string `json:"userName"`
+		At       string `json:"at"`
+	} `json:"skip"`
 	Blocked *struct {
 		Version string `json:"version"`
 		Reason  string `json:"reason"`

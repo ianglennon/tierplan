@@ -57,3 +57,6 @@ func buildReleases(st *store.Store, inst *instance.Instance, dataDir string, o R
 		Log: log, Ended: o.Ended,
 	})
 }
+
+// Releases is the server's check for new TierPlan releases, for tests.
+func (s *Server) Releases() *release.Service { return s.releases }

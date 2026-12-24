@@ -615,6 +615,21 @@ func TestReleaseSkipRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("no lower version in place of the skipped one", func(t *testing.T) {
+		t.Parallel()
+		f, _ := offering(t)
+		cookie, csrf := f.signIn(t, "admin", false)
+		answered(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), "the skip")
+		f.storeReleases(t, "v0.3.1", "v0.3.1")
+		if _, s := f.getReleaseSettings(t, cookie); s.Offer != nil || s.Skip == nil || s.Skip.Version != "v0.4.0" {
+			t.Errorf("state: %+v, want no offer and the skip of v0.4.0", s)
+		}
+		f.noNotes(t, cookie, "a lower version than the skipped one")
+		refused(t, f.skipRelease(t, cookie, csrf, "v0.3.1"), http.StatusConflict, "release_not_offered", "the lower version")
+		// The one that is skipped already stays skipped.
+		answered(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), "the skipped version again")
+	})
+
 	t.Run("while off", func(t *testing.T) {
 		t.Parallel()
 		f, _ := offering(t)
