@@ -31,6 +31,7 @@ import (
 const (
 	releasesPath     = "/api/settings/releases"
 	releaseCheckPath = "/api/settings/releases/check"
+	releaseNotesPath = "/api/settings/releases/notes"
 )
 
 // releaseRig is a server with an admin signed in whose release check reads the offline registry and
@@ -272,6 +273,58 @@ func TestReleaseCheckEndToEnd(t *testing.T) {
 	}
 }
 
+// releaseNotes is the body of the notes route.
+type releaseNotes struct {
+	Releases []struct {
+		Version string `json:"version"`
+		Body    string `json:"body"`
+		Missing bool   `json:"missing"`
+	} `json:"releases"`
+	OlderOmitted bool `json:"olderOmitted"`
+}
+
+func (r *releaseRig) notes(t *testing.T) releaseNotes {
+	t.Helper()
+	code, body := r.Do(http.MethodGet, releaseNotesPath, nil)
+	var n releaseNotes
+	if code != http.StatusOK || json.Unmarshal(body, &n) != nil {
+		t.Fatalf("GET %s: %d %s", releaseNotesPath, code, body)
+	}
+	return n
+}
+
+// TestReleaseNotesOnServer: a check brings the notes to the server, which tells them on their own
+// route and nowhere else: neither the state nor a warning holds any of their text. Once the offered
+// release runs, there is nothing left to tell, without a request (REL-04).
+func TestReleaseNotesOnServer(t *testing.T) {
+	const marker = "MARKER-of-the-notes"
+	r := newReleaseRig(t, "v0.3.0")
+	r.registry.Notes("v0.4.0", http.StatusOK, marker)
+	if out := r.check(t); out.Offer != "v0.4.0" || out.Err != nil {
+		t.Fatalf("round: %+v", out)
+	}
+	n := r.notes(t)
+	if len(n.Releases) != 1 || n.Releases[0].Version != "v0.4.0" || n.Releases[0].Body != marker || n.Releases[0].Missing || n.OlderOmitted {
+		t.Fatalf("notes: %+v", n)
+	}
+	for _, path := range []string{"/api/warnings", releasesPath} {
+		if code, body := r.Do(http.MethodGet, path, nil); code != http.StatusOK || strings.Contains(string(body), marker) {
+			t.Errorf("GET %s: %d, holds the text of the notes: %s", path, code, body)
+		}
+	}
+
+	sent := len(r.registry.Requests())
+	for _, version := range []string{"v0.4.0", "v0.4.1"} {
+		r.Restart(version)
+		if n := r.notes(t); len(n.Releases) != 0 {
+			t.Errorf("notes as %s: %+v, want none", version, n)
+		}
+	}
+	if got := len(r.registry.Requests()); got != sent {
+		t.Errorf("%d requests were made after the restarts, want none", got-sent)
+	}
+}
+
 // refusedUnavailable wants 409 release_check_unavailable.
 func refusedUnavailable(t *testing.T, code int, body []byte) {
 	t.Helper()
@@ -382,11 +435,15 @@ func TestReleaseCheckPermissions(t *testing.T) {
 
 	want := map[string]rbac.Perm{
 		"GET " + releasesPath:      rbac.PermSettingsRead,
+		"GET " + releaseNotesPath:  rbac.PermSettingsRead,
 		"POST " + releaseCheckPath: rbac.PermSettingsWrite,
 		"PUT " + releasesPath:      rbac.PermSettingsWrite,
 	}
 	// The switch is sent off, so that a PUT that got through would show.
-	routes := [][2]string{{http.MethodGet, releasesPath}, {http.MethodPost, releaseCheckPath}, {http.MethodPut, releasesPath}}
+	routes := [][2]string{
+		{http.MethodGet, releasesPath}, {http.MethodGet, releaseNotesPath},
+		{http.MethodPost, releaseCheckPath}, {http.MethodPut, releasesPath},
+	}
 	bodyOf := func(method string) string {
 		if method == http.MethodPut {
 			return `{"enabled":false}`

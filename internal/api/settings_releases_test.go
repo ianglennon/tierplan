@@ -6,8 +6,10 @@ package api_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -276,4 +278,181 @@ func TestReleaseCheckNowLimit(t *testing.T) {
 	if _, s := f.getReleaseSettings(t, cookie); s.Checking {
 		t.Errorf("turning it off and on within the minute started another check: %+v", s)
 	}
+}
+
+type releaseNotesResp struct {
+	Releases []struct {
+		Version   string `json:"version"`
+		Body      string `json:"body"`
+		Truncated bool   `json:"truncated"`
+		Missing   bool   `json:"missing"`
+	} `json:"releases"`
+	OlderOmitted bool `json:"olderOmitted"`
+}
+
+func (f *authFixture) getReleaseNotes(t *testing.T, cookie string) (*httptest.ResponseRecorder, releaseNotesResp) {
+	t.Helper()
+	rec := f.call(t, authReq{method: http.MethodGet, path: releaseSettingsPath + "/notes", cookie: cookie})
+	var n releaseNotesResp
+	if rec.Code == http.StatusOK {
+		if err := json.Unmarshal(rec.Body.Bytes(), &n); err != nil {
+			t.Fatalf("not a release notes body: %v: %s", err, rec.Body)
+		}
+	}
+	return rec, n
+}
+
+// noNotes wants a 200 that lists no release, as an array and not as null.
+func (f *authFixture) noNotes(t *testing.T, cookie, when string) {
+	t.Helper()
+	rec, n := f.getReleaseNotes(t, cookie)
+	if rec.Code != http.StatusOK || len(n.Releases) != 0 || n.OlderOmitted || !strings.Contains(rec.Body.String(), `"releases":[]`) {
+		t.Errorf("%s: %d %s, want 200 with an empty list", when, rec.Code, rec.Body)
+	}
+}
+
+// storeReleases stores what a round that offered offer left of the releases versions, none of them
+// with notes.
+func (f *authFixture) storeReleases(t *testing.T, offer string, versions ...string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, v := range versions {
+		if err := f.st.Q.RecordReleaseSeen(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	if err := f.st.Q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{CheckedAt: at.UnixNano(), OfferedVersion: offer}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// storeNotes stores the notes of a version there is a row of.
+func (f *authFixture) storeNotes(t *testing.T, version, text string, truncated int64) {
+	t.Helper()
+	if err := f.st.Q.SaveReleaseNotes(context.Background(), sqlc.SaveReleaseNotesParams{
+		Version: version, Notes: text, NotesTruncated: truncated, NotesFetchedAt: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReleaseNotesRoute: what About shows of the releases between the running version and the offer,
+// from the stored rows alone (D-27, D-28). The running version is v0.3.0.
+func TestReleaseNotesRoute(t *testing.T) {
+	t.Parallel()
+
+	// listed is each release of the answer as version, body, truncated and missing.
+	listed := func(n releaseNotesResp) []string {
+		var out []string
+		for _, r := range n.Releases {
+			out = append(out, fmt.Sprintf("%s %q %v %v", r.Version, r.Body, r.Truncated, r.Missing))
+		}
+		return out
+	}
+
+	t.Run("newest first, from the offer down to the running version", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		registry := releasetest.NewRegistry()
+		f.releaseOptions = func(o *release.Options) { o.Transport = registry }
+		f.h = f.build(t)
+		cookie, _ := f.signIn(t, "admin", false)
+		f.noNotes(t, cookie, "before any check")
+
+		// v0.11.0 is above the offer, and the two lowest are not above the running version.
+		f.storeReleases(t, "v0.10.0", "v0.2.0", "v0.3.0", "v0.3.1", "v0.9.0", "v0.10.0", "v0.11.0")
+		f.storeNotes(t, "v0.10.0", "## Ten", 0)
+		f.storeNotes(t, "v0.9.0", "long", 1)
+		f.storeNotes(t, "v0.11.0", "not offered", 0)
+		f.storeNotes(t, "v0.2.0", "installed long ago", 0)
+
+		rec, n := f.getReleaseNotes(t, cookie)
+		if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("status %d, Cache-Control %q: %s", rec.Code, rec.Header().Get("Cache-Control"), rec.Body)
+		}
+		want := []string{`v0.10.0 "## Ten" false false`, `v0.9.0 "long" true false`, `v0.3.1 "" false true`}
+		if got := listed(n); !slices.Equal(got, want) || n.OlderOmitted {
+			t.Errorf("listed %v, older omitted %v; want %v and false", got, n.OlderOmitted, want)
+		}
+		// A release with empty notes is not one whose notes are missing.
+		f.storeNotes(t, "v0.3.1", "", 0)
+		if _, n := f.getReleaseNotes(t, cookie); len(n.Releases) != 3 || n.Releases[2].Missing {
+			t.Errorf("empty notes: %v", listed(n))
+		}
+		if sent := registry.Requests(); len(sent) != 0 {
+			t.Errorf("reading the notes made %d requests", len(sent))
+		}
+	})
+
+	t.Run("ten at most", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, _ := f.signIn(t, "admin", false)
+		var versions []string
+		for minor := 4; minor <= 13; minor++ {
+			versions = append(versions, fmt.Sprintf("v0.%d.0", minor))
+		}
+		f.storeReleases(t, "v0.13.0", versions...)
+		if _, n := f.getReleaseNotes(t, cookie); len(n.Releases) != 10 || n.OlderOmitted {
+			t.Errorf("10 releases: %d listed, older omitted %v", len(n.Releases), n.OlderOmitted)
+		}
+		f.storeReleases(t, "v0.14.0", "v0.14.0")
+		_, n := f.getReleaseNotes(t, cookie)
+		if len(n.Releases) != 10 || !n.OlderOmitted || n.Releases[0].Version != "v0.14.0" || n.Releases[9].Version != "v0.5.0" {
+			t.Errorf("11 releases: %v, older omitted %v; want v0.14.0 down to v0.5.0 and true", listed(n), n.OlderOmitted)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		setup func(*authFixture)
+		cfg   config.Config
+	}{
+		{"locked off", func(*authFixture) {}, config.Config{ReleaseCheck: new(bool)}},
+		{"a development build", func(f *authFixture) { f.releaseVersion = "dev" }, config.Config{}},
+		{"a build of another source", func(f *authFixture) {
+			f.releaseOptions = func(o *release.Options) { o.SourceURL = "https://github.com/someone/tierplan" }
+		}, config.Config{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newAuthFixture(t, tc.cfg)
+			tc.setup(f)
+			f.h = f.build(t)
+			cookie, _ := f.signIn(t, "admin", false)
+			f.storeReleases(t, "v0.4.0", "v0.4.0")
+			f.storeNotes(t, "v0.4.0", "not to be shown", 0)
+			f.noNotes(t, cookie, tc.name)
+		})
+	}
+
+	t.Run("turned off", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		cookie, csrf := f.signIn(t, "admin", false)
+		f.storeReleases(t, "v0.4.0", "v0.4.0")
+		f.storeNotes(t, "v0.4.0", "shown while on", 0)
+		if _, n := f.getReleaseNotes(t, cookie); len(n.Releases) != 1 {
+			t.Fatalf("while on: %v", listed(n))
+		}
+		if rec := f.putReleaseSettings(t, cookie, csrf, `{"enabled":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("PUT false: %d %s", rec.Code, rec.Body)
+		}
+		f.noNotes(t, cookie, "while off")
+	})
+
+	t.Run("permissions", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		f.addUser(t, "operator", false)
+		f.addEnvRole(t, "operator", "", "operator")
+		cookie, _ := f.signIn(t, "operator", false)
+		if rec, _ := f.getReleaseNotes(t, cookie); rec.Code != http.StatusForbidden {
+			t.Errorf("as an operator: %d, want 403", rec.Code)
+		}
+		if rec, _ := f.getReleaseNotes(t, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("anonymously: %d, want 401", rec.Code)
+		}
+	})
 }
