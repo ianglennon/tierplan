@@ -144,6 +144,9 @@ type authFixture struct {
 	// rows and scanning not in use. A test sets them before the request, and they are read through closures.
 	vulnDBStates  func(context.Context) ([]vulndb.State, error)
 	scanningInUse func() bool
+	// releaseNotice feeds the release_available item of GET /api/warnings (phase 50); nil means no notice. A test
+	// sets it before the request, and it is read through a closure.
+	releaseNotice func(context.Context) (string, error)
 	// registryEgress is the policy the credential tests dial through (plan 05-11); a test
 	// that talks to a registry of its own sets one that trusts that registry's certificate.
 	registryEgress registry.EgressPolicy
@@ -512,6 +515,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			return f.vulnDBStates(ctx)
 		},
 		ScanningInUse: func() bool { return f.scanningInUse != nil && f.scanningInUse() },
+		ReleaseNotice: func(ctx context.Context) (string, error) {
+			if f.releaseNotice == nil {
+				return "", nil
+			}
+			return f.releaseNotice(ctx)
+		},
 		// The manager is built later in the fixture, so the feed reads it when asked.
 		IngressCerts: func(ctx context.Context) ([]ingresscert.Alert, error) {
 			if f.ingressCerts == nil {
