@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { queryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
+import { WARNINGS_KEY } from "@/api/warnings";
 
 export type ReleaseState = components["schemas"]["ReleaseStateBody"];
 
@@ -28,19 +30,85 @@ export const releasesQuery = queryOptions({
   refetchInterval: (query) => (query.state.data?.checking ? CHECK_POLL_MS : false),
 });
 
+// refreshReleaseNews reads again what tells of a release elsewhere: the bell and the notes. A check
+// that ended, a skip, an undo and a saved switch each change it.
+export async function refreshReleaseNews(client: QueryClient): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: WARNINGS_KEY }),
+    client.invalidateQueries({ queryKey: RELEASE_NOTES_KEY }),
+  ]);
+}
+
+// showReleaseState puts the state a write answered with on the page. A read sent before the write
+// must not overwrite it.
+export async function showReleaseState(client: QueryClient, state: ReleaseState): Promise<void> {
+  await client.cancelQueries({ queryKey: releasesQuery.queryKey, exact: true });
+  client.setQueryData(releasesQuery.queryKey, state);
+  void refreshReleaseNews(client);
+}
+
+// A write that did not happen, or of which no answer says whether it did.
+type Failure =
+  // A server fault, or a refusal with no words of its own.
+  | { kind: "error" }
+  // No answer at all.
+  | { kind: "unreachable" };
+
 export type CheckReleasesResult =
   // The check is started, or the running one joined: the state as it is now.
   | { kind: "ok"; state: ReleaseState }
-  // Refused, a server fault, or no answer at all.
-  | { kind: "error" };
+  // One check a minute is started for the whole server, and this minute has had it.
+  | { kind: "limited" }
+  // The check is off, so nothing was contacted.
+  | { kind: "off" }
+  | Failure;
 
 // checkReleases asks the server to look for a newer release now. The server answers before the
 // check ends.
 export async function checkReleases(): Promise<CheckReleasesResult> {
   try {
-    const { data } = await api.POST("/api/settings/releases/check");
+    const { data, error, response } = await api.POST("/api/settings/releases/check");
+    if (data) return { kind: "ok", state: data };
+    const { status } = readProblem(error, response);
+    if (status === 429) return { kind: "limited" };
+    return status === 409 ? { kind: "off" } : { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}
+
+export type SkipReleaseResult =
+  | { kind: "ok"; state: ReleaseState }
+  // The version is not the offered one any more, so nothing was skipped.
+  | { kind: "notOffered" }
+  | { kind: "off" }
+  | Failure;
+
+// skipRelease passes over the offered version, for the whole install. version is the one the page
+// showed, so that a newer one which appeared meanwhile is not skipped by accident (D-30).
+export async function skipRelease(version: string): Promise<SkipReleaseResult> {
+  try {
+    const { data, error, response } = await api.PUT("/api/settings/releases/skip", {
+      body: { version },
+    });
+    if (data) return { kind: "ok", state: data };
+    const { status, type } = readProblem(error, response);
+    if (status === 409 && type === "release_not_offered") return { kind: "notOffered" };
+    if (status === 409 && type === "release_check_off") return { kind: "off" };
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}
+
+export type UndoSkipResult = { kind: "ok"; state: ReleaseState } | Failure;
+
+// undoSkip takes the skip back, whoever made it.
+export async function undoSkip(): Promise<UndoSkipResult> {
+  try {
+    const { data } = await api.DELETE("/api/settings/releases/skip");
     return data ? { kind: "ok", state: data } : { kind: "error" };
   } catch {
-    return { kind: "error" };
+    return { kind: "unreachable" };
   }
 }

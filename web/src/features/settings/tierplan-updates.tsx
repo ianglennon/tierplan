@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { type ReactNode, type RefObject, useEffect, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { checkReleases, type ReleaseState, releasesQuery } from "@/api/releases";
+import {
+  type CheckReleasesResult,
+  checkReleases,
+  type ReleaseState,
+  refreshReleaseNews,
+  releasesQuery,
+  showReleaseState,
+  skipRelease,
+  undoSkip,
+} from "@/api/releases";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -15,7 +31,7 @@ import { LoadFailed, linkClass } from "@/features/settings/about-shared";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
-import { toastError } from "@/lib/toast";
+import { toastError, toastInfo, toastSuccess } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
 declare const __TIERPLAN_SOURCE_URL__: string;
@@ -28,46 +44,182 @@ const ANCHOR = "tierplan-updates";
 // build's own source URL and a fixed path, never from anything the server sends.
 const UPGRADE_DOCS = `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md`;
 
-function CheckNow({ checking }: { checking: boolean }) {
-  const t = useT();
-  const client = useQueryClient();
+// The buttons of the action row that can go away under a person who has the focus on them.
+type Action = "check" | "skip" | "undo";
+
+// What an action button needs to hand its focus on: a button that leaves the page while it has the
+// focus says which it was.
+interface Handover {
+  lost: RefObject<Action | null>;
+  buttonRef: RefObject<HTMLButtonElement | null>;
+}
+
+// A button that has one request out at a time and keeps the focus while it is: aria-disabled, not
+// disabled.
+function ActionButton<Result>({
+  action,
+  label,
+  busyLabel = label,
+  ariaLabel,
+  running = false,
+  run,
+  onPress,
+  onDone,
+  lost,
+  buttonRef,
+}: Handover & {
+  action: Action;
+  label: string;
+  busyLabel?: string;
+  ariaLabel?: string;
+  // Busy for a reason of the server's, with no request of this button's out.
+  running?: boolean;
+  run: () => Promise<Result>;
+  onPress?: () => void;
+  onDone: (result: Result) => Promise<void>;
+}) {
   // Set at the press itself: the mutation's own pending flag reaches the button one render later,
   // and a double click must send one request.
   const sending = useRef(false);
-  const check = useMutation({
-    mutationFn: checkReleases,
-    onSuccess: async (result) => {
-      if (result.kind === "ok") {
-        // A read sent before the check started must not overwrite this answer.
-        await client.cancelQueries({ queryKey: releasesQuery.queryKey });
-        client.setQueryData(releasesQuery.queryKey, result.state);
-        return;
-      }
-      toastError(t(`${KEY}.checkFailed`));
-      await client.invalidateQueries({ queryKey: releasesQuery.queryKey });
-    },
+  const request = useMutation({
+    mutationFn: run,
+    onSuccess: onDone,
     onSettled: () => {
       sending.current = false;
     },
   });
-  const busy = check.isPending || checking;
+  const busy = request.isPending || running;
   const press = () => {
     if (busy || sending.current) return;
     sending.current = true;
-    check.mutate();
+    onPress?.();
+    request.mutate();
   };
-  // aria-disabled, not disabled, so the button keeps the focus through the check.
+  // Run while the button is still in the document, so that it can tell whether it had the focus.
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      if (document.activeElement === button) lost.current = action;
+    };
+  }, [action, buttonRef, lost]);
   return (
     <Button
+      ref={buttonRef}
       type="button"
       variant="outline"
       className="h-11 md:h-8"
+      aria-label={ariaLabel}
       aria-disabled={busy || undefined}
       onClick={press}
     >
       {busy ? <Spinner aria-hidden="true" /> : null}
-      {busy ? t(`${KEY}.checkingButton`) : t(`${KEY}.checkNow`)}
+      {busy ? busyLabel : label}
     </Button>
+  );
+}
+
+// A write that did not go through: the state is read again, since it may be why, or may have gone
+// through after all.
+function useReadAgain() {
+  const client = useQueryClient();
+  return () => client.invalidateQueries({ queryKey: releasesQuery.queryKey, exact: true });
+}
+
+function CheckNow({
+  checking,
+  onPress,
+  onAnswer,
+  ...handover
+}: Handover & {
+  checking: boolean;
+  onPress: () => void;
+  onAnswer: (result: CheckReleasesResult) => void;
+}) {
+  const t = useT();
+  const client = useQueryClient();
+  const readAgain = useReadAgain();
+  const done = async (result: CheckReleasesResult) => {
+    onAnswer(result);
+    switch (result.kind) {
+      case "ok":
+        await showReleaseState(client, result.state);
+        return;
+      case "limited":
+        toastInfo(t(`${KEY}.checkLimited`));
+        return;
+      case "off":
+        toastInfo(t(`${KEY}.checkOff`));
+        break;
+      default:
+        toastError(t(`${KEY}.checkFailed`));
+    }
+    await readAgain();
+  };
+  return (
+    <ActionButton
+      {...handover}
+      action="check"
+      label={t(`${KEY}.checkNow`)}
+      busyLabel={t(`${KEY}.checkingButton`)}
+      running={checking}
+      run={checkReleases}
+      onPress={onPress}
+      onDone={done}
+    />
+  );
+}
+
+// The toast of a skip or an undo that did not go through.
+function failureToast(t: ReturnType<typeof useT>, kind: "error" | "off" | "unreachable") {
+  toastError(t(kind === "unreachable" ? "common.errors.unreachable" : "common.mutationFailed"));
+}
+
+// Skip this version needs no confirmation: Undo takes it back (D-29).
+function Skip({ version, ...handover }: Handover & { version: string }) {
+  const t = useT();
+  const client = useQueryClient();
+  const readAgain = useReadAgain();
+  return (
+    <ActionButton
+      {...handover}
+      action="skip"
+      label={t(`${KEY}.skip`)}
+      run={() => skipRelease(version)}
+      onDone={async (result) => {
+        if (result.kind === "ok") {
+          await showReleaseState(client, result.state);
+          toastSuccess(t(`${KEY}.skipped`, { version }));
+          return;
+        }
+        if (result.kind === "notOffered") toastInfo(t(`${KEY}.notOfferedNow`, { version }));
+        else failureToast(t, result.kind);
+        await readAgain();
+      }}
+    />
+  );
+}
+
+function Undo({ version, ...handover }: Handover & { version: string }) {
+  const t = useT();
+  const client = useQueryClient();
+  const readAgain = useReadAgain();
+  return (
+    <ActionButton
+      {...handover}
+      action="undo"
+      label={t(`${KEY}.undo`)}
+      ariaLabel={t(`${KEY}.undoAria`, { version })}
+      run={undoSkip}
+      onDone={async (result) => {
+        if (result.kind === "ok") {
+          await showReleaseState(client, result.state);
+          toastSuccess(t(`${KEY}.undone`, { version }));
+          return;
+        }
+        failureToast(t, result.kind);
+        await readAgain();
+      }}
+    />
   );
 }
 
@@ -106,11 +258,34 @@ function Fact({ name, children }: { name: string; children: ReactNode }) {
 }
 
 // What releaseStatus returned, drawn. Which row it is was decided there.
-function Answer({ state }: { state: ReleaseState }) {
+function Answer({
+  state,
+  heading,
+  onCheckPress,
+  onCheckAnswer,
+}: {
+  state: ReleaseState;
+  heading: RefObject<HTMLHeadingElement | null>;
+  onCheckPress: () => void;
+  onCheckAnswer: (result: CheckReleasesResult) => void;
+}) {
   const t = useT();
   const canWrite = usePermission("settings.write");
   const status = releaseStatus(state, canWrite);
   const { facts, failed, notOffered, actions } = status;
+  const lost = useRef<Action | null>(null);
+  const checkButton = useRef<HTMLButtonElement>(null);
+  const skipButton = useRef<HTMLButtonElement>(null);
+  const undoButton = useRef<HTMLButtonElement>(null);
+  // A button that left with the focus hands it on once the new one is in the document: Skip and
+  // Undo to each other, and otherwise to the heading, so that it is never lost to the page.
+  useLayoutEffect(() => {
+    const was = lost.current;
+    if (was === null) return;
+    lost.current = null;
+    const other = was === "skip" ? undoButton : was === "undo" ? skipButton : null;
+    (other?.current ?? heading.current)?.focus();
+  });
   return (
     <>
       <div className="flex flex-col gap-1">
@@ -140,22 +315,20 @@ function Answer({ state }: { state: ReleaseState }) {
       ) : null}
       {actions.checkNow || actions.upgrade ? (
         <div className="flex flex-wrap items-center gap-2">
-          {actions.checkNow ? <CheckNow checking={state.checking} /> : null}
+          {actions.checkNow ? (
+            <CheckNow
+              checking={state.checking}
+              onPress={onCheckPress}
+              onAnswer={onCheckAnswer}
+              lost={lost}
+              buttonRef={checkButton}
+            />
+          ) : null}
           {actions.skip === null ? null : (
-            <Button key="skip" type="button" variant="outline" className="h-11 md:h-8">
-              {t(`${KEY}.skip`)}
-            </Button>
+            <Skip key="skip" version={actions.skip} lost={lost} buttonRef={skipButton} />
           )}
           {actions.undo === null ? null : (
-            <Button
-              key="undo"
-              type="button"
-              variant="outline"
-              className="h-11 md:h-8"
-              aria-label={t(`${KEY}.undoAria`, { version: actions.undo })}
-            >
-              {t(`${KEY}.undo`)}
-            </Button>
+            <Undo key="undo" version={actions.undo} lost={lost} buttonRef={undoButton} />
           )}
           {actions.upgrade ? (
             <a
@@ -174,11 +347,18 @@ function Answer({ state }: { state: ReleaseState }) {
   );
 }
 
-function Body() {
+function Body({
+  releases,
+  ...answer
+}: {
+  releases: UseQueryResult<ReleaseState>;
+  heading: RefObject<HTMLHeadingElement | null>;
+  onCheckPress: () => void;
+  onCheckAnswer: (result: CheckReleasesResult) => void;
+}) {
   const t = useT();
-  const releases = useQuery(releasesQuery);
   // A later read that fails keeps the last answer on the page.
-  if (releases.data) return <Answer state={releases.data} />;
+  if (releases.data) return <Answer state={releases.data} {...answer} />;
   if (releases.isError) {
     return (
       <LoadFailed
@@ -199,6 +379,47 @@ function Body() {
       <Skeleton className="h-5 w-1/2" />
     </div>
   );
+}
+
+// What a screen reader is told of a check the person started: once when it starts and once when it
+// ends. A check the server started by itself is silent. Whoever started it, the bell and the notes
+// are read again when it ends, since the offer can be there before they are complete.
+function useCheckAnnouncements(state: ReleaseState | undefined) {
+  const t = useT();
+  const client = useQueryClient();
+  const canWrite = usePermission("settings.write");
+  const [announcement, setAnnouncement] = useState("");
+  // Set while a check this person started is still running.
+  const awaited = useRef(false);
+  const wasChecking = useRef(state?.checking);
+
+  const finished = (now: ReleaseState) => {
+    const { sentence, failed } = releaseStatus(now, canWrite);
+    setAnnouncement(
+      failed
+        ? t(`${KEY}.announce.failed`, { reason: t(failed.reason.key) })
+        : t(`${KEY}.announce.finished`, { sentence: t(sentence.key, sentence.values) }),
+    );
+  };
+
+  useEffect(() => {
+    const before = wasChecking.current;
+    wasChecking.current = state?.checking;
+    if (!state || state.checking || before !== true) return;
+    void refreshReleaseNews(client);
+    if (awaited.current) finished(state);
+    awaited.current = false;
+  });
+
+  return {
+    announcement,
+    onPress: () => setAnnouncement(t(`${KEY}.sentence.checking`)),
+    onAnswer: (result: CheckReleasesResult) => {
+      if (result.kind !== "ok") setAnnouncement("");
+      else if (result.state.checking) awaited.current = true;
+      else finished(result.state);
+    },
+  };
 }
 
 // A person who arrives at #tierplan-updates, from the bell or a link, is put on this section: it
@@ -230,6 +451,8 @@ export function TierPlanUpdates() {
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useArrival(section, heading);
+  const releases = useQuery(releasesQuery);
+  const check = useCheckAnnouncements(releases.data);
   return (
     <section
       ref={section}
@@ -251,7 +474,15 @@ export function TierPlanUpdates() {
           <p className="text-muted-foreground">{t("settings.general.readOnly")}</p>
         )}
       </div>
-      <Body />
+      <Body
+        releases={releases}
+        heading={heading}
+        onCheckPress={check.onPress}
+        onCheckAnswer={check.onAnswer}
+      />
+      <span role="status" aria-live="polite" className="sr-only">
+        {check.announcement}
+      </span>
     </section>
   );
 }

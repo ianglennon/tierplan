@@ -524,6 +524,7 @@ describe("Check now", () => {
     stateAnswer = answer({ ...NEVER, checking: true });
     fakeClock();
     const button = await press();
+    await waitUnderFakeClock(() => expect(lines()[0]).toBe("Checking for new releases…"));
 
     expect(posts()).toEqual([
       { method: "POST", path: "/api/settings/releases/check", csrf: "csrf-1" },
@@ -531,7 +532,6 @@ describe("Check now", () => {
     // The button keeps the focus: it is not disabled, it says it is.
     expect(document.activeElement).toBe(button);
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(lines()[0]).toBe("Checking for new releases…");
     expect(announced()).toBe("Checking for new releases…");
 
     let before = reads();

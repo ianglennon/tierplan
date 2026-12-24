@@ -138,6 +138,15 @@
         "checkNow": "Check now",
         "checkingButton": "Checking…",
         "checkFailed": "Couldn't start the check. Try again.",
+        "checkLimited": "A check was started less than a minute ago. Try again in a minute.",
+        "checkOff": "The release check is off, so nothing was checked.",
+        "skipped": "Skipped TierPlan {{version}}.",
+        "undone": "TierPlan {{version}} is no longer skipped.",
+        "notOfferedNow": "{{version}} is no longer offered, so nothing was skipped.",
+        "announce": {
+          "finished": "Check finished. {{sentence}}",
+          "failed": "Check failed. {{reason}}"
+        },
         "skip": "Skip this version",
         "undo": "Undo",
         "undoAria": "Undo skipping {{version}}",
