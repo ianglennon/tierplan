@@ -120,6 +120,7 @@ func decodeItems(column string) ([]item, error) {
 }
 
 // Started implements jobs.Persister. A start whose jobs.Request has a Key writes the key with the job, both or neither.
+// Every start is written in a transaction, so an error means that no row was written.
 func (s *Store) Started(ctx context.Context, job jobs.Job) error {
 	items, shortened, err := encodeItems(job.Items)
 	if err != nil {
@@ -133,8 +134,18 @@ func (s *Store) Started(ctx context.Context, job jobs.Job) error {
 	if q := jobs.RequestFrom(ctx); q != nil && q.Key != nil {
 		return s.startedWithKey(ctx, *q.Key, job.CreatedAt, row)
 	}
-	if err := s.st.Q.InsertJob(ctx, row); err != nil {
+	// Not an autocommit insert: the driver answers with the context's error when ctx ended during the statement, one that
+	// had already committed included. A transaction that is not committed leaves nothing.
+	tx, err := s.st.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a no-op once committed
+	if err := s.st.Q.WithTx(tx).InsertJob(ctx, row); err != nil {
 		return fmt.Errorf("insert the job: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
 	return nil
 }
