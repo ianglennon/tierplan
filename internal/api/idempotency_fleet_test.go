@@ -423,3 +423,21 @@ func TestIdempotencyFleetRunsAtOnce(t *testing.T) {
 		t.Errorf("%d jobs on record and %d in the hub, want the two of one run", rows, held)
 	}
 }
+
+// A repeat of a fleet run whose environments cannot be judged is a 503 that still says it is a repeat.
+func TestIdempotencyFleetRepeatThatCannotBeJudged(t *testing.T) {
+	t.Parallel()
+	k := newKeyedFleet(t)
+	k.start(t, k.session, "blind")
+	if _, err := k.f.st.Write.Exec(`ALTER TABLE role_assignments RENAME TO role_assignments_gone`); err != nil {
+		t.Fatal(err)
+	}
+	rec := k.send(t, k.session, "blind", k.items()...)
+	if rec.Code != http.StatusServiceUnavailable || problemType(t, rec) != "jobs_unavailable" {
+		t.Fatalf("repeat: %d %s, want 503 jobs_unavailable", rec.Code, rec.Body)
+	}
+	h := rec.Header()
+	if !slices.Equal(h.Values("Idempotency-Replayed"), []string{"true"}) || !slices.Equal(h.Values("Cache-Control"), []string{"no-store"}) {
+		t.Errorf("headers = %v, want one Idempotency-Replayed and one no-store", h)
+	}
+}

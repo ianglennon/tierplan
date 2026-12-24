@@ -270,9 +270,10 @@ func registerFleetStart(r *httpx.Router, d UpdatesDeps, op huma.Operation) {
 			conflict := func(all []jobs.Job) error { return fleetRunning(r, see, all) }
 			ended, err := starts.repeat(ctx, r, route, p, key, rec, JobStartParams{}, slot, conflict)
 			if err != nil {
-				return nil, err
+				return nil, asRepeat(err)
 			}
-			return replayFleetRun(starts, see, rec, ended)
+			out, err := replayFleetRun(starts, see, rec, ended)
+			return out, asRepeat(err)
 		}
 		// Held only while waiting for another request with the same key.
 		slot.release()

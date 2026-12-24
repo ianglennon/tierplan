@@ -461,8 +461,8 @@ func (s *JobStarts) jobsNow(ctx context.Context, recorded []jobs.Job) (all, runn
 func (s *JobStarts) repeat(ctx context.Context, r *httpx.Router, route string, p *rbac.Principal, key *jobs.Key, rec jobs.RecordedKey, params JobStartParams, slot *waitSlot, stillRunning func(all []jobs.Job) error) ([]jobs.Job, error) {
 	d := s.deps
 	if !hmac.Equal([]byte(rec.Fingerprint), []byte(key.Fingerprint)) {
-		return nil, huma.ErrorWithHeaders(httpx.Problem(http.StatusUnprocessableEntity, problemKeyMismatch,
-			"This Idempotency-Key was already used for a different request. Send that request again, or use a new key."), replayHeaders())
+		return nil, httpx.Problem(http.StatusUnprocessableEntity, problemKeyMismatch,
+			"This Idempotency-Key was already used for a different request. Send that request again, or use a new key.")
 	}
 	all, running, err := s.jobsNow(ctx, rec.Jobs)
 	if err != nil {
@@ -503,12 +503,24 @@ func (s *JobStarts) awaitAll(ctx context.Context, p *rbac.Principal, running []j
 	return nil
 }
 
-// replayHeaders are the headers of every problem that answers a repeat.
-func replayHeaders() http.Header {
-	h := http.Header{}
+// asRepeat marks err, when there is one, as the answer to a repeat: what the key started was found, so whatever goes wrong
+// from there on says it is about an earlier request (D-17). It is the one place the replay header and no-store are put on a
+// problem, and it sets them beside the problem's own headers, so neither is ever sent twice.
+func asRepeat(err error) error {
+	if err == nil {
+		return nil
+	}
+	var with huma.HeadersError
+	if !errors.As(err, &with) {
+		err = huma.ErrorWithHeaders(err, http.Header{})
+		if !errors.As(err, &with) {
+			return err
+		}
+	}
+	h := with.GetHeaders()
 	h.Set(headerReplayed, "true")
 	h.Set("Cache-Control", "no-store")
-	return h
+	return err
 }
 
 // jobRunningConflict is the 409 of a repeat while a job of its key runs, which names every job of the key.
@@ -529,7 +541,7 @@ func jobRunningProblem(jobID, statusURL string, named []JobStartRef) error {
 		Type: problemJobRunning, Title: http.StatusText(http.StatusConflict), Status: http.StatusConflict,
 		Detail: "The request with this Idempotency-Key has already started, and it still runs. Send it again later, or follow statusUrl.",
 	}, JobID: jobID, StatusURL: statusURL, Jobs: named}
-	headers := replayHeaders()
+	headers := http.Header{}
 	headers.Set("Retry-After", httpx.JobRetryAfter)
 	if statusURL != "" {
 		headers.Set("Location", statusURL)

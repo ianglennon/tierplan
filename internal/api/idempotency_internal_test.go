@@ -301,6 +301,7 @@ func assertRunning(t *testing.T, rec *httptest.ResponseRecorder, id string) {
 	if ct := h.Get("Content-Type"); ct != "application/problem+json" {
 		t.Errorf("Content-Type = %q, want a problem", ct)
 	}
+	assertRepeatHeaders(t, rec)
 }
 
 // assertReplayed requires the 200 of a repeat whose job has ended in the given state.
@@ -327,6 +328,26 @@ func assertRefused(t *testing.T, rec *httptest.ResponseRecorder, status int, pro
 }
 
 func key(k string) []string { return []string{k} }
+
+// assertRepeatHeaders requires what every answer to a repeat carries, once each (D-17).
+func assertRepeatHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	h := rec.Header()
+	if v := h.Values("Idempotency-Replayed"); !slices.Equal(v, []string{"true"}) {
+		t.Errorf("%d: Idempotency-Replayed = %q, want one true", rec.Code, v)
+	}
+	if v := h.Values("Cache-Control"); !slices.Equal(v, []string{"no-store"}) {
+		t.Errorf("%d: Cache-Control = %q, want one no-store", rec.Code, v)
+	}
+}
+
+// assertNotARepeat requires an answer that does not say it is one to a repeat.
+func assertNotARepeat(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	if v := rec.Header().Values("Idempotency-Replayed"); len(v) != 0 {
+		t.Errorf("%d %s: Idempotency-Replayed = %q, want none", rec.Code, rec.Body, v)
+	}
+}
 
 // The first request starts; a repeat tells how its job is doing and starts nothing (D-17, D-42).
 func TestIdempotencyHelperRepeatsTheFirstAnswer(t *testing.T) {
@@ -422,7 +443,12 @@ func TestIdempotencyHelperRepeatWaits(t *testing.T) {
 	ch := k.goSend(waiting)
 	k.held(1)
 	// The only slot is taken: another waiting repeat is told so, and one that does not wait is answered as ever.
-	assertRefused(t, k.send(waiting), http.StatusTooManyRequests, problemTooManyStreams)
+	full := k.send(waiting)
+	assertRefused(t, full, http.StatusTooManyRequests, problemTooManyStreams)
+	assertRepeatHeaders(t, full)
+	if full.Header().Get("Retry-After") == "" {
+		t.Error("no Retry-After on the 429 of a repeat")
+	}
 	assertRunning(t, k.send(r), id)
 	k.finish(id, jobs.ItemDone)
 	assertReplayed(t, testsupport.Await(t, "the waiting repeat", ch), id, jobs.JobDone, "first answer")
@@ -459,8 +485,11 @@ func TestIdempotencyHelperRepeatWaitEndedByItsRecheck(t *testing.T) {
 			if rec.Code != tc.want {
 				t.Fatalf("repeat: %d %s, want %d", rec.Code, rec.Body, tc.want)
 			}
+			assertRepeatHeaders(t, rec)
 			if tc.want == http.StatusConflict {
 				assertRunning(t, rec, id)
+			} else if rec.Header().Get("WWW-Authenticate") != "" {
+				t.Errorf("a session is challenged: %v", rec.Header())
 			}
 			if n := k.waits.Held(); n != 0 {
 				t.Errorf("Held() = %d, want 0", n)
@@ -823,6 +852,8 @@ func TestIdempotencyHelperBoundsTheWaitingRepeats(t *testing.T) {
 	if rec.Header().Get("Retry-After") == "" {
 		t.Error("no Retry-After on the 429")
 	}
+	// Nothing has been looked up yet, so it is not known to be a repeat.
+	assertNotARepeat(t, rec)
 	leave()
 	testsupport.Await(t, "the second request to end", two)
 	k.held(0)
@@ -835,6 +866,7 @@ func TestIdempotencyHelperBoundsTheWaitingRepeats(t *testing.T) {
 	k.waits.Stop()
 	rec = testsupport.Await(t, "the answer to a waiting request as the server stops", three)
 	assertRefused(t, rec, http.StatusServiceUnavailable, problemJobsUnavail)
+	assertNotARepeat(t, rec)
 	k.held(0)
 
 	then <- k.start
@@ -861,6 +893,7 @@ func TestIdempotencyHelperStartsNothingWhenItCannotCheckTheKey(t *testing.T) {
 		k := newKeyRig(t, keyRigStore(t), tune)
 		rec := k.send(probeRequest{keys: key("k")})
 		assertRefused(t, rec, http.StatusServiceUnavailable, problemJobsUnavail)
+		assertNotARepeat(t, rec)
 		if rec.Header().Get("Retry-After") == "" || k.runs.Load() != 0 || k.rows("jobs") != 0 {
 			t.Errorf("%s: Retry-After %q and %d runs, want a Retry-After and nothing started", name, rec.Header().Get("Retry-After"), k.runs.Load())
 		}
@@ -894,5 +927,35 @@ func TestIdempotencyHelperIgnoresTheHeaderWithoutTheInput(t *testing.T) {
 	}
 	if runs != 3 || strings.Contains(string(doc), "Idempotency") || strings.Contains(string(doc), `"409"`) {
 		t.Errorf("%d runs; a route without the key documents it: %s", runs, doc)
+	}
+}
+
+// unreadableJobs is a record that finds a key and cannot read its job again.
+type unreadableJobs struct{ *jobstore.Store }
+
+func (unreadableJobs) Get(context.Context, string) (jobs.Job, bool, error) {
+	return jobs.Job{}, false, errors.New("the record cannot be read")
+}
+
+// A repeat whose job cannot be read is still known to be a repeat; so is one refused for another request under the key.
+func TestIdempotencyHelperMarksEveryAnswerToARepeat(t *testing.T) {
+	t.Parallel()
+	st := keyRigStore(t)
+	first := newKeyRig(t, st)
+	assertStarted(t, first.send(probeRequest{keys: key("k")}))
+
+	other := first.send(probeRequest{keys: key("k"), body: `{"name":"y"}`})
+	assertRefused(t, other, http.StatusUnprocessableEntity, problemKeyMismatch)
+	assertRepeatHeaders(t, other)
+
+	// A second process on the record: its hub does not hold the job, which still reads running, so it asks the record.
+	next := newKeyRig(t, st, func(d *JobsDeps) {
+		d.Store = unreadableJobs{d.Store.(*jobstore.Store)}
+	})
+	rec := next.send(probeRequest{keys: key("k")})
+	assertRefused(t, rec, http.StatusServiceUnavailable, problemJobsUnavail)
+	assertRepeatHeaders(t, rec)
+	if rec.Header().Get("Retry-After") == "" {
+		t.Error("no Retry-After on the 503")
 	}
 }

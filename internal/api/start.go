@@ -241,9 +241,10 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 			conflict := func(all []jobs.Job) error { return jobRunningConflict(r, all) }
 			ended, err := starts.repeat(ctx, r, route, p, key, rec, params, slot, conflict)
 			if err != nil {
-				return nil, err
+				return nil, asRepeat(err)
 			}
-			return replayed[O](ctx, starts, shape, p, rec, ended)
+			out, err := replayed[O](ctx, starts, shape, p, rec, ended)
+			return out, asRepeat(err)
 		}
 
 		waits := false
