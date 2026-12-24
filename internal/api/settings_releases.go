@@ -207,7 +207,7 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		if d.Releases == nil {
 			return nil, unavailable()
 		}
-		if err := d.Releases.CheckNow(ctx); errors.Is(err, release.ErrOff) {
+		if _, _, err := d.Releases.CheckNow(ctx); errors.Is(err, release.ErrOff) {
 			return nil, httpx.Problem(http.StatusConflict, problemReleaseCheckOff, "The check for new TierPlan releases is off.")
 		} else if err != nil {
 			return nil, unavailable()

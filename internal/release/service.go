@@ -17,6 +17,19 @@ import (
 // requestTimeout bounds every request of the check, reading the answer included.
 const requestTimeout = 30 * time.Second
 
+// roundLimit is how long one round may take.
+const roundLimit = 2 * time.Minute
+
+// CheckResult is what became of a call of CheckNow.
+type CheckResult int
+
+// The three of them. The zero value is that there was an error instead.
+const (
+	CheckStarted CheckResult = iota + 1
+	CheckJoined
+	CheckRefused
+)
+
 // ErrUnavailable is what CheckNow answers in a build that does not check for releases. While the
 // check is off in one that does, it answers ErrOff.
 var ErrUnavailable = errors.New("this server does not check for releases")
@@ -134,12 +147,12 @@ func (s *Service) Run(ctx context.Context) {
 // CheckNow asks for a round, which Run makes. It returns at once; while a round is waiting or
 // running it asks for no other. It asks for none and answers ErrUnavailable when this build does not
 // check, or ErrOff while the check is off.
-func (s *Service) CheckNow(context.Context) error {
+func (s *Service) CheckNow(context.Context) (CheckResult, time.Duration, error) {
 	if s.build.Unavailable != "" {
-		return ErrUnavailable
+		return 0, 0, ErrUnavailable
 	}
 	if !s.enabled() {
-		return ErrOff
+		return 0, 0, ErrOff
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -147,5 +160,8 @@ func (s *Service) CheckNow(context.Context) error {
 		s.checking = true
 		s.wake <- struct{}{} // there is room: nothing is waiting while checking is false
 	}
-	return nil
+	return CheckStarted, 0, nil
 }
+
+// SwitchChanged is told that the check was turned on or off.
+func (s *Service) SwitchChanged(bool) {}
