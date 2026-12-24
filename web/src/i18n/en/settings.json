@@ -145,13 +145,34 @@
           "neverChecked": "TierPlan hasn't checked for new releases yet.",
           "neverSucceeded": "TierPlan hasn't been able to check for new releases.",
           "upToDateBefore": "TierPlan was up to date at the last successful check.",
-          "unavailable": "This build doesn't check for new releases."
+          "unavailable": "This build doesn't check for new releases.",
+          "off": "Checking for new TierPlan releases is off.",
+          "skipped": "TierPlan {{version}} is skipped.",
+          "noneOffered": "No newer release is offered."
         },
         "detail": {
           "neverChecked": "The first check runs soon after TierPlan starts, or choose Check now.",
           "neverCheckedReadOnly": "The first check runs soon after TierPlan starts.",
           "notRelease": "It isn't a TierPlan release. Development, snapshot and edge builds don't check.",
-          "otherSource": "Its source isn't the TierPlan repository, so TierPlan releases don't apply to it."
+          "otherSource": "Its source isn't the TierPlan repository, so TierPlan releases don't apply to it.",
+          "offSetting": "It was turned off in these settings. Nothing is contacted for it.",
+          "offVariable": "The {{var}} environment variable turns it off. Nothing is contacted for it.",
+          "skipped": "Skipped by {{user}} {{time}}. The notice returns when a higher version is released."
+        },
+        "failed": "The last check failed. {{reason}} Last successful check {{time}}.",
+        "failedNoSuccess": "The last check failed. {{reason}}",
+        "reasons": {
+          "registry_unreachable": "TierPlan couldn't reach ghcr.io. Check that this server can connect to it, directly or through its proxy.",
+          "registry_refused": "ghcr.io refused the request.",
+          "rate_limited": "ghcr.io asked TierPlan to wait before trying again.",
+          "unexpected_answer": "ghcr.io sent an answer TierPlan couldn't read.",
+          "trust_root_unavailable": "TierPlan had no usable Sigstore trust root, so it couldn't verify signatures.",
+          "timed_out": "The check took too long and was stopped.",
+          "other": "TierPlan couldn't finish the check."
+        },
+        "notOffered": {
+          "incomplete": "TierPlan {{version}} is published, but not all of its images are there yet, so it isn't offered.",
+          "unverified": "TierPlan {{version}} is published, but its signature couldn't be verified, so it isn't offered."
         }
       },
       "vulnData": {
