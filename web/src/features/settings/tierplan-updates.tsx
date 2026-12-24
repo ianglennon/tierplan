@@ -152,8 +152,9 @@ function CheckNow({
         await showReleaseState(client, result.state);
         return;
       case "limited":
+        // The check that used up the minute may be one this page has not seen.
         toastInfo(t(`${KEY}.checkLimited`));
-        return;
+        break;
       case "off":
         toastInfo(t(`${KEY}.checkOff`));
         break;
@@ -408,7 +409,7 @@ function Body({
 // once when it ends. A check the server started by itself is silent, the one that saving the switch
 // starts included, and so is one that turning the check off cut short: it did not finish. Whoever
 // started it, the bell and the notes are read again when it ends, since the offer can be there
-// before they are complete.
+// before they are complete. So they are when a whole check went by between two reads of the state.
 function useCheckAnnouncements(state: ReleaseState | undefined) {
   const t = useT();
   const client = useQueryClient();
@@ -416,7 +417,7 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   const [announcement, setAnnouncement] = useState("");
   // Set while a check this person started is still running.
   const awaited = useRef(false);
-  const wasChecking = useRef(state?.checking);
+  const last = useRef(state);
 
   const finished = (now: ReleaseState) => {
     if (!now.enabled) {
@@ -432,11 +433,12 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   };
 
   useEffect(() => {
-    const before = wasChecking.current;
-    wasChecking.current = state?.checking;
+    const before = last.current;
+    last.current = state;
     // Nothing said of an earlier check stays while the check is off: it can name an offer (D-20).
     if (state?.enabled === false) setAnnouncement("");
-    if (!state || state.checking || before !== true) return;
+    if (!state || state.checking || !before) return;
+    if (!before.checking && before.lastCheckAt === state.lastCheckAt) return;
     void refreshReleaseNews(client);
     if (awaited.current) finished(state);
     awaited.current = false;
@@ -455,22 +457,29 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
 
 // A person who arrives at #tierplan-updates, from the bell or a link, is put on this section: it
 // comes into view and its heading takes the focus. The router tells of every navigation that ended,
-// one to the same address again included. Outside a router there is no address to arrive by.
+// one to the same address again included. The state is read then, since the bell can know of a
+// release before a page that was open already does. Outside a router there is no address to arrive by.
 function useArrival(
   section: RefObject<HTMLElement | null>,
   heading: RefObject<HTMLHeadingElement | null>,
 ) {
   const router = useRouter({ warn: false });
+  const client = useQueryClient();
   useEffect(() => {
     if (!router) return;
     const arrive = () => {
       if (router.state.location.hash !== ANCHOR) return;
       section.current?.scrollIntoView({ block: "start" });
       heading.current?.focus({ preventScroll: true });
+      // A read that is out already, as on a first load, is not sent twice.
+      void client.invalidateQueries(
+        { queryKey: releasesQuery.queryKey, exact: true },
+        { cancelRefetch: false },
+      );
     };
     arrive();
     return router.subscribe("onResolved", arrive);
-  }, [router, section, heading]);
+  }, [router, client, section, heading]);
 }
 
 // The "TierPlan updates" section of Settings > About (REL-04, D-22): whether a newer TierPlan is on

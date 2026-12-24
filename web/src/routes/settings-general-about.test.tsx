@@ -1095,6 +1095,32 @@ describe("About tab", () => {
     expect(document.activeElement).toBe(updatesHeading());
   });
 
+  it("reads the release check again when the bell's link is followed on About itself", async () => {
+    const checked = {
+      ...NOT_A_RELEASE,
+      enabled: true,
+      unavailableReason: "",
+      lastCheckAt: "2026-12-20T10:00:00Z",
+      lastOkAt: "2026-12-20T10:00:00Z",
+    };
+    releasesAnswer = () => Response.json(checked);
+    bellItems = [{ id: "release_available", release: { version: "v0.6.0" } }];
+    renderAt("/settings/about");
+    expect(await screen.findByText("TierPlan is up to date.")).toBeTruthy();
+    // The server found it by itself, and the bell read of it first.
+    releasesAnswer = () =>
+      Response.json({
+        ...checked,
+        offer: { version: "v0.6.0" },
+        lastCheckAt: "2026-12-20T16:00:00Z",
+        lastOkAt: "2026-12-20T16:00:00Z",
+      });
+    fireEvent.click(await screen.findByRole("button", { name: "Notices, a new TierPlan release" }));
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    expect(await screen.findByText("TierPlan v0.6.0 is available.")).toBeTruthy();
+    expect(document.activeElement).toBe(updatesHeading());
+  });
+
   it("shows the rest of About when the release check cannot be read", async () => {
     releasesAnswer = () => Response.json({}, { status: 500 });
     renderAt("/settings/about");

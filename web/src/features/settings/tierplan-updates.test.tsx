@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
-import { RELEASE_NOTES_KEY } from "@/api/releases";
+import { IDLE_POLL_MS, RELEASE_NOTES_KEY } from "@/api/releases";
 import { WARNINGS_KEY } from "@/api/warnings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
@@ -34,6 +34,7 @@ const READER = { ...ADMIN, permissions: { global: ["settings.read"], environment
 
 // The answers are plain bodies of their own, so that a field added to the route changes nothing here.
 const CHECKED_AT = "2026-12-20T10:00:00Z";
+const LATER = "2026-12-20T16:00:00Z";
 const OK_AT = "2026-12-19T10:00:00Z";
 const SKIPPED_AT = "2026-12-18T10:00:00Z";
 const NEVER = {
@@ -612,7 +613,7 @@ describe("Check now", () => {
     expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available.");
     expect(stale()).toEqual(STALE);
 
-    // The check is over: nothing reads the state again.
+    // The check is over: the state is not read every 2 seconds any more.
     before = reads();
     await advance(20_000);
     expect(reads()).toBe(before);
@@ -664,7 +665,7 @@ describe("Check now", () => {
     await press();
     cleanup();
     const before = reads();
-    await advance(20_000);
+    await advance(2 * IDLE_POLL_MS);
     expect(reads()).toBe(before);
   });
 
@@ -683,7 +684,7 @@ describe("Check now", () => {
     expect(posts()).toHaveLength(1);
   });
 
-  it("says a check was started less than a minute ago, and changes nothing else", async () => {
+  it("says a check was started less than a minute ago, and reads what that one found", async () => {
     checkAnswer = () =>
       Response.json(
         { status: 429, type: "too_many_requests" },
@@ -692,15 +693,16 @@ describe("Check now", () => {
     renderSection();
     await loaded();
     const before = reads();
+    stateAnswer = answer(OFFERED);
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     await waitFor(() =>
       expect(toastInfo).toHaveBeenCalledWith(
         "A check was started less than a minute ago. Try again in a minute.",
       ),
     );
-    await act(() => settled(queryClient));
+    expect(await screen.findByText("TierPlan v0.4.0 is available.")).toBeTruthy();
     await waitFor(() => expect(checkButton()?.textContent).toBe("Check now"));
-    expect(reads()).toBe(before);
+    expect(reads()).toBe(before + 1);
     expect(announced()).toBe("");
     expect(toastError).not.toHaveBeenCalled();
   });
@@ -759,6 +761,75 @@ describe("Check now", () => {
     await waitFor(() => expect(reads()).toBe(before + 1));
     await waitFor(() => expect(checkButton()?.textContent).toBe("Check now"));
     expect(checkButton()?.getAttribute("aria-disabled")).toBeNull();
+    expect(announced()).toBe("");
+  });
+});
+
+// A check the page did not see start: the server's own, or another admin's.
+describe("the state while no check is seen running", () => {
+  const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  // Under a fake clock from the start, so that the slow reads are on it too.
+  const open = async (body: object) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "setInterval", "clearTimeout", "clearInterval"] });
+    stateAnswer = answer(body);
+    renderSection();
+    await waitUnderFakeClock(() => expect(facts().length).toBeGreaterThan(0));
+    await waitUnderFakeClock(() => expect(queryClient.getQueryData(["me"])).toBeTruthy());
+    await waitUnderFakeClock(() => expect(queryClient.isFetching()).toBe(0));
+    seedNews();
+  };
+
+  it.each([
+    ["is on", UP_TO_DATE],
+    ["is off", { ...NEVER, enabled: false, storedEnabled: false }],
+  ])("is read once a minute while the check %s", async (_name, body) => {
+    await open(body);
+    const before = reads();
+    await advance(IDLE_POLL_MS);
+    expect(reads()).toBe(before + 1);
+    await advance(IDLE_POLL_MS);
+    expect(reads()).toBe(before + 2);
+    // Nothing new was found, so nothing else is read.
+    expect(stale()).toEqual(FRESH);
+  });
+
+  it.each(["not_release", "other_source"])(
+    "is not read again on a build that never checks (%s)",
+    async (unavailableReason) => {
+      await open({ ...NEVER, running: "dev", unavailableReason });
+      const before = reads();
+      await advance(5 * IDLE_POLL_MS);
+      expect(reads()).toBe(before);
+    },
+  );
+
+  it("shows what a check found that went by between two reads, and says nothing of it", async () => {
+    await open(UP_TO_DATE);
+    // The change of the switch that is not saved yet, and the focus on it.
+    const toggle = screen.getByRole("switch");
+    fireEvent.click(toggle);
+    toggle.focus();
+    stateAnswer = answer({ ...OFFERED, lastCheckAt: LATER, lastOkAt: LATER });
+    await advance(IDLE_POLL_MS);
+    await waitUnderFakeClock(() => expect(lines()).toEqual(["TierPlan v0.4.0 is available."]));
+    expect(stale()).toEqual(STALE);
+    expect(announced()).toBe("");
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Saving turns the release check off.")).toBeTruthy();
+  });
+
+  it("reads the notes again after such a check, for the same offer", async () => {
+    notesAnswer = answer({
+      releases: [{ version: "v0.4.0", body: "", truncated: false, missing: true }],
+      olderOmitted: false,
+    });
+    await open(OFFERED);
+    await waitUnderFakeClock(() => screen.getByText(/couldn't get these notes/));
+    notesAnswer = answer(ONE_NOTE);
+    stateAnswer = answer({ ...OFFERED, lastCheckAt: LATER, lastOkAt: LATER });
+    await advance(IDLE_POLL_MS);
+    await waitUnderFakeClock(() => screen.getByText("Words of v0.4.0."));
     expect(announced()).toBe("");
   });
 });

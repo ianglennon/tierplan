@@ -14,14 +14,18 @@ export type ReleaseNote = components["schemas"]["ReleaseNotesBody"];
 
 // How often the state is read while a check is running.
 export const CHECK_POLL_MS = 2000;
+// How often it is read the rest of the time: as often as the bell reads its list, so that the two do
+// not contradict each other for long after a check the server started by itself.
+export const IDLE_POLL_MS = 60_000;
 
 // The query key of GET /api/settings/releases/notes. It is not under the state's own key, so that a
 // read of the state does not take the notes with it.
 export const RELEASE_NOTES_KEY = ["settings", "release-notes"] as const;
 
 // The ["settings", "releases"] query: what the server knows of newer TierPlan releases. Reading it
-// starts no check. It is read again only while its answer says a check is running, and only while
-// something on the page is showing it.
+// starts no check. It is read again while something on the page is showing it: often while its answer
+// says a check is running, slowly otherwise, and never on a build that does not check, which has
+// nothing new to tell.
 export const releasesQuery = queryOptions({
   queryKey: ["settings", "releases"],
   queryFn: async () => {
@@ -29,7 +33,11 @@ export const releasesQuery = queryOptions({
     if (!data) throw new Error("GET /api/settings/releases failed");
     return data;
   },
-  refetchInterval: (query) => (query.state.data?.checking ? CHECK_POLL_MS : false),
+  refetchInterval: (query) => {
+    const state = query.state.data;
+    if (state?.checking) return CHECK_POLL_MS;
+    return state?.unavailableReason === "" ? IDLE_POLL_MS : false;
+  },
 });
 
 // The notes of the releases up to the offered one, as the server stored them. The offer is part of
