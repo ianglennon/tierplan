@@ -41,8 +41,15 @@ type releaseRig struct {
 	rounds   chan release.Outcome
 }
 
-// newReleaseRig starts the server as version. seams adds to what the check is given.
+// newReleaseRig starts the server as version, with no scheduler: a round is made when it is asked
+// for. seams adds to what the check is given.
 func newReleaseRig(t *testing.T, version string, seams ...func(*server.ReleaseCheckOptions)) *releaseRig {
+	t.Helper()
+	return startReleaseRig(t, servertest.Options{Host: "127.0.0.1", Version: version}, seams...)
+}
+
+// startReleaseRig starts the server that options describes, with a check of the rig's own.
+func startReleaseRig(t *testing.T, options servertest.Options, seams ...func(*server.ReleaseCheckOptions)) *releaseRig {
 	t.Helper()
 	r := &releaseRig{registry: releasetest.NewRegistry(), rounds: make(chan release.Outcome, 8)}
 	o := server.ReleaseCheckOptions{
@@ -53,8 +60,18 @@ func newReleaseRig(t *testing.T, version string, seams ...func(*server.ReleaseCh
 	for _, seam := range seams {
 		seam(&o)
 	}
-	r.Server = servertest.Start(t, servertest.Options{Host: "127.0.0.1", Version: version, Release: &o})
+	options.Release = &o
+	r.Server = servertest.Start(t, options)
 	return r
+}
+
+// newSteppedReleaseRig is a v0.3.0 rig on a clock the test sets, for a test that asks for more than
+// one check: a second one is started no sooner than a minute after the first.
+func newSteppedReleaseRig(t *testing.T) (*releaseRig, *setClock) {
+	t.Helper()
+	clock := &setClock{}
+	clock.set(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC))
+	return newReleaseRig(t, "v0.3.0", func(o *server.ReleaseCheckOptions) { o.Clock = clock }), clock
 }
 
 // releaseState is the body of the state route.
@@ -428,7 +445,7 @@ func (r *releaseRig) roundsSent() int {
 
 // TestReleaseCheckJoinsARunningRound: Check now during a round starts no other.
 func TestReleaseCheckJoinsARunningRound(t *testing.T) {
-	r := newReleaseRig(t, "v0.3.0")
+	r, clock := newSteppedReleaseRig(t)
 	arrived, release := r.registry.Hold(0)
 	defer release()
 	for range 2 {
@@ -445,6 +462,7 @@ func TestReleaseCheckJoinsARunningRound(t *testing.T) {
 
 	// Rounds are made one after another, so when a second one has ended, a round that the second
 	// Check now had asked for would have run before it.
+	clock.add(time.Minute)
 	r.check(t)
 	if n := r.roundsSent(); n != 2 || len(r.rounds) != 0 {
 		t.Fatalf("%d rounds reached the registry and %d are unread, want the first and the one asked for after it", n, len(r.rounds))
@@ -455,6 +473,7 @@ func TestReleaseCheckJoinsARunningRound(t *testing.T) {
 type setClock struct{ now atomic.Pointer[time.Time] }
 
 func (c *setClock) set(t time.Time)                      { c.now.Store(&t) }
+func (c *setClock) add(d time.Duration)                  { c.set(c.Now().Add(d)) }
 func (c *setClock) Now() time.Time                       { return *c.now.Load() }
 func (c *setClock) After(time.Duration) <-chan time.Time { return nil }
 
@@ -488,6 +507,7 @@ func TestReleaseCheckTurnedOff(t *testing.T) {
 			first := len(r.registry.Requests())
 			// A second one, which finds the digests stored: the round that is cut off below is one of
 			// those.
+			clock.add(time.Minute)
 			r.check(t)
 			before := r.state(t)
 			if before.Offer == nil || before.LastCheckAt == "" {
@@ -641,9 +661,10 @@ func releaseVersions(t *testing.T, r *releaseRig) string {
 func TestReleaseCheckTurnedOffStoresNothing(t *testing.T) {
 	// The requests of one whole round, so that the last one of a round can be held: of a first one,
 	// and of one that finds the digests it has stored and verifies nothing.
-	whole := newReleaseRig(t, "v0.3.0")
+	whole, wholeClock := newSteppedReleaseRig(t)
 	whole.check(t)
 	round := len(whole.registry.Requests())
+	wholeClock.add(time.Minute)
 	whole.check(t)
 	repeat := len(whole.registry.Requests()) - round
 

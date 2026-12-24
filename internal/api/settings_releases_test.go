@@ -9,11 +9,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 const releaseSettingsPath = "/api/settings/releases"
@@ -34,6 +38,7 @@ type releaseSettingsResp struct {
 	LastCheckAt   string `json:"lastCheckAt"`
 	LastOkAt      string `json:"lastOkAt"`
 	LastErrorCode string `json:"lastErrorCode"`
+	Checking      bool   `json:"checking"`
 }
 
 func (f *authFixture) getReleaseSettings(t *testing.T, cookie string) (*httptest.ResponseRecorder, releaseSettingsResp) {
@@ -180,4 +185,95 @@ func TestReleaseSettings(t *testing.T) {
 			t.Errorf("GET anonymously: %d, want 401", rec.Code)
 		}
 	})
+}
+
+// releaseClock is a clock the test sets. Nothing that waits on it is woken.
+type releaseClock struct{ nanos atomic.Int64 }
+
+func (c *releaseClock) Now() time.Time                       { return time.Unix(0, c.nanos.Load()).UTC() }
+func (c *releaseClock) After(time.Duration) <-chan time.Time { return nil }
+func (c *releaseClock) add(d time.Duration)                  { c.nanos.Add(int64(d)) }
+
+// TestReleaseCheckNowLimit: Check now joins the check that is running, and otherwise one a minute is
+// started for the whole install, whoever asks (D-03). Turning the check on starts one.
+func TestReleaseCheckNowLimit(t *testing.T) {
+	t.Parallel()
+	registry, clock, rounds := releasetest.NewRegistry(), &releaseClock{}, make(chan release.Outcome, 8)
+	clock.add(time.Duration(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).UnixNano()))
+	f := newAuthFixture(t, config.Config{})
+	f.releaseOptions = func(o *release.Options) {
+		o.Transport, o.Clock, o.EmbeddedRoot = registry, clock, releasetest.TrustedRoot()
+		o.Ended = func(out release.Outcome) { rounds <- out }
+	}
+	f.h = f.build(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.releases.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testsupport.Await(t, "Run to return", done)
+	})
+	f.addUser(t, "second", true)
+	cookie, csrf := f.signIn(t, "admin", false)
+	other, otherCSRF := f.signIn(t, "second", false)
+
+	accepted := func(rec *httptest.ResponseRecorder, when string) {
+		t.Helper()
+		var s releaseSettingsResp
+		if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &s) != nil || !s.Checking {
+			t.Fatalf("%s: %d %s, want 202 and checking", when, rec.Code, rec.Body)
+		}
+	}
+	refused := func(rec *httptest.ResponseRecorder, retryAfter string) {
+		t.Helper()
+		if rec.Code != http.StatusTooManyRequests || decodeProblem(t, rec).Type != "too_many_requests" ||
+			rec.Header().Get("Retry-After") != retryAfter {
+			t.Fatalf("%d %s with Retry-After %q, want 429 too_many_requests with %s",
+				rec.Code, rec.Body, rec.Header().Get("Retry-After"), retryAfter)
+		}
+	}
+
+	arrived, unhold := registry.Hold(0)
+	defer unhold()
+	accepted(f.checkReleases(t, cookie, csrf), "the first Check now")
+	testsupport.Await(t, "the held request", arrived)
+	accepted(f.checkReleases(t, cookie, csrf), "again while it runs")
+	accepted(f.checkReleases(t, other, otherCSRF), "another person while it runs")
+	unhold()
+	testsupport.Await(t, "the round to end", rounds)
+	refused(f.checkReleases(t, cookie, csrf), "60")
+	refused(f.checkReleases(t, other, otherCSRF), "60")
+	// The seconds are rounded up, so that a caller that waits them out is let through.
+	clock.add(59*time.Second + time.Millisecond)
+	refused(f.checkReleases(t, cookie, csrf), "1")
+	clock.add(time.Second)
+	accepted(f.checkReleases(t, other, otherCSRF), "a minute later")
+	testsupport.Await(t, "the round to end", rounds)
+	if len(rounds) != 0 {
+		t.Fatalf("%d more rounds than were started", len(rounds))
+	}
+
+	// Turning it on starts a check, under the same limit.
+	clock.add(time.Minute)
+	if rec := f.putReleaseSettings(t, cookie, csrf, `{"enabled":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("PUT false: %d %s", rec.Code, rec.Body)
+	}
+	rec := f.putReleaseSettings(t, cookie, csrf, `{"enabled":true}`)
+	var on releaseSettingsResp
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &on) != nil || !on.Checking {
+		t.Fatalf("PUT true: %d %s, want 200 and checking", rec.Code, rec.Body)
+	}
+	testsupport.Await(t, "the round to end", rounds)
+	refused(f.checkReleases(t, cookie, csrf), "60")
+	for _, body := range []string{`{"enabled":false}`, `{"enabled":true}`} {
+		if rec := f.putReleaseSettings(t, cookie, csrf, body); rec.Code != http.StatusOK {
+			t.Fatalf("PUT %s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if _, s := f.getReleaseSettings(t, cookie); s.Checking {
+		t.Errorf("turning it off and on within the minute started another check: %+v", s)
+	}
 }

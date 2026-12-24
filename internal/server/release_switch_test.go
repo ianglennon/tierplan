@@ -144,7 +144,7 @@ func TestReleaseSwitch(t *testing.T) {
 // route makes a request and nothing of an earlier check is shown; with it on again the stored
 // result is back (D-20).
 func TestReleaseSwitchOffContactsNothing(t *testing.T) {
-	r := newReleaseRig(t, "v0.3.0")
+	r, _ := newSteppedReleaseRig(t)
 	r.check(t)
 	found := r.state(t)
 	if found.Offer == nil || found.LastCheckAt == "" || found.LastOkAt == "" {
@@ -175,7 +175,11 @@ func TestReleaseSwitchOffContactsNothing(t *testing.T) {
 	r.turn(t, false)
 	r.Restart("")
 	off("after a restart", false, false)
+	// Turning it on starts a check, which is the one thing here that asks the registry again. The
+	// clock has not moved, so what it finds is what the first one found.
 	r.turn(t, true)
+	testsupport.Await(t, "the check that turning it on started", r.rounds)
+	sent = len(r.registry.Requests())
 	sameAsFound("on again")
 
 	r.Setenv(config.EnvReleaseCheck, "off")
@@ -199,9 +203,10 @@ func TestReleaseSwitchOffContactsNothing(t *testing.T) {
 func TestReleaseSwitchOffDuringACheck(t *testing.T) {
 	// The requests of one whole round, so that the last one of a round can be held: of one that finds
 	// the digests stored, as the round below does.
-	whole := newReleaseRig(t, "v0.3.0")
+	whole, wholeClock := newSteppedReleaseRig(t)
 	whole.check(t)
 	first := len(whole.registry.Requests())
+	wholeClock.add(time.Minute)
 	whole.check(t)
 	round := len(whole.registry.Requests()) - first
 

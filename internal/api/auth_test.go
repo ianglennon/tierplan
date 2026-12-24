@@ -350,6 +350,9 @@ type authFixture struct {
 	// releaseVersion is the version the release check of the settings routes runs as; empty means a release
 	// build. A test that sets it rebuilds the router.
 	releaseVersion string
+	// releaseOptions, when set, adjusts that check before it is made.
+	releaseOptions func(*release.Options)
+	releases       *release.Service
 	// envWarningsNow is the clock of GET /api/environments/warnings; nil means the wall clock.
 	envWarningsNow func() time.Time
 	// envWarningsVIP reads the virtual IP facts of the same route; nil lists none.
@@ -448,17 +451,22 @@ func newAuthFixture(t *testing.T, cfg config.Config) *authFixture {
 	return f
 }
 
-// releaseCheck is the check for new releases the settings routes are given. It is not run, so it makes no
-// round, and its transport would refuse one.
+// releaseCheck is the check for new releases the settings routes are given, kept in f.releases. It is not
+// run unless a test runs it, so it makes no round, and its transport is a fake registry.
 func (f *authFixture) releaseCheck(log *slog.Logger) *release.Service {
 	version := f.releaseVersion
 	if version == "" {
 		version = "v0.3.0"
 	}
-	return release.New(release.Options{
+	o := release.Options{
 		Store: f.st, DataDir: f.dataInfo.Path, Version: version, SourceURL: buildinfo.SourceURL,
 		Enabled: f.inst.ReleaseCheckEnabled, Transport: releasetest.NewRegistry(), Log: log,
-	})
+	}
+	if f.releaseOptions != nil {
+		f.releaseOptions(&o)
+	}
+	f.releases = release.New(o)
+	return f.releases
 }
 
 // build assembles the router from the fixture's long-lived parts, the way

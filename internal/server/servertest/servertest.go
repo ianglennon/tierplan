@@ -108,6 +108,10 @@ type Options struct {
 	// version it reports and whatever Env says (D-04). When Release is nil, ReleaseRounds says what
 	// each round came to. It is kept across Restart.
 	Release *server.ReleaseCheckOptions
+	// ReleaseSchedule lets the scheduler of the release check run, on Release.Clock when that is
+	// set. By default it does not, so that a round is made only when a test asks for one
+	// (server.WithoutReleaseScheduler).
+	ReleaseSchedule bool
 }
 
 // Server is a running TierPlan with an admin signed in.
