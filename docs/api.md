@@ -249,7 +249,7 @@ An error answers with a status and a JSON body of type `application/problem+json
 | 403 | `api_writes_disabled` | An admin has turned write tokens off, and this call needed a write. | Ask an admin. Reads still work. |
 | 403 | none | The token's owner may not do this on this environment. | Ask for the role, or use another token. |
 | 404 | `environment_not_found` | The environment does not exist, or it is not on this token's list. The answer is the same for both. | Check the ID, and the environments the token covers. |
-| 404 | `job_not_found` | The job is unknown, has expired or been dropped, was lost in a restart, or is not visible to this token. | Look at the stack's page in TierPlan. See [Limits](#limits). |
+| 404 | `job_not_found` | The job is unknown, has expired or been dropped, or is not visible to this token. A restart of TierPlan does not lose a job. | Look at the stack's page in TierPlan. See [Limits](#limits). |
 | 409 | `draft_changed` | The draft is not at the version you named: someone saved or discarded it since you read it. | Read the draft again, look at it, and send the new version. |
 | 409 | `concurrent_unacknowledged` | Someone deployed this stack after the draft was started, and a deploy never overwrites a newer one unseen. | Look at what changed in TierPlan. Send `"acknowledgeConcurrent": true` only when you mean to deploy over it. |
 | 409 | `operation_locked` | Another operation holds this environment: a stack operation, an update, a janitor run or a bulk delete of unused images, among others. Nothing was started. | Wait until it ends and try again. The `detail` names it. A script run twice meets this. |
@@ -257,8 +257,8 @@ An error answers with a status and a JSON body of type `application/problem+json
 | 422 | `idempotency_key_mismatch` | This `Idempotency-Key` was already used for another request. Nothing was started. | Use a new key for each new start, and send the same bytes when you repeat one. |
 | 429 | `rate_limited` | Too many failed token attempts from this address. | Wait `Retry-After` seconds, and fix the token. |
 | 429 | `too_many_deploys` | The owner, or this API token, already has the most jobs running at once. The `detail` says which. | Wait `Retry-After` seconds and start it again. |
-| 429 | `too_many_streams` | The owner already has the most waits and event streams open. | Close one, or wait `Retry-After` seconds. |
-| 503 | `jobs_unavailable` | The job's status could not be checked just now. This does not mean the job is gone. | Ask again after `Retry-After` seconds. |
+| 429 | `too_many_streams` | The owner already has the most waits open, or the most event streams; each has a count of its own. A start with `wait=true` is a wait, and nothing was started. | Close one, or wait `Retry-After` seconds. |
+| 503 | `jobs_unavailable` | TierPlan could not check a job's status, record a job it was asked to start, or check an `Idempotency-Key`. For a start, nothing was started. For a status, this does not mean the job is gone. | Ask again after `Retry-After` seconds, or send the start again. |
 | 504 | `check_timed_out` | An update check took longer than 60 seconds. What it learned is kept. | It is safe to try again. |
 
 `409 job_running`, `429 rate_limited`, `429 too_many_deploys`, `429 too_many_streams` and `503 jobs_unavailable` carry a `Retry-After` header in whole seconds. No other answer in this table does. Other routes have codes of their own, and each operation of [the API reference](#the-api-reference) lists them.

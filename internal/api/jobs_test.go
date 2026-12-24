@@ -283,13 +283,13 @@ func TestJobRouteAnswersTheSame404ForEveryHiddenJob(t *testing.T) {
 	}
 
 	otherUsers := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: e.ID, Owner: "user:id-operator-1"}, nil)
-	noEnvironment := startFinishedJob(t, f, jobs.Spec{Kind: "acme", EnvID: e.ID, Owner: "user:id-operator-1"}, nil)
+	wholeInstance := startFinishedJob(t, f, jobs.Spec{Kind: "acme", EnvID: e.ID, Owner: "user:id-operator-1"}, nil)
 	elsewhere := startFinishedJob(t, f, jobs.Spec{Kind: "pull", EnvID: "env-elsewhere", Owner: "user:id-operator-1"}, nil)
 
 	cases := []struct{ name, secret, id string }{
 		{"an ID the hub never held", operatorRead, "00000000-0000-7000-8000-000000000000"},
 		{"another user's job read by a user with no role", nobodyRead, otherUsers},
-		{"a kind that is not served, with an environment", operatorRead, noEnvironment},
+		{"a job of the whole instance read with a token, although it names an environment", operatorRead, wholeInstance},
 		{"a token narrowed away from the job's environment", listedSecret, elsewhere},
 	}
 	var first []byte
