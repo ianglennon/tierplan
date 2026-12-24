@@ -412,9 +412,10 @@ function Body({
 
 // What a screen reader is told of a check the person started with Check now: once when it starts and
 // once when it ends. A check the server started by itself is silent, the one that saving the switch
-// starts included, and so is one that turning the check off cut short: it did not finish. Whoever
-// started it, the bell and the notes are read again when it ends, since the offer can be there
-// before they are complete. So they are when a whole check went by between two reads of the state.
+// starts included, and so is one that ended with no result, cut short by turning the check off or by
+// a restart of the server: it did not finish. Whoever started it, the bell and the notes are read
+// again when it ends, since the offer can be there before they are complete. So they are when a whole
+// check went by between two reads of the state.
 function useCheckAnnouncements(state: ReleaseState | undefined) {
   const t = useT();
   const client = useQueryClient();
@@ -422,10 +423,13 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   const [announcement, setAnnouncement] = useState("");
   // Set while a check this person started is still running.
   const awaited = useRef(false);
+  // When the last check had ended at the press of Check now. It is taken from the page and not from
+  // the answer: a check that is joined can have stored its result before it, with its notes to come.
+  const pressedAfter = useRef<string | undefined>(undefined);
   const last = useRef(state);
 
   const finished = (now: ReleaseState) => {
-    if (!now.enabled) {
+    if (!now.enabled || now.lastCheckAt === pressedAfter.current) {
       setAnnouncement("");
       return;
     }
@@ -451,7 +455,10 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
 
   return {
     announcement,
-    onPress: () => setAnnouncement(t(`${KEY}.sentence.checking`)),
+    onPress: () => {
+      pressedAfter.current = state?.lastCheckAt;
+      setAnnouncement(t(`${KEY}.sentence.checking`));
+    },
     onAnswer: (result: CheckReleasesResult) => {
       if (result.kind !== "ok") setAnnouncement("");
       else if (result.state.checking) awaited.current = true;

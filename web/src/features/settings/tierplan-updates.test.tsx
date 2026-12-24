@@ -680,6 +680,35 @@ describe("Check now", () => {
     expect(stale()).toEqual(STALE);
   });
 
+  it("announces the end of a check it joined, whose result was there before the answer", async () => {
+    stateAnswer = answer(UP_TO_DATE);
+    renderSection();
+    await loaded();
+    // The server's own check, which this page has not seen: only its notes are still to come.
+    const found = { ...OFFERED, lastCheckAt: LATER, lastOkAt: LATER };
+    checkAnswer = answer({ ...found, checking: true }, 202);
+    fakeClock();
+    await press();
+    await finish(found);
+    expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available.");
+  });
+
+  it.each([
+    ["the first check", NEVER],
+    ["a check after one that failed", { ...UP_TO_DATE, lastErrorCode: "rate_limited" }],
+  ])("announces no end of %s when it ended without a result", async (_name, body) => {
+    stateAnswer = answer(body);
+    checkAnswer = answer({ ...body, checking: true }, 202);
+    renderSection();
+    await loaded();
+    fakeClock();
+    await press();
+    expect(announced()).toBe("Checking for new releases…");
+    // As after a restart of the server: nothing runs, and nothing was stored.
+    await finish(body);
+    expect(announced()).toBe("");
+  });
+
   it("shows a check the server started by itself, and announces nothing", async () => {
     stateAnswer = answer({ ...UP_TO_DATE, checking: true });
     fakeClock();
