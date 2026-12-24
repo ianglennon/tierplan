@@ -79,7 +79,7 @@ func verifyPublished(ctx context.Context, t *testing.T, value string, base publi
 		Transport: base(userAgentOf(version)), EmbeddedRoot: embedded,
 		Log: slog.New(slog.NewTextHandler(&logged, nil)),
 	})
-	source := s.source()
+	source := s.source(ctx)
 	tags, err := source.Tags(ctx, ServerRepository)
 	if err != nil {
 		return nil, err

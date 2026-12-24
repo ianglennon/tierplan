@@ -70,7 +70,7 @@ func newRoundRig(t *testing.T, versions ...string) *roundRig {
 		Log:       slog.New(slog.DiscardHandler),
 		Ended:     func(o Outcome) { r.outcome = o },
 	})
-	r.Service.source = func() Source { return r.source }
+	r.Service.source = func(context.Context) Source { return r.source }
 	r.Service.verifier = r.verifier
 	r.trust = trustFunc(func(context.Context) (root.TrustedMaterial, error) {
 		r.loads++

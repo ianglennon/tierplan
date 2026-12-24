@@ -259,7 +259,7 @@ func (s *Service) withdraw(ctx context.Context, q *sqlc.Queries, tags []string) 
 // verdict, and a lower version is not tried in place of one that could not be judged.
 func (s *Service) find(ctx context.Context) (findings, error) {
 	var found findings
-	source := s.source()
+	source := s.source(ctx)
 	tags, err := source.Tags(ctx, ServerRepository)
 	if err != nil {
 		return found, err

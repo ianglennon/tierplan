@@ -111,7 +111,7 @@ func newSchedRig(t *testing.T, version string) *schedRig {
 		Log:       slog.New(slog.DiscardHandler),
 		Ended:     func(o Outcome) { r.ends <- o },
 	})
-	r.s.source = func() Source { return r.source }
+	r.s.source = func(context.Context) Source { return r.source }
 	r.s.verifier = releasetest.NewVerifier(ErrUnverified)
 	r.s.trust = trustFunc(func(context.Context) (root.TrustedMaterial, error) { return nil, nil })
 	r.scheduler = &Scheduler{Service: r.s, Rand: func(n int64) int64 {
@@ -251,7 +251,7 @@ func (h heldSource) Tags(ctx context.Context, repository string) ([]string, erro
 // holdTags puts a heldSource in the rig's place.
 func (r *schedRig) holdTags(answer error) <-chan struct{} {
 	h := heldSource{Source: r.source, entered: make(chan struct{}), answer: answer, calls: &atomic.Int32{}}
-	r.s.source = func() Source { return h }
+	r.s.source = func(context.Context) Source { return h }
 	return h.entered
 }
 
@@ -647,29 +647,53 @@ func TestRoundTimeout(t *testing.T) {
 	}
 }
 
-// TestRoundLimitOverTheRegistry is the limit over the real source: a request that gets no answer
-// ends with the round.
-func TestRoundLimitOverTheRegistry(t *testing.T) {
-	registry := releasetest.NewRegistry()
-	arrived, release := registry.Hold(0)
-	defer release()
-	r := newSchedRig(t, "v0.3.0")
-	ends := make(chan Outcome, 1)
-	s := New(Options{
-		Store: r.s.store, Version: "v0.3.0", SourceURL: repositoryURL, Clock: r.clock, Transport: registry,
-		EmbeddedRoot: releasetest.TrustedRoot(), Log: slog.New(slog.DiscardHandler),
-		Ended: func(o Outcome) { ends <- o },
-	})
-	r.s = s
-	r.serve()
-	if result, _, err := s.CheckNow(testsupport.Context(t)); err != nil || result != CheckStarted {
-		t.Fatalf("CheckNow: %v, %v", result, err)
-	}
-	testsupport.Await(t, "the request", arrived)
-	testsupport.Await(t, "the limit of the round", r.clock.limits)
-	r.clock.advance(roundLimit)
-	if out := testsupport.Await(t, "the round to end", ends); out.Cancelled || out.Code != CodeTimedOut {
-		t.Fatalf("round: %+v, want timed_out", out)
+// TestRoundEndsItsRequests: what ends a round ends its request under way at once over the real source
+// too, and the one for the token is no exception, for which regclient has no context (D-20). A request
+// that ended at the client's own limit would answer with a deadline and not as cancelled.
+func TestRoundEndsItsRequests(t *testing.T) {
+	requests := []struct {
+		name string
+		skip int
+	}{{"the tags", 0}, {"the token", 1}}
+	for _, tc := range []struct {
+		name string
+		end  func(r *schedRig, stopRounds func())
+		code string
+	}{
+		{"turned off", func(r *schedRig, _ func()) { r.off.Store(true); r.s.SwitchChanged(false) }, ""},
+		{"the server stops", func(_ *schedRig, stopRounds func()) { stopRounds() }, ""},
+		{"at the limit", func(r *schedRig, _ func()) {
+			testsupport.Await(r.t, "the limit of the round", r.clock.limits)
+			r.clock.advance(roundLimit)
+		}, CodeTimedOut},
+	} {
+		for _, held := range requests {
+			t.Run(tc.name+" during "+held.name, func(t *testing.T) {
+				registry := releasetest.NewRegistry()
+				arrived, release := registry.Hold(held.skip)
+				defer release()
+				r := newSchedRig(t, "v0.3.0")
+				r.s = New(Options{
+					Store: r.s.store, Version: "v0.3.0", SourceURL: repositoryURL, Clock: r.clock, Transport: registry,
+					Enabled:      func() bool { return !r.off.Load() },
+					EmbeddedRoot: releasetest.TrustedRoot(), Log: slog.New(slog.DiscardHandler),
+					Ended: func(o Outcome) { r.ends <- o },
+				})
+				stopRounds := r.serve()
+				if result, _, err := r.s.CheckNow(testsupport.Context(t)); err != nil || result != CheckStarted {
+					t.Fatalf("CheckNow: %v, %v", result, err)
+				}
+				testsupport.Await(t, "the request", arrived)
+				if asked := registry.Requests(); (asked[len(asked)-1].Path == "/token") != (held.name == "the token") {
+					t.Fatalf("held %s, want %s; regclient asks in another order", asked[len(asked)-1].Path, held.name)
+				}
+				tc.end(r, stopRounds)
+				out := r.awaitRound()
+				if out.Cancelled != (tc.code == "") || out.Code != tc.code || !errors.Is(out.Err, context.Canceled) {
+					t.Fatalf("round: %+v, want the code %q and the request cancelled", out, tc.code)
+				}
+			})
+		}
 	}
 }
 

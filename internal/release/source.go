@@ -57,12 +57,14 @@ type ghcr struct {
 	log *slog.Logger
 }
 
-// newGHCR makes a source for one round. It is not kept: regclient remembers per host what failed
-// and waits longer each time, which a later round must not inherit.
-func newGHCR(client *http.Client, userAgent string, log *slog.Logger) ghcr {
+// newGHCR makes a source for one round, whose every request ends with ctx. It is not kept: regclient
+// remembers per host what failed and waits longer each time, which a later round must not inherit.
+func newGHCR(ctx context.Context, client *http.Client, userAgent string, log *slog.Logger) ghcr {
+	bound := *client
+	bound.Transport = boundTransport{ctx: ctx, next: client.Transport}
 	return ghcr{log: log, rc: regclient.New(
 		regclient.WithRegOpts(
-			reg.WithHTTPClient(client),
+			reg.WithHTTPClient(&bound),
 			// One retry, which the sign-in of a repository takes: 0 is ignored by regclient.
 			reg.WithRetryLimit(1),
 			reg.WithManifestMax(manifestPushMax, manifestPullMax),
@@ -71,6 +73,55 @@ func newGHCR(client *http.Client, userAgent string, log *slog.Logger) ghcr {
 		// What regclient logs holds request and response headers.
 		regclient.WithSlog(slog.New(slog.DiscardHandler)),
 	)}
+}
+
+// boundTransport ends each request with ctx, beside the context it came with: regclient asks for its
+// token with none, so that only the client's time limit would end that request (D-20). What it hands on
+// is next's to judge, each hop of a redirect included.
+type boundTransport struct {
+	ctx  context.Context
+	next http.RoundTripper
+}
+
+// RoundTrip is http.RoundTripper's. What watches ctx is let go of once the answer has been read to its
+// end or closed.
+func (b boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	ctx, cancel := context.WithCancelCause(req.Context())
+	stop := context.AfterFunc(b.ctx, func() { cancel(context.Cause(b.ctx)) })
+	release := func() {
+		stop()
+		cancel(nil)
+	}
+	res, err := b.next.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		release()
+		return nil, err
+	}
+	if res.Body == nil || res.Body == http.NoBody { // there is nothing to read or to close
+		release()
+		return res, nil
+	}
+	res.Body = releasingBody{ReadCloser: res.Body, release: release}
+	return res, nil
+}
+
+// releasingBody calls release, which may be called more than once, when nothing more is read of it.
+type releasingBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b releasingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.release()
+	}
+	return n, err
+}
+
+func (b releasingBody) Close() error {
+	defer b.release()
+	return b.ReadCloser.Close()
 }
 
 func (g ghcr) Tags(ctx context.Context, repository string) ([]string, error) {

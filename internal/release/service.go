@@ -89,8 +89,9 @@ type Service struct {
 	userAgent string
 	trust     Trust
 	verifier  Verifier
-	// source makes the release source of one round. It is a field for the tests only.
-	source func() Source
+	// source makes the release source of one round, whose requests end with ctx. It is a field for the
+	// tests only.
+	source func(ctx context.Context) Source
 	clock  Clock
 	log    *slog.Logger
 	ended  func(Outcome)
@@ -136,7 +137,7 @@ func New(o Options) *Service {
 	s.guard = NewGuard(base, o.Version, s.enabled, s.clock)
 	s.client = newClient(s.guard)
 	s.trust = newTrust(o.DataDir, s.client, s.userAgent, o.EmbeddedRoot, s.log)
-	s.source = func() Source { return newGHCR(s.client, s.userAgent, s.log) }
+	s.source = func(ctx context.Context) Source { return newGHCR(ctx, s.client, s.userAgent, s.log) }
 	return s
 }
 
