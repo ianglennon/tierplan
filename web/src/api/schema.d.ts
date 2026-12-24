@@ -6367,10 +6367,14 @@ export interface paths {
         };
         /**
          * Get what is known of newer TierPlan releases
-         * @description The release on offer and when the server last looked. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
+         * @description The release on offer, when the server last looked, and the switch of the check: enabled is whether it is on, storedEnabled the choice in the database, which TIERPLAN_RELEASE_CHECK overrides without changing, locked whether that variable fixes the switch and lockVar its name. While the check is off the answer holds no result of an earlier check. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
          */
         get: operations["getReleaseState"];
-        put?: never;
+        /**
+         * Turn the check for new TierPlan releases on or off
+         * @description While off, the server contacts nothing to look for releases of itself, a check that is running stops at its next request and stores nothing, and no result of an earlier check is told. The image update checks are not affected. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with release_check_from and release_check_to (on or off). While TIERPLAN_RELEASE_CHECK fixes the switch every write is refused with 409 release_check_locked, the fixed value included, and nothing is stored or audited. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateReleaseSettings"];
         post?: never;
         delete?: never;
         options?: never;
@@ -6389,7 +6393,7 @@ export interface paths {
         put?: never;
         /**
          * Check for a newer TierPlan release now
-         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases, because of its build or because the check is off. Needs settings.write; no API token holds it.
+         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases because of its build, and 409 release_check_off while the check is off. Needs settings.write; no API token holds it.
          */
         post: operations["checkReleases"];
         delete?: never;
@@ -14979,24 +14983,32 @@ export interface components {
             version: string;
         };
         ReleaseStateBody: {
-            /** @description True while a check is running */
+            /** @description True while a check is running; false while the check is off */
             checking: boolean;
+            /** @description Whether the check for new TierPlan releases is on: TIERPLAN_RELEASE_CHECK when it is set, otherwise the stored choice. While false nothing is contacted and no result of an earlier check is told */
+            enabled: boolean;
             /**
              * Format: date-time
-             * @description When the last check ended; absent when there has been none
+             * @description When the last check ended; absent when there has been none and while the check is off
              */
             lastCheckAt?: string;
-            /** @description Why the last check failed: unexpected_answer; empty when it did not fail */
+            /** @description Why the last check failed: unexpected_answer; empty when it did not fail and while the check is off */
             lastErrorCode: string;
             /**
              * Format: date-time
-             * @description When the last check that did not fail ended; absent when there has been none
+             * @description When the last check that did not fail ended; absent when there has been none and while the check is off
              */
             lastOkAt?: string;
-            /** @description The newest release above the running version whose images all exist and verify; null when there is none or nothing was checked yet */
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_RELEASE_CHECK environment variable fixes the switch */
+            locked: boolean;
+            /** @description The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet or the check is off */
             offer: components["schemas"]["ReleaseOfferBody"] | null;
             /** @description The running version */
             running: string;
+            /** @description The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
             /** @description Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check */
             unavailableReason: string;
         };
@@ -19772,6 +19784,10 @@ export interface components {
             stack: string;
             /** @description The digest the stored check found the tag at */
             toDigest: string;
+        };
+        UpdateReleaseSettingsInputBody: {
+            /** @description True to let the server check for new TierPlan releases, false to have it contact nothing for that */
+            enabled: boolean;
         };
         UpdateRunBody: {
             /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
@@ -36003,6 +36019,40 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateReleaseSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateReleaseSettingsInputBody"];
+            };
+        };
         responses: {
             /** @description OK */
             200: {

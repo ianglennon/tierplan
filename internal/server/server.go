@@ -1577,7 +1577,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage, Enabled: inst.APITokensEnabled, Audit: aud, Log: log})
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	// The check for new TierPlan releases makes no request until someone asks for one.
-	releases := buildReleases(st, info.Path, bo.releaseCheck, log)
+	releases := buildReleases(st, inst, info.Path, bo.releaseCheck, log)
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,

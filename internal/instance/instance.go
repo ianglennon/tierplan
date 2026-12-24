@@ -111,21 +111,31 @@ type Instance struct {
 	apiTokenWritesOff       atomic.Bool
 	apiTokenWritesStoredOff atomic.Bool
 	apiTokenWritesLocked    bool
+
+	// The switch of the check for new releases (D-19), the same shape again. releaseCheckOff is the
+	// effective value the check reads; releaseCheckStoredOff is what the settings table holds, which
+	// differs from it only while TIERPLAN_RELEASE_CHECK locks the switch.
+	releaseCheckOff       atomic.Bool
+	releaseCheckStoredOff atomic.Bool
+	releaseCheckLocked    bool
 }
 
 // Load reads the stored settings. When TIERPLAN_PUBLIC_URL is set it wins over
 // any stored value and the instance is locked: the stored value is neither read
 // nor written, so removing the variable later falls back to what was stored.
-// TIERPLAN_AGENT_URL locks the agent URL the same way. Load records the two
-// locks, then fills every value through Reload, so a later Reload keeps them.
+// TIERPLAN_AGENT_URL locks the agent URL the same way. Load records the locks,
+// then fills every value through Reload, so a later Reload keeps them.
 func Load(ctx context.Context, s *store.Store, cfg config.Config) (*Instance, error) {
 	i := &Instance{locked: cfg.PublicURL != "", agentLocked: cfg.AgentURL != "", apiTokensLocked: cfg.APITokens != nil,
-		apiTokenWritesLocked: cfg.APITokenWrites != nil}
+		apiTokenWritesLocked: cfg.APITokenWrites != nil, releaseCheckLocked: cfg.ReleaseCheck != nil}
 	if cfg.APITokens != nil {
 		i.apiTokensOff.Store(!*cfg.APITokens)
 	}
 	if cfg.APITokenWrites != nil {
 		i.apiTokenWritesOff.Store(!*cfg.APITokenWrites)
+	}
+	if cfg.ReleaseCheck != nil {
+		i.releaseCheckOff.Store(!*cfg.ReleaseCheck)
 	}
 	if i.locked {
 		url := cfg.PublicURL
@@ -145,7 +155,8 @@ func Load(ctx context.Context, s *store.Store, cfg config.Config) (*Instance, er
 // cache, so a change another process made (the CLI, a restore) reaches a running
 // server without a restart (D-05). It returns the keys that changed, in the fixed
 // order instance_name, public_url, agent_url, shell_idle_minutes,
-// shell_max_per_user, stack_revisions_kept, api_tokens_enabled, api_token_writes_enabled.
+// shell_max_per_user, stack_revisions_kept, api_tokens_enabled, api_token_writes_enabled,
+// release_check_enabled.
 //
 // A value fixed by TIERPLAN_PUBLIC_URL or TIERPLAN_AGENT_URL is neither read nor
 // replaced: the locks were recorded by Load and last the life of the process. Every
@@ -155,7 +166,8 @@ func Load(ctx context.Context, s *store.Store, cfg config.Config) (*Instance, er
 // is missing or out of range reads as its default. A value fixed by TIERPLAN_API_TOKENS is never
 // replaced either (D-11): Reload still refreshes what the store holds, which APITokensStored reports.
 // TIERPLAN_API_TOKEN_WRITES locks the write-tokens switch the same way (D-14), with
-// APITokenWritesStored reporting what the store holds.
+// APITokenWritesStored reporting what the store holds, and TIERPLAN_RELEASE_CHECK the release check
+// switch (D-19), with ReleaseCheckStored.
 func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string, err error) {
 	name, err := read(ctx, s, SettingName)
 	if err != nil {
@@ -194,6 +206,11 @@ func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string
 		return nil, err
 	}
 	writesOff := strings.TrimSpace(writes) == "off"
+	releases, err := read(ctx, s, SettingReleaseCheckEnabled)
+	if err != nil {
+		return nil, err
+	}
+	releasesOff := strings.TrimSpace(releases) == "off"
 
 	if differs(&i.name, name) {
 		i.name.Store(&name)
@@ -228,6 +245,11 @@ func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string
 	if !i.apiTokenWritesLocked && i.apiTokenWritesOff.Load() != writesOff {
 		i.apiTokenWritesOff.Store(writesOff)
 		changed = append(changed, SettingAPITokenWritesEnabled)
+	}
+	i.releaseCheckStoredOff.Store(releasesOff)
+	if !i.releaseCheckLocked && i.releaseCheckOff.Load() != releasesOff {
+		i.releaseCheckOff.Store(releasesOff)
+		changed = append(changed, SettingReleaseCheckEnabled)
 	}
 	return changed, nil
 }
@@ -560,17 +582,42 @@ func (i *Instance) ApplyAPITokenWrites(on bool) {
 	}
 }
 
-// ReleaseCheckEnabled is a stub.
-func (i *Instance) ReleaseCheckEnabled() bool { return true }
+// ReleaseCheckEnabled is whether TierPlan's check for new releases of itself is switched on (D-19):
+// the value the check asks before every request, from memory. It is on unless TIERPLAN_RELEASE_CHECK
+// or the stored setting says off. It says nothing of the image update checks.
+func (i *Instance) ReleaseCheckEnabled() bool { return !i.releaseCheckOff.Load() }
 
-// ReleaseCheckStored is a stub.
-func (i *Instance) ReleaseCheckStored() bool { return true }
+// ReleaseCheckStored is what the settings table holds for the release check switch. It differs from
+// ReleaseCheckEnabled only while ReleaseCheckLocked, and is what shows again once the variable is
+// removed.
+func (i *Instance) ReleaseCheckStored() bool { return !i.releaseCheckStoredOff.Load() }
 
-// ReleaseCheckLocked is a stub.
-func (i *Instance) ReleaseCheckLocked() bool { return false }
+// ReleaseCheckLocked reports whether TIERPLAN_RELEASE_CHECK fixes the switch for the life of the
+// process.
+func (i *Instance) ReleaseCheckLocked() bool { return i.releaseCheckLocked }
 
-// SetReleaseCheck is a stub.
-func (i *Instance) SetReleaseCheck(context.Context, *sql.Tx, *sqlc.Queries, bool) error { return nil }
+// SetReleaseCheck stores the release check switch inside the caller's write transaction. Like
+// SetAPITokenWritesTx it leaves the cache alone: the caller holds its settings lock across the
+// transaction and calls ApplyReleaseCheck right after the commit.
+func (i *Instance) SetReleaseCheck(ctx context.Context, tx *sql.Tx, q *sqlc.Queries, on bool) error {
+	value := "off"
+	if on {
+		value = "on"
+	}
+	err := q.WithTx(tx).UpsertSetting(ctx, sqlc.UpsertSettingParams{
+		Key: SettingReleaseCheckEnabled, Value: value, UpdatedAt: time.Now().UTC().UnixNano(),
+	})
+	if err != nil {
+		return fmt.Errorf("store %s: %w", SettingReleaseCheckEnabled, err)
+	}
+	return nil
+}
 
-// ApplyReleaseCheck is a stub.
-func (i *Instance) ApplyReleaseCheck(bool) {}
+// ApplyReleaseCheck updates the cache after the transaction that stored the switch has committed.
+// While TIERPLAN_RELEASE_CHECK locks the switch only the stored value moves; the effective one stays.
+func (i *Instance) ApplyReleaseCheck(on bool) {
+	i.releaseCheckStoredOff.Store(!on)
+	if !i.releaseCheckLocked {
+		i.releaseCheckOff.Store(!on)
+	}
+}

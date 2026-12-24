@@ -474,6 +474,19 @@ var settings = []setting{
 			c.APITokenWrites = &on
 			return nil
 		}},
+	{env: EnvReleaseCheck, desc: "turns TierPlan's check for new releases of itself on or off and locks the setting; when unset the stored setting applies (on by default)",
+		apply: func(c *Config, raw string) error {
+			if raw == "" {
+				c.ReleaseCheck = nil
+				return nil
+			}
+			on, err := parseSwitch(raw)
+			if err != nil {
+				return err
+			}
+			c.ReleaseCheck = &on
+			return nil
+		}},
 	{env: "TIERPLAN_TLS_SELF_SIGNED", flag: "tls-self-signed", desc: "deprecated and without effect: TierPlan always serves HTTPS with a self-signed certificate unless a certificate file is supplied; any value is accepted and logged at start",
 		apply: func(c *Config, raw string) error {
 			// A stale value must never stop startup, so one that is not a boolean reads as not true.

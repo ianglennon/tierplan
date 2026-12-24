@@ -36,10 +36,12 @@ type State struct {
 // what it says is the same after a restart. The offer is derived against the running version, so an
 // offer that has been installed is gone without a request (D-16). A build that does not check says
 // only that, whatever an earlier build left in the database: semver puts every version above one it
-// cannot read, and an edge build sorts below the release it was built after.
+// cannot read, and an edge build sorts below the release it was built after. While the check is off
+// nothing it found is told either, so that no client can show an old result as current (D-20); the
+// row stays and is told again once the check is on.
 func (s *Service) State(ctx context.Context) (State, error) {
 	st := State{Running: s.build.Version, Unavailable: s.build.Unavailable}
-	if st.Unavailable != "" {
+	if !s.enabled() { // off, or a build that does not check
 		return st, nil
 	}
 	// Asked before the row is read: a round stores its result before it stops being one that is

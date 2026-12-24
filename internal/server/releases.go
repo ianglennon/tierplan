@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/ianglennon/tierplan/internal/buildinfo"
+	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -19,8 +20,8 @@ type ReleaseCheckOptions struct {
 	Transport http.RoundTripper
 	// EmbeddedRoot is the sigstore trusted root signatures are judged against. Nil is the one built in.
 	EmbeddedRoot []byte
-	// Enabled is a condition of the test's own for the check to be on, over the build rule. Nil is
-	// none. It cannot turn the check on in a build that never checks.
+	// Enabled is a condition of the test's own for the check to be on, over the build rule and the
+	// switch. Nil is none. It cannot turn the check on where either has it off.
 	Enabled func() bool
 	// Clock is the time the check reads and waits on. Nil is the wall clock.
 	Clock release.Clock
@@ -36,12 +37,15 @@ func WithReleaseCheck(o ReleaseCheckOptions) Option {
 }
 
 // buildReleases makes the release check of the running build. It starts nothing: Build runs it in
-// the background, where it waits to be asked.
-func buildReleases(st *store.Store, dataDir string, o ReleaseCheckOptions, log *slog.Logger) *release.Service {
+// the background, where it waits to be asked. The check is on where the build rule and the switch of
+// inst both say so; the switch is asked on each use, from memory, so that a request that starts after
+// it went off is refused (D-20).
+func buildReleases(st *store.Store, inst *instance.Instance, dataDir string, o ReleaseCheckOptions, log *slog.Logger) *release.Service {
 	info := buildinfo.Get()
+	enabled := func() bool { return inst.ReleaseCheckEnabled() && (o.Enabled == nil || o.Enabled()) }
 	return release.New(release.Options{
 		Store: st, DataDir: dataDir, Version: info.Version, SourceURL: info.SourceURL,
-		Enabled: o.Enabled, Transport: o.Transport, EmbeddedRoot: o.EmbeddedRoot, Clock: o.Clock,
+		Enabled: enabled, Transport: o.Transport, EmbeddedRoot: o.EmbeddedRoot, Clock: o.Clock,
 		Log: log, Ended: o.Ended,
 	})
 }

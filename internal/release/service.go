@@ -17,8 +17,8 @@ import (
 // requestTimeout bounds every request of the check, reading the answer included.
 const requestTimeout = 30 * time.Second
 
-// ErrUnavailable is what CheckNow answers when there is no check to make: the build does not check
-// for releases, or the check is off.
+// ErrUnavailable is what CheckNow answers in a build that does not check for releases. While the
+// check is off in one that does, it answers ErrOff.
 var ErrUnavailable = errors.New("this server does not check for releases")
 
 // CodeUnexpectedAnswer is why a round failed when nothing more is known about it (D-23).
@@ -135,11 +135,14 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // CheckNow asks for a round, which Run makes. It returns at once; while a round is waiting or
-// running it asks for no other. It asks for none and answers ErrUnavailable when this server does
-// not check.
+// running it asks for no other. It asks for none and answers ErrUnavailable when this build does not
+// check, or ErrOff while the check is off.
 func (s *Service) CheckNow(context.Context) error {
-	if !s.enabled() {
+	if s.build.Unavailable != "" {
 		return ErrUnavailable
+	}
+	if !s.enabled() {
+		return ErrOff
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
