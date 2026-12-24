@@ -110,10 +110,7 @@ func New(o Options) *Service {
 	s.enabled = func() bool { return s.build.Unavailable == "" && (o.Enabled == nil || o.Enabled()) }
 	base := o.Transport
 	if base == nil {
-		base = http.DefaultTransport
-		if t, ok := base.(*http.Transport); ok {
-			base = t.Clone()
-		}
+		base = newBase("tierplan/" + o.Version)
 	}
 	s.guard = NewGuard(base, o.Version, s.enabled)
 	s.client = &http.Client{Transport: s.guard, Timeout: requestTimeout}

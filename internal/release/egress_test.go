@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package release
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/ianglennon/tierplan/internal/release/releasetest"
+	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+// roundTripFunc is a base transport written as a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// answer is a response to req with no body.
+func answer(req *http.Request, status int, header http.Header) *http.Response {
+	if header == nil {
+		header = http.Header{}
+	}
+	return &http.Response{
+		StatusCode: status, Status: http.StatusText(status), Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+		Header: header, Body: http.NoBody, Request: req,
+	}
+}
+
+// newTestService is the service of a v0.3.0 release build over base. It has no database.
+func newTestService(base http.RoundTripper, enabled func() bool) *Service {
+	return New(Options{
+		Version: "v0.3.0", SourceURL: repositoryURL, Transport: base, Enabled: enabled,
+		Log: slog.New(slog.DiscardHandler),
+	})
+}
+
+// get makes a GET with the check's client and closes the answer.
+func get(t *testing.T, client *http.Client, target string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	return res.Body.Close()
+}
+
+// TestEgressWholeCheck runs a whole round, from the tags to the four bundles, through the recorder:
+// what leaves the server is two hosts, one User-Agent and the headers of the list, though a ghcr.io
+// sign-in is saved both in TierPlan and in a Docker configuration (D-07). The trusted root is
+// handed in, so no fetch of one is part of it.
+func TestEgressWholeCheck(t *testing.T) {
+	const password = "saved-sign-in"
+	docker := t.TempDir()
+	auth := base64.StdEncoding.EncodeToString([]byte("someone:" + password))
+	if err := os.WriteFile(filepath.Join(docker, "config.json"), []byte(`{"auths":{"ghcr.io":{"auth":"`+auth+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_CONFIG", docker)
+
+	dir := t.TempDir()
+	st, err := store.Open(testsupport.Context(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := store.Migrate(testsupport.Context(t), st, store.MigrateOptions{AppVersion: "test", DataDir: dir, SkipBackup: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Q.InsertRegistryCredential(testsupport.Context(t), sqlc.InsertRegistryCredentialParams{
+		ID: "0198c0de-0000-7000-8000-000000000001", Name: "ghcr", Type: "generic", Host: "ghcr.io",
+		Username: "someone", SecretSealed: password, SecretLast4: "g-in",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := releasetest.NewRecorder(releasetest.NewRegistry())
+	var outcome Outcome
+	s := New(Options{
+		Store: st, Version: "v0.3.0", SourceURL: repositoryURL, Transport: recorder,
+		EmbeddedRoot: releasetest.TrustedRoot(), Log: slog.New(slog.DiscardHandler),
+		Ended: func(o Outcome) { outcome = o },
+	})
+	s.round(testsupport.Context(t))
+	if outcome.Offer != "v0.4.0" || outcome.Err != nil {
+		t.Fatalf("the round offers %q with %v, want v0.4.0", outcome.Offer, outcome.Err)
+	}
+
+	recorder.Check(t, "v0.3.0")
+	if got, want := recorder.Hosts(), []string{registryHost, blobHost}; !slices.Equal(got, want) {
+		t.Errorf("hosts asked: %v, want %v", got, want)
+	}
+	blobs := 0
+	for _, req := range recorder.Requests() {
+		if req.Host == blobHost {
+			blobs++
+		}
+		if req.Path == "/token" && req.Header.Get("Authorization") != "" {
+			t.Errorf("the token is asked for with a sign-in: %s", req.Path)
+		}
+		for _, values := range req.Header {
+			if joined := strings.Join(values, " "); strings.Contains(joined, password) || strings.Contains(joined, auth) {
+				t.Errorf("%s%s carries the saved sign-in", req.Host, req.Path)
+			}
+		}
+	}
+	// Two referrers of each of the four images, each with its bundle.
+	if blobs < len(Images) {
+		t.Errorf("%d requests to the blob host, want at least one for each image", blobs)
+	}
+}
+
+// fakeTB keeps what Check reports.
+type fakeTB struct{ failures []string }
+
+func (f *fakeTB) Helper() {}
+
+func (f *fakeTB) Errorf(format string, args ...any) {
+	f.failures = append(f.failures, fmt.Sprintf(format, args...))
+}
+
+// TestRecorderNamesTheHostAndTheHeader holds the recorder to failing on a request it was not told
+// of, and to saying which host and which header.
+func TestRecorderNamesTheHostAndTheHeader(t *testing.T) {
+	recorder := releasetest.NewRecorder(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		return answer(req, http.StatusOK, nil), nil
+	}))
+	for target, header := range map[string]string{
+		"https://ghcr.io/v2/":      "X-Instance-Id",
+		"https://api.github.com/x": "Authorization",
+		"https://example.com/":     "Accept",
+	} {
+		req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("User-Agent", "tierplan/v0.3.0")
+		req.Header.Set(header, "Bearer x")
+		res, err := recorder.RoundTrip(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+	}
+	var report fakeTB
+	recorder.Check(&report, "v0.3.0")
+	all := strings.Join(report.failures, "\n")
+	for _, want := range []string{
+		"the host ghcr.io was sent the header X-Instance-Id",
+		"the host api.github.com was sent the header Authorization",
+		`may not ask the host "example.com"`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the recorder does not say %q; it says:\n%s", want, all)
+		}
+	}
+	if len(report.failures) != 3 {
+		t.Errorf("%d failures, want 3:\n%s", len(report.failures), all)
+	}
+}
+
+// TestEgressRefuses is the guard's rule for where a request may go and what it may carry, each row
+// with the client the check uses, so that a redirect is judged too.
+func TestEgressRefuses(t *testing.T) {
+	// base answers 200, or what location says, and keeps what reached it.
+	type reached struct {
+		url, host string
+		header    http.Header
+	}
+	base := func(seen *[]reached, location func(*url.URL) string) http.RoundTripper {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			*seen = append(*seen, reached{req.URL.String(), req.Host, req.Header.Clone()})
+			if location != nil {
+				if to := location(req.URL); to != "" {
+					return answer(req, http.StatusTemporaryRedirect, http.Header{"Location": {to}}), nil
+				}
+			}
+			return answer(req, http.StatusOK, nil), nil
+		})
+	}
+
+	t.Run("where a request may not go", func(t *testing.T) {
+		for _, target := range []string{
+			"http://ghcr.io/v2/",
+			"https://example.com/",
+			"https://ghcr.io.example.com/",
+			"https://ghcr.io:8443/",
+			"https://ghcr.io../",
+			"https://someone:secret@ghcr.io/",
+			"https://140.82.121.34/",
+			"https://[::1]/",
+		} {
+			var seen []reached
+			s := newTestService(base(&seen, nil), nil)
+			err := get(t, s.client, target)
+			if !errors.Is(err, ErrRefused) || errors.Is(err, ErrOff) {
+				t.Errorf("%s: %v, want ErrRefused", target, err)
+			}
+			if len(seen) != 0 {
+				t.Errorf("%s reached the network", target)
+			}
+		}
+	})
+
+	t.Run("an allowed name is sent as the constant", func(t *testing.T) {
+		for _, target := range []string{"https://ghcr.io./v2/", "https://GHCR.IO/v2/", "https://ghcr.io:443/v2/", "https://Ghcr.Io.:443/v2/"} {
+			var seen []reached
+			s := newTestService(base(&seen, nil), nil)
+			if err := get(t, s.client, target); err != nil {
+				t.Errorf("%s: %v", target, err)
+				continue
+			}
+			if len(seen) != 1 || seen[0].url != "https://ghcr.io/v2/" || seen[0].host != "" {
+				t.Errorf("%s was sent as %+v, want https://ghcr.io/v2/", target, seen)
+			}
+		}
+	})
+
+	t.Run("a Host of its own is not sent", func(t *testing.T) {
+		var seen []reached
+		s := newTestService(base(&seen, nil), nil)
+		req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, "https://ghcr.io/v2/", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "example.com"
+		res, err := s.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if seen[0].host != "" {
+			t.Errorf("sent with the Host %q", seen[0].host)
+		}
+	})
+
+	t.Run("nothing but GET and HEAD without a body", func(t *testing.T) {
+		for _, tc := range []struct{ method, body string }{{http.MethodPost, "words"}, {http.MethodGet, "words"}, {http.MethodDelete, ""}} {
+			var seen []reached
+			s := newTestService(base(&seen, nil), nil)
+			var body io.Reader
+			if tc.body != "" {
+				body = strings.NewReader(tc.body)
+			}
+			req, err := http.NewRequestWithContext(testsupport.Context(t), tc.method, "https://ghcr.io/v2/", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.client.Do(req)
+			if err == nil {
+				_ = res.Body.Close()
+			}
+			if !errors.Is(err, ErrRefused) || len(seen) != 0 {
+				t.Errorf("%s with %q: %v, %d sent; want ErrRefused and nothing", tc.method, tc.body, err, len(seen))
+			}
+		}
+	})
+
+	t.Run("a redirect", func(t *testing.T) {
+		for _, to := range []string{"https://example.com/x", "http://ghcr.io/x", "https://169.254.169.254/latest", "https://ghcr.io:5000/x"} {
+			var seen []reached
+			s := newTestService(base(&seen, func(u *url.URL) string {
+				if u.Path == "/start" {
+					return to
+				}
+				return ""
+			}), nil)
+			err := get(t, s.client, "https://ghcr.io/start")
+			if !errors.Is(err, ErrRefused) {
+				t.Errorf("redirect to %s: %v, want ErrRefused", to, err)
+			}
+			if len(seen) != 1 {
+				t.Errorf("redirect to %s was followed: %+v", to, seen)
+			}
+		}
+	})
+
+	t.Run("five redirects and no more", func(t *testing.T) {
+		for hops, refused := range map[int]bool{maxRedirects: false, maxRedirects + 1: true} {
+			var seen []reached
+			s := newTestService(base(&seen, func(*url.URL) string {
+				if len(seen) <= hops {
+					return fmt.Sprintf("/hop/%d", len(seen))
+				}
+				return ""
+			}), nil)
+			err := get(t, s.client, "https://ghcr.io/start")
+			if errors.Is(err, ErrRefused) != refused || (!refused && err != nil) {
+				t.Errorf("%d redirects: %v, refused want %v", hops, err, refused)
+			}
+			if len(seen) != maxRedirects+1 {
+				t.Errorf("%d redirects: %d requests sent, want %d", hops, len(seen), maxRedirects+1)
+			}
+		}
+	})
+
+	t.Run("no Referer on the next hop", func(t *testing.T) {
+		var seen []reached
+		s := newTestService(base(&seen, func(u *url.URL) string {
+			if u.Host == registryHost {
+				return "https://" + blobHost + "/x"
+			}
+			return ""
+		}), nil)
+		if err := get(t, s.client, "https://ghcr.io/start"); err != nil {
+			t.Fatal(err)
+		}
+		if len(seen) != 2 || seen[1].header.Get("Referer") != "" {
+			t.Errorf("sent: %+v", seen)
+		}
+	})
+
+	t.Run("a cookie is neither kept nor sent", func(t *testing.T) {
+		var seen []reached
+		s := newTestService(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			seen = append(seen, reached{req.URL.String(), req.Host, req.Header.Clone()})
+			return answer(req, http.StatusOK, http.Header{"Set-Cookie": {"id=this-install; Path=/; Secure"}}), nil
+		}), nil)
+		if s.client.Jar != nil {
+			t.Error("the client has a cookie jar")
+		}
+		for range 2 {
+			if err := get(t, s.client, "https://ghcr.io/v2/"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(seen) != 2 || seen[1].header.Get("Cookie") != "" {
+			t.Errorf("sent: %+v", seen)
+		}
+	})
+
+	t.Run("no header but those of the list", func(t *testing.T) {
+		for _, tc := range []struct {
+			host, authorization, kept string
+		}{
+			{registryHost, "Bearer anonymous", "Bearer anonymous"},
+			{registryHost, "Basic c29tZW9uZTpzZWNyZXQ=", ""},
+			{blobHost, "Bearer anonymous", ""},
+			{notesHost, "Bearer anonymous", ""},
+			{trustRootHost, "Bearer anonymous", ""},
+		} {
+			var seen []reached
+			s := newTestService(base(&seen, nil), nil)
+			req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, "https://"+tc.host+"/x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept", "application/json")
+			req.Header.Set("Authorization", tc.authorization)
+			req.Header.Set("Cookie", "id=1")
+			req.Header.Set("X-Instance-Id", "this-install")
+			req.Header.Set("Proxy-Authorization", "Basic x")
+			req.Header["x-environments"] = []string{"7"} // a name that Set would not have written
+			res, err := s.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			want := http.Header{"Accept": {"application/json"}, "User-Agent": {"tierplan/v0.3.0"}}
+			if tc.kept != "" {
+				want.Set("Authorization", tc.kept)
+			}
+			if len(seen) != 1 || !reflect.DeepEqual(seen[0].header, want) {
+				t.Errorf("%s with %q was sent %v, want %v", tc.host, tc.authorization, seen, want)
+			}
+		}
+	})
+
+	t.Run("off", func(t *testing.T) {
+		var seen []reached
+		var on atomic.Bool
+		s := newTestService(base(&seen, nil), on.Load)
+		for _, target := range []string{"https://ghcr.io/v2/", "https://example.com/"} {
+			err := get(t, s.client, target)
+			if !errors.Is(err, ErrOff) || errors.Is(err, ErrRefused) {
+				t.Errorf("%s while off: %v, want ErrOff", target, err)
+			}
+		}
+		if len(seen) != 0 || s.guard.OffRefusals() != 2 {
+			t.Errorf("%d sent and %d refused while off, want 0 and 2", len(seen), s.guard.OffRefusals())
+		}
+	})
+}
+
+// TestEgressProxy holds what a proxy of the operator's is told. The CONNECT is the one request the
+// guard does not see, so the production transport itself has to name TierPlan there.
+func TestEgressProxy(t *testing.T) {
+	production, ok := newTestService(nil, nil).guard.base.(*http.Transport)
+	if !ok {
+		t.Fatal("the production base is no http.Transport")
+	}
+	if reflect.ValueOf(production.Proxy).Pointer() != reflect.ValueOf(http.ProxyFromEnvironment).Pointer() {
+		t.Error("the production base does not take the proxy from the environment")
+	}
+	if production.MaxResponseHeaderBytes != maxResponseHeaderBytes {
+		t.Errorf("an answer's header may be %d bytes, want %d", production.MaxResponseHeaderBytes, maxResponseHeaderBytes)
+	}
+	if production == http.DefaultTransport {
+		t.Error("the production base is Go's shared transport, not a copy")
+	}
+
+	type connect struct {
+		method, host string
+		header       http.Header
+	}
+	seen := make(chan connect, 4)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- connect{r.Method, r.Host, r.Header.Clone()}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(proxy.Close)
+	address, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The environment is read once in a process, so the test sets the proxy on the transport.
+	base := newBase("tierplan/v0.3.0")
+	base.Proxy = http.ProxyURL(address)
+	t.Cleanup(base.CloseIdleConnections)
+	s := newTestService(base, nil)
+
+	ctx, cancel := context.WithCancel(testsupport.Context(t))
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://ghcr.io/v2/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.client.Do(req); err == nil {
+		_ = res.Body.Close()
+		t.Fatal("the request passed a proxy that answers 502")
+	}
+	got := testsupport.Await(t, "the CONNECT at the proxy", seen)
+	if got.method != http.MethodConnect || got.host != "ghcr.io:443" {
+		t.Errorf("the proxy was sent %s %s, want CONNECT ghcr.io:443", got.method, got.host)
+	}
+	if want := (http.Header{"User-Agent": {"tierplan/v0.3.0"}}); !reflect.DeepEqual(got.header, want) {
+		t.Errorf("the CONNECT carries %v, want %v", got.header, want)
+	}
+}

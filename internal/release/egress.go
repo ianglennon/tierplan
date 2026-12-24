@@ -32,6 +32,22 @@ var (
 	ErrOff = errors.New("the release check is off")
 )
 
+const (
+	// maxRedirects is how many redirects one request of the check follows.
+	maxRedirects = 5
+	// maxResponseHeaderBytes bounds the header of an answer.
+	maxResponseHeaderBytes = 64 << 10
+)
+
+// newBase is the transport the check makes its requests with on a server.
+func newBase(string) *http.Transport {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Transport{Proxy: http.ProxyFromEnvironment}
+	}
+	return t.Clone()
+}
+
 // Guard is the transport every request of the release check goes through, a redirect like any
 // other, so that what leaves the server is what is written here (D-06, D-07): HTTPS to one of
 // Hosts, with TierPlan's User-Agent, no Referer and no cookie, and nothing while the check is off.
