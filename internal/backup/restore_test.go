@@ -24,6 +24,8 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/backup"
+	"github.com/ianglennon/tierplan/internal/instance"
+	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -949,13 +951,21 @@ func TestRestoreThatCannotCommitLeavesTheLiveTokensAlone(t *testing.T) {
 // TestPrepareDropsReleaseRows: what the release check found is derived and never travels (Phase 50,
 // D-31). Export leaves both tables out, and the restore deletes any row it finds as well, so a
 // hand-built or damaged file cannot make a restored server believe in a signature check that another
-// database claims (T-50-06). The rest of the backup stays.
+// database claims (T-50-06). The rest of the backup stays, the switch of the check and the skipped
+// version among it: they are settings.
 func TestPrepareDropsReleaseRows(t *testing.T) {
+	kept := map[string]string{
+		instance.SettingReleaseCheckEnabled: "off",
+		release.SettingSkip:                 `{"version":"v9.9.9","userId":"u-b","userName":"bob","at":"2026-01-01T12:00:00Z"}`,
+	}
 	file := buildBackup(t, buildOpts{afterRows: func(exec func(string, ...any)) {
 		exec(`INSERT INTO release_check_state (id, last_check_at, last_ok_at, offered_version) VALUES (1, 2, 2, 'v9.9.9')`)
 		exec(`INSERT INTO release_versions (version, status, server_digest, agent_digest, ingress_digest, keepalived_digest, verified_at)
 			VALUES ('v9.9.9', 'verified', 'sha256:a', 'sha256:b', 'sha256:c', 'sha256:d', 2)`)
 		exec(`INSERT INTO release_versions (version, status) VALUES ('v9.9.8', 'seen')`)
+		for key, value := range kept {
+			exec(`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, 1)`, key, value)
+		}
 	}})
 	dataDir := t.TempDir()
 	if _, err := restoreInto(t, file, dataDir, targetVault(t)); err != nil {
@@ -972,6 +982,11 @@ func TestPrepareDropsReleaseRows(t *testing.T) {
 	}
 	if state != 0 || versions != 0 {
 		t.Fatalf("the restored database holds %d release check states and %d release versions, want none", state, versions)
+	}
+	for key, want := range kept {
+		if got, err := st.RQ.GetSetting(context.Background(), key); err != nil || got != want {
+			t.Errorf("setting %s: %q, %v; want %q as in the backup", key, got, err, want)
+		}
 	}
 	var users, envs int
 	if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE id = 'u-b'), (SELECT COUNT(*) FROM environments WHERE id = 'env-b')`).Scan(&users, &envs); err != nil {

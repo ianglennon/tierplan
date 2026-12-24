@@ -60,6 +60,11 @@ and they are not an upgrade tool: see [upgrade.md](upgrade.md) for that.
   four settings (check interval, transfer ceiling, agents at once and the upstream repository) are in the backup, as part of
   the settings, and so is the registry credential the upstream uses. A host keeps the database it already has through a
   restore, and the agents are sent the new build once the mirror has it.
+- **`release_check_state`** and **`release_versions`**, what the [check for new TierPlan releases](upgrade.md#version-checks)
+  found, the release notes included, and the **`sigstore-tuf`** directory of `/data`, its copy of Sigstore's trusted root.
+  They are derived, so a restored instance checks again. The switch of that check and a skipped version are settings and are
+  in the backup: a restore brings the switch back as it was when the backup was taken, so a check you turned off since is on
+  again. Set `TIERPLAN_RELEASE_CHECK=off` to keep it off whatever a backup holds.
 
 **Git secrets restore under the new key.** A git token, an SSH deploy key and a webhook's signing secret are opened with
 the old key and sealed again under the passphrase-derived key when the backup is written, and again under the new

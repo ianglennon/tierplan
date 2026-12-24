@@ -285,7 +285,9 @@ services:
 ```
 
 `TIERPLAN_RELEASE_CHECK=on` or `off` fixes the switch either way. Your stored choice is kept and
-applies again when you remove the variable.
+applies again when you remove the variable. Use the variable as well to keep the check off through a
+restore: the switch is part of a [backup](backup.md), and restoring one that was made while the check
+was on turns it on again.
 
 ### Proxies, firewalls and installs without internet access
 

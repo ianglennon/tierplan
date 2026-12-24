@@ -887,7 +887,7 @@ The trusted root that signatures are judged against has three sources, taken in 
 
 **Release notes are untrusted text.** They are written on GitHub and shown to an instance admin. The server keeps them as text with a size limit, serves them on their own route and writes none of them to a log or a warning (`TestNotesCaps`, `TestNotesNeverFailACheck`, `TestReleaseNotesOnServer`, T-50-23, T-50-25). The browser never contacts GitHub for them. It renders them as Markdown with raw HTML skipped, no images and `http` or `https` links only, and the page's `script-src 'self'` policy stands behind that (T-50-33, T-50-34). The web test `web/src/features/settings/release-notes-markdown.test.tsx` shows the rendering against hostile text.
 
-**What is at rest.** What a check found, the notes included, is in neither a backup nor a restored database, so a crafted backup cannot mark a release as verified (`TestPrepareDropsReleaseRows`, T-50-06). The switch and a skipped version are settings and travel with a backup; the variable outranks the stored switch.
+**What is at rest.** What a check found, the notes included, is in neither a backup nor a restored database, so a crafted backup cannot mark a release as verified (`TestPrepareDropsReleaseRows`, T-50-06). The switch and a skipped version are settings and travel with a backup, so restoring one made with the check on turns it on again; the variable outranks the stored switch.
 
 ## API tokens and service accounts at a glance
 
