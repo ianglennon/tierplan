@@ -402,6 +402,8 @@ type buildOptions struct {
 	// vulnDB and scanSetting are the Go-only seams of the vulnerability DB mirror (WithVulnDB, WithScanSetting).
 	vulnDB      VulnDBOptions
 	scanSetting tunnel.ScanSettingSource
+	// releaseCheck is the Go-only seam of the release check (WithReleaseCheck).
+	releaseCheck ReleaseCheckOptions
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }

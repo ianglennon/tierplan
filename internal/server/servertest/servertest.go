@@ -97,6 +97,9 @@ type Options struct {
 	// 64 KiB fixture DB needs, and the hub's promotion timer (server.WithVulnDB). Nil keeps the production
 	// defaults. It is kept across Restart.
 	VulnDB *server.VulnDBOptions
+	// Release adjusts the check for new TierPlan releases (server.WithReleaseCheck). It is kept
+	// across Restart.
+	Release *server.ReleaseCheckOptions
 }
 
 // Server is a running TierPlan with an admin signed in.
@@ -167,6 +170,9 @@ func Start(t testing.TB, o Options) *Server {
 	}
 	if o.VulnDB != nil {
 		s.opts = append(s.opts, server.WithVulnDB(*o.VulnDB))
+	}
+	if o.Release != nil {
+		s.opts = append(s.opts, server.WithReleaseCheck(*o.Release))
 	}
 	if !o.JanitorSchedule {
 		s.opts = append(s.opts, server.WithoutJanitorScheduler())

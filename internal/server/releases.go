@@ -3,7 +3,24 @@
 
 package server
 
-// The release check is not wired into the server yet. The package is imported so that it is linked
-// into the server binary, and with it sigstore-go: the licence gate, the third-party notices and
-// the binary's size then cover what the check will ship.
-import _ "github.com/ianglennon/tierplan/internal/release"
+import (
+	"net/http"
+
+	"github.com/ianglennon/tierplan/internal/release"
+)
+
+// ReleaseCheckOptions adjusts how the server checks for new releases of TierPlan. Every field is a
+// test seam: its zero value is what production runs.
+type ReleaseCheckOptions struct {
+	// Transport makes the check's requests, behind its guard. Nil is the network.
+	Transport http.RoundTripper
+	// EmbeddedRoot is the sigstore trusted root signatures are judged against. Nil is the one built in.
+	EmbeddedRoot []byte
+	// Ended is told what each round came to.
+	Ended func(release.Outcome)
+}
+
+// WithReleaseCheck sets ReleaseCheckOptions for Build.
+func WithReleaseCheck(o ReleaseCheckOptions) Option {
+	return func(b *buildOptions) { b.releaseCheck = o }
+}
