@@ -130,8 +130,9 @@ type tokenCapRow struct {
 const fleetRunRoute = "POST /api/fleet/updates/run"
 
 // tokenStartRoutes are the routes that start a job and that a token with the write scope may call, read from the committed
-// documents: openapi.json for the 202 answers that carry a jobId or jobs, docs/token-routes.md for what a token meets there.
-// A cancel answers with the job's id too and starts nothing.
+// openapi.json: the 202 answers that carry a jobId or jobs, on the operations whose x-tierplan-token is write (which
+// TestOpenAPITokenClassMatchesGate holds to what the server enforces). A cancel answers with the job's id too and starts
+// nothing.
 func tokenStartRoutes(t *testing.T) map[string]bool {
 	t.Helper()
 	raw, err := os.ReadFile("../../openapi.json")
@@ -151,33 +152,26 @@ func tokenStartRoutes(t *testing.T) map[string]bool {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("decode openapi.json: %v", err)
 	}
-	table, err := os.ReadFile("../../docs/token-routes.md")
-	if err != nil {
-		t.Fatalf("read docs/token-routes.md: %v", err)
-	}
-	writable := map[string]bool{}
-	for line := range strings.Lines(string(table)) {
-		// | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope |
-		if cells := strings.Split(line, "|"); len(cells) > 10 && strings.TrimSpace(cells[9]) == "allow" {
-			writable[strings.TrimSpace(cells[1])+" "+strings.TrimSpace(cells[2])] = true
-		}
-	}
 	routes := map[string]bool{}
 	for path, item := range doc.Paths {
 		for method, rawOp := range item {
 			var op struct {
-				Responses map[string]struct {
+				TokenClass string `json:"x-tierplan-token"`
+				Responses  map[string]struct {
 					Content map[string]struct {
 						Schema schema `json:"schema"`
 					} `json:"content"`
 				} `json:"responses"`
 			}
 			route := strings.ToUpper(method) + " " + path
-			if !writable[route] || strings.HasSuffix(path, "/cancel") {
+			if strings.HasSuffix(path, "/cancel") {
 				continue
 			}
 			if err := json.Unmarshal(rawOp, &op); err != nil {
 				t.Fatalf("decode %s: %v", route, err)
+			}
+			if op.TokenClass != "write" {
+				continue
 			}
 			body := op.Responses["202"].Content["application/json"].Schema
 			if body.Ref != "" {

@@ -98,10 +98,12 @@ func TestIdempotencyStoredAnswerHoldsNoSecret(t *testing.T) {
 			if rec.Code != http.StatusOK || rec.Header().Get("Idempotency-Replayed") != "true" {
 				t.Fatalf("the repeat: %d, want a replayed 200", rec.Code)
 			}
-			// The end of the job is written after the hub has ended it, which the repeat above does not wait for.
-			testsupport.WaitFor(t, "the job's end to be on record", func() bool {
-				return s.f.countIf(t, `SELECT COUNT(*) FROM jobs WHERE id = '`+id+`' AND finished_at IS NOT NULL`) == 1
-			})
+			// The end of the job is written after the hub has ended it, which the repeat above does not wait for. Close returns
+			// once the ends the hub still holds are written.
+			s.f.jobHub.Close()
+			if n := s.f.countIf(t, `SELECT COUNT(*) FROM jobs WHERE id = '`+id+`' AND finished_at IS NOT NULL`); n != 1 {
+				t.Fatalf("the job's end is on record %d times, want once", n)
+			}
 			held("once the job has ended")
 			for i, secret := range s.secrets {
 				if strings.Contains(rec.Body.String(), secret) {

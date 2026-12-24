@@ -34,6 +34,8 @@ type keyedHost struct {
 	dir    string
 	engine *dockertest.Fake
 	env    string
+	// reached gets one value for each pull the engine is asked for, as it arrives.
+	reached <-chan struct{}
 }
 
 // newKeyedHost starts the first server on a new data directory and adds the engine as its environment. A pull of the
@@ -42,7 +44,16 @@ func newKeyedHost(t *testing.T) (h *keyedHost, first *served, release func()) {
 	t.Helper()
 	gate := make(chan struct{})
 	release = sync.OnceFunc(func() { close(gate) })
-	h = &keyedHost{t: t, dir: t.TempDir() + "/data", engine: dockertest.NewFake(t, dockertest.FakeConfig{Hostname: "node-1", PullHold: gate})}
+	reached := make(chan struct{}, 4) // more than the pulls of any test here
+	h = &keyedHost{t: t, dir: t.TempDir() + "/data", reached: reached, engine: dockertest.NewFake(t, dockertest.FakeConfig{Hostname: "node-1", PullHold: gate,
+		OnWrite: func(write string) {
+			if strings.HasPrefix(write, "POST /images/create") {
+				select {
+				case reached <- struct{}{}:
+				default:
+				}
+			}
+		}})}
 	// Registered after the engine's own cleanup, so it runs before it.
 	t.Cleanup(release)
 	first = h.serve(true)
@@ -161,7 +172,7 @@ func TestIdempotencyAfterARestart(t *testing.T) {
 	t.Parallel()
 	h, first, _ := newKeyedHost(t)
 	was := h.started(first)
-	testsupport.WaitFor(t, "the pull to reach the engine", func() bool { return h.pulls() == 1 })
+	testsupport.Await(t, "the pull to reach the engine", h.reached)
 	first.shutDown()
 
 	second := h.serve(false)
@@ -188,7 +199,7 @@ func TestIdempotencyAfterACrash(t *testing.T) {
 			t.Parallel()
 			h, first, _ := newKeyedHost(t)
 			was := h.started(first)
-			testsupport.WaitFor(t, "the pull to reach the engine", func() bool { return h.pulls() == 1 })
+			testsupport.Await(t, "the pull to reach the engine", h.reached)
 			var items string
 			if err := first.srv.Store().Read.QueryRow(`SELECT items FROM jobs WHERE id = ?`, was.JobID).Scan(&items); err != nil {
 				t.Fatal(err)
