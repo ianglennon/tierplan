@@ -53,29 +53,83 @@ type findings struct {
 	tags []string
 }
 
+// errRoundTooLong is why the context of a round that reached its limit ended.
+var errRoundTooLong = errors.New("the check took longer than its limit")
+
 // round looks for a release once and stores what it found.
 //
-// A round during which the check was off, or during which the server stopped, is cancelled and not
-// failed: it stores nothing (D-20). Off is told by the guard's count of what it refused and not by
-// the error, since regclient can answer with an error of its own (its retry limit) after a refused
-// request, and by asking once more, since the round may have had nothing left to send.
+// A round during which the check was off or was turned off, or during which the server stopped, is
+// cancelled and not failed: it stores nothing (D-20). Off is told by the guard's count of what it
+// refused and not by the error, since regclient can answer with an error of its own (its retry limit)
+// after a refused request, and by asking once more, since the round may have had nothing left to
+// send. A round that ran out of time is failed, with timed_out.
 func (s *Service) round(ctx context.Context) {
-	refused, limited, failed := s.guard.OffRefusals(), s.guard.LimitAnswers(), s.guard.FailureAnswers()
-	found, err := s.find(ctx)
-	cancelled := s.guard.OffRefusals() != refused || !s.enabled() || ctx.Err() != nil ||
-		(err != nil && reasonOf(err) == "")
+	// SwitchChanged ends this one. What the round found is stored under ctx.
+	roundCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	s.mu.Lock()
+	s.asked, s.stop, s.stopped = false, stop, false
+	s.mu.Unlock()
 
-	out := Outcome{Cancelled: true, Err: err}
-	if !cancelled {
-		out = s.record(ctx, found, s.codeOf(err, limited, failed), err)
+	// Off before it began: nothing is asked for and nothing read.
+	out := Outcome{Cancelled: true, Err: ErrOff}
+	if s.enabled() {
+		out = s.checkOnce(ctx, roundCtx)
 	}
+
 	// Only now: what State reads once no round runs has to be what this one stored.
 	s.mu.Lock()
-	s.checking = false
+	s.stop = nil
+	if !out.Cancelled {
+		s.attemptedAt = s.clock.Now().Round(0)
+	}
 	s.mu.Unlock()
+	select {
+	case s.rounded <- struct{}{}:
+	default: // the scheduler has yet to look at the last one
+	}
 	if s.ended != nil {
 		s.ended(out)
 	}
+}
+
+// checkOnce is the work of one round, under roundCtx, and the storing of what it came to, under ctx.
+func (s *Service) checkOnce(ctx, roundCtx context.Context) Outcome {
+	refused, limited, failed := s.guard.OffRefusals(), s.guard.LimitAnswers(), s.guard.FailureAnswers()
+	found, late, err := s.findInTime(roundCtx)
+	// An error that came of the limit says so by late alone: what was cut short can answer with its
+	// context's error, or with one of its own.
+	late = late && err != nil
+	cancelled := s.guard.OffRefusals() != refused || !s.enabled() || roundCtx.Err() != nil ||
+		(err != nil && !late && reasonOf(err) == "")
+	if cancelled {
+		return Outcome{Cancelled: true, Err: err}
+	}
+	if late {
+		return s.record(ctx, found, CodeTimedOut, fmt.Errorf("%w: %w", errRoundTooLong, err))
+	}
+	return s.record(ctx, found, s.codeOf(err, limited, failed), err)
+}
+
+// findInTime is find, ended at roundLimit by the service's clock. late says that the limit was
+// reached.
+func (s *Service) findInTime(ctx context.Context) (found findings, late bool, err error) {
+	limited, end := context.WithCancelCause(ctx)
+	limit := s.clock.After(roundLimit)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		select {
+		case <-limit:
+			end(errRoundTooLong)
+		case <-limited.Done():
+		}
+	}()
+	found, err = s.find(limited)
+	late = errors.Is(context.Cause(limited), errRoundTooLong)
+	end(nil)
+	<-watched
+	return found, late, err
 }
 
 // codeOf is reasonOf, put right where regclient reports an answer of the registry as something else:

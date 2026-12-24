@@ -421,7 +421,8 @@ func TestSchedulerSingleFlight(t *testing.T) {
 // TestSchedulerFailure: after a failed round the next is a full interval away, or later when ghcr.io
 // asked for more (D-08, D-23).
 func TestSchedulerFailure(t *testing.T) {
-	const drawn = 2 * time.Minute
+	// No 2 minutes: that is how the clock knows the limit of a round.
+	const drawn = 3 * time.Minute
 	eightHours := &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"28800"}}}
 	fault := errors.New("a fault of the test")
 	for _, tc := range []struct {
@@ -566,6 +567,9 @@ func TestSchedulerCancel(t *testing.T) {
 	t.Run("turned off and on again during a round", func(t *testing.T) {
 		r, before := offered(t)
 		entered, release := r.hold(releasetest.StepVerify, len(Images))
+		// The round after it is held before it reads anything, so that the tables are the cancelled
+		// one's when they are compared.
+		next, releaseNext := r.hold(releasetest.StepTags, 2)
 		r.serve()
 		start(t, r)
 		testsupport.Await(t, "the round", entered)
@@ -577,6 +581,8 @@ func TestSchedulerCancel(t *testing.T) {
 		}
 		release()
 		cancelled(t, r, before)
+		testsupport.Await(t, "the round asked for by turning it on", next)
+		releaseNext()
 		if out := r.awaitRound(); out.Cancelled || out.Offer != "v0.4.0" {
 			t.Fatalf("the round asked for by turning it on: %+v", out)
 		}

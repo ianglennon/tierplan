@@ -53,9 +53,7 @@ func (s *Service) State(ctx context.Context) (State, error) {
 	}
 	// Asked before the row is read: a round stores its result before it stops being one that is
 	// running, so whoever is told here that none runs reads what the last one found.
-	s.mu.Lock()
-	st.Checking = s.checking
-	s.mu.Unlock()
+	st.Checking = s.checking()
 
 	row, err := s.store.RQ.GetReleaseCheckState(ctx)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -74,6 +72,30 @@ func (s *Service) State(ctx context.Context) (State, error) {
 		st.Blocked = BlockedRelease{Version: row.BlockedVersion, Reason: row.BlockedReason}
 	}
 	return st, nil
+}
+
+// lastCheck is when a round last ended that was not cancelled: the stored time of it, or the one kept
+// in memory when that is later, as after a round whose result could not be stored. It is zero when
+// there is none. A time after now counts as none, the clock having been set back.
+func (s *Service) lastCheck(ctx context.Context, now time.Time) time.Time {
+	var stored time.Time
+	switch row, err := s.store.RQ.GetReleaseCheckState(ctx); {
+	case err == nil:
+		stored = timeOf(row.LastCheckAt)
+	case !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil:
+		s.log.Warn("release check: the time of the last check was not read", "error", err)
+	}
+	s.mu.Lock()
+	attempted := s.attemptedAt
+	s.mu.Unlock()
+
+	var last time.Time
+	for _, t := range []time.Time{stored, attempted} {
+		if t.After(last) && !t.After(now) {
+			last = t
+		}
+	}
+	return last
 }
 
 // timeOf is a stored time: UTC unix nanoseconds, 0 for never.

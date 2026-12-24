@@ -14,36 +14,32 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 )
 
-// requestTimeout bounds every request of the check, reading the answer included.
-const requestTimeout = 30 * time.Second
-
-// roundLimit is how long one round may take.
-const roundLimit = 2 * time.Minute
+const (
+	// requestTimeout bounds every request of the check, reading the answer included.
+	requestTimeout = 30 * time.Second
+	// roundLimit is how long one round may take.
+	roundLimit = 2 * time.Minute
+	// checkEvery is how often a round is started at most when one is asked for, one for the whole
+	// install and not for each person (D-03).
+	checkEvery = time.Minute
+)
 
 // CheckResult is what became of a call of CheckNow.
 type CheckResult int
 
 // The three of them. The zero value is that there was an error instead.
 const (
+	// CheckStarted is that a round was asked for by this call.
 	CheckStarted CheckResult = iota + 1
+	// CheckJoined is that one was waiting or running already.
 	CheckJoined
+	// CheckRefused is that the last one was started less than a minute ago.
 	CheckRefused
 )
 
 // ErrUnavailable is what CheckNow answers in a build that does not check for releases. While the
 // check is off in one that does, it answers ErrOff.
 var ErrUnavailable = errors.New("this server does not check for releases")
-
-// Clock is the time the check reads and waits on. stackops.Clock is one.
-type Clock interface {
-	Now() time.Time
-	After(d time.Duration) <-chan time.Time
-}
-
-type wallClock struct{}
-
-func (wallClock) Now() time.Time                         { return time.Now() }
-func (wallClock) After(d time.Duration) <-chan time.Time { return time.After(d) }
 
 // Options are what New makes a Service of.
 type Options struct {
@@ -100,9 +96,19 @@ type Service struct {
 	ended  func(Outcome)
 	// wake holds the one round that was asked for and has not begun.
 	wake chan struct{}
+	// rounded is told that a round has ended, for the Scheduler.
+	rounded chan struct{}
 
-	mu       sync.Mutex
-	checking bool
+	mu sync.Mutex
+	// asked says that a round was asked for and has not begun.
+	asked bool
+	// stop ends the round under way; nil while there is none. stopped says that the switch has
+	// called it: that round stores nothing, so it is no longer one to join.
+	stop    context.CancelFunc
+	stopped bool
+	// startedAt is when a round was last asked for, and attemptedAt when one last ended that was not
+	// cancelled, whether or not it could be stored.
+	startedAt, attemptedAt time.Time
 }
 
 // New makes the service. It makes no request and reads no file.
@@ -111,7 +117,7 @@ func New(o Options) *Service {
 		store: o.Store,
 		build: BuildFrom(o.Version, o.SourceURL), userAgent: userAgentOf(o.Version),
 		verifier: NewSigstore(), clock: o.Clock, log: o.Log, ended: o.Ended,
-		wake: make(chan struct{}, 1),
+		wake: make(chan struct{}, 1), rounded: make(chan struct{}, 1),
 	}
 	if s.clock == nil {
 		s.clock = wallClock{}
@@ -131,8 +137,12 @@ func New(o Options) *Service {
 	return s
 }
 
-// Run makes the rounds that CheckNow asks for, one at a time, until ctx ends. A round in progress
-// then ends with it.
+// Checks says whether this build ever looks for releases (D-01). One that does not needs no
+// Scheduler.
+func (s *Service) Checks() bool { return s.build.Unavailable == "" }
+
+// Run makes the rounds that are asked for, by CheckNow, the switch and the Scheduler, one at a time,
+// until ctx ends. A round in progress then ends with it.
 func (s *Service) Run(ctx context.Context) {
 	for {
 		select {
@@ -144,24 +154,66 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-// CheckNow asks for a round, which Run makes. It returns at once; while a round is waiting or
-// running it asks for no other. It asks for none and answers ErrUnavailable when this build does not
-// check, or ErrOff while the check is off.
-func (s *Service) CheckNow(context.Context) (CheckResult, time.Duration, error) {
-	if s.build.Unavailable != "" {
+// CheckNow asks for a round, which Run makes, and returns at once. A round that is waiting or running
+// is joined. Otherwise one is started, at most one a minute for the whole install (D-03): a call
+// within a minute of the last start is refused, and wait is what is left of the minute. It asks for
+// none and answers ErrUnavailable when this build does not check, or ErrOff while the check is off.
+func (s *Service) CheckNow(context.Context) (result CheckResult, wait time.Duration, err error) {
+	if !s.Checks() {
 		return 0, 0, ErrUnavailable
 	}
 	if !s.enabled() {
 		return 0, 0, ErrOff
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !s.checking {
-		s.checking = true
-		s.wake <- struct{}{} // there is room: nothing is waiting while checking is false
-	}
-	return CheckStarted, 0, nil
+	result, wait = s.ask()
+	return result, wait, nil
 }
 
-// SwitchChanged is told that the check was turned on or off.
-func (s *Service) SwitchChanged(bool) {}
+// SwitchChanged is told that the check was turned on or off, once the change is in force. Off ends
+// the round under way, its request in flight included, and nothing of it is stored (D-20). On asks
+// for a round as CheckNow does, under the same one a minute, so that turning the switch off and on is
+// no way around it; when that refuses, the schedule applies.
+func (s *Service) SwitchChanged(on bool) {
+	if on {
+		if s.enabled() {
+			s.ask()
+		}
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stop != nil {
+		s.stopped = true
+		s.stop()
+	}
+}
+
+// ask joins the round that is waiting or running, or asks for one unless the last was started less
+// than a minute ago. The caller has seen to it that the check is on.
+func (s *Service) ask() (CheckResult, time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.checkingLocked() {
+		return CheckJoined, 0
+	}
+	now := s.clock.Now()
+	// A clock that was set back to before the last start lets the call through.
+	if since := now.Sub(s.startedAt); since >= 0 && since < checkEvery {
+		return CheckRefused, checkEvery - since
+	}
+	s.asked, s.startedAt = true, now
+	select {
+	case s.wake <- struct{}{}:
+	default: // one is there already, and one round answers both
+	}
+	return CheckStarted, 0
+}
+
+// checking says whether a round is running or about to, one that the switch has ended left out.
+func (s *Service) checking() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.checkingLocked()
+}
+
+func (s *Service) checkingLocked() bool { return s.asked || (s.stop != nil && !s.stopped) }
