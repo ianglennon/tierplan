@@ -1126,3 +1126,32 @@ func TestSwarmUpdateAndMountCommandsResolveTheAgentServiceByLabel(t *testing.T) 
 		}
 	})
 }
+
+// The release check decides with ReleaseTag whether a build is a release, and the installs take the
+// tag ImageFor writes: the two are one rule.
+func TestReleaseTag(t *testing.T) {
+	for _, row := range []struct {
+		version string
+		tag     string
+		ok      bool
+	}{
+		{"v0.5.0", "0.5.0", true},
+		{"0.5.0", "0.5.0", true},
+		{"v0.5.0-rc.1", "0.5.0-rc.1", true},
+		{"v0.4.0-snapshot-ef9ac287", "", false},
+		{"dev", "", false},
+		{"", "", false},
+	} {
+		tag, ok := agents.ReleaseTag(row.version)
+		if tag != row.tag || ok != row.ok {
+			t.Errorf("ReleaseTag(%q) = %q, %t, want %q, %t", row.version, tag, ok, row.tag, row.ok)
+		}
+		want := "example.com/image:edge"
+		if row.ok {
+			want = "example.com/image:" + row.tag
+		}
+		if got := agents.ImageFor("example.com/image", row.version); got != want {
+			t.Errorf("ImageFor(%q) = %q, want %q", row.version, got, want)
+		}
+	}
+}

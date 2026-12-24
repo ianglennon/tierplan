@@ -480,3 +480,6 @@ func standaloneCompose(p InstallParams, image string) string {
 	b.WriteString("volumes:\n  " + VolumeName + ":\n    name: " + VolumeName + "\n")
 	return b.String()
 }
+
+// ReleaseTag is not written yet.
+func ReleaseTag(string) (string, bool) { return "", false }
