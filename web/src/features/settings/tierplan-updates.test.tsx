@@ -13,7 +13,8 @@ import "@/i18n";
 import { makeMe } from "@/test-me";
 import { settled, waitUnderFakeClock } from "@/test-settle";
 
-// The "TierPlan updates" section of Settings > About (REL-04; D-01, D-22, D-25).
+// The "TierPlan updates" section of Settings > About (REL-04; D-01, D-20, D-22 to D-25, D-29).
+// The sentences are the UI spec's, written out in full.
 
 const toastError = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/toast", () => ({ toastError, toastInfo: vi.fn(), toastSuccess: vi.fn() }));
@@ -27,15 +28,24 @@ const READER = { ...ADMIN, permissions: { global: ["settings.read"], environment
 
 // The answers are plain bodies of their own, so that a field added to the route changes nothing here.
 const CHECKED_AT = "2026-12-20T10:00:00Z";
+const OK_AT = "2026-12-19T10:00:00Z";
+const SKIPPED_AT = "2026-12-18T10:00:00Z";
 const NEVER = {
+  enabled: true,
+  storedEnabled: true,
+  locked: false,
   running: "v0.3.0",
   unavailableReason: "",
   offer: null,
+  skip: null,
+  blocked: null,
   lastErrorCode: "",
   checking: false,
 };
 const UP_TO_DATE = { ...NEVER, lastCheckAt: CHECKED_AT, lastOkAt: CHECKED_AT };
 const OFFERED = { ...UP_TO_DATE, offer: { version: "v0.4.0" } };
+const SKIP = { version: "v0.4.0", userName: "Ada", at: SKIPPED_AT };
+const SKIPPED = { ...OFFERED, skip: SKIP };
 
 let me: typeof ADMIN;
 let calls: { method: string; path: string; csrf: string | null }[];
@@ -102,6 +112,177 @@ async function loaded() {
   await act(() => settled(queryClient));
 }
 const checkButton = () => screen.queryByRole("button", { name: /^(Check now|Checking…)$/ });
+
+// The text of an element, with each time as <its value>: how long ago is not the point here.
+const textOf = (el: Element) => {
+  const copy = el.cloneNode(true) as Element;
+  for (const time of copy.querySelectorAll("time")) {
+    time.textContent = `<${time.getAttribute("dateTime")}>`;
+  }
+  return copy.textContent;
+};
+const sectionElement = () => screen.getByRole("region", { name: "TierPlan updates" });
+// Every paragraph under the description: the sentence, its detail and the quiet lines, in order.
+const lines = () => Array.from(sectionElement().querySelectorAll("p"), textOf).slice(1);
+const controls = (role: "button" | "link") =>
+  section()
+    .queryAllByRole(role)
+    .map((el) => el.getAttribute("aria-label") ?? el.textContent);
+
+const HOW_TO_UPGRADE = "How to upgrade (opens in a new tab)";
+const RATE_LIMITED = `The last check failed. ghcr.io asked TierPlan to wait before trying again. Last successful check <${OK_AT}>.`;
+const UNVERIFIED =
+  "TierPlan v0.5.0 is published, but its signature couldn't be verified, so it isn't offered.";
+
+// One state for each row of the UI spec's table: everything under the description.
+interface Row {
+  name: string;
+  body: object;
+  lines: string[];
+  facts: [string, string][];
+  buttons: string[];
+  links: string[];
+}
+
+const RUNNING: [string, string] = ["Running version", "v0.3.0"];
+const LATEST: [string, string] = ["Latest version", "v0.4.0"];
+const LAST: [string, string] = ["Last checked", `<${CHECKED_AT}>`];
+
+const ROWS: Row[] = [
+  {
+    name: "3, a build that never checks",
+    body: { ...NEVER, running: "dev", unavailableReason: "not_release" },
+    lines: [
+      "This build doesn't check for new releases.",
+      "It isn't a TierPlan release. Development, snapshot and edge builds don't check.",
+    ],
+    facts: [["Running version", "dev"]],
+    buttons: [],
+    links: [],
+  },
+  {
+    name: "4, off by a person",
+    body: { ...OFFERED, enabled: false, storedEnabled: false },
+    lines: [
+      "Checking for new TierPlan releases is off.",
+      "It was turned off in these settings. Nothing is contacted for it.",
+    ],
+    facts: [RUNNING],
+    buttons: [],
+    links: [],
+  },
+  {
+    name: "4, off by the variable",
+    body: { ...NEVER, enabled: false, locked: true, lockVar: "TIERPLAN_RELEASE_CHECK" },
+    lines: [
+      "Checking for new TierPlan releases is off.",
+      "The TIERPLAN_RELEASE_CHECK environment variable turns it off. Nothing is contacted for it.",
+    ],
+    facts: [RUNNING],
+    buttons: [],
+    links: [],
+  },
+  {
+    name: "5, the first check is running",
+    body: { ...NEVER, checking: true },
+    lines: ["Checking for new releases…"],
+    facts: [RUNNING, ["Last checked", "Never"]],
+    buttons: ["Checking…"],
+    links: [],
+  },
+  {
+    name: "6, never checked",
+    body: NEVER,
+    lines: [
+      "TierPlan hasn't checked for new releases yet.",
+      "The first check runs soon after TierPlan starts, or choose Check now.",
+    ],
+    facts: [RUNNING, ["Last checked", "Never"]],
+    buttons: ["Check now"],
+    links: [],
+  },
+  {
+    name: "7, the offered version is skipped",
+    body: SKIPPED,
+    lines: [
+      "TierPlan v0.4.0 is skipped.",
+      `Skipped by Ada <${SKIPPED_AT}>. The notice returns when a higher version is released.`,
+    ],
+    facts: [RUNNING, LATEST, LAST],
+    buttons: ["Check now", "Undo skipping v0.4.0"],
+    links: [HOW_TO_UPGRADE],
+  },
+  {
+    name: "7, a skip with only a lower release left",
+    body: { ...UP_TO_DATE, skip: SKIP },
+    lines: [
+      "TierPlan v0.4.0 is skipped.",
+      `Skipped by Ada <${SKIPPED_AT}>. The notice returns when a higher version is released.`,
+    ],
+    facts: [RUNNING, LAST],
+    buttons: ["Check now", "Undo skipping v0.4.0"],
+    links: [HOW_TO_UPGRADE],
+  },
+  {
+    name: "8, a version is offered",
+    body: OFFERED,
+    lines: ["TierPlan v0.4.0 is available."],
+    facts: [RUNNING, LATEST, LAST],
+    buttons: ["Check now", "Skip this version"],
+    links: [HOW_TO_UPGRADE],
+  },
+  {
+    name: "8, with the failed line and then the not-offered line",
+    body: {
+      ...OFFERED,
+      lastOkAt: OK_AT,
+      lastErrorCode: "rate_limited",
+      blocked: { version: "v0.5.0", reason: "unverified" },
+    },
+    lines: ["TierPlan v0.4.0 is available.", RATE_LIMITED, UNVERIFIED],
+    facts: [RUNNING, LATEST, LAST],
+    buttons: ["Check now", "Skip this version"],
+    links: [HOW_TO_UPGRADE],
+  },
+  {
+    name: "9, no check ever succeeded",
+    body: { ...NEVER, lastCheckAt: CHECKED_AT, lastErrorCode: "timed_out" },
+    lines: [
+      "TierPlan hasn't been able to check for new releases.",
+      "The last check failed. The check took too long and was stopped.",
+    ],
+    facts: [RUNNING, LAST],
+    buttons: ["Check now"],
+    links: [],
+  },
+  {
+    name: "10, a newer version is blocked",
+    body: { ...UP_TO_DATE, blocked: { version: "v0.5.0", reason: "incomplete" } },
+    lines: [
+      "No newer release is offered.",
+      "TierPlan v0.5.0 is published, but not all of its images are there yet, so it isn't offered.",
+    ],
+    facts: [RUNNING, LAST],
+    buttons: ["Check now"],
+    links: [],
+  },
+  {
+    name: "11, the last check failed",
+    body: { ...UP_TO_DATE, lastOkAt: OK_AT, lastErrorCode: "rate_limited" },
+    lines: ["TierPlan was up to date at the last successful check.", RATE_LIMITED],
+    facts: [RUNNING, LAST],
+    buttons: ["Check now"],
+    links: [],
+  },
+  {
+    name: "12, up to date",
+    body: UP_TO_DATE,
+    lines: ["TierPlan is up to date."],
+    facts: [RUNNING, ["Latest version", "v0.3.0"], LAST],
+    buttons: ["Check now"],
+    links: [],
+  },
+];
 
 describe("the TierPlan updates section", () => {
   it("shows the heading and the description before any answer", () => {
@@ -211,6 +392,55 @@ describe("the TierPlan updates section", () => {
     expect(section().getByText("The first check runs soon after TierPlan starts.")).toBeTruthy();
     expect(screen.queryByText(/choose Check now/)).toBeNull();
     expect(checkButton()).toBeNull();
+  });
+
+  it.each(ROWS)("draws row $name", async (row) => {
+    stateAnswer = answer(row.body);
+    renderSection();
+    await loaded();
+    expect(lines()).toEqual(row.lines);
+    expect(
+      Array.from(sectionElement().querySelectorAll("dt"), (dt) => [
+        dt.textContent,
+        textOf(dt.nextElementSibling as Element),
+      ]),
+    ).toEqual(row.facts);
+    expect(controls("button")).toEqual(row.buttons);
+    expect(controls("link")).toEqual(row.links);
+    expect(sectionElement().querySelector('[role="alert"]')).toBeNull();
+    expect(sectionElement().textContent).not.toMatch(/update check|!/i);
+  });
+
+  it("links to the upgrade guide on the main branch, in a new tab", async () => {
+    stateAnswer = answer(OFFERED);
+    renderSection();
+    const link = await screen.findByRole("link", { name: HOW_TO_UPGRADE });
+    expect(link.textContent).toBe("How to upgrade");
+    expect(link.getAttribute("href")).toBe(
+      "https://github.com/ianglennon/tierplan/blob/main/docs/upgrade.md",
+    );
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it("tells someone without settings.write that they cannot change it, and shows the rest", async () => {
+    me = READER;
+    stateAnswer = answer(SKIPPED);
+    renderSection();
+    await loaded();
+    expect(lines()).toEqual([
+      "You can view these settings but not change them.",
+      "TierPlan v0.4.0 is skipped.",
+      `Skipped by Ada <${SKIPPED_AT}>. The notice returns when a higher version is released.`,
+    ]);
+    expect(controls("button")).toEqual([]);
+    expect(controls("link")).toEqual([HOW_TO_UPGRADE]);
+  });
+
+  it("has no read-only line for someone who may write", async () => {
+    renderSection();
+    await loaded();
+    expect(screen.queryByText("You can view these settings but not change them.")).toBeNull();
   });
 
   it("says so, with Try again, when the state cannot be read", async () => {

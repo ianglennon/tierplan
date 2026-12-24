@@ -98,12 +98,19 @@ let noticesAnswer: () => Response;
 let releasesAnswer: () => Response;
 // A build that is not a release, so the TierPlan updates section draws no button.
 const NOT_A_RELEASE = {
+  enabled: false,
+  storedEnabled: true,
+  locked: false,
   running: "v0.1.0",
   unavailableReason: "not_release",
   offer: null,
+  skip: null,
+  blocked: null,
   lastErrorCode: "",
   checking: false,
 };
+// What the bell lists; null leaves its request unanswered, as most tests here have it.
+let bellItems: unknown[] | null;
 
 function applyPatch(body: Record<string, unknown>) {
   if (typeof body.instanceName === "string") settings.instanceName = body.instanceName;
@@ -120,6 +127,7 @@ beforeEach(() => {
   patchAnswer = applyPatch;
   noticesAnswer = () => Response.json(NOTICES);
   releasesAnswer = () => Response.json(NOT_A_RELEASE);
+  bellItems = null;
   setCsrfToken(null);
   vi.stubGlobal(
     "fetch",
@@ -167,6 +175,7 @@ beforeEach(() => {
         return Response.json({ enabled: true, storedEnabled: true, locked: false });
       // The TierPlan updates section of About (plan 50-17): unanswered, its own alert joins the page.
       if (path === "/api/settings/releases") return releasesAnswer();
+      if (path === "/api/warnings" && bellItems) return Response.json({ items: bellItems });
       if (path === "/api/version") {
         return Response.json({
           commit: SHA,
@@ -1026,6 +1035,64 @@ describe("About tab", () => {
       await within(updates).findByText("This build doesn't check for new releases."),
     ).toBeTruthy();
     expect(within(updates).queryByRole("button")).toBeNull();
+  });
+
+  // Arriving at #tierplan-updates, as the bell's link does: the section comes into view and its
+  // heading takes the focus.
+  const updatesHeading = () => screen.getByRole("heading", { name: "TierPlan updates" });
+  const arrived = async (scrolled: ReturnType<typeof watchScroll>) => {
+    await waitFor(() => expect(document.activeElement).toBe(updatesHeading()));
+    const section = document.getElementById("tierplan-updates");
+    expect(scrolled.mock.contexts).toContain(section);
+    expect(scrolled.mock.calls).toContainEqual([{ block: "start" }]);
+  };
+  const watchScroll = () => vi.spyOn(Element.prototype, "scrollIntoView");
+
+  it("focuses the TierPlan updates heading on a first load of the hash", async () => {
+    const scrolled = watchScroll();
+    renderAt("/settings/about#tierplan-updates");
+    await screen.findByRole("heading", { name: "TierPlan updates" });
+    await arrived(scrolled);
+    scrolled.mockRestore();
+  });
+
+  it("focuses it when the hash is reached from another page", async () => {
+    const scrolled = watchScroll();
+    const router = renderAt("/settings/general");
+    await screen.findByLabelText("Instance name");
+    await act(() => router.navigate({ to: "/settings/about", hash: "tierplan-updates" }));
+    await arrived(scrolled);
+    scrolled.mockRestore();
+  });
+
+  it("focuses it when the hash is reached from About itself, a second time too", async () => {
+    const scrolled = watchScroll();
+    const router = renderAt("/settings/about");
+    await screen.findByText("v0.1.0 (0123456)");
+    const source = main().getByRole("link", { name: "Source code (opens in a new tab)" });
+    expect(document.activeElement).not.toBe(updatesHeading());
+
+    for (let time = 0; time < 2; time++) {
+      source.focus();
+      scrolled.mockClear();
+      await act(() => router.navigate({ to: "/settings/about", hash: "tierplan-updates" }));
+      await arrived(scrolled);
+    }
+    scrolled.mockRestore();
+  });
+
+  it("keeps the focus on the heading when the bell's link brought the person there", async () => {
+    bellItems = [{ id: "release_available", release: { version: "v0.6.0" } }];
+    renderAt("/settings/general");
+    await screen.findByLabelText("Instance name");
+    fireEvent.click(await screen.findByRole("button", { name: "Notices, a new TierPlan release" }));
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    await screen.findByRole("heading", { name: "TierPlan updates" });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "View in About" })).toBeNull());
+    // The closing list hands focus back one macrotask later: let that pass before looking. Zero
+    // delay orders this after it and waits no length of time.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(document.activeElement).toBe(updatesHeading());
   });
 
   it("shows the rest of About when the release check cannot be read", async () => {
