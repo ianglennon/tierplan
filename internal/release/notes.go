@@ -6,7 +6,6 @@ package release
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -44,9 +43,6 @@ type releaseNotes struct {
 // Guard.
 type notesClient struct{ client *http.Client }
 
-// errNotesTooLarge is an answer of GitHub past maxNotesResponse.
-var errNotesTooLarge = errors.New("the answer is too large")
-
 // fetch reads the notes of version. status is GitHub's answer, and 0 when there is none or it did
 // not arrive whole. The notes hold only when err is nil. err may quote a part of the answer and is
 // therefore not for the log when status is 200.
@@ -69,7 +65,7 @@ func (c notesClient) fetch(ctx context.Context, version string) (notes releaseNo
 		return notes, 0, err
 	}
 	if len(raw) > maxNotesResponse {
-		return notes, res.StatusCode, errNotesTooLarge
+		return notes, res.StatusCode, errAnswerTooLarge
 	}
 	// A release with no notes has a null body, which leaves the empty string.
 	var release struct {

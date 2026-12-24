@@ -4,12 +4,14 @@
 package release
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/regclient/regclient/types/errs"
+	"github.com/theupdateframework/go-tuf/v2/metadata/config"
 
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -641,6 +644,108 @@ func TestEgressTokenLimitIsCounted(t *testing.T) {
 		}
 		if got := s.guard.LimitAnswers(); got != limits {
 			t.Errorf("%d for the token: %d limit answers, want %d", status, got, limits)
+		}
+	}
+}
+
+// endless is a body that does not end, and counts what was read of it.
+type endless struct{ read int64 }
+
+func (e *endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'a'
+	}
+	e.read += int64(len(p))
+	return len(p), nil
+}
+
+// TestEgressAnswerWithoutEnd: an answer that does not end fails the round as one that cannot be read,
+// and little more than the limit of it is read. regclient reads both of these without a limit.
+func TestEgressAnswerWithoutEnd(t *testing.T) {
+	for path, begins := range map[string]string{
+		"/v2/ianglennon/tierplan/tags/list": `{"tags":["`,
+		"/token":                            `{"token":"`,
+	} {
+		t.Run(path, func(t *testing.T) {
+			registry := releasetest.NewRegistry()
+			body := &endless{}
+			s, outcome := rounds(t, newTestClock(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				res, err := registry.RoundTrip(req)
+				if err == nil && res.StatusCode == http.StatusOK && req.URL.Path == path {
+					res.Header.Del("Content-Length")
+					res.ContentLength = -1
+					// It ends far past the limit, so that a missing one fails the test and not the machine.
+					res.Body = io.NopCloser(io.MultiReader(strings.NewReader(begins), io.LimitReader(body, 8*maxAnswerBytes)))
+				}
+				return res, err
+			}))
+			s.round(testsupport.Context(t))
+			if outcome.Code != CodeUnexpectedAnswer || !errors.Is(outcome.Err, errAnswerTooLarge) {
+				t.Errorf("round: %+v, want %s for an answer that is too large", *outcome, CodeUnexpectedAnswer)
+			}
+			if body.read == 0 || body.read > 2*maxAnswerBytes {
+				t.Errorf("%d bytes were read, want some and about %d at most", body.read, maxAnswerBytes)
+			}
+		})
+	}
+}
+
+// TestEgressAnswerLimit is where the limit lies: what comes out of a packed answer is counted, one of
+// just that size is whole, and every reader with a limit of its own stops before it.
+func TestEgressAnswerLimit(t *testing.T) {
+	for name, limit := range map[string]int64{
+		"a manifest": manifestPullMax, "a bundle": maxBundle, "release notes": maxNotesResponse,
+		"the mirror's metadata": func() int64 {
+			c, err := config.New("https://"+trustRootHost, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return max(c.RootMaxLength, c.TimestampMaxLength, c.SnapshotMaxLength, c.TargetsMaxLength)
+		}(),
+	} {
+		if limit >= maxAnswerBytes {
+			t.Errorf("%s may be %d bytes, and an answer only %d", name, limit, maxAnswerBytes)
+		}
+	}
+
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		size := int64(maxAnswerBytes)
+		if r.URL.Path == "/more" {
+			size++
+		}
+		if r.Header.Get("Accept-Encoding") != "gzip" {
+			t.Errorf("Accept-Encoding is %q, want gzip", r.Header.Get("Accept-Encoding"))
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		packed := gzip.NewWriter(w)
+		_, _ = io.CopyN(packed, &endless{}, size)
+		_ = packed.Close()
+	}))
+	t.Cleanup(server.Close)
+	base, ok := server.Client().Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the test server's client has no http.Transport")
+	}
+	base.TLSClientConfig.ServerName = "example.com" // the name in the certificate of httptest
+	base.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
+	}
+	s := newTestService(base, nil)
+	for path, want := range map[string]error{"/just": nil, "/more": errAnswerTooLarge} {
+		req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, "https://ghcr.io"+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// One that a library sets itself does not get round the count.
+		req.Header.Set("Accept-Encoding", "identity")
+		res, err := s.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		if n != maxAnswerBytes || !errors.Is(err, want) {
+			t.Errorf("%s: %d bytes and %v, want %d and %v", path, n, err, maxAnswerBytes, want)
 		}
 	}
 }

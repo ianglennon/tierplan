@@ -6,6 +6,7 @@ package release
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -38,18 +39,27 @@ var (
 	ErrRateLimited = errors.New("the release check was asked to wait")
 )
 
+// errAnswerTooLarge is what reading an answer past maxAnswerBytes gives.
+var errAnswerTooLarge = errors.New("the answer is too large")
+
 const (
 	// maxRedirects is how many redirects one request of the check follows. ghcr.io sends a blob
 	// on once.
 	maxRedirects = 5
 	// maxResponseHeaderBytes bounds the header of an answer.
 	maxResponseHeaderBytes = 64 << 10
+	// maxAnswerBytes is the most that is read of the body of any answer, counted as it is after
+	// unpacking. Whatever reads one has a smaller limit of its own (the largest is
+	// manifestPullMax), apart from regclient, which reads the tag list, the referrers and the
+	// token without one.
+	maxAnswerBytes = 16 << 20
 )
 
 // sentHeaders are the only headers of a request that a Guard passes on. Beside them the transport
-// writes what HTTP itself needs, and Accept-Encoding: gzip. Range is not one of them, so a read cut
-// short is not resumed: the round fails and a later one reads again.
-var sentHeaders = [...]string{"Accept", "Accept-Encoding", "Authorization", "User-Agent"}
+// writes what HTTP itself needs, and Accept-Encoding: gzip. That one is left to it, because it then
+// unpacks the answer too and maxAnswerBytes counts what comes out. Range is not one of them, so a
+// read cut short is not resumed: the round fails and a later one reads again.
+var sentHeaders = [...]string{"Accept", "Authorization", "User-Agent"}
 
 // userAgentOf is all a request says about the server it comes from (D-07).
 func userAgentOf(version string) string { return "tierplan/" + version }
@@ -74,7 +84,8 @@ func newBase(userAgent string) *http.Transport {
 // Hosts on port 443, carrying TierPlan's User-Agent and no header but those of sentHeaders, and
 // nothing while the check is off. A redirect comes through it like any other request, so one rule
 // covers every hop. After a 403 or a 429 it sends a host nothing until the time the answer named
-// (D-08). Make it with NewGuard, one for a server, and use it with newClient.
+// (D-08). Of an answer it hands on no more than maxAnswerBytes. Make it with NewGuard, one for a
+// server, and use it with newClient.
 type Guard struct {
 	base      http.RoundTripper
 	userAgent string
@@ -149,7 +160,34 @@ func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	// does not ask again for, and no option turns that off. The time is noted above; the status is
 	// handed on as it came.
 	res.Header.Del("Retry-After")
+	if res.Body != nil && res.Body != http.NoBody {
+		res.Body = &cappedBody{ReadCloser: res.Body, left: maxAnswerBytes}
+	}
 	return res, nil
+}
+
+// cappedBody gives the first left bytes of a body, and errAnswerTooLarge when there are more.
+type cappedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *cappedBody) Read(p []byte) (int, error) {
+	if b.left < 0 {
+		return 0, errAnswerTooLarge
+	}
+	// One byte past what is left tells a body of just that size from a larger one.
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.ReadCloser.Read(p)
+	if int64(n) > b.left {
+		n, err = int(b.left), errAnswerTooLarge
+		b.left = -1
+		return n, err
+	}
+	b.left -= int64(n)
+	return n, err
 }
 
 // header is what of h is sent to host. It is made anew from the list, so that whatever else a

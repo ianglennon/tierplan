@@ -60,8 +60,8 @@ func reasonOf(err error) string {
 		return CodeTrustRootUnavailable
 	case errors.Is(err, ErrRateLimited), errors.Is(err, errs.ErrHTTPRateLimit):
 		return CodeRateLimited
-	// A redirect off the list: what the registry answered cannot be followed.
-	case errors.Is(err, ErrRefused), errors.Is(err, errs.ErrHTTPRedirectRefused):
+	// A redirect off the list, which cannot be followed, or an answer that does not end.
+	case errors.Is(err, ErrRefused), errors.Is(err, errs.ErrHTTPRedirectRefused), errors.Is(err, errAnswerTooLarge):
 		return CodeUnexpectedAnswer
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded),
 		errors.As(err, &timeout) && timeout.Timeout():

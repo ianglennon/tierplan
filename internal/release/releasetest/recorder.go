@@ -14,10 +14,10 @@ import (
 // carry. It is written here a second time and not taken from the guard, so that one more header
 // there fails a test here. A host that is not a key of it may not be asked at all.
 var sent = map[string][]string{
-	registryHost:                {"Accept", "Accept-Encoding", "Authorization", "User-Agent"},
-	blobHost:                    {"Accept", "Accept-Encoding", "User-Agent"},
-	"api.github.com":            {"Accept", "Accept-Encoding", "User-Agent"},
-	"tuf-repo-cdn.sigstore.dev": {"Accept", "Accept-Encoding", "User-Agent"},
+	registryHost:                {"Accept", "Authorization", "User-Agent"},
+	blobHost:                    {"Accept", "User-Agent"},
+	"api.github.com":            {"Accept", "User-Agent"},
+	"tuf-repo-cdn.sigstore.dev": {"Accept", "User-Agent"},
 }
 
 // Recorded is one request a Recorder passed on.
