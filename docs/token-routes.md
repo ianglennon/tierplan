@@ -6,7 +6,7 @@
 
 This page lists every route the server registers and what an API token scope meets on it. A route's permission gives its class, as listed in [permissions.md](permissions.md); a route annotation can only make a route stricter than its permission, and on a self-service route, which has no permission, the annotation is the class. The method is the second condition: a read scope may call a read-class route only with GET or HEAD, unless the route is marked ReadSafe. OpenAPI's `x-tierplan-token` gives the least token a route accepts, so a read-class route called with a method other than GET or HEAD, such as a preview or a check sent with POST, is write there, because a read token is refused on it. Read scope and Write scope show what each kind of token gets: allow, or the problem code it is refused with. The page is generated from the router by `make gen`; do not edit it by hand.
 
-469 routes by effective class: read 126, write 71, never 216, session-only 38, public 11, exempt 7.
+470 routes by effective class: read 126, write 71, never 217, session-only 38, public 11, exempt 7.
 
 | Method | Path | Requirement | Permission class | Annotation | Effective class | ReadSafe | Read scope | Write scope | Reason |
 |---|---|---|---|---|---|---|---|---|---|
@@ -412,6 +412,7 @@ This page lists every route the server registers and what an API token scope mee
 | GET | /api/settings/releases | perm settings.read (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | PUT | /api/settings/releases | perm settings.write (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | POST | /api/settings/releases/check | perm settings.write (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
+| GET | /api/settings/releases/notes | perm settings.read (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | GET | /api/settings/shells | perm settings.read (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | PATCH | /api/settings/shells | perm settings.write (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |
 | GET | /api/settings/stack-history | perm settings.read (global) | never | unset | never |  | token_not_permitted | token_not_permitted |  |

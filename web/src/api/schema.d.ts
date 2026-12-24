@@ -6402,6 +6402,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/releases/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the release notes of the newer TierPlan releases
+         * @description The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. The list is empty when nothing is offered, while the check is off and on a build that does not check. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
+         */
+        get: operations["getReleaseNotes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -14983,6 +15003,22 @@ export interface components {
             reason: string;
             /** @description The release, with its v, such as v0.5.0 */
             version: string;
+        };
+        ReleaseNotesBody: {
+            /** @description The notes: Markdown that the TierPlan project wrote for the release on GitHub. A client must not render any HTML in it. Empty when the release has none or when they were not had */
+            body: string;
+            /** @description True when the server has not had the notes of this release from GitHub yet; a later check tries again */
+            missing: boolean;
+            /** @description True when the notes were longer than the server keeps and were cut at a line end */
+            truncated: boolean;
+            /** @description The release, with its v, such as v0.5.0 */
+            version: string;
+        };
+        ReleaseNotesListBody: {
+            /** @description True when there are more releases between the running version and the offer than are listed, all of them older */
+            olderOmitted: boolean;
+            /** @description The releases above the running version up to the offered one, newest first, ten at most; empty when nothing is offered or the check is off */
+            releases: components["schemas"]["ReleaseNotesBody"][];
         };
         ReleaseOfferBody: {
             /** @description The release, with its v, such as v0.5.0 */
@@ -36111,6 +36147,36 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getReleaseNotes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseNotesListBody"];
                 };
             };
             /** @description Error */

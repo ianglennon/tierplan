@@ -66,6 +66,26 @@ type ReleaseStateOutput struct {
 	Body         ReleaseStateBody
 }
 
+// ReleaseNotesBody is what is kept of the release notes of one release.
+type ReleaseNotesBody struct {
+	Version   string `json:"version" doc:"The release, with its v, such as v0.5.0"`
+	Body      string `json:"body" doc:"The notes: Markdown that the TierPlan project wrote for the release on GitHub. A client must not render any HTML in it. Empty when the release has none or when they were not had"`
+	Truncated bool   `json:"truncated" doc:"True when the notes were longer than the server keeps and were cut at a line end"`
+	Missing   bool   `json:"missing" doc:"True when the server has not had the notes of this release from GitHub yet; a later check tries again"`
+}
+
+// ReleaseNotesListBody is the notes of the releases an upgrade to the offer would bring.
+type ReleaseNotesListBody struct {
+	Releases     []ReleaseNotesBody `json:"releases" nullable:"false" doc:"The releases above the running version up to the offered one, newest first, ten at most; empty when nothing is offered or the check is off"`
+	OlderOmitted bool               `json:"olderOmitted" doc:"True when there are more releases between the running version and the offer than are listed, all of them older"`
+}
+
+// ReleaseNotesOutput wraps ReleaseNotesListBody for huma.
+type ReleaseNotesOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         ReleaseNotesListBody
+}
+
 // UpdateReleaseSettingsInput turns the release check on or off.
 type UpdateReleaseSettingsInput struct {
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
@@ -75,9 +95,9 @@ type UpdateReleaseSettingsInput struct {
 	}
 }
 
-// RegisterReleaseSettings registers GET and PUT /api/settings/releases and POST
-// /api/settings/releases/check: whether there is a newer TierPlan, the switch of the check, and
-// asking again (REL-01, REL-02, REL-03). All need a global settings permission, which no token ever
+// RegisterReleaseSettings registers GET and PUT /api/settings/releases, GET
+// /api/settings/releases/notes and POST /api/settings/releases/check: whether there is a newer
+// TierPlan, what it changes, the switch of the check, and asking again (REL-01 to REL-04). All need a global settings permission, which no token ever
 // holds (D-25). With no release check in the dependencies the routes are there all the same, so that
 // the document is complete, and answer 409.
 func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
@@ -136,6 +156,35 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 			return nil, unavailable()
 		}
 		return current(ctx)
+	})
+
+	// Apart from the state, which a client reads again and again while a check runs: ten releases'
+	// notes can be 2 MB.
+	httpx.Register(r, huma.Operation{
+		OperationID: "getReleaseNotes",
+		Method:      http.MethodGet,
+		Path:        "/api/settings/releases/notes",
+		Summary:     "Get the release notes of the newer TierPlan releases",
+		Description: "The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. " +
+			"Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. " +
+			"Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. " +
+			"The list is empty when nothing is offered, while the check is off and on a build that does not check. " +
+			"409 " + problemReleaseCheckUnavailable + " when the server has no release check. Needs settings.read; no API token holds it.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*ReleaseNotesOutput, error) {
+		if d.Releases == nil {
+			return nil, unavailable()
+		}
+		notes, err := d.Releases.Notes(ctx)
+		if err != nil {
+			d.Log.Error("release check settings request failed", "step", "read the release notes", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		b := ReleaseNotesListBody{Releases: []ReleaseNotesBody{}, OlderOmitted: notes.OlderOmitted}
+		for _, n := range notes.Releases {
+			b.Releases = append(b.Releases, ReleaseNotesBody{Version: n.Version, Body: n.Body, Truncated: n.Truncated, Missing: n.Missing})
+		}
+		return &ReleaseNotesOutput{CacheControl: "no-store", Body: b}, nil
 	})
 
 	httpx.Register(r, huma.Operation{

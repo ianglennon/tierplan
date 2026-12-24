@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"golang.org/x/mod/semver"
@@ -72,6 +73,58 @@ func (s *Service) State(ctx context.Context) (State, error) {
 		st.Blocked = BlockedRelease{Version: row.BlockedVersion, Reason: row.BlockedReason}
 	}
 	return st, nil
+}
+
+// ReleaseNotes are what is kept of the notes of one release.
+type ReleaseNotes struct {
+	// Version is the release, with its v.
+	Version string
+	// Body is Markdown as the project wrote it on GitHub, and Truncated says that it was cut at the
+	// size cap.
+	Body      string
+	Truncated bool
+	// Missing says that the notes were not had, which is not the same as a release with empty ones.
+	Missing bool
+}
+
+// Notes are the notes of the releases between the running version and the offer.
+type Notes struct {
+	// Releases are the newest ten of them at most, the offered one first.
+	Releases []ReleaseNotes
+	// OlderOmitted says that there are more, older than those (D-27).
+	OlderOmitted bool
+}
+
+// Notes are the stored notes of the releases above the running version up to the offered one, newest
+// first. It makes no request. There are none without an offer, and so none while the check is off, on
+// a build that does not check, and once the offered release is the running one.
+func (s *Service) Notes(ctx context.Context) (Notes, error) {
+	st, err := s.State(ctx)
+	if err != nil || st.Offer == "" {
+		return Notes{}, err
+	}
+	rows, err := s.store.RQ.ListReleaseVersions(ctx)
+	if err != nil {
+		return Notes{}, fmt.Errorf("list the stored releases: %w", err)
+	}
+	var versions []string
+	for _, row := range rows {
+		if semver.Compare(row.Version, st.Running) > 0 && semver.Compare(row.Version, st.Offer) <= 0 {
+			versions = append(versions, row.Version)
+		}
+	}
+	slices.SortFunc(versions, func(a, b string) int { return semver.Compare(b, a) })
+	out := Notes{OlderOmitted: len(versions) > maxNotes}
+	for _, version := range versions[:min(len(versions), maxNotes)] {
+		row, err := s.store.RQ.GetReleaseVersion(ctx, version)
+		if err != nil {
+			return Notes{}, fmt.Errorf("read the stored release %s: %w", version, err)
+		}
+		out.Releases = append(out.Releases, ReleaseNotes{
+			Version: version, Body: row.Notes, Truncated: row.NotesTruncated != 0, Missing: row.NotesFetchedAt == 0,
+		})
+	}
+	return out, nil
 }
 
 // lastCheck is when a round last ended that was not cancelled: the stored time of it, or the one kept

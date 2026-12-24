@@ -18667,6 +18667,55 @@
         ],
         "type": "object"
       },
+      "ReleaseNotesBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "The notes: Markdown that the TierPlan project wrote for the release on GitHub. A client must not render any HTML in it. Empty when the release has none or when they were not had",
+            "type": "string"
+          },
+          "missing": {
+            "description": "True when the server has not had the notes of this release from GitHub yet; a later check tries again",
+            "type": "boolean"
+          },
+          "truncated": {
+            "description": "True when the notes were longer than the server keeps and were cut at a line end",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "The release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "body",
+          "truncated",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "ReleaseNotesListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "olderOmitted": {
+            "description": "True when there are more releases between the running version and the offer than are listed, all of them older",
+            "type": "boolean"
+          },
+          "releases": {
+            "description": "The releases above the running version up to the offered one, newest first, ten at most; empty when nothing is offered or the check is off",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseNotesBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "releases",
+          "olderOmitted"
+        ],
+        "type": "object"
+      },
       "ReleaseOfferBody": {
         "additionalProperties": false,
         "properties": {
@@ -62487,6 +62536,51 @@
           }
         ],
         "summary": "Check for a newer TierPlan release now",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases/notes": {
+      "get": {
+        "description": "The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. The list is empty when nothing is offered, while the check is off and on a build that does not check. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.",
+        "operationId": "getReleaseNotes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseNotesListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get the release notes of the newer TierPlan releases",
         "tags": [
           "settings"
         ],
