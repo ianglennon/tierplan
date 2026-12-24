@@ -178,7 +178,7 @@ pass "the widget of ${GUIDE} (group ${GROUP}, service ${SERVICE}, ${#FIELDS[@]} 
 docker network create --label "${OWNER_LABEL}" --label "${RUN_LABEL}" "${NET}" >/dev/null
 docker volume create --label "${OWNER_LABEL}" --label "${RUN_LABEL}" "${VOL}" >/dev/null
 docker run -d --name "${TP}" --network "${NET}" --label "${OWNER_LABEL}" --label "${RUN_LABEL}" \
-  -v "${VOL}:/data" -p 127.0.0.1::7480 \
+  -v "${VOL}:/data" -p 127.0.0.1::7480 -e TIERPLAN_RELEASE_CHECK=off \
   --health-interval 2s --health-start-period 0s --health-retries 10 "${IMAGE}" >/dev/null
 
 tp_ready() {

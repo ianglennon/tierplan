@@ -12,6 +12,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/server"
+	"github.com/ianglennon/tierplan/internal/server/servertest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -238,4 +239,15 @@ func TestReleaseSwitchOffDuringACheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReleaseCheckIsOffInTestServers: a server of servertest has the check off and locked unless the
+// test asks for it, so that no run of a test can contact a release host, whatever version the server
+// reports (D-04).
+func TestReleaseCheckIsOffInTestServers(t *testing.T) {
+	r := &releaseRig{Server: servertest.Start(t, servertest.Options{Host: "127.0.0.1", Version: "v0.3.0"})}
+	if s := r.state(t); s.Enabled || !s.Locked || s.LockVar != config.EnvReleaseCheck || s.UnavailableReason != "" {
+		t.Fatalf("state: %+v, want the check of a release build off and locked", s)
+	}
+	r.checkRefused(t, "release_check_off")
 }

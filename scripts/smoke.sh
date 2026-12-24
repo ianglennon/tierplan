@@ -68,7 +68,7 @@ DATA="${WORK}/data"
 tcurl() {
   curl --cacert "${DATA}/tls/server.crt" "$@"
 }
-(cd "${WORK}" && TIERPLAN_DATA_DIR="${DATA}" exec "${BIN}" serve --listen "127.0.0.1:${LISTEN_PORT}") >"${LOG}" 2>&1 &
+(cd "${WORK}" && TIERPLAN_DATA_DIR="${DATA}" TIERPLAN_RELEASE_CHECK=off exec "${BIN}" serve --listen "127.0.0.1:${LISTEN_PORT}") >"${LOG}" 2>&1 &
 PID=$!
 
 await_listening "the server"
@@ -301,7 +301,7 @@ fi
 # Restart on the same data directory (PLAT-01): state is kept, /readyz is 200
 # and no migration re-runs, so no pre-migration snapshot is taken (D-83).
 LOG="${WORK}/restart.log"
-(cd "${WORK}" && TIERPLAN_DATA_DIR="${DATA}" exec "${BIN}" serve --listen "127.0.0.1:${LISTEN_PORT}") >"${LOG}" 2>&1 &
+(cd "${WORK}" && TIERPLAN_DATA_DIR="${DATA}" TIERPLAN_RELEASE_CHECK=off exec "${BIN}" serve --listen "127.0.0.1:${LISTEN_PORT}") >"${LOG}" 2>&1 &
 PID=$!
 await_listening "the restarted server"
 up=""

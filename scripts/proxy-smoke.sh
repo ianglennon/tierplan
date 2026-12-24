@@ -345,7 +345,7 @@ run_scenario() {
   local publish=()
   [ "${variant}" = plain_port_closed ] && publish=(-p 127.0.0.1::7480)
   start_container "${TIERPLAN_NAME}" --network-alias tierplan --hostname tierplan -v "${DATA_VOLUME}:/data" \
-    ${publish[@]+"${publish[@]}"} -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" ${trust:+-e "TIERPLAN_TRUSTED_PROXIES=${trust}"} \
+    ${publish[@]+"${publish[@]}"} -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" -e TIERPLAN_RELEASE_CHECK=off ${trust:+-e "TIERPLAN_TRUSTED_PROXIES=${trust}"} \
     --health-interval 2s --health-start-period 0s --health-retries 10 "${IMAGE}"
   if ! wait_tierplan; then
     fail "${LABEL}: TierPlan did not become healthy"

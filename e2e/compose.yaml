@@ -118,6 +118,8 @@ services:
       # The proxy's address on the compose network, so its X-Forwarded-For and
       # X-Forwarded-Proto are believed.
       TIERPLAN_TRUSTED_PROXIES: 172.30.0.0/24
+      # No run of the suite looks for new TierPlan releases. Quoted: YAML reads a bare off as false.
+      TIERPLAN_RELEASE_CHECK: "off"
     volumes:
       - sock:/shared
       - data:/data

@@ -18,6 +18,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
+	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
@@ -515,9 +516,11 @@ func TestReleaseCheckTurnedOff(t *testing.T) {
 }
 
 // TestServertestReachesNoReleaseHost: a server of servertest that was given nothing for its release
-// check cannot reach a release host, whatever version it reports (D-04).
+// check cannot reach a release host even with the check switched on, whatever version it reports
+// (D-04).
 func TestServertestReachesNoReleaseHost(t *testing.T) {
-	s := servertest.Start(t, servertest.Options{Host: "127.0.0.1", Version: "v0.3.0"})
+	// The default has the check off, so it is unset here: the transport is what is left to refuse.
+	s := servertest.Start(t, servertest.Options{Host: "127.0.0.1", Version: "v0.3.0", Env: map[string]string{config.EnvReleaseCheck: ""}})
 	if code, body := s.Do(http.MethodPost, releaseCheckPath, nil); code != http.StatusAccepted {
 		t.Fatalf("POST %s: %d %s", releaseCheckPath, code, body)
 	}

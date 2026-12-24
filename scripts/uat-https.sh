@@ -520,12 +520,14 @@ rig_up() {
   step "${RIG} is a one-node swarm at ${DIND_IP}, with the images loaded"
 }
 
-# The stack file is the one in docs/install-in-swarm.md, with this build's image and this node.
+# The stack file is the one in docs/install-in-swarm.md, with this build's image and this node, and
+# with the check for new TierPlan releases off (TIERPLAN_RELEASE_CHECK=off).
 write_stack_file() {
   awk '/^## The stack file/ { s = 1; next } s && /^```yaml/ { b = 1; next } s && b && /^```/ { exit } s && b { print }' docs/install-in-swarm.md \
-    | sed -e "s#image: ghcr.io/ianglennon/tierplan:.*#image: ghcr.io/ianglennon/tierplan:uat-${SHA8}#" -e "s/NODE-HOSTNAME/${RIG}/" \
+    | sed -e "s#image: ghcr.io/ianglennon/tierplan:.*#image: ghcr.io/ianglennon/tierplan:uat-${SHA8}\n    environment:\n      TIERPLAN_RELEASE_CHECK: \"off\"#" -e "s/NODE-HOSTNAME/${RIG}/" \
       >"${EVIDENCE}/tierplan.yml"
   grep -q "uat-${SHA8}" "${EVIDENCE}/tierplan.yml" && grep -q "${RIG}" "${EVIDENCE}/tierplan.yml" \
+    && grep -q 'TIERPLAN_RELEASE_CHECK: "off"' "${EVIDENCE}/tierplan.yml" \
     || die 1 "could not read the stack file out of docs/install-in-swarm.md"
 }
 

@@ -97,6 +97,7 @@ start() {
     -v "${VOLUME}:/data" \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" \
+    -e TIERPLAN_RELEASE_CHECK=off \
     --health-interval 3s --health-start-period 0s --health-retries 5 \
     ${EXTRA_RUN_ARGS:-} \
     "${IMAGE}" >/dev/null || fail "docker run failed"
@@ -213,6 +214,7 @@ docker run -d --name "${NAME2}" --label "${OWNER_LABEL}" \
   -v "${VOLUME2}:/data" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" \
+  -e TIERPLAN_RELEASE_CHECK=off \
   --health-interval 3s --health-start-period 0s --health-retries 5 \
   "${IMAGE}" >/dev/null || fail "docker run of the second container failed"
 wait_healthy "${NAME2}"

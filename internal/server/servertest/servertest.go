@@ -53,7 +53,9 @@ type Options struct {
 	// becomes the host of the public URL, which agents are told to dial and
 	// which the self-signed certificate covers. Required.
 	Host string
-	// Env is extra TIERPLAN_* settings, applied over the defaults.
+	// Env is extra TIERPLAN_* settings, applied over the defaults; an empty value unsets one. The
+	// defaults have the check for new TierPlan releases off and locked
+	// (TIERPLAN_RELEASE_CHECK=off), unless Release is given.
 	Env map[string]string
 	// Version is the version the server reports, as a release build would: it sets
 	// buildinfo.Version for this test process before the server is built, and puts
@@ -98,11 +100,13 @@ type Options struct {
 	// 64 KiB fixture DB needs, and the hub's promotion timer (server.WithVulnDB). Nil keeps the production
 	// defaults. It is kept across Restart.
 	VulnDB *server.VulnDBOptions
-	// Release adjusts the check for new TierPlan releases (server.WithReleaseCheck): a test that
-	// checks gives it a transport, a trusted root and an Ended of its own. With no transport here,
-	// and always when Release is nil, the server gets one that refuses every request, so that no
-	// server of this package reaches a public host, whatever version it reports (D-04). When
-	// Release is nil, ReleaseRounds says what each round came to. It is kept across Restart.
+	// Release adjusts the check for new TierPlan releases (server.WithReleaseCheck). Giving it is how
+	// a test asks for the check: without it the server is started with TIERPLAN_RELEASE_CHECK=off,
+	// which Env may replace or unset. A test that checks gives it a transport, a trusted root and an
+	// Ended of its own. With no transport here, and always when Release is nil, the server gets one
+	// that refuses every request, so that no server of this package reaches a public host, whatever
+	// version it reports and whatever Env says (D-04). When Release is nil, ReleaseRounds says what
+	// each round came to. It is kept across Restart.
 	Release *server.ReleaseCheckOptions
 }
 
@@ -209,6 +213,9 @@ func Start(t testing.TB, o Options) *Server {
 			"TIERPLAN_DATA_DIR":   dataDir,
 			"TIERPLAN_LISTEN":     "0.0.0.0:" + strconv.Itoa(port),
 			"TIERPLAN_PUBLIC_URL": s.URL,
+		}
+		if o.Release == nil {
+			s.env[config.EnvReleaseCheck] = "off"
 		}
 		for k, v := range o.Env {
 			s.env[k] = v
