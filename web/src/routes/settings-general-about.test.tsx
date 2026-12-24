@@ -95,6 +95,15 @@ function settingsState(over: Partial<SettingsState> = {}): SettingsState {
 let settings: SettingsState;
 let patchAnswer: (body: Record<string, unknown>) => Response | Promise<Response>;
 let noticesAnswer: () => Response;
+let releasesAnswer: () => Response;
+// A build that is not a release, so the TierPlan updates section draws no button.
+const NOT_A_RELEASE = {
+  running: "v0.1.0",
+  unavailableReason: "not_release",
+  offer: null,
+  lastErrorCode: "",
+  checking: false,
+};
 
 function applyPatch(body: Record<string, unknown>) {
   if (typeof body.instanceName === "string") settings.instanceName = body.instanceName;
@@ -110,6 +119,7 @@ beforeEach(() => {
   settings = settingsState();
   patchAnswer = applyPatch;
   noticesAnswer = () => Response.json(NOTICES);
+  releasesAnswer = () => Response.json(NOT_A_RELEASE);
   setCsrfToken(null);
   vi.stubGlobal(
     "fetch",
@@ -155,6 +165,8 @@ beforeEach(() => {
       // Its write tokens section (plan 41-12) reads its own setting for the same reason.
       if (path === "/api/settings/api-token-writes")
         return Response.json({ enabled: true, storedEnabled: true, locked: false });
+      // The TierPlan updates section of About (plan 50-17): unanswered, its own alert joins the page.
+      if (path === "/api/settings/releases") return releasesAnswer();
       if (path === "/api/version") {
         return Response.json({
           commit: SHA,
@@ -1001,6 +1013,30 @@ describe("About tab", () => {
     expect(region.querySelector("a a, script, img")).toBeNull();
   });
 
+  it("puts TierPlan updates between Build and the vulnerability data (D-22)", async () => {
+    renderAt("/settings/about");
+    const updates = await screen.findByRole("region", { name: "TierPlan updates" });
+    const build = await screen.findByText("v0.1.0 (0123456)");
+    const credits = await screen.findByRole("region", { name: "Vulnerability data" });
+    const follows = (a: Node, b: Node) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(build, updates)).toBe(true);
+    expect(follows(updates, credits)).toBe(true);
+    expect(
+      await within(updates).findByText("This build doesn't check for new releases."),
+    ).toBeTruthy();
+    expect(within(updates).queryByRole("button")).toBeNull();
+  });
+
+  it("shows the rest of About when the release check cannot be read", async () => {
+    releasesAnswer = () => Response.json({}, { status: 500 });
+    renderAt("/settings/about");
+    expect(await screen.findByText("Couldn't load the release check.")).toBeTruthy();
+    expect(await screen.findByText("v0.1.0 (0123456)")).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Third-party notices list" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Vulnerability data" })).toBeTruthy();
+  });
+
   it("draws the credits before the version request answers", async () => {
     const answer = globalThis.fetch;
     vi.stubGlobal(
@@ -1060,5 +1096,6 @@ describe("About tab", () => {
     renderAt("/settings/about");
     expect(await screen.findByText("You don't have permission to view this page")).toBeTruthy();
     expect(calls.some((c) => c.path === "/third-party-notices.json")).toBe(false);
+    expect(calls.some((c) => c.path === "/api/settings/releases")).toBe(false);
   });
 });
