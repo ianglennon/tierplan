@@ -276,14 +276,14 @@ func onFile(t *testing.T, path, query string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(work, store.DatabaseFile), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(work, store.DatabaseFile), raw, 0o600); err != nil { //nolint:gosec // a file in a test directory
 		t.Fatal(err)
 	}
 	onDatabase(t, work, query)
-	if raw, err = os.ReadFile(filepath.Join(work, store.DatabaseFile)); err != nil {
+	if raw, err = os.ReadFile(filepath.Join(work, store.DatabaseFile)); err != nil { //nolint:gosec // a file in a test directory
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
+	if err := os.WriteFile(path, raw, 0o600); err != nil { //nolint:gosec // a file in a test directory
 		t.Fatal(err)
 	}
 }

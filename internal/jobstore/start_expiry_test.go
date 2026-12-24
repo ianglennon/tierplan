@@ -24,7 +24,7 @@ var _ = func() bool {
 	sqlite.MustRegisterScalarFunction("tp_end_start", 0, func(*sqlite.FunctionContext, []driver.Value) (driver.Value, error) {
 		if cancel := onInsert.Load(); cancel != nil {
 			(*cancel)()
-			time.Sleep(20 * time.Millisecond)
+			time.Sleep(20 * time.Millisecond) //nolint:forbidigo // the insert outlives its context, which is the case under test; the driver's watcher of it has no seam to wait on
 		}
 		return int64(0), nil
 	})
