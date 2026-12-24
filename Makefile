@@ -176,7 +176,8 @@ test-recheck:
 # dependency (a registry, a DB download, a lookup) fails CI instead of passing on a
 # runner that happens to be online. OFFLINE_PKGS lists module:package pairs (Phases 30
 # and 32 add the agent's and the server's scan packages; internal/vulnscan is Phase 32's
-# server package, module "."); an empty list fails the target.
+# server package, module "."; internal/release is Phase 50's release check, which verifies
+# signatures with no network); an empty list fails the target.
 # Each pair is built on the host as a static test binary (cgo off, so no -race here: the
 # race run stays in make test-go, and compiling needs the module cache, so it happens
 # before the network goes), then run in `docker run --network none` on an empty image made
@@ -187,7 +188,7 @@ test-recheck:
 # line, so the step cannot pass with the network silently present. TEST_BUDGET is the
 # step's one budget (the offline CI job allows 20 minutes); each binary gets at most 5
 # minutes of it.
-OFFLINE_PKGS := proto:./scantest agent:./internal/scan scanner:./internal/wrap .:./internal/vulnscan
+OFFLINE_PKGS := proto:./scantest agent:./internal/scan scanner:./internal/wrap .:./internal/vulnscan .:./internal/release
 OFFLINE_IMAGE := tierplan-empty:offline
 test-offline:
 	@TEST_BUDGET=10m; rc=0; \

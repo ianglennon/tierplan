@@ -21,6 +21,8 @@ import (
 	"github.com/sigstore/sigstore-go/pkg/tuf"
 	"github.com/theupdateframework/go-tuf/v2/metadata"
 	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
+
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 )
 
 // builtInRoot is the public sigstore trusted root as it was when this binary was built (D-14).
@@ -28,9 +30,13 @@ import (
 //go:embed trusted_root.json
 var builtInRoot []byte
 
-// trustCacheDir is where in the data directory the metadata of sigstore's mirror and its trusted
-// root are kept.
-const trustCacheDir = "sigstore-tuf"
+const (
+	// trustCacheDir is where in the data directory the metadata of sigstore's mirror and its trusted
+	// root are kept.
+	trustCacheDir = "sigstore-tuf"
+	// trustTarget is the file of the mirror that is the trusted root.
+	trustTarget = "trusted_root.json"
+)
 
 // ErrNoTrustRoot is what Load answers when there is no trusted root to judge signatures with.
 var ErrNoTrustRoot = errors.New("there is no usable trusted root")
@@ -74,13 +80,40 @@ func newTrust(dataDir string, client *http.Client, userAgent string, embedded []
 	}
 }
 
-// FetchTrustedRoot is the trusted root as sigstore's mirror has it now.
+// FetchTrustedRoot is the trusted root as sigstore's mirror has it now, verified, as the bytes that
+// are signed. It is the server's own first step, over a cache of its own that it removes again, so
+// what it gives is what a server would accept. There is nothing it falls back to. The tool that
+// refreshes the built-in file uses it (scripts/release-trusted-root.go). transport makes the
+// requests, behind a Guard; nil is the network.
 func FetchTrustedRoot(ctx context.Context, transport http.RoundTripper) ([]byte, error) {
 	return fetchTrustedRoot(ctx, transport, tuf.DefaultRoot())
 }
 
-func fetchTrustedRoot(context.Context, http.RoundTripper, []byte) ([]byte, error) {
-	return nil, ErrNoTrustRoot
+// fetchTrustedRoot is FetchTrustedRoot with the root that the repository has to be signed by.
+func fetchTrustedRoot(ctx context.Context, transport http.RoundTripper, anchor []byte) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "tierplan-tuf-")
+	if err != nil {
+		return nil, fmt.Errorf("make a directory for the metadata: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	version := buildinfo.Get().Version
+	userAgent := userAgentOf(version)
+	if transport == nil {
+		transport = newBase(userAgent)
+	}
+	client := newClient(NewGuard(transport, version, func() bool { return true }, wallClock{}))
+	t := newTrust(dir, client, userAgent, nil, slog.Default())
+	t.anchor = anchor
+
+	repository, err := tuf.New(t.options(t.fromMirror(ctx)))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", t.mirror, err)
+	}
+	b, err := repository.GetTarget(trustTarget)
+	if err != nil {
+		return nil, fmt.Errorf("read %s from %s: %w", trustTarget, t.mirror, err)
+	}
+	return b, nil
 }
 
 // Load is Trust's. When ctx ends it answers ctx's error and takes no other root.
