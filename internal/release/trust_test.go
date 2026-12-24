@@ -159,8 +159,7 @@ func TestTrustOrder(t *testing.T) {
 			r := newTrustRig(t, time.Hour)
 			r.load(t)
 			r.mirror.SetDown(true)
-			// wall-clock: synctest's fake clock, so the cache expires and no real time passes
-			time.Sleep(2 * time.Hour)
+			<-time.After(2 * time.Hour) // wall-clock: synctest's fake clock, so the cache expires and no real time passes
 			before := r.asked()
 			if got := r.load(t); got != "builtin" {
 				t.Errorf("the %q root, want the built-in one", got)
@@ -209,7 +208,7 @@ func TestTrustDamagedCache(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(r.cached(file), b[:len(b)/2], 0o600); err != nil {
+				if err := os.WriteFile(r.cached(file), b[:len(b)/2], 0o600); err != nil { //nolint:gosec // a file of the test's own temporary directory
 					t.Fatal(err)
 				}
 			}
@@ -349,8 +348,7 @@ func TestTrustLeavesNothingRunning(t *testing.T) {
 		}
 
 		before := r.asked()
-		// wall-clock: synctest's fake clock, two days in which a timer would fire
-		time.Sleep(48 * time.Hour)
+		<-time.After(48 * time.Hour) // wall-clock: synctest's fake clock, two days in which a timer would fire
 		synctest.Wait()
 		if n := r.asked() - before; n != 0 {
 			t.Errorf("%d requests were made after Load had returned", n)

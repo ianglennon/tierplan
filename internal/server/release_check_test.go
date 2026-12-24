@@ -215,6 +215,9 @@ func TestReleaseCheckEndToEnd(t *testing.T) {
 		}
 		switch {
 		case req.Host == "pkg-containers.githubusercontent.com":
+		// The trusted root is asked of sigstore's mirror; the registry has none, so the server takes
+		// the one the test gave it.
+		case req.Host == "tuf-repo-cdn.sigstore.dev":
 		case req.Host == "ghcr.io" && req.Path == "/token":
 		case req.Host == "ghcr.io" && slices.ContainsFunc(repositories, func(name string) bool {
 			return strings.HasPrefix(req.Path, "/v2/"+name+"/")

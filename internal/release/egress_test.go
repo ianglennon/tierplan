@@ -117,7 +117,8 @@ func TestEgressWholeCheck(t *testing.T) {
 	}
 
 	recorder.Check(t, "v0.3.0")
-	if got, want := recorder.Hosts(), []string{registryHost, blobHost}; !slices.Equal(got, want) {
+	// The registry is no mirror: it answers 404 there, and the built-in root stands in.
+	if got, want := recorder.Hosts(), []string{registryHost, blobHost, trustRootHost}; !slices.Equal(got, want) {
 		t.Errorf("hosts asked: %v, want %v", got, want)
 	}
 	blobs := 0
