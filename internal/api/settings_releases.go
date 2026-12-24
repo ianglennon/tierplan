@@ -36,19 +36,26 @@ type ReleaseOfferBody struct {
 	Version string `json:"version" doc:"The release, with its v, such as v0.5.0"`
 }
 
+// ReleaseBlockedBody is a newer release that is not offered.
+type ReleaseBlockedBody struct {
+	Version string `json:"version" doc:"The release, with its v, such as v0.5.0"`
+	Reason  string `json:"reason" doc:"Why it is not offered: incomplete when not all of its images are published, unverified when a signature of it could not be verified"`
+}
+
 // ReleaseStateBody is what the server knows of newer TierPlan releases.
 type ReleaseStateBody struct {
-	Enabled           bool                       `json:"enabled" doc:"Whether the check for new TierPlan releases is on: TIERPLAN_RELEASE_CHECK when it is set, otherwise the stored choice. While false nothing is contacted and no result of an earlier check is told"`
-	StoredEnabled     bool                       `json:"storedEnabled" doc:"The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed"`
-	Locked            bool                       `json:"locked" doc:"True while the TIERPLAN_RELEASE_CHECK environment variable fixes the switch"`
-	LockVar           string                     `json:"lockVar,omitempty" doc:"The environment variable that fixes the switch; left out when it is not locked"`
-	Running           string                     `json:"running" doc:"The running version"`
-	UnavailableReason string                     `json:"unavailableReason" doc:"Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check"`
-	Offer             Nullable[ReleaseOfferBody] `json:"offer" doc:"The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet or the check is off"`
-	LastCheckAt       string                     `json:"lastCheckAt,omitempty" format:"date-time" doc:"When the last check ended; absent when there has been none and while the check is off"`
-	LastOkAt          string                     `json:"lastOkAt,omitempty" format:"date-time" doc:"When the last check that did not fail ended; absent when there has been none and while the check is off"`
-	LastErrorCode     string                     `json:"lastErrorCode" doc:"Why the last check failed: unexpected_answer; empty when it did not fail and while the check is off"`
-	Checking          bool                       `json:"checking" doc:"True while a check is running; false while the check is off"`
+	Enabled           bool                         `json:"enabled" doc:"Whether the check for new TierPlan releases is on: TIERPLAN_RELEASE_CHECK when it is set, otherwise the stored choice. While false nothing is contacted and no result of an earlier check is told"`
+	StoredEnabled     bool                         `json:"storedEnabled" doc:"The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed"`
+	Locked            bool                         `json:"locked" doc:"True while the TIERPLAN_RELEASE_CHECK environment variable fixes the switch"`
+	LockVar           string                       `json:"lockVar,omitempty" doc:"The environment variable that fixes the switch; left out when it is not locked"`
+	Running           string                       `json:"running" doc:"The running version"`
+	UnavailableReason string                       `json:"unavailableReason" doc:"Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check"`
+	Offer             Nullable[ReleaseOfferBody]   `json:"offer" doc:"The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet or the check is off"`
+	Blocked           Nullable[ReleaseBlockedBody] `json:"blocked" doc:"The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off"`
+	LastCheckAt       string                       `json:"lastCheckAt,omitempty" format:"date-time" doc:"When the last check ended; absent when there has been none and while the check is off"`
+	LastOkAt          string                       `json:"lastOkAt,omitempty" format:"date-time" doc:"When the last check that did not fail ended; absent when there has been none and while the check is off"`
+	LastErrorCode     string                       `json:"lastErrorCode" doc:"Why the last check failed: registry_unreachable, registry_refused, rate_limited, unexpected_answer, trust_root_unavailable or timed_out; empty when it did not fail and while the check is off"`
+	Checking          bool                         `json:"checking" doc:"True while a check is running; false while the check is off"`
 }
 
 // ReleaseStateOutput wraps ReleaseStateBody for huma.
@@ -96,6 +103,9 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		}
 		if s.Offer != "" {
 			b.Offer = Some(ReleaseOfferBody{Version: s.Offer})
+		}
+		if s.Blocked.Version != "" {
+			b.Blocked = Some(ReleaseBlockedBody{Version: s.Blocked.Version, Reason: s.Blocked.Reason})
 		}
 		if !s.LastCheckAt.IsZero() {
 			b.LastCheckAt = s.LastCheckAt.UTC().Format(time.RFC3339Nano)

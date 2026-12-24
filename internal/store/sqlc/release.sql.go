@@ -67,6 +67,40 @@ func (q *Queries) GetReleaseVersion(ctx context.Context, version string) (Releas
 	return i, err
 }
 
+const listReleaseVersions = `-- name: ListReleaseVersions :many
+SELECT version, status FROM release_versions ORDER BY version
+`
+
+type ListReleaseVersionsRow struct {
+	Version string
+	Status  string
+}
+
+// Every version there is a row of, with its status. SQLite cannot order versions, so which of them are above a given one
+// is for the caller to say.
+func (q *Queries) ListReleaseVersions(ctx context.Context) ([]ListReleaseVersionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReleaseVersions)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReleaseVersionsRow
+	for rows.Next() {
+		var i ListReleaseVersionsRow
+		if err := rows.Scan(&i.Version, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveReleaseCheck = `-- name: SaveReleaseCheck :exec
 INSERT INTO release_check_state (id, last_check_at, last_ok_at, last_error_code, offered_version, blocked_version, blocked_reason)
 VALUES (1, ?1, ?1, '', ?2, ?3, ?4)

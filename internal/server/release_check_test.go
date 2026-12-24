@@ -485,11 +485,15 @@ func TestReleaseCheckTurnedOff(t *testing.T) {
 				o.Enabled = func() bool { return !off.Load() && !blink.CompareAndSwap(true, false) }
 			})
 			r.check(t)
+			first := len(r.registry.Requests())
+			// A second one, which finds the digests stored: the round that is cut off below is one of
+			// those.
+			r.check(t)
 			before := r.state(t)
 			if before.Offer == nil || before.LastCheckAt == "" {
 				t.Fatalf("the first check found nothing: %+v", before)
 			}
-			round := len(r.registry.Requests())
+			round := len(r.registry.Requests()) - first
 			clock.set(start.Add(time.Hour))
 
 			skip := 0
@@ -635,10 +639,13 @@ func releaseVersions(t *testing.T, r *releaseRig) string {
 // TestReleaseCheckTurnedOffStoresNothing: a round that ends because the check is off, or because the
 // server stops, writes nothing: no check time, no error code, no version row (D-20).
 func TestReleaseCheckTurnedOffStoresNothing(t *testing.T) {
-	// The requests of one whole round, so that the last one of a round can be held.
+	// The requests of one whole round, so that the last one of a round can be held: of a first one,
+	// and of one that finds the digests it has stored and verifies nothing.
 	whole := newReleaseRig(t, "v0.3.0")
 	whole.check(t)
 	round := len(whole.registry.Requests())
+	whole.check(t)
+	repeat := len(whole.registry.Requests()) - round
 
 	const (
 		turnedOff = iota
@@ -655,9 +662,9 @@ func TestReleaseCheckTurnedOffStoresNothing(t *testing.T) {
 		{"turned off, empty database, first request", turnedOff, false, 0},
 		{"turned off, empty database, last request", turnedOff, false, round - 1},
 		{"turned off, offer stored, first request", turnedOff, true, 0},
-		{"turned off, offer stored, last request", turnedOff, true, round - 1},
+		{"turned off, offer stored, last request", turnedOff, true, repeat - 1},
 		{"server stops, empty database", serverStops, false, 0},
-		{"server stops, offer stored", serverStops, true, round - 1},
+		{"server stops, offer stored", serverStops, true, repeat - 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var off atomic.Bool

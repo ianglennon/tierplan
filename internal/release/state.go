@@ -40,8 +40,8 @@ type State struct {
 }
 
 // State is what the check knows now. It reads the stored row on each call and keeps no copy, so
-// what it says is the same after a restart. The offer is derived against the running version, so an
-// offer that has been installed is gone without a request (D-16). A build that does not check says
+// what it says is the same after a restart. The offer and what is blocked are derived against the
+// running version, so an offer that has been installed is gone without a request (D-16). A build that does not check says
 // only that, whatever an earlier build left in the database: semver puts every version above one it
 // cannot read, and an edge build sorts below the release it was built after. While the check is off
 // nothing it found is told either, so that no client can show an old result as current (D-20); the
@@ -66,8 +66,12 @@ func (s *Service) State(ctx context.Context) (State, error) {
 	}
 	st.LastCheckAt, st.LastOKAt = timeOf(row.LastCheckAt), timeOf(row.LastOkAt)
 	st.LastErrorCode = row.LastErrorCode
-	if row.OfferedVersion != "" && semver.Compare(row.OfferedVersion, s.build.Version) > 0 {
+	// semver puts an empty version below every other.
+	if semver.Compare(row.OfferedVersion, s.build.Version) > 0 {
 		st.Offer = row.OfferedVersion
+	}
+	if semver.Compare(row.BlockedVersion, s.build.Version) > 0 {
+		st.Blocked = BlockedRelease{Version: row.BlockedVersion, Reason: row.BlockedReason}
 	}
 	return st, nil
 }

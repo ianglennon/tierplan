@@ -29,6 +29,11 @@ ON CONFLICT (version) DO UPDATE SET
   status = excluded.status, server_digest = excluded.server_digest, agent_digest = excluded.agent_digest,
   ingress_digest = excluded.ingress_digest, keepalived_digest = excluded.keepalived_digest, verified_at = excluded.verified_at;
 
+-- name: ListReleaseVersions :many
+-- Every version there is a row of, with its status. SQLite cannot order versions, so which of them are above a given one
+-- is for the caller to say.
+SELECT version, status FROM release_versions ORDER BY version;
+
 -- name: GetReleaseVersion :one
 SELECT version, status, server_digest, agent_digest, ingress_digest, keepalived_digest, verified_at,
   notes, notes_truncated, notes_fetched_at

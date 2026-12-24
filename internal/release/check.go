@@ -5,12 +5,14 @@ package release
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"sync"
 
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"golang.org/x/mod/semver"
 
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
@@ -34,6 +36,8 @@ type verdict struct {
 	version string
 	status  string
 	digests [len(Images)]string
+	// reused says that the verdict is a stored success, which is not written again.
+	reused bool
 }
 
 // findings is what a round that did not fail found.
@@ -43,8 +47,10 @@ type findings struct {
 	// blocked is the highest version above the offer, or above the running one when there is none,
 	// that is not offered, and reason its status (D-24). Empty when there is none.
 	blocked, reason string
-	// judged are the versions the round has a verdict on.
+	// judged are the versions the round has a new verdict on.
 	judged []verdict
+	// tags are the tags of the server image, as the round read them.
+	tags []string
 }
 
 // round looks for a release once and stores what it found.
@@ -110,8 +116,8 @@ func (s *Service) record(ctx context.Context, found findings, code string, err e
 
 // save writes a round in one transaction, so that it is stored whole or not at all. With code the
 // round failed: only its time and the code are written, and the offer stays (D-16). Without it the
-// offer and what is blocked are replaced by found's, and each verdict is stored with the digests it
-// was made on (D-13).
+// offer and what is blocked are replaced by found's, each verdict is stored with the digests it was
+// made on (D-13), and what is stored of a withdrawn release is taken back.
 func (s *Service) save(ctx context.Context, found findings, code string) error {
 	tx, err := s.store.Write.BeginTx(ctx, nil)
 	if err != nil {
@@ -140,6 +146,9 @@ func (s *Service) save(ctx context.Context, found findings, code string) error {
 				return fmt.Errorf("store the release %s: %w", v.version, err)
 			}
 		}
+		if err := s.withdraw(ctx, q, found.tags); err != nil {
+			return err
+		}
 		if err := q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{
 			CheckedAt: now, OfferedVersion: found.offer,
 			BlockedVersion: found.blocked, BlockedReason: found.reason,
@@ -149,6 +158,25 @@ func (s *Service) save(ctx context.Context, found findings, code string) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
+	}
+	return nil
+}
+
+// withdraw takes back the success stored of a release above the running one that tags, the complete
+// list, no longer holds: later readers of the rows must not take it for one that can be installed.
+func (s *Service) withdraw(ctx context.Context, q *sqlc.Queries, tags []string) error {
+	rows, err := q.ListReleaseVersions(ctx)
+	if err != nil {
+		return fmt.Errorf("list the stored releases: %w", err)
+	}
+	for _, row := range rows {
+		if row.Status != statusVerified || semver.Compare(row.Version, s.build.Version) <= 0 || slices.Contains(tags, TagOf(row.Version)) {
+			continue
+		}
+		// The server image of it is not there: it is incomplete, and there is no digest of it.
+		if err := q.SaveReleaseVersion(ctx, sqlc.SaveReleaseVersionParams{Version: row.Version, Status: statusIncomplete}); err != nil {
+			return fmt.Errorf("store the withdrawn release %s: %w", row.Version, err)
+		}
 	}
 	return nil
 }
@@ -168,6 +196,7 @@ func (s *Service) find(ctx context.Context) (findings, error) {
 	if len(tags) >= tagLimit || !slices.ContainsFunc(tags, plainVersionTag.MatchString) {
 		return found, fmt.Errorf("the %d tags of %s are no list of its releases", len(tags), ServerRepository)
 	}
+	found.tags = tags
 	// Read on first need, and once.
 	trust := sync.OnceValues(func() (root.TrustedMaterial, error) { return s.trust.Load(ctx) })
 	for _, version := range Candidates(tags, s.build.Version, maxCandidates) {
@@ -175,7 +204,9 @@ func (s *Service) find(ctx context.Context) (findings, error) {
 		if err != nil {
 			return found, err
 		}
-		found.judged = append(found.judged, v)
+		if !v.reused {
+			found.judged = append(found.judged, v)
+		}
 		if v.status == statusVerified {
 			found.offer = version
 			break
@@ -215,6 +246,14 @@ func (s *Service) judge(ctx context.Context, source Source, trust func() (root.T
 		v.status = statusUnverified
 		return v, nil
 	}
+	reused, err := s.verifiedBefore(ctx, v)
+	if err != nil {
+		return v, err
+	}
+	if reused {
+		v.status, v.reused = statusVerified, true
+		return v, nil
+	}
 	material, err := trust()
 	if err != nil {
 		return v, err
@@ -236,4 +275,21 @@ func (s *Service) judge(ctx context.Context, source Source, trust func() (root.T
 	}
 	v.status = statusVerified
 	return v, nil
+}
+
+// verifiedBefore says whether v's version was verified with exactly these four digests (D-13). A tag
+// that moved since makes it false, and all four are verified again. The stored success saves a round
+// the signature checks and no more: what installs a release (Phase 52) verifies again and does not
+// rely on this row.
+func (s *Service) verifiedBefore(ctx context.Context, v verdict) (bool, error) {
+	row, err := s.store.RQ.GetReleaseVersion(ctx, v.version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the stored release %s: %w", v.version, err)
+	}
+	// In the order of Images.
+	stored := [len(Images)]string{row.ServerDigest, row.AgentDigest, row.IngressDigest, row.KeepalivedDigest}
+	return row.Status == statusVerified && stored == v.digests, nil
 }

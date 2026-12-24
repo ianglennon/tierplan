@@ -14978,11 +14978,19 @@ export interface components {
             /** @description Where the CA may send expiry and account notices. Optional: without one no contact is sent */
             email?: string;
         };
+        ReleaseBlockedBody: {
+            /** @description Why it is not offered: incomplete when not all of its images are published, unverified when a signature of it could not be verified */
+            reason: string;
+            /** @description The release, with its v, such as v0.5.0 */
+            version: string;
+        };
         ReleaseOfferBody: {
             /** @description The release, with its v, such as v0.5.0 */
             version: string;
         };
         ReleaseStateBody: {
+            /** @description The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off */
+            blocked: components["schemas"]["ReleaseBlockedBody"] | null;
             /** @description True while a check is running; false while the check is off */
             checking: boolean;
             /** @description Whether the check for new TierPlan releases is on: TIERPLAN_RELEASE_CHECK when it is set, otherwise the stored choice. While false nothing is contacted and no result of an earlier check is told */
@@ -14992,7 +15000,7 @@ export interface components {
              * @description When the last check ended; absent when there has been none and while the check is off
              */
             lastCheckAt?: string;
-            /** @description Why the last check failed: unexpected_answer; empty when it did not fail and while the check is off */
+            /** @description Why the last check failed: registry_unreachable, registry_refused, rate_limited, unexpected_answer, trust_root_unavailable or timed_out; empty when it did not fail and while the check is off */
             lastErrorCode: string;
             /**
              * Format: date-time

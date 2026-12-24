@@ -18649,6 +18649,24 @@
         },
         "type": "object"
       },
+      "ReleaseBlockedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Why it is not offered: incomplete when not all of its images are published, unverified when a signature of it could not be verified",
+            "type": "string"
+          },
+          "version": {
+            "description": "The release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "reason"
+        ],
+        "type": "object"
+      },
       "ReleaseOfferBody": {
         "additionalProperties": false,
         "properties": {
@@ -18665,6 +18683,17 @@
       "ReleaseStateBody": {
         "additionalProperties": false,
         "properties": {
+          "blocked": {
+            "description": "The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseBlockedBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "checking": {
             "description": "True while a check is running; false while the check is off",
             "type": "boolean"
@@ -18679,7 +18708,7 @@
             "type": "string"
           },
           "lastErrorCode": {
-            "description": "Why the last check failed: unexpected_answer; empty when it did not fail and while the check is off",
+            "description": "Why the last check failed: registry_unreachable, registry_refused, rate_limited, unexpected_answer, trust_root_unavailable or timed_out; empty when it did not fail and while the check is off",
             "type": "string"
           },
           "lastOkAt": {
@@ -18726,6 +18755,7 @@
           "running",
           "unavailableReason",
           "offer",
+          "blocked",
           "lastErrorCode",
           "checking"
         ],
