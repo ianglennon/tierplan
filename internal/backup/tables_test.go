@@ -62,6 +62,8 @@ func TestTheTablesThatMustNeverTravelAreExcludedAndTheRestIncluded(t *testing.T)
 		// API tokens never travel (CP-9): a restored instance starts with none.
 		"api_tokens", "api_token_envs",
 		"jobs", "idempotency_keys",
+		// Derived from the registry (Phase 50, D-31): a restored instance checks again.
+		"release_check_state", "release_versions",
 		// Rebuilt by scanning (Phase 32 D-19): a restored instance scans again.
 		"vuln_results", "vuln_findings", "vuln_inventories", "vuln_aliases", "vuln_failures",
 	} {

@@ -945,3 +945,39 @@ func TestRestoreThatCannotCommitLeavesTheLiveTokensAlone(t *testing.T) {
 		t.Error("the live database changed")
 	}
 }
+
+// TestPrepareDropsReleaseRows: what the release check found is derived and never travels (Phase 50,
+// D-31). Export leaves both tables out, and the restore deletes any row it finds as well, so a
+// hand-built or damaged file cannot make a restored server believe in a signature check that another
+// database claims (T-50-06). The rest of the backup stays.
+func TestPrepareDropsReleaseRows(t *testing.T) {
+	file := buildBackup(t, buildOpts{afterRows: func(exec func(string, ...any)) {
+		exec(`INSERT INTO release_check_state (id, last_check_at, last_ok_at, offered_version) VALUES (1, 2, 2, 'v9.9.9')`)
+		exec(`INSERT INTO release_versions (version, status, server_digest, agent_digest, ingress_digest, keepalived_digest, verified_at)
+			VALUES ('v9.9.9', 'verified', 'sha256:a', 'sha256:b', 'sha256:c', 'sha256:d', 2)`)
+		exec(`INSERT INTO release_versions (version, status) VALUES ('v9.9.8', 'seen')`)
+	}})
+	dataDir := t.TempDir()
+	if _, err := restoreInto(t, file, dataDir, targetVault(t)); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	st, err := store.Open(context.Background(), dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var state, versions int
+	if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM release_check_state), (SELECT COUNT(*) FROM release_versions)`).Scan(&state, &versions); err != nil {
+		t.Fatal(err)
+	}
+	if state != 0 || versions != 0 {
+		t.Fatalf("the restored database holds %d release check states and %d release versions, want none", state, versions)
+	}
+	var users, envs int
+	if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM users WHERE id = 'u-b'), (SELECT COUNT(*) FROM environments WHERE id = 'env-b')`).Scan(&users, &envs); err != nil {
+		t.Fatal(err)
+	}
+	if users != 1 || envs != 1 {
+		t.Fatalf("user u-b: %d, environment env-b: %d; want both kept", users, envs)
+	}
+}
