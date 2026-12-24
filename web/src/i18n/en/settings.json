@@ -125,6 +125,35 @@
       "commitUnknown": "Unknown",
       "licence": "Licence",
       "source": "Source",
+      "updates": {
+        "heading": "TierPlan updates",
+        "description": "A release is offered when all its images are on ghcr.io and their signatures verify. Nothing is installed for you.",
+        "loading": "Loading the release check…",
+        "loadFailed": "Couldn't load the release check.",
+        "retry": "Try again",
+        "running": "Running version",
+        "latest": "Latest version",
+        "lastChecked": "Last checked",
+        "never": "Never",
+        "checkNow": "Check now",
+        "checkingButton": "Checking…",
+        "checkFailed": "Couldn't start the check. Try again.",
+        "sentence": {
+          "upToDate": "TierPlan is up to date.",
+          "available": "TierPlan {{version}} is available.",
+          "checking": "Checking for new releases…",
+          "neverChecked": "TierPlan hasn't checked for new releases yet.",
+          "neverSucceeded": "TierPlan hasn't been able to check for new releases.",
+          "upToDateBefore": "TierPlan was up to date at the last successful check.",
+          "unavailable": "This build doesn't check for new releases."
+        },
+        "detail": {
+          "neverChecked": "The first check runs soon after TierPlan starts, or choose Check now.",
+          "neverCheckedReadOnly": "The first check runs soon after TierPlan starts.",
+          "notRelease": "It isn't a TierPlan release. Development, snapshot and edge builds don't check.",
+          "otherSource": "Its source isn't the TierPlan repository, so TierPlan releases don't apply to it."
+        }
+      },
       "vulnData": {
         "heading": "Vulnerability data",
         "description": "TierPlan's vulnerability database is built and published by Aqua Security for Trivy. TierPlan mirrors it unmodified. These are the sources it is built from and the notices their licences ask for.",
