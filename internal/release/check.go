@@ -7,34 +7,61 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/sigstore/sigstore-go/pkg/root"
 
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
-// statusVerified is the stored status of a release whose four images are signed as that release.
-const statusVerified = "verified"
+// What a round says of one version, as it is stored.
+const (
+	// statusVerified is a release whose four images are there and are signed as that release.
+	statusVerified = "verified"
+	// statusIncomplete is a release with an image that is not there (D-11).
+	statusIncomplete = "incomplete"
+	// statusUnverified is a release with an image that is not signed as that release (D-12).
+	statusUnverified = "unverified"
+)
 
-// verifiedRelease is a version a round can offer, with the digest of each of Images that was verified. The
-// zero value is that there is none.
-type verifiedRelease struct {
+// maxCandidates is how many versions a round tries at most, from the highest down (D-10).
+const maxCandidates = 3
+
+// verdict is what a round found out about one version, with the digest of each of Images as far as
+// it was asked.
+type verdict struct {
 	version string
+	status  string
 	digests [len(Images)]string
+}
+
+// findings is what a round that did not fail found.
+type findings struct {
+	// offer is the highest version above the running one that verified; empty when none did.
+	offer string
+	// blocked is the highest version above the offer, or above the running one when there is none,
+	// that is not offered, and reason its status (D-24). Empty when there is none.
+	blocked, reason string
+	// judged are the versions the round has a verdict on.
+	judged []verdict
 }
 
 // round looks for a release once and stores what it found.
 //
 // A round during which the check was off, or during which the server stopped, is cancelled and not
 // failed: it stores nothing (D-20). Off is told by the guard's count of what it refused and not by
-// err, since regclient can answer with an error of its own (its retry limit) after a refused
+// the error, since regclient can answer with an error of its own (its retry limit) after a refused
 // request, and by asking once more, since the round may have had nothing left to send.
 func (s *Service) round(ctx context.Context) {
-	refused := s.guard.OffRefusals()
+	refused, limited, failed := s.guard.OffRefusals(), s.guard.LimitAnswers(), s.guard.FailureAnswers()
 	found, err := s.find(ctx)
-	cancelled := s.guard.OffRefusals() != refused || !s.enabled() || ctx.Err() != nil
+	cancelled := s.guard.OffRefusals() != refused || !s.enabled() || ctx.Err() != nil ||
+		(err != nil && reasonOf(err) == "")
 
 	out := Outcome{Cancelled: true, Err: err}
 	if !cancelled {
-		out = s.record(ctx, found, err)
+		out = s.record(ctx, found, s.codeOf(err, limited, failed), err)
 	}
 	// Only now: what State reads once no round runs has to be what this one stored.
 	s.mu.Lock()
@@ -45,11 +72,27 @@ func (s *Service) round(ctx context.Context) {
 	}
 }
 
-// record stores what a round that was not cancelled found, and says what the round came to.
-func (s *Service) record(ctx context.Context, found verifiedRelease, err error) Outcome {
-	code := ""
+// codeOf is reasonOf, put right where regclient reports an answer of the registry as something else:
+// limited and failed are the guard's counts from before the round.
+func (s *Service) codeOf(err error, limited, failed uint64) string {
+	code := reasonOf(err)
+	if code != CodeRegistryRefused && code != CodeUnexpectedAnswer {
+		return code
+	}
+	switch {
+	case s.guard.LimitAnswers() != limited:
+		return CodeRateLimited
+	case s.guard.FailureAnswers() != failed:
+		return CodeRegistryUnreachable
+	}
+	return code
+}
+
+// record stores what a round that was not cancelled found, and says what the round came to. err is
+// what failed it and code why, both empty when it did not fail. The error's text goes to the log and
+// nowhere else.
+func (s *Service) record(ctx context.Context, found findings, code string, err error) Outcome {
 	if err != nil {
-		code = CodeUnexpectedAnswer
 		s.log.Warn("release check: the check failed", "reason", code, "error", err)
 	}
 	if storeErr := s.save(ctx, found, code); storeErr != nil {
@@ -62,13 +105,14 @@ func (s *Service) record(ctx context.Context, found verifiedRelease, err error) 
 	if err != nil {
 		return Outcome{Code: code, Err: err}
 	}
-	return Outcome{Offer: found.version}
+	return Outcome{Offer: found.offer}
 }
 
 // save writes a round in one transaction, so that it is stored whole or not at all. With code the
 // round failed: only its time and the code are written, and the offer stays (D-16). Without it the
-// offer is replaced by found, whose verified digests are stored with it (D-13).
-func (s *Service) save(ctx context.Context, found verifiedRelease, code string) error {
+// offer and what is blocked are replaced by found's, and each verdict is stored with the digests it
+// was made on (D-13).
+func (s *Service) save(ctx context.Context, found findings, code string) error {
 	tx, err := s.store.Write.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
@@ -82,17 +126,24 @@ func (s *Service) save(ctx context.Context, found verifiedRelease, code string) 
 			return fmt.Errorf("store the failed check: %w", err)
 		}
 	} else {
-		if found.version != "" {
+		for _, v := range found.judged {
+			var verifiedAt int64
+			if v.status == statusVerified {
+				verifiedAt = now
+			}
 			// The digests are in the order of Images.
 			if err := q.SaveReleaseVersion(ctx, sqlc.SaveReleaseVersionParams{
-				Version: found.version, Status: statusVerified, VerifiedAt: now,
-				ServerDigest: found.digests[0], AgentDigest: found.digests[1],
-				IngressDigest: found.digests[2], KeepalivedDigest: found.digests[3],
+				Version: v.version, Status: v.status, VerifiedAt: verifiedAt,
+				ServerDigest: v.digests[0], AgentDigest: v.digests[1],
+				IngressDigest: v.digests[2], KeepalivedDigest: v.digests[3],
 			}); err != nil {
-				return fmt.Errorf("store the release %s: %w", found.version, err)
+				return fmt.Errorf("store the release %s: %w", v.version, err)
 			}
 		}
-		if err := q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{CheckedAt: now, OfferedVersion: found.version}); err != nil {
+		if err := q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{
+			CheckedAt: now, OfferedVersion: found.offer,
+			BlockedVersion: found.blocked, BlockedReason: found.reason,
+		}); err != nil {
 			return fmt.Errorf("store the check: %w", err)
 		}
 	}
@@ -102,48 +153,87 @@ func (s *Service) save(ctx context.Context, found verifiedRelease, code string) 
 	return nil
 }
 
-// find returns the newest release above the running version when all four of its images exist and
-// verify, and the zero value when it has none to offer. An error says that it could not tell.
-func (s *Service) find(ctx context.Context) (verifiedRelease, error) {
-	none := verifiedRelease{}
+// find tries the releases above the running version, highest first and at most maxCandidates of them,
+// until one verifies (D-10). An error says that it could not tell: nothing it saw on the way is then a
+// verdict, and a lower version is not tried in place of one that could not be judged.
+func (s *Service) find(ctx context.Context) (findings, error) {
+	var found findings
 	source := s.source()
 	tags, err := source.Tags(ctx, ServerRepository)
 	if err != nil {
-		return none, err
+		return found, err
 	}
-	candidates := Candidates(tags, s.build.Version, 1)
-	if len(candidates) == 0 {
-		return none, nil
+	// TierPlan's versions are never deleted, so a list without one, or one that stops at the limit,
+	// is not the list of them. To take it at its word would withdraw the offer (REL-03).
+	if len(tags) >= tagLimit || !slices.ContainsFunc(tags, plainVersionTag.MatchString) {
+		return found, fmt.Errorf("the %d tags of %s are no list of its releases", len(tags), ServerRepository)
 	}
-	found := verifiedRelease{version: candidates[0]}
-	// Each tag is resolved once, and what is verified is that digest (D-12).
-	for i, image := range Images {
-		found.digests[i], err = source.Digest(ctx, image.Repository, TagOf(found.version))
-		if errors.Is(err, ErrNoTag) {
-			s.log.Info("release check: not every image of the release is published", "version", found.version, "missing", image.Component)
-			return none, nil
-		}
+	// Read on first need, and once.
+	trust := sync.OnceValues(func() (root.TrustedMaterial, error) { return s.trust.Load(ctx) })
+	for _, version := range Candidates(tags, s.build.Version, maxCandidates) {
+		v, err := s.judge(ctx, source, trust, version)
 		if err != nil {
-			return none, err
+			return found, err
 		}
-	}
-	trust, err := s.trust.Load(ctx)
-	if err != nil {
-		return none, err
-	}
-	for i, image := range Images {
-		bundles, err := source.Bundles(ctx, image.Repository, found.digests[i])
-		if err != nil {
-			return none, err
+		found.judged = append(found.judged, v)
+		if v.status == statusVerified {
+			found.offer = version
+			break
 		}
-		err = s.verifier.Verify(trust, found.version, found.digests[i], bundles)
-		if errors.Is(err, ErrUnverified) {
-			s.log.Warn("release check: an image is not signed as this release", "version", found.version, "component", image.Component, "digest", found.digests[i], "error", err)
-			return none, nil
-		}
-		if err != nil {
-			return none, fmt.Errorf("verify the %s image of %s: %w", image.Component, found.version, err)
+		if found.blocked == "" {
+			found.blocked, found.reason = version, v.status
 		}
 	}
 	return found, nil
+}
+
+// judge says of version whether its four images are there and signed as that release. An error says
+// that it could not be judged.
+func (s *Service) judge(ctx context.Context, source Source, trust func() (root.TrustedMaterial, error), version string) (verdict, error) {
+	v := verdict{version: version}
+	// Each tag is resolved once, and what is verified is that digest (D-12).
+	for i, image := range Images {
+		digest, err := source.Digest(ctx, image.Repository, TagOf(version))
+		if errors.Is(err, ErrNoTag) {
+			s.log.Info("release check: not every image of the release is published", "version", version, "missing", image.Component)
+			v.status = statusIncomplete
+			return v, nil
+		}
+		if err != nil {
+			return v, err
+		}
+		v.digests[i] = digest
+	}
+	// A cosign signature covers a digest and says nothing about the repository or the component: its
+	// statement has a subject with a digest and no name, and an empty predicate, so there is nothing in
+	// it to compare a repository with. A genuine image of the same release under another image's tag
+	// would pass every signature check. So the four have to be four different ones, and this is asked
+	// before any signature is. What is left is two genuine images of one release swapped with each
+	// other, which are still four different signed digests: risk 113 of docs/threat-model.md.
+	if different := slices.Compact(slices.Sorted(slices.Values(v.digests[:]))); len(different) != len(Images) {
+		s.log.Warn("release check: two images of the release are one and the same", "version", version, "digests", v.digests)
+		v.status = statusUnverified
+		return v, nil
+	}
+	material, err := trust()
+	if err != nil {
+		return v, err
+	}
+	for i, image := range Images {
+		bundles, err := source.Bundles(ctx, image.Repository, v.digests[i])
+		if err != nil {
+			return v, err
+		}
+		err = s.verifier.Verify(material, version, v.digests[i], bundles)
+		if errors.Is(err, ErrUnverified) {
+			s.log.Warn("release check: an image is not signed as this release", "version", version, "component", image.Component, "digest", v.digests[i], "error", err)
+			v.status = statusUnverified
+			return v, nil
+		}
+		if err != nil {
+			return v, fmt.Errorf("verify the %s image of %s: %w", image.Component, version, err)
+		}
+	}
+	v.status = statusVerified
+	return v, nil
 }

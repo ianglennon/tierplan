@@ -589,7 +589,7 @@ func TestReleaseCheckFailureKeepsTheOffer(t *testing.T) {
 			versions := releaseVersions(t, r)
 			clock.set(start.Add(time.Hour))
 			r.registry.Fail(http.StatusInternalServerError)
-			if out := r.check(t); out.Code != "unexpected_answer" || out.Err == nil || out.Cancelled || out.Offer != "" {
+			if out := r.check(t); out.Code != "registry_unreachable" || out.Err == nil || out.Cancelled || out.Offer != "" {
 				t.Fatalf("round: %+v, want it failed", out)
 			}
 
@@ -601,8 +601,8 @@ func TestReleaseCheckFailureKeepsTheOffer(t *testing.T) {
 					got = s.Offer.Version
 				}
 				if got != offer || s.LastCheckAt != start.Add(time.Hour).Format(time.RFC3339Nano) ||
-					s.LastOkAt != lastOK || s.LastErrorCode != "unexpected_answer" || s.Checking {
-					t.Errorf("state %s: %+v, want offer %q, checked an hour after %s, ok %q and unexpected_answer",
+					s.LastOkAt != lastOK || s.LastErrorCode != "registry_unreachable" || s.Checking {
+					t.Errorf("state %s: %+v, want offer %q, checked an hour after %s, ok %q and registry_unreachable",
 						when, s, offer, start, lastOK)
 				}
 			}

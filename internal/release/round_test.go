@@ -70,7 +70,7 @@ func newRoundRig(t *testing.T, versions ...string) *roundRig {
 	})
 	r.Service.source = func() Source { return r.source }
 	r.Service.verifier = r.verifier
-	r.Service.trust = trustFunc(func(context.Context) (root.TrustedMaterial, error) {
+	r.trust = trustFunc(func(context.Context) (root.TrustedMaterial, error) {
 		r.loads++
 		if r.load != nil {
 			return nil, r.load()
@@ -343,7 +343,9 @@ func TestRoundTransient(t *testing.T) {
 		{"a digest", func(req *http.Request) bool {
 			return signed(req) && req.Method == http.MethodHead && strings.Contains(req.URL.Path, "/manifests/")
 		}},
-		{"the referrers", func(req *http.Request) bool { return signed(req) && strings.Contains(req.URL.Path, "/manifests/sha256-") }},
+		{"the referrers", func(req *http.Request) bool {
+			return signed(req) && strings.Contains(req.URL.Path, "/manifests/sha256-")
+		}},
 		{"a bundle", func(req *http.Request) bool { return req.URL.Host == blobHost }},
 		// The loader goes on to the built-in root when the mirror fails; here that one is unusable.
 		{"the trust root", func(req *http.Request) bool { return req.URL.Host == trustRootHost }},
@@ -361,6 +363,7 @@ func TestRoundTransient(t *testing.T) {
 				want = CodeTrustRootUnavailable
 			}
 			t.Run(f.name+" at "+step.name, func(t *testing.T) {
+				t.Parallel()
 				registry := releasetest.NewRegistry()
 				clock := newTestClock()
 				met := 0

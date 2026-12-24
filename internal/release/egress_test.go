@@ -27,6 +27,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -57,16 +58,7 @@ func newTestService(base http.RoundTripper, enabled func() bool) *Service {
 // newTestStore is a migrated database of the test's own.
 func newTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	dir := t.TempDir()
-	st, err := store.Open(testsupport.Context(t), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if _, err := store.Migrate(testsupport.Context(t), st, store.MigrateOptions{AppVersion: "test", DataDir: dir, SkipBackup: true}); err != nil {
-		t.Fatal(err)
-	}
-	return st
+	return storetest.New(t)
 }
 
 // get makes a GET with the check's client and closes the answer.

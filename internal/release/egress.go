@@ -81,6 +81,7 @@ type Guard struct {
 	enabled   func() bool
 	off       atomic.Uint64
 	limited   atomic.Uint64
+	failed    atomic.Uint64
 	blocks    *backoff
 }
 
@@ -108,10 +109,15 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // made the request turned the refusal into.
 func (g *Guard) OffRefusals() uint64 { return g.off.Load() }
 
-// LimitAnswers is how many answers were a 429 so far. A caller that reads it before and after its
-// work knows of a limit that the library that made the request reports as something else: regclient
-// calls a 429 from the token endpoint unauthorized, as it does a 403.
+// LimitAnswers is how many answers of the registry were a 429 so far. A caller that reads it before
+// and after its work knows of a limit that the library that made the request reports as something
+// else: regclient calls a 429 from the token endpoint unauthorized, as it does a 403. An answer of
+// another host is not counted: a failed request to sigstore's mirror does not fail a round.
 func (g *Guard) LimitAnswers() uint64 { return g.limited.Load() }
+
+// FailureAnswers is LimitAnswers for a 5xx, which regclient reports the same way from the token
+// endpoint, and as no more than an unexpected status from any other.
+func (g *Guard) FailureAnswers() uint64 { return g.failed.Load() }
 
 // RoundTrip is http.RoundTripper's.
 func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -130,8 +136,13 @@ func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if res.StatusCode == http.StatusTooManyRequests {
-		g.limited.Add(1)
+	if host == registryHost || host == blobHost {
+		switch {
+		case res.StatusCode == http.StatusTooManyRequests:
+			g.limited.Add(1)
+		case res.StatusCode >= http.StatusInternalServerError:
+			g.failed.Add(1)
+		}
 	}
 	g.blocks.Note(host, res)
 	// regclient sleeps for as long as this header says before it gives up, also for a status it

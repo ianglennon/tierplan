@@ -82,9 +82,9 @@ type Service struct {
 	verifier  Verifier
 	// source makes the release source of one round. It is a field for the tests only.
 	source func() Source
-	clock     Clock
-	log       *slog.Logger
-	ended     func(Outcome)
+	clock  Clock
+	log    *slog.Logger
+	ended  func(Outcome)
 	// wake holds the one round that was asked for and has not begun.
 	wake chan struct{}
 

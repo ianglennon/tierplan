@@ -3,23 +3,76 @@
 
 package release
 
-// Why a round failed (D-23). The list is closed: it is the list the last_error_code column of
-// release_check_state checks against, and the UI has a sentence for each.
-const (
-	CodeRegistryUnreachable  = "registry_unreachable"
-	CodeRegistryRefused      = "registry_refused"
-	CodeRateLimited          = "rate_limited"
-	CodeUnexpectedAnswer     = "unexpected_answer"
-	CodeTrustRootUnavailable = "trust_root_unavailable"
-	CodeTimedOut             = "timed_out"
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/url"
+	"os"
+
+	"github.com/regclient/regclient/types/errs"
 )
 
+// Why a round failed (D-23). The list is closed: it is the list the last_error_code column of
+// release_check_state is checked against, and the UI has a sentence for each.
+const (
+	// CodeRegistryUnreachable is a request that got no answer, or an answer that the registry cannot
+	// serve now.
+	CodeRegistryUnreachable = "registry_unreachable"
+	// CodeRegistryRefused is a registry that says no.
+	CodeRegistryRefused = "registry_refused"
+	// CodeRateLimited is a registry that asked to be left alone, now or before.
+	CodeRateLimited = "rate_limited"
+	// CodeUnexpectedAnswer is an answer that cannot be read or cannot be right, and why a round failed
+	// when nothing more is known about it.
+	CodeUnexpectedAnswer = "unexpected_answer"
+	// CodeTrustRootUnavailable is that there is nothing to judge a signature with.
+	CodeTrustRootUnavailable = "trust_root_unavailable"
+	// CodeTimedOut is a request or a round that took too long.
+	CodeTimedOut = "timed_out"
+)
+
+// reasonCodes are all of them.
 var reasonCodes = []string{
 	CodeRegistryUnreachable, CodeRegistryRefused, CodeRateLimited,
 	CodeUnexpectedAnswer, CodeTrustRootUnavailable, CodeTimedOut,
 }
 
-// reasonOf says why a round that ended with err failed.
+// reasonOf says why a round that ended with err failed. It is empty when err is nil and when it is no
+// failure at all: the check was off, or the round was cancelled (D-20). A reason is never a verdict on
+// a release, so a fault on the way to one is never told as a bad signature.
+//
+// What the errors alone cannot tell, Service.codeOf does.
 func reasonOf(err error) string {
+	var (
+		timeout net.Error
+		request *url.Error
+		socket  *net.OpError
+		lookup  *net.DNSError
+		syntax  *json.SyntaxError
+	)
+	switch {
+	case err == nil, errors.Is(err, ErrOff), errors.Is(err, context.Canceled), errors.Is(err, errs.ErrCanceled):
+		return ""
+	case errors.Is(err, ErrNoTrustRoot):
+		return CodeTrustRootUnavailable
+	case errors.Is(err, ErrRateLimited), errors.Is(err, errs.ErrHTTPRateLimit):
+		return CodeRateLimited
+	// A redirect off the list: what the registry answered cannot be followed.
+	case errors.Is(err, ErrRefused), errors.Is(err, errs.ErrHTTPRedirectRefused):
+		return CodeUnexpectedAnswer
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded),
+		errors.As(err, &timeout) && timeout.Timeout():
+		return CodeTimedOut
+	// Before the status errors: regclient calls any failure to get a token "unauthorized".
+	case errors.As(err, &request), errors.As(err, &socket), errors.As(err, &lookup):
+		return CodeRegistryUnreachable
+	case errors.As(err, &syntax), errors.Is(err, io.ErrUnexpectedEOF):
+		return CodeUnexpectedAnswer
+	case errors.Is(err, errs.ErrHTTPUnauthorized):
+		return CodeRegistryRefused
+	}
 	return CodeUnexpectedAnswer
 }
