@@ -476,7 +476,15 @@ func TestRestoreJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		var logs bytes.Buffer
-		srv := startOnDir(t, dir, &logs)
+		srv, err := Build(context.Background(), testConfig(t, map[string]string{"TIERPLAN_DATA_DIR": dir}), slog.New(slog.NewJSONHandler(&logs, nil)))
+		if err != nil {
+			t.Fatalf("start after the restore: %v", err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+		// The marker stays until the job can be recorded, and says that the audit row is written.
+		if m, pending, _ := backup.ReadMarker(dir); !pending || m.State != backup.MarkerRolledBack || !m.Audited {
+			t.Errorf("marker = %+v (%v), want it kept as rolled back and audited", m, pending)
+		}
 		if got := errorLines(logs.String(), "how the restore ended"); len(got) != 1 {
 			t.Errorf("error lines about the outcome = %v, want one", got)
 		}

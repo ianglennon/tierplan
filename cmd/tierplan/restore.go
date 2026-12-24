@@ -113,6 +113,9 @@ func runRestore(cmd *cobra.Command, file string, yes bool) error {
 		return fail(err)
 	}
 	defer func() { _ = release() }()
+	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return fail(err)
+	}
 
 	// The target key is this data directory's: an existing install keeps its
 	// own, a fresh volume gets a new one. Nothing from the backup's instance
@@ -143,6 +146,13 @@ func runRestore(cmd *cobra.Command, file string, yes bool) error {
 	}
 	if snapshot != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "The previous database was saved as %s\n", snapshot)
+	}
+	// A restore from the web UI that never got its start is replaced by this one: its marker would make the next start
+	// roll this database back to that restore's snapshot. One that was rolled back stays, to be recorded.
+	if m, pending, err := backup.ReadMarker(cfg.DataDir); err != nil || pending && m.State == "" {
+		if err := backup.RemoveMarker(cfg.DataDir); err != nil {
+			return fail(err)
+		}
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "Restored. Start TierPlan and sign in with an account from the backup.")
 	return nil

@@ -169,7 +169,9 @@ Putting such a snapshot back by hand is not a restore: see
   process to replace itself. **Without a restart policy, `exit` leaves TierPlan stopped.**
 
 If the restored database cannot start, TierPlan **rolls back to the snapshot by itself** and says
-so on the page. If a restore cannot finish, nothing is changed.
+so on the page. If a restore cannot finish, nothing is changed. A rollback that is itself
+interrupted is finished at the next start; until then `backup`, `restore`, `key rotate`,
+`audit verify` and the `user` commands refuse to run and say so.
 
 A reverse proxy in front of TierPlan needs an **upload limit** at least as large as
 `TIERPLAN_BACKUP_MAX_UPLOAD` (default `1GiB`, from `1MiB` to `64GiB`), or the upload is cut off

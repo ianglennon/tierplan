@@ -623,6 +623,21 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		_ = backup.RemoveMarker(info.Path)
 		pending = false
 	}
+	// A rollback that an earlier process began is not a pending restore any more: it is finished, if it was cut short, and
+	// its outcome recorded. A marker that says the files are back moves and deletes nothing, since the database may have
+	// been in use since.
+	rolledBack := false
+	if pending && marker.State != "" {
+		if marker.State == backup.MarkerRollingBack {
+			log.Warn("finishing the rollback of a restore that was interrupted")
+			if rbErr := backup.RollbackRestore(info.Path, marker); rbErr != nil {
+				return nil, fmt.Errorf("finish rolling back a restore: %w", rbErr)
+			}
+		}
+		rolledBack, pending = true, false
+	}
+	// cause is why the rolled back restore could not start, when this process saw it.
+	var cause error
 	// Nothing staged or uploaded before this start is of any use to it.
 	if err := backup.ClearStaging(info.Path); err != nil {
 		log.Warn("could not clear the restore staging directory", "error", err)
@@ -636,14 +651,17 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		log.Error("the start failed for a reason unrelated to the restored data; the restore is kept and tried again at the next start", "error", err)
 	} else if err != nil && pending {
 		log.Error("the restored database could not start; going back to the pre-restore snapshot", "error", err)
-		if rbErr := rollbackRestore(ctx, cfg, log, info.Path, marker, err); rbErr != nil {
+		if rbErr := backup.RollbackRestore(info.Path, marker); rbErr != nil {
 			return nil, fmt.Errorf("%w (and going back to the snapshot failed: %w)", err, rbErr)
 		}
-		pending = false
+		rolledBack, pending, cause = true, false, err
 		srv, err = assemble(ctx, cfg, log, bo, info, unlock, socketPath)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if rolledBack {
+		recordRollback(ctx, srv, log, info.Path, marker, cause)
 	}
 	if pending {
 		// The start was good on the database that is live, so the restore's job is told how it ended (D-30). It comes before
@@ -720,43 +738,49 @@ func (e restoredStateError) Error() string      { return e.err.Error() }
 func (e restoredStateError) Unwrap() error      { return e.err }
 func (restoredStateError) Is(target error) bool { return target == errRestoredState }
 
-// rollbackRestore puts the pre-restore snapshot back as the database and records
-// backup.failed (stage restore_boot) in its audit chain. It also ends the
-// restore's job as failed. Both notes are best effort: a rollback that worked is
-// not undone because a note about it did not.
-func rollbackRestore(ctx context.Context, cfg config.Config, log *slog.Logger, dir string, m backup.Marker, cause error) error {
-	if err := backup.RollbackRestore(dir, m); err != nil {
-		return err
-	}
-	vlt, err := vault.LoadOrCreate(cfg.EncryptionKey, dir, slog.New(slog.DiscardHandler))
-	if err != nil {
-		log.Error("could not record the failed restore: load the encryption key", "error", err)
-		return nil
-	}
-	st, err := store.Open(ctx, dir)
-	if err != nil {
-		log.Error("could not record the failed restore: open the database", "error", err)
-		return nil
-	}
-	defer func() { _ = st.Close() }()
-	// The old database holds the job's row, running or interrupted; the marking of interrupted rows in the start that
-	// follows leaves an ended row alone, so this outcome stays (D-30).
+// causeNotRecorded stands for the cause of a rolled back restore when the process that saw it did not record it.
+const causeNotRecorded = "The restored database could not start, and the reason was not recorded at the time; see the log of that start."
+
+// recordRollback ends the job of a restore that was rolled back as failed and records backup.failed (stage restore_boot) in
+// the audit chain of the database that is live again. The marker goes only when both are written; otherwise the next start
+// writes what is missing, so the audit row can repeat after a crash but is not lost. The start goes on either way. cause is
+// nil when an earlier process saw it.
+func recordRollback(ctx context.Context, srv *Server, log *slog.Logger, dir string, m backup.Marker, cause error) {
+	ctx = context.WithoutCancel(ctx)
+	// The row of the job reads running or interrupted; this writes over it (D-30). A restore from the setup wizard has none.
+	recorded := true
 	if m.JobID != "" {
-		if err := jobstore.New(st, nil, log).RestoreRolledBack(context.WithoutCancel(ctx), m.JobID, api.RestoreJobKind, api.RestoreJobLabel, m.Started); err != nil {
-			log.Error("could not record how the restore ended", "job", m.JobID, "error", err)
+		if err := jobstore.New(srv.store, nil, log).RestoreRolledBack(ctx, m.JobID, api.RestoreJobKind, api.RestoreJobLabel, m.Started); err != nil {
+			log.Error("could not record how the restore ended; the next start tries again", "job", m.JobID, "error", err)
+			recorded = false
 		}
 	}
-	if err := audit.NewWriter(st, vlt, log, nil).Record(ctx, audit.Entry{
-		Actor:      audit.SystemRestore,
-		Action:     audit.ActionBackupFailed,
-		TargetType: "backup",
-		Result:     audit.ResultFailure,
-		Reason:     "restore_boot",
-		Details:    map[string]string{"stage": "restore_boot", "error": cause.Error()},
-	}); err != nil {
-		log.Error("could not record the failed restore", "error", err)
+	if !m.Audited {
+		why := causeNotRecorded
+		if cause != nil {
+			why = cause.Error()
+		}
+		if err := srv.audit.Record(ctx, audit.Entry{
+			Actor:      audit.SystemRestore,
+			Action:     audit.ActionBackupFailed,
+			TargetType: "backup",
+			Result:     audit.ResultFailure,
+			Reason:     "restore_boot",
+			Details:    map[string]string{"stage": "restore_boot", "error": why},
+		}); err != nil {
+			log.Error("could not record the failed restore; the next start tries again", "error", err)
+			return
+		}
 	}
-	return nil
+	if !recorded {
+		if err := backup.MarkAudited(dir, m); err != nil {
+			log.Warn("could not note that the failed restore is in the audit log", "error", err)
+		}
+		return
+	}
+	if err := backup.RemoveMarker(dir); err != nil {
+		log.Warn("the restore was rolled back but its marker could not be removed", "error", err)
+	}
 }
 
 // The budget of failed bearer-token attempts, per client address (D-12, AM-07). An address may fail

@@ -145,7 +145,10 @@ func TestRollbackPutsTheSnapshotBackAndDropsTheRestoredJournal(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "tierplan.db")); string(got) != "old" { //nolint:gosec // a file in the test directory
 		t.Fatalf("tierplan.db = %q, want the snapshot", got)
 	}
-	for _, gone := range []string{"tierplan.db-wal", "tierplan.db-shm", backup.PendingMarker, "backups/prerestore-20260304T050607Z.db"} {
+	if m, pending, err := backup.ReadMarker(dir); !pending || err != nil || m.State != backup.MarkerRolledBack {
+		t.Errorf("marker = %+v, %v, %v; want it kept as rolled back until the outcome is recorded", m, pending, err)
+	}
+	for _, gone := range []string{"tierplan.db-wal", "tierplan.db-shm", "backups/prerestore-20260304T050607Z.db"} {
 		if _, err := os.Stat(filepath.Join(dir, gone)); err == nil {
 			t.Errorf("%s still exists", gone)
 		}
