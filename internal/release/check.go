@@ -162,11 +162,11 @@ func (s *Service) codeOf(err error, limited, failed uint64) string {
 }
 
 // record stores what a round that was not cancelled found, and says what the round came to. err is
-// what failed it and code why, both empty when it did not fail. The error's text goes to the log and
-// nowhere else.
+// what failed it and code why, both empty when it did not fail. The error's text goes to the log, as
+// logText gives it, and nowhere else.
 func (s *Service) record(ctx context.Context, found findings, code string, err error) Outcome {
 	if err != nil {
-		s.log.Warn("release check: the check failed", "reason", code, "error", err)
+		s.log.Warn("release check: the check failed", "reason", code, "error", logText(err))
 	}
 	if storeErr := s.save(ctx, found, code); storeErr != nil {
 		if ctx.Err() != nil {
@@ -339,7 +339,7 @@ func (s *Service) judge(ctx context.Context, source Source, trust func() (root.T
 		}
 		err = s.verifier.Verify(material, version, v.digests[i], bundles)
 		if errors.Is(err, ErrUnverified) {
-			s.log.Warn("release check: an image is not signed as this release", "version", version, "component", image.Component, "digest", v.digests[i], "error", err)
+			s.log.Warn("release check: an image is not signed as this release", "version", version, "component", image.Component, "digest", v.digests[i], "error", logText(err))
 			v.status = statusUnverified
 			return v, nil
 		}

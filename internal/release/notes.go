@@ -146,7 +146,7 @@ func (s *Service) fetchNotes(ctx context.Context, releases []string) {
 			attrs := []any{"version", version, "status", status}
 			// Only an error of the request itself: one of reading an answer may quote its text.
 			if status == 0 {
-				attrs = append(attrs, "error", err)
+				attrs = append(attrs, "error", logText(err))
 			}
 			s.log.Info("release check: the release notes were not had", attrs...)
 			if stopsNotes(status) {

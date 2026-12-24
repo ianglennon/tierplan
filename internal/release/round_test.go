@@ -636,6 +636,80 @@ func TestReasonOf(t *testing.T) {
 	}
 }
 
+// TestLogOfAFailedCheck: what an answer holds does not reach the log at length, nor the signature in the
+// address of a download, whatever the library that met it put in its error.
+func TestLogOfAFailedCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		at   func(*http.Request) bool
+		do   func(*http.Request) (*http.Response, error)
+		says string
+		code string
+	}{
+		{
+			"a page in place of the tags",
+			func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/tags/list") },
+			func(req *http.Request) (*http.Response, error) {
+				res := answer(req, http.StatusBadGateway, nil)
+				res.Body = io.NopCloser(strings.NewReader(strings.Repeat("<p>no\nway</p>\n", 1<<16)))
+				return res, nil
+			}, "Bad Gateway", CodeRegistryUnreachable,
+		},
+		{
+			"a blob host that is not reached",
+			func(req *http.Request) bool { return req.URL.Host == blobHost },
+			func(*http.Request) (*http.Response, error) {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+			}, blobHost, CodeRegistryUnreachable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			registry := releasetest.NewRegistry()
+			s, outcome := rounds(t, newTestClock(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if tc.at(req) {
+					return tc.do(req)
+				}
+				return registry.RoundTrip(req)
+			}))
+			var log bytes.Buffer
+			s.log = slog.New(slog.NewTextHandler(&log, nil))
+			s.round(testsupport.Context(t))
+			if outcome.Code != tc.code {
+				t.Fatalf("round: code %q, want %q", outcome.Code, tc.code)
+			}
+			said := ""
+			for line := range strings.Lines(log.String()) {
+				if strings.Contains(line, "the check failed") {
+					said = line
+				}
+			}
+			if !strings.Contains(said, tc.says) || len(said) > 2*maxLogText {
+				t.Errorf("the log of the check is %d bytes, want %q in at most %d: %.600s", len(said), tc.says, 2*maxLogText, said)
+			}
+			if strings.Contains(log.String(), "sig=") {
+				t.Errorf("the log holds the signature of a download: %.2000s", log.String())
+			}
+		})
+	}
+}
+
+func TestLogText(t *testing.T) {
+	long := logText(errors.New(strings.Repeat("é", maxLogText)))
+	if want := strings.Repeat("é", maxLogText/2) + "…"; long != want {
+		t.Errorf("a long text gives %q", long)
+	}
+	for in, want := range map[string]string{
+		"nothing to hide": "nothing to hide",
+		`Get "https://pkg.example/a?se=1&sig=x\"y": refused`:    `Get "https://pkg.example/a?…": refused`,
+		"to https://someone@ghcr.io/v2/?page=2 and not further": "to https://ghcr.io/v2/?… and not further",
+		"one\nline\r\nof\u2028many\x1b[31m":                     "one line  of many [31m",
+	} {
+		if got := logText(errors.New(in)); got != want {
+			t.Errorf("logText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // TestReasonsMatchTheTable holds the codes to the list the column accepts, both ways: a code that
 // is missing there would make a failed round store nothing.
 func TestReasonsMatchTheTable(t *testing.T) {

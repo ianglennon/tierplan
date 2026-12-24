@@ -11,6 +11,9 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
+	"strings"
+	"unicode"
 
 	"github.com/regclient/regclient/types/errs"
 )
@@ -75,4 +78,30 @@ func reasonOf(err error) string {
 		return CodeRegistryRefused
 	}
 	return CodeUnexpectedAnswer
+}
+
+// maxLogText is the most of an error's text that goes to the log.
+const maxLogText = 512
+
+var (
+	urlUser  = regexp.MustCompile(`//[^\s/"@]*@`)
+	urlQuery = regexp.MustCompile(`\?(?:[^\s"\\]|\\.)*`) // in quotes a quote is written \"
+)
+
+// logText is what the log is told of an error on the way to an answer or of reading one. A library can
+// quote what it was sent in it: a whole page, or the address a request was sent on to, whose query is the
+// signature of a download. So it is one line of maxLogText at most, without the user name and the query of
+// a URL. What regclient quotes of an answer comes last in its text, where the cut falls.
+func logText(err error) string {
+	text := urlQuery.ReplaceAllString(urlUser.ReplaceAllString(err.Error(), "//"), "?…")
+	text = strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, text)
+	if len(text) > maxLogText {
+		text = strings.ToValidUTF8(text[:maxLogText], "") + "…"
+	}
+	return text
 }
