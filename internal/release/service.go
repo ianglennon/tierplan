@@ -114,7 +114,7 @@ func New(o Options) *Service {
 	}
 	s.guard = NewGuard(base, o.Version, s.enabled, s.clock)
 	s.client = newClient(s.guard)
-	s.trust = newTrust(o.DataDir, s.client, o.EmbeddedRoot, s.log)
+	s.trust = newTrust(o.DataDir, s.client, s.userAgent, o.EmbeddedRoot, s.log)
 	return s
 }
 

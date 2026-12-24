@@ -6,11 +6,13 @@ package release
 import (
 	"context"
 	_ "embed" // the built-in trusted root
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/sigstore/sigstore-go/pkg/tuf"
 )
 
 // builtInRoot is the public sigstore trusted root as it was when this binary was built (D-14).
@@ -18,26 +20,42 @@ import (
 //go:embed trusted_root.json
 var builtInRoot []byte
 
+// ErrNoTrustRoot is what Load answers when there is no trusted root to judge signatures with.
+var ErrNoTrustRoot = errors.New("there is no usable trusted root")
+
 // Trust gives the trusted root that signatures are judged against.
 type Trust interface {
 	// Load reads the root. It is called when a round has something to verify, never at start.
 	Load(ctx context.Context) (root.TrustedMaterial, error)
 }
 
-// newTrust is the Trust of a server: embedded, or the built-in root when that is nil. dataDir,
-// client and log are what reading a fresher root from sigstore's mirror takes; nothing does yet.
-func newTrust(_ string, _ *http.Client, embedded []byte, _ *slog.Logger) Trust {
+// tufTrust is the Trust of a server.
+type tufTrust struct {
+	dataDir   string
+	client    *http.Client
+	userAgent string
+	embedded  []byte
+	log       *slog.Logger
+	// mirror and anchor are the TUF repository and the root that it has to be signed by. They are
+	// fields for the tests only.
+	mirror string
+	anchor []byte
+}
+
+// newTrust is the Trust of a server, with embedded, or the built-in root when that is nil.
+func newTrust(dataDir string, client *http.Client, userAgent string, embedded []byte, log *slog.Logger) *tufTrust {
 	if embedded == nil {
 		embedded = builtInRoot
 	}
-	return embeddedTrust(embedded)
+	return &tufTrust{
+		dataDir: dataDir, client: client, userAgent: userAgent, embedded: embedded, log: log,
+		mirror: tuf.DefaultMirror, anchor: tuf.DefaultRoot(),
+	}
 }
 
-// embeddedTrust is a trusted root held as JSON.
-type embeddedTrust []byte
-
-func (t embeddedTrust) Load(context.Context) (root.TrustedMaterial, error) {
-	r, err := root.NewTrustedRootFromJSON(t)
+// Load reads the built-in root.
+func (t *tufTrust) Load(context.Context) (root.TrustedMaterial, error) {
+	r, err := root.NewTrustedRootFromJSON(t.embedded)
 	if err != nil {
 		return nil, fmt.Errorf("read the trusted root: %w", err)
 	}

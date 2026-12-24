@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package releasetest holds what tests of the release check read: the registry objects and release
-// notes of TierPlan's own v0.4.0 and a frozen copy of the public trusted root (testdata/README.md).
-// It is for tests only and nothing that ships imports it. It imports only the standard library, so
-// that any test package, the server's included, can use it.
+// notes of TierPlan's own v0.4.0 and a frozen copy of the public trusted root (testdata/README.md),
+// and it serves stand-ins for GHCR and sigstore's mirror. It is for tests only and nothing that
+// ships imports it. Beside the standard library it imports only the two libraries that sign the
+// mirror's metadata, so that any test package, the server's included, can use it.
 //
 // A version is written with its v, as the release tag is; the registry tag is without it. The
 // helpers panic on a fixture that is broken, as no test can go on without it.
