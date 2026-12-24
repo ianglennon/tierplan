@@ -212,7 +212,7 @@ func registerStart[I, O any](r *httpx.Router, starts *JobStarts, op huma.Operati
 	shape := planStart(route, reflect.TypeFor[I](), reflect.TypeFor[O]())
 	describeStart(r, &op, shape.bodyType)
 	if shape.replay >= 0 {
-		describeKeyed(r, &op, jobStartKeyDescription, "whose job has ended")
+		describeKeyed(r, &op, jobStartKeyDescription, "whose job has ended", true)
 		// Appended, so it runs after the policy, which httpx.Register puts in front.
 		op.Middlewares = append(op.Middlewares, captureStart)
 	}

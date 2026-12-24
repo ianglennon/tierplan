@@ -106,8 +106,9 @@ const jobKeyOwnDescription = " A key already used for another request is 422 ide
 
 // describeKeyed adds to op, after the route's own description and answers, what a route that takes a key answers: the
 // sentences in does, the replay header on the 200 of a repeat, and the 409 and 422 of one. ended says, after "a request with
-// an Idempotency-Key", when a repeat gets the 200.
-func describeKeyed(r *httpx.Router, op *huma.Operation, does, ended string) {
+// an Idempotency-Key", when a repeat gets the 200. oneJob says that the route starts one job, so its 409 job_running has a
+// Location.
+func describeKeyed(r *httpx.Router, op *huma.Operation, does, ended string, oneJob bool) {
 	op.Description += does
 	schemas := r.API().OpenAPI().Components.Schemas
 	replayed := &huma.Param{Schema: &huma.Schema{Type: huma.TypeString, Description: "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise"}}
@@ -135,6 +136,14 @@ func describeKeyed(r *httpx.Router, op *huma.Operation, does, ended string) {
 		schemas.Schema(reflect.TypeFor[JobStartConflict](), true, "JobStartConflict"))
 	declare("422", "Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request",
 		schemas.Schema(reflect.TypeFor[huma.ErrorModel](), true, "ErrorModel"))
+	// What job_running sends beside the replay header (D-17, D-42). declare made the response and its headers afresh.
+	conflict := op.Responses["409"].Headers
+	conflict["Retry-After"] = &huma.Param{Schema: &huma.Schema{Type: huma.TypeString, Description: "With job_running, how many seconds to wait before sending the request again"}}
+	if oneJob {
+		location := *httpx.JobLinkHeaders()["Location"].Schema
+		location.Description = "With job_running, the job's status at GET /api/jobs/{jobId}"
+		conflict["Location"] = &huma.Param{Schema: &location}
+	}
 }
 
 // capturedStart is what captureStart kept of a request that sent the header.

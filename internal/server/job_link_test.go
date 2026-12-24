@@ -60,7 +60,8 @@ var jobStartNoKey = map[string]string{
 // only ones without them.
 //
 // And it asks each for the Idempotency-Key with what a repeat is answered (D-15, D-17): the header as an optional one, the
-// 409 with jobId or jobs, the 422 and Idempotency-Replayed on the 200, 409 and 422. jobStartNoKey is the only route without
+// 409 with jobId or jobs, the 422 and Idempotency-Replayed on the 200, 409 and 422, and Retry-After and Location on the 409
+// (D-42; no Location on the fleet run, whose 409 names several jobs). jobStartNoKey is the only route without
 // them, and no operation that is not a start documents the header.
 func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 	router := NewRouter(RouterDeps{})
@@ -111,6 +112,14 @@ func TestJobStartRoutesDocumentTheStatusLink(t *testing.T) {
 		for _, status := range []string{"200", "409", "422"} {
 			if resp := op.Responses[status]; resp == nil || resp.Headers["Idempotency-Replayed"] == nil {
 				lacks = append(lacks, "a "+status+" answer with Idempotency-Replayed")
+			}
+		}
+		if resp := op.Responses["409"]; resp != nil {
+			if resp.Headers["Retry-After"] == nil {
+				lacks = append(lacks, "Retry-After on the 409")
+			}
+			if has := resp.Headers["Location"] != nil; has == (op.OperationID == jobLinkFleet) {
+				lacks = append(lacks, "Location on the 409 of one job, and none on the 409 of the fleet run")
 			}
 		}
 		var conflict *huma.Schema

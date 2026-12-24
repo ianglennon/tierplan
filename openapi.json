@@ -39936,6 +39936,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -41250,6 +41262,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -42060,6 +42084,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -42770,6 +42806,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -42937,6 +42985,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -43284,6 +43344,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -43511,6 +43583,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -43678,6 +43762,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -44742,6 +44838,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -47965,6 +48073,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -48428,6 +48548,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -50057,6 +50189,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -51784,6 +51928,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -52431,6 +52587,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -52745,6 +52913,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -52917,6 +53097,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -54147,6 +54339,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }
@@ -55652,6 +55856,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -57019,6 +57235,12 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -58145,6 +58367,18 @@
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
                   "type": "string"
                 }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
               }
             }
           },
@@ -58349,6 +58583,18 @@
               "Idempotency-Replayed": {
                 "schema": {
                   "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
                   "type": "string"
                 }
               }

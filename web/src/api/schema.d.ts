@@ -24363,6 +24363,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25020,6 +25022,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25434,6 +25438,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25819,6 +25825,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -25893,6 +25901,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -26107,6 +26117,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -26185,6 +26197,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -26259,6 +26273,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -26802,6 +26818,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -28434,6 +28452,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -28658,6 +28678,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -29415,6 +29437,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30267,6 +30291,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30569,6 +30595,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30715,6 +30743,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -30791,6 +30821,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -31420,6 +31452,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32198,6 +32232,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -32961,6 +32997,7 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -33624,6 +33661,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -33729,6 +33768,8 @@ export interface operations {
             409: {
                 headers: {
                     "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
                     [name: string]: unknown;
                 };
                 content: {

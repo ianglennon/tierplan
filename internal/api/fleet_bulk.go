@@ -244,7 +244,7 @@ func registerFleetStart(r *httpx.Router, d UpdatesDeps, op huma.Operation) {
 		starts = NewJobStarts(JobsDeps{})
 	}
 	route := op.Method + " " + op.Path
-	describeKeyed(r, &op, fleetKeyDescription, "whose jobs have all ended")
+	describeKeyed(r, &op, fleetKeyDescription, "whose jobs have all ended", false)
 	// Appended, so it runs after the policy, which httpx.Register puts in front.
 	op.Middlewares = append(op.Middlewares, captureStart)
 
