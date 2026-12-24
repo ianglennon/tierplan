@@ -627,7 +627,14 @@ function BellItem({
 
 // A newer TierPlan release (D-21, D-43). It is information and no fault, which its words and
 // its icon say, and there is nothing to do here but read About, where a version can be skipped.
-function ReleaseEntry({ version, close }: { version: string; close: () => void }) {
+function ReleaseEntry({
+  version,
+  close,
+}: {
+  version: string;
+  // sameTab is false for a click that opens About in another tab or window.
+  close: (sameTab: boolean) => void;
+}) {
   const t = useT();
   const title = t("bell.release.title", { version });
   return (
@@ -646,7 +653,7 @@ function ReleaseEntry({ version, close }: { version: string; close: () => void }
           to="/settings/about"
           hash="tierplan-updates"
           className={`${linkClass} text-sm ${touchLink}`}
-          onClick={close}
+          onClick={(e) => close(!(e.ctrlKey || e.metaKey || e.shiftKey))}
         >
           {t("bell.release.view")}
         </Link>
@@ -1974,6 +1981,10 @@ export function HealthBell() {
     }
   }
 
+  // Set while a link is followed to a place that takes the focus itself: the closing popover must
+  // not hand the focus back to the bell after it.
+  const leaving = useRef(false);
+
   // The tokens dialog hands focus back to what opened it; the popover is gone by then, so
   // that is the bell. It holds even after a rotate or a revoke removed the item.
   function openTokens() {
@@ -2018,6 +2029,10 @@ export function HealthBell() {
         <PopoverContent
           align="end"
           className="w-80"
+          onCloseAutoFocus={(event) => {
+            if (leaving.current) event.preventDefault();
+            leaving.current = false;
+          }}
           onOpenAutoFocus={(event) => {
             // The popover takes focus itself, so Tab reaches the first item. Left to
             // itself it focuses the first button in the list, which is wherever a
@@ -2054,7 +2069,10 @@ export function HealthBell() {
                         <ReleaseEntry
                           key={entry.key}
                           version={entry.version}
-                          close={actions.close}
+                          close={(sameTab) => {
+                            leaving.current = sameTab;
+                            actions.close();
+                          }}
                         />
                       );
                     case "tokenExpiry":

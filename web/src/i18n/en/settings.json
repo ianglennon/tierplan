@@ -138,6 +138,11 @@
         "checkNow": "Check now",
         "checkingButton": "Checking…",
         "checkFailed": "Couldn't start the check. Try again.",
+        "skip": "Skip this version",
+        "undo": "Undo",
+        "undoAria": "Undo skipping {{version}}",
+        "howToUpgrade": "How to upgrade",
+        "howToUpgradeAria": "How to upgrade (opens in a new tab)",
         "sentence": {
           "upToDate": "TierPlan is up to date.",
           "available": "TierPlan {{version}} is available.",
