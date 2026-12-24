@@ -1131,7 +1131,7 @@ describe("actionLabel (release check)", () => {
     expect(actionLabel(key, real, details)).toBe(label);
   });
 
-  it.each([
+  it.each<Record<string, string> | undefined>([
     undefined,
     {},
     { api_writes_from: "on", api_writes_to: "off" },
