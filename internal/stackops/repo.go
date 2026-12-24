@@ -1291,7 +1291,7 @@ type InterruptedStack struct {
 
 // MarkInterrupted ends every operation still recorded as running as interrupted, and fails the
 // revision a deploy or an update of them had taken. The server runs it once, when the store is open
-// and before it serves anything: the jobs and the operation lock are in memory, so an operation that
+// and before it serves anything: a running job and the operation lock do not outlive their process, so an operation that
 // was running when the server stopped is not running now, and the swarm may be partly updated. The
 // stack then reads Deploy failed and offers a roll back (Open Q5). It returns the stacks whose deploy,
 // update or roll back it ended, once each, read inside the same transaction before the operations were

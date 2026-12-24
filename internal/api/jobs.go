@@ -51,7 +51,7 @@ const jobRouteDescription = "The status of one job: its state and each item's pr
 	"The person who started a job sees it, and so does anyone who can see the job's environment (environments.read there), whatever the job's kind; only the person who started a service change sees its problem and result body. " +
 	"A token sees a job only in an environment it can still reach, its owner's jobs included. " +
 	"A job of the whole instance, such as the runs that get TierPlan's own HTTPS certificate and the restore of a backup, is shown only to a signed-in instance admin and never to a token, whoever started it. " +
-	"Open to sessions and to read and write tokens. " +
+	"Open to sessions and to tokens, read-only ones included. " +
 	"With wait=true the answer waits until the job ends, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the final status, or, when the time is up, 202 with the status as it stands, a Location and a Retry-After. " +
 	"A timeout is not an error, and timeout without wait=true has no effect. Leaving early does not stop the job. " +
 	"A wait holds one of your 8 wait slots (429 too_many_streams with Retry-After when all are held), ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off, " +

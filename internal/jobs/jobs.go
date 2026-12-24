@@ -15,7 +15,8 @@
 // holds, and it holds them in memory: a finished job is kept for Options.Retention so a
 // returning browser can read how it ended, and a server restart ends every running job.
 // A Persister (Options.Store), when there is one, keeps the start and the end of each job
-// beyond the process. The audit log is still the durable record of who did what.
+// beyond the process: it answers for a job the hub no longer holds, and reads one that a
+// restart cut off as interrupted. The audit log is still the durable record of who did what.
 //
 // The hub stores exactly what a caller puts in Spec and Item. A caller must never put
 // a credential, a registry header or a response body in Meta, Message or Result: every

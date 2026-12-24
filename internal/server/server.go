@@ -807,8 +807,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 	log.Info("database ready", attrs...)
 
-	// The jobs and the operation lock are in memory, so a deploy that was running when the last process
-	// stopped is not running now. It ends interrupted, its revision failed, and its stack reads Deploy
+	// A running job and the operation lock do not outlive their process, so a deploy that was running when the
+	// last one stopped is not running now. It ends interrupted, its revision failed, and its stack reads Deploy
 	// failed and offers a roll back (Open Q5).
 	// The stacks it lists are the ones whose hostname claims may be the failed revision's; they are put back below, once
 	// the ingress store exists (D-45).
