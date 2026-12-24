@@ -75,10 +75,10 @@ func get(t *testing.T, client *http.Client, target string) error {
 	return res.Body.Close()
 }
 
-// TestEgressWholeCheck runs a whole round, from the tags to the four bundles, through the recorder:
-// what leaves the server is two hosts, one User-Agent and the headers of the list, though a ghcr.io
-// sign-in is saved both in TierPlan and in a Docker configuration (D-07). The trusted root is
-// handed in, so no fetch of one is part of it.
+// TestEgressWholeCheck runs a whole round, from the tags to the four bundles and the release notes,
+// through the recorder: what leaves the server goes to the four hosts, with one User-Agent and the
+// headers of the list, though a ghcr.io sign-in is saved both in TierPlan and in a Docker
+// configuration (D-06, D-07). The trusted root is fetched from a mirror made here.
 func TestEgressWholeCheck(t *testing.T) {
 	const password = "saved-sign-in"
 	docker := t.TempDir()
@@ -96,22 +96,48 @@ func TestEgressWholeCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recorder := releasetest.NewRecorder(releasetest.NewRegistry())
+	registry := releasetest.NewRegistry()
+	registry.Notes("v0.4.0", http.StatusOK, "What changed")
+	mirror := releasetest.NewTUF(releasetest.TrustedRoot(), time.Now().Add(24*time.Hour))
+	recorder := releasetest.NewRecorder(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == trustRootHost {
+			return mirror.RoundTrip(req)
+		}
+		return registry.RoundTrip(req)
+	}))
 	var outcome Outcome
 	s := New(Options{
-		Store: st, Version: "v0.3.0", SourceURL: repositoryURL, Transport: recorder,
+		Store: st, DataDir: t.TempDir(), Version: "v0.3.0", SourceURL: repositoryURL, Transport: recorder,
 		EmbeddedRoot: releasetest.TrustedRoot(), Log: slog.New(slog.DiscardHandler),
 		Ended: func(o Outcome) { outcome = o },
 	})
+	trust, ok := s.trust.(*tufTrust)
+	if !ok {
+		t.Fatal("the trusted root is not loaded by TUF")
+	}
+	trust.anchor = mirror.Root()
 	s.round(testsupport.Context(t))
 	if outcome.Offer != "v0.4.0" || outcome.Err != nil {
 		t.Fatalf("the round offers %q with %v, want v0.4.0", outcome.Offer, outcome.Err)
 	}
 
 	recorder.Check(t, "v0.3.0")
-	// The registry is no mirror: it answers 404 there, and the built-in root stands in.
-	if got, want := recorder.Hosts(), []string{registryHost, blobHost, trustRootHost}; !slices.Equal(got, want) {
+	if got, want := recorder.Hosts(), []string{notesHost, registryHost, blobHost, trustRootHost}; !slices.Equal(got, want) {
 		t.Errorf("hosts asked: %v, want %v", got, want)
+	}
+	var github []string
+	for _, req := range recorder.Requests() {
+		if req.Host == notesHost {
+			github = append(github, req.Method+" "+req.Path)
+		}
+	}
+	if want := []string{"GET /repos/ianglennon/tierplan/releases/tags/v0.4.0"}; !slices.Equal(github, want) {
+		t.Errorf("GitHub was asked %v, want %v", github, want)
+	}
+	if !slices.ContainsFunc(recorder.Requests(), func(req releasetest.Recorded) bool {
+		return req.Host == trustRootHost && strings.HasPrefix(req.Path, "/targets/")
+	}) {
+		t.Error("the trusted root was not taken from the mirror")
 	}
 	blobs := 0
 	for _, req := range recorder.Requests() {

@@ -36,14 +36,17 @@ type trustFunc func(context.Context) (root.TrustedMaterial, error)
 
 func (f trustFunc) Load(ctx context.Context) (root.TrustedMaterial, error) { return f(ctx) }
 
-// roundRig is a v0.3.0 service over a fake source, a fake verifier and a database of its own. It
-// sends nothing.
+// roundRig is a v0.3.0 service over a fake source, a fake verifier and a database of its own. What
+// it sends is for the release notes only, and goes to github.
 type roundRig struct {
 	*Service
 	source   *releasetest.Source
 	verifier *releasetest.Verifier
-	clock    *testClock
-	outcome  Outcome
+	// notes answers for GitHub, through github, which a test may put something else in front of.
+	notes   *releasetest.Registry
+	github  http.RoundTripper
+	clock   *testClock
+	outcome Outcome
 	// off is the check's switch, turned off.
 	off bool
 	// loads is how often the trusted root was asked for, and load, when set, answers instead.
@@ -57,16 +60,15 @@ func newRoundRig(t *testing.T, versions ...string) *roundRig {
 		source:   releasetest.NewSource(ErrNoTag, versions...),
 		verifier: releasetest.NewVerifier(ErrUnverified),
 		clock:    newTestClock(),
+		notes:    releasetest.NewRegistry(),
 	}
+	r.github = r.notes
 	r.Service = New(Options{
 		Store: newTestStore(t), Version: "v0.3.0", SourceURL: repositoryURL, Clock: r.clock,
-		Enabled: func() bool { return !r.off },
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			t.Errorf("a request left the fakes: %s %s", req.Method, req.URL)
-			return nil, errors.New("no network in this test")
-		}),
-		Log:   slog.New(slog.DiscardHandler),
-		Ended: func(o Outcome) { r.outcome = o },
+		Enabled:   func() bool { return !r.off },
+		Transport: notesOnly(t, func(req *http.Request) (*http.Response, error) { return r.github.RoundTrip(req) }),
+		Log:       slog.New(slog.DiscardHandler),
+		Ended:     func(o Outcome) { r.outcome = o },
 	})
 	r.Service.source = func() Source { return r.source }
 	r.Service.verifier = r.verifier
@@ -165,7 +167,7 @@ func TestRoundChoosesTheVersion(t *testing.T) {
 	rows := []row{
 		{
 			name: "the newest is good", versions: []string{"v0.4.0", "v0.5.0"},
-			offer: "v0.5.0", statuses: map[string]string{"v0.5.0": "verified"},
+			offer: "v0.5.0", statuses: map[string]string{"v0.5.0": "verified", "v0.4.0": "seen"},
 		},
 		{
 			name: "the newest is incomplete", versions: []string{"v0.4.0", "v0.5.0"},
@@ -265,7 +267,8 @@ func TestRoundChoosesTheVersion(t *testing.T) {
 			// A version below the cap, or below the offer, is not looked at.
 			for _, call := range r.source.Calls() {
 				_, tag, _ := strings.Cut(call, ":")
-				if _, judged := tc.statuses["v"+tag]; strings.HasPrefix(call, releasetest.StepDigest+" ") && !judged {
+				status, judged := tc.statuses["v"+tag]
+				if strings.HasPrefix(call, releasetest.StepDigest+" ") && (!judged || status == "seen") {
 					t.Errorf("a version that was not to be tried was asked for: %s", call)
 				}
 			}

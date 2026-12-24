@@ -85,7 +85,8 @@ func (c *schedClock) advance(d time.Duration) {
 }
 
 // schedRig is a service and its scheduler over the fakes of the source and the verifier, on a clock
-// the test moves. It sends nothing, unless the test takes the fake source away.
+// the test moves. It sends nothing but the requests for release notes, which GitHub does not know
+// here, unless the test takes the fake source away.
 type schedRig struct {
 	t         *testing.T
 	s         *Service
@@ -105,13 +106,10 @@ func newSchedRig(t *testing.T, version string) *schedRig {
 	}
 	r.s = New(Options{
 		Store: newTestStore(t), Version: version, SourceURL: repositoryURL, Clock: r.clock,
-		Enabled: func() bool { return !r.off.Load() },
-		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			t.Errorf("a request left the fakes: %s %s", req.Method, req.URL)
-			return nil, errors.New("no network in this test")
-		}),
-		Log:   slog.New(slog.DiscardHandler),
-		Ended: func(o Outcome) { r.ends <- o },
+		Enabled:   func() bool { return !r.off.Load() },
+		Transport: notesOnly(t, releasetest.NewRegistry().RoundTrip),
+		Log:       slog.New(slog.DiscardHandler),
+		Ended:     func(o Outcome) { r.ends <- o },
 	})
 	r.s.source = func() Source { return r.source }
 	r.s.verifier = releasetest.NewVerifier(ErrUnverified)

@@ -21,6 +21,10 @@ const (
 	registryHost = "ghcr.io"
 	// blobHost is where GHCR sends every blob request on to.
 	blobHost = "pkg-containers.githubusercontent.com"
+	// notesHost is GitHub's API, which the release notes are read from, and notesPath the path of one
+	// release there, before its version.
+	notesHost = "api.github.com"
+	notesPath = "/repos/ianglennon/tierplan/releases/tags/"
 	// registryToken is the anonymous token the registry hands out and then asks for.
 	registryToken = "releasetest"
 )
@@ -36,16 +40,24 @@ type Request struct {
 // Registry is an offline GHCR that serves the fixtures. It is an http.RoundTripper, so a test hands
 // it to the release check as its transport and no request reaches a network. It answers as GHCR
 // does: an anonymous bearer token, the tag list, manifests, 404 for the referrers API, the fallback
-// tag sha256-<hex> that holds the referrers instead, and a redirect for every blob. A request for
-// any other host answers 404, and is recorded like the rest. It is safe for concurrent use.
+// tag sha256-<hex> that holds the referrers instead, and a redirect for every blob. It is GitHub too,
+// for the notes of the releases Notes was told of. A request for any other host answers 404, and is
+// recorded like the rest. It is safe for concurrent use.
 type Registry struct {
 	mu       sync.Mutex
 	refs     map[string]map[string]string
 	added    map[string][]byte
 	omitted  map[string]bool
+	notes    map[string]note
 	requests []Request
 	status   int
 	held     *hold
+}
+
+// note is what GitHub says of one release.
+type note struct {
+	status int
+	text   string
 }
 
 type hold struct {
@@ -56,7 +68,7 @@ type hold struct {
 
 // NewRegistry is a registry with every image of every fixture version.
 func NewRegistry() *Registry {
-	return &Registry{refs: Refs(), added: map[string][]byte{}, omitted: map[string]bool{}}
+	return &Registry{refs: Refs(), added: map[string][]byte{}, omitted: map[string]bool{}, notes: map[string]note{}}
 }
 
 // Omit leaves out repository's image of version: its tag is still listed, and its manifest is not
@@ -73,6 +85,15 @@ func (r *Registry) Point(repository, tag, digest string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.refs[repository][tag] = digest
+}
+
+// Notes sets what GitHub answers for the release version (v0.4.0): status, and with 200 a release
+// whose notes are text. A 403 says that no request is left, as GitHub does at its limit. A version
+// that Notes was never told of answers 404, as one GitHub does not know.
+func (r *Registry) Notes(version string, status int, text string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.notes[version] = note{status: status, text: text}
 }
 
 // Fail makes every request from now on answer with status; 0 ends that.
@@ -180,8 +201,30 @@ func (r *Registry) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 	case req.URL.Host == registryHost:
 		return r.answer(req), nil
+	case req.URL.Host == notesHost:
+		return r.release(req), nil
 	}
 	return respond(req, http.StatusNotFound, nil, nil), nil
+}
+
+// release is what GitHub says of one release. The caller holds the lock.
+func (r *Registry) release(req *http.Request) *http.Response {
+	version, ok := strings.CutPrefix(req.URL.Path, notesPath)
+	said, known := r.notes[version]
+	if !ok || !known {
+		return respond(req, http.StatusNotFound, nil, nil)
+	}
+	switch {
+	case said.status == http.StatusForbidden:
+		return respond(req, said.status, http.Header{"X-Ratelimit-Remaining": {"0"}}, nil)
+	case said.status != http.StatusOK:
+		return respond(req, said.status, nil, nil)
+	}
+	body, err := json.Marshal(map[string]any{"tag_name": version, "body": said.text})
+	if err != nil {
+		panic(fmt.Sprintf("releasetest: the notes of %s: %v", version, err))
+	}
+	return respond(req, http.StatusOK, http.Header{"Content-Type": {"application/json"}}, body)
 }
 
 // answer is what ghcr.io says. The caller holds the lock.
