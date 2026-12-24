@@ -65,9 +65,9 @@ var errRoundTooLong = errors.New("the check took longer than its limit")
 // cancelled and not failed: it stores nothing (D-20). Off is told by the guard's count of what it
 // refused and not by the error, since regclient can answer with an error of its own (its retry limit)
 // after a refused request, and by asking once more, since the round may have had nothing left to
-// send. It is asked a last time at the commit (commitUnlessOff). A round that ran out of time is failed, with timed_out. What a round came to is stored before
-// it reads the release notes, so none of this takes back what it found: after the commit, only the
-// notes are cut off.
+// send. It is asked a last time at the commit (commitUnlessOff). A round that ran out of time is
+// failed, with timed_out. What a round came to is stored before it reads the release notes, so none of
+// this takes back what it found: after the commit, only the notes are cut off.
 func (s *Service) round(ctx context.Context) {
 	// SwitchChanged ends this one. What the round found is stored under ctx.
 	roundCtx, stop := context.WithCancel(ctx)

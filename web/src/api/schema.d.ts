@@ -6438,7 +6438,7 @@ export interface paths {
         post?: never;
         /**
          * Undo the skip of a TierPlan release
-         * @description Takes the skip back, whoever made it, also while the check is off. With nothing skipped it answers 200 and writes no audit entry; otherwise it is audited as release.version_unskipped with the version. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
+         * @description Takes the skip back, whoever made it, also while the check is off. version is the version the skip named when it was read: 409 release_not_skipped when another version is the skipped one, and then nothing is changed. With nothing skipped it answers 200 and writes no audit entry; otherwise it is audited as release.version_unskipped with the version. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
          */
         delete: operations["unskipRelease"];
         options?: never;
@@ -36273,7 +36273,10 @@ export interface operations {
     };
     unskipRelease: {
         parameters: {
-            query?: never;
+            query: {
+                /** @description The release whose skip to take back, with its v, such as v0.5.0: the version the skip named when it was read */
+                version: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

@@ -79,4 +79,15 @@ func TestReleaseSkipRowThatCannotBeRead(t *testing.T) {
 	if notice, err := r.Notice(ctx); err != nil || notice != "v0.4.0" {
 		t.Errorf("notice %q, err %v; want v0.4.0", notice, err)
 	}
+
+	// It names no other version than the one an undo asks for, so the undo removes it.
+	tx, err := r.store.Write.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	was, removed, err := r.UnskipTx(ctx, tx, "v0.4.0")
+	if err != nil || !removed || was != "" {
+		t.Errorf("the undo: was %q, removed %v, err %v; want it removed with no version", was, removed, err)
+	}
 }

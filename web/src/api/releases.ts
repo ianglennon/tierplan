@@ -133,13 +133,23 @@ export async function skipRelease(version: string): Promise<SkipReleaseResult> {
   }
 }
 
-export type UndoSkipResult = { kind: "ok"; state: ReleaseState } | Failure;
+export type UndoSkipResult =
+  | { kind: "ok"; state: ReleaseState }
+  // Another version is the skipped one now, so nothing was changed.
+  | { kind: "notSkipped" }
+  | Failure;
 
-// undoSkip takes the skip back, whoever made it.
-export async function undoSkip(): Promise<UndoSkipResult> {
+// undoSkip takes the skip of version back, whoever made it. version is the one the page showed, so
+// that the skip of a newer one, made meanwhile, is not taken back by accident (D-30).
+export async function undoSkip(version: string): Promise<UndoSkipResult> {
   try {
-    const { data } = await api.DELETE("/api/settings/releases/skip");
-    return data ? { kind: "ok", state: data } : { kind: "error" };
+    const { data, error, response } = await api.DELETE("/api/settings/releases/skip", {
+      params: { query: { version } },
+    });
+    if (data) return { kind: "ok", state: data };
+    const { status, type } = readProblem(error, response);
+    if (status === 409 && type === "release_not_skipped") return { kind: "notSkipped" };
+    return { kind: "error" };
   } catch {
     return { kind: "unreachable" };
   }

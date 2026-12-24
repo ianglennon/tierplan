@@ -62,6 +62,8 @@ let skipAnswer: () => Response | Promise<Response>;
 let undoAnswer: () => Response | Promise<Response>;
 // The bodies the skip was sent with.
 let skipped: unknown[];
+// The queries the undo was sent with.
+let undone: string[];
 let notesAnswer: () => Response | Promise<Response>;
 const NOTES_PATH = "/api/settings/releases/notes";
 const ONE_NOTE = {
@@ -88,6 +90,7 @@ beforeEach(() => {
   skipAnswer = answer(SKIPPED);
   undoAnswer = answer(OFFERED);
   skipped = [];
+  undone = [];
   notesAnswer = answer(ONE_NOTE);
   toastError.mockClear();
   toastInfo.mockClear();
@@ -104,7 +107,10 @@ beforeEach(() => {
       if (path === NOTES_PATH) return notesAnswer();
       if (path === "/api/settings/releases/check") return checkAnswer();
       if (path === "/api/settings/releases/skip") {
-        if (req.method === "DELETE") return undoAnswer();
+        if (req.method === "DELETE") {
+          undone.push(new URL(req.url).search);
+          return undoAnswer();
+        }
         skipped.push(await req.clone().json());
         return skipAnswer();
       }
@@ -935,6 +941,7 @@ describe("Skip this version and Undo", () => {
     expect(writes()).toEqual([
       { method: "DELETE", path: "/api/settings/releases/skip", csrf: "csrf-1" },
     ]);
+    expect(undone).toEqual(["?version=v0.4.0"]);
     expect(lines()).toEqual(["TierPlan v0.4.0 is available."]);
     expect(toastSuccess).toHaveBeenCalledWith("TierPlan v0.4.0 is no longer skipped.");
     expect(stale()).toEqual(STALE);
@@ -984,6 +991,30 @@ describe("Skip this version and Undo", () => {
     expect(reads()).toBe(before + 1);
     expect(document.activeElement).toBe(heading());
     expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("says another version is skipped now, and reads everything again", async () => {
+    undoAnswer = problem(409, "release_not_skipped");
+    await open(SKIPPED);
+    stateAnswer = answer({
+      ...OFFERED,
+      offer: { version: "v0.4.1" },
+      skip: { ...SKIP, version: "v0.4.1" },
+    });
+    const before = reads();
+    press(undoButton());
+    expect(await screen.findByText("TierPlan v0.4.1 is skipped.")).toBeTruthy();
+    expect(toastInfo).toHaveBeenCalledWith(
+      "Another version is skipped now, so nothing was changed.",
+    );
+    expect(reads()).toBe(before + 1);
+    expect(stale()).toEqual(STALE);
+    // The button is the undo of the other version now, and still has the focus.
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Undo skipping v0.4.1" }),
+    );
+    expect(toastSuccess).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
   });
 
   // A read brings a newer release to the page before the answer is there.

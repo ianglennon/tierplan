@@ -123,14 +123,23 @@ func (s *Service) SkipTx(ctx context.Context, tx *sql.Tx, version, userID, userN
 	return true, nil
 }
 
-// UnskipTx takes the skip back inside the caller's write transaction. removed is false when nothing
-// was skipped, and version is what was, empty when the row could not be read. It is allowed while
-// the check is off too: it only takes a choice back and tells of nothing that was found.
-func (s *Service) UnskipTx(ctx context.Context, tx *sql.Tx) (version string, removed bool, err error) {
+// ErrNotSkipped is what UnskipTx answers for a version that is not the skipped one while another is.
+var ErrNotSkipped = errors.New("another version is the skipped one")
+
+// UnskipTx takes the skip of version back inside the caller's write transaction. When the skip held in
+// this transaction is of another version it changes nothing and answers ErrNotSkipped, so that a page
+// that is out of date takes back nothing its reader has not seen (D-30). removed is false when nothing
+// was skipped, and was is what was, empty when the row could not be read: such a row names no other
+// version, and is removed. It is allowed while the check is off too: it only takes a choice back and
+// tells of nothing that was found.
+func (s *Service) UnskipTx(ctx context.Context, tx *sql.Tx, version string) (was string, removed bool, err error) {
 	q := s.store.Q.WithTx(tx)
 	held, found, err := s.storedSkip(ctx, q)
 	if err != nil || !found {
 		return "", false, err
+	}
+	if held.Version != "" && held.Version != version {
+		return "", false, ErrNotSkipped
 	}
 	if err := q.DeleteSetting(ctx, SettingSkip); err != nil {
 		return "", false, fmt.Errorf("delete %s: %w", SettingSkip, err)

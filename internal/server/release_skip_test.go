@@ -30,10 +30,14 @@ func (r *releaseRig) found(t *testing.T, offer, blocked string) {
 	}
 }
 
-// skipCall sends a skip or an undo and wants the state back.
-func (r *releaseRig) skipCall(t *testing.T, method string, body any) releaseState {
+// skipCall sends the skip of version, or with DELETE its undo, and wants the state back.
+func (r *releaseRig) skipCall(t *testing.T, method, version string) releaseState {
 	t.Helper()
-	code, raw := r.Do(method, releaseSkipPath, body)
+	path, body := releaseSkipPath, any(map[string]any{"version": version})
+	if method == http.MethodDelete {
+		path, body = path+"?version="+version, nil
+	}
+	code, raw := r.Do(method, path, body)
 	var s releaseState
 	if code != http.StatusOK || json.Unmarshal(raw, &s) != nil {
 		t.Fatalf("%s %s: %d %s", method, releaseSkipPath, code, raw)
@@ -101,7 +105,7 @@ func TestReleaseSkip(t *testing.T) {
 	}
 	r.wantNotice(t, "v0.6.0", "before the skip")
 
-	s := r.skipCall(t, http.MethodPut, map[string]any{"version": "v0.6.0"})
+	s := r.skipCall(t, http.MethodPut, "v0.6.0")
 	audits := r.releaseAudits(t)
 	if s.Skip == nil || s.Skip.Version != "v0.6.0" || s.Skip.UserName == "" || s.Offer == nil || s.Offer.Version != "v0.6.0" {
 		t.Fatalf("after the skip: %+v, want v0.6.0 offered and skipped, with a name", s)
@@ -140,7 +144,7 @@ func TestReleaseSkip(t *testing.T) {
 		t.Errorf("a skip of the version that is not offered: %d %s", code, body)
 	}
 
-	s = r.skipCall(t, http.MethodDelete, nil)
+	s = r.skipCall(t, http.MethodDelete, "v0.6.0")
 	if s.Offer == nil || s.Offer.Version != "v0.5.1" || s.Skip != nil {
 		t.Errorf("after the undo: %+v, want v0.5.1 offered", s)
 	}
@@ -157,7 +161,7 @@ func TestReleaseSkipClearedByUpgrade(t *testing.T) {
 		t.Run(upgraded, func(t *testing.T) {
 			r := newReleaseRig(t, "v0.5.0")
 			r.found(t, "v0.6.0", "")
-			r.skipCall(t, http.MethodPut, map[string]any{"version": "v0.6.0"})
+			r.skipCall(t, http.MethodPut, "v0.6.0")
 			r.wantNotice(t, "", "skipped")
 			row := r.skipRow(t)
 

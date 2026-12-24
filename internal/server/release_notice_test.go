@@ -55,9 +55,9 @@ func TestReleaseNoticeOnServer(t *testing.T) {
 		}
 		r.wantBell(t, "v0.4.0", "after the check")
 
-		r.skipCall(t, http.MethodPut, map[string]any{"version": "v0.4.0"})
+		r.skipCall(t, http.MethodPut, "v0.4.0")
 		r.wantBell(t, "", "skipped")
-		r.skipCall(t, http.MethodDelete, nil)
+		r.skipCall(t, http.MethodDelete, "v0.4.0")
 		r.wantBell(t, "v0.4.0", "after the undo")
 
 		r.turn(t, false)

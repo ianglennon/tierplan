@@ -143,6 +143,7 @@
         "skipped": "Skipped TierPlan {{version}}.",
         "undone": "TierPlan {{version}} is no longer skipped.",
         "notOfferedNow": "{{version}} is no longer offered, so nothing was skipped.",
+        "notSkippedNow": "Another version is skipped now, so nothing was changed.",
         "announce": {
           "finished": "Check finished. {{sentence}}",
           "failed": "Check failed. {{reason}}"

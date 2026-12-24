@@ -231,10 +231,19 @@ func TestReleaseSettings(t *testing.T) {
 	})
 }
 
-// releaseClock is a clock the test sets. Nothing that waits on it is woken.
-type releaseClock struct{ nanos atomic.Int64 }
+// releaseClock is a clock the test sets. Nothing that waits on it is woken. onNow is called once, when
+// the time is asked for next.
+type releaseClock struct {
+	nanos atomic.Int64
+	onNow atomic.Pointer[func()]
+}
 
-func (c *releaseClock) Now() time.Time                       { return time.Unix(0, c.nanos.Load()).UTC() }
+func (c *releaseClock) Now() time.Time {
+	if hook := c.onNow.Swap(nil); hook != nil {
+		(*hook)()
+	}
+	return time.Unix(0, c.nanos.Load()).UTC()
+}
 func (c *releaseClock) After(time.Duration) <-chan time.Time { return nil }
 func (c *releaseClock) add(d time.Duration)                  { c.nanos.Add(int64(d)) }
 
@@ -506,9 +515,9 @@ func (f *authFixture) skipRelease(t *testing.T, cookie, csrf, version string) *h
 	return f.call(t, authReq{method: http.MethodPut, path: releaseSkipPath, body: `{"version":"` + version + `"}`, cookie: cookie, csrf: csrf})
 }
 
-func (f *authFixture) unskipRelease(t *testing.T, cookie, csrf string) *httptest.ResponseRecorder {
+func (f *authFixture) unskipRelease(t *testing.T, cookie, csrf, version string) *httptest.ResponseRecorder {
 	t.Helper()
-	return f.call(t, authReq{method: http.MethodDelete, path: releaseSkipPath, cookie: cookie, csrf: csrf})
+	return f.call(t, authReq{method: http.MethodDelete, path: releaseSkipPath + "?version=" + version, cookie: cookie, csrf: csrf})
 }
 
 // storedSkip is the settings row of the skipped release, "" when there is none.
@@ -610,7 +619,7 @@ func TestReleaseSkipRoutes(t *testing.T) {
 			t.Errorf("%d skip entries after a second skip, want 1", len(got))
 		}
 
-		s = answered(t, f.unskipRelease(t, other, otherCSRF), "the undo")
+		s = answered(t, f.unskipRelease(t, other, otherCSRF, "v0.4.0"), "the undo")
 		if s.Skip != nil || s.Offer == nil {
 			t.Errorf("after the undo: %+v, want the offer and no skip", s)
 		}
@@ -621,7 +630,7 @@ func TestReleaseSkipRoutes(t *testing.T) {
 		if got := f.skipAudits(t, "release.version_unskipped"); !slices.Equal(got, []string{entry}) {
 			t.Errorf("audit after the undo: %v, want %q", got, entry)
 		}
-		answered(t, f.unskipRelease(t, cookie, csrf), "an undo with nothing skipped")
+		answered(t, f.unskipRelease(t, cookie, csrf, "v0.4.0"), "an undo with nothing skipped")
 		if got := f.audits(t, "release.version_unskipped"); len(got) != 1 {
 			t.Errorf("%d undo entries after an undo of nothing, want 1", len(got))
 		}
@@ -646,6 +655,58 @@ func TestReleaseSkipRoutes(t *testing.T) {
 		}
 		if got := f.audits(t, "release.version_skipped"); len(got) != 0 {
 			t.Errorf("a refused skip wrote %d audit entries", len(got))
+		}
+	})
+
+	t.Run("an undo of only the skipped version", func(t *testing.T) {
+		t.Parallel()
+		f, _ := offering(t)
+		f.addUser(t, "second", true)
+		cookie, csrf := f.signIn(t, "admin", false)
+		other, otherCSRF := f.signIn(t, "second", false)
+		answered(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), "the skip")
+		// The page of the first admin shows v0.4.0 as skipped. A check has found v0.4.1 since, and the
+		// second admin skipped that.
+		f.storeReleases(t, "v0.4.1", "v0.4.1")
+		answered(t, f.skipRelease(t, other, otherCSRF, "v0.4.1"), "the skip of the higher version")
+		held := f.storedSkip(t)
+		refused(t, f.unskipRelease(t, cookie, csrf, "v0.4.0"), http.StatusConflict, "release_not_skipped", "an undo of what is not skipped any more")
+		for _, query := range []string{"", "?version=", "?version=0.4.1", "?version=v0.4", "?version=v0.4.1-rc.1"} {
+			rec := f.call(t, authReq{method: http.MethodDelete, path: releaseSkipPath + query, cookie: cookie, csrf: csrf})
+			refused(t, rec, http.StatusUnprocessableEntity, "", "an undo with the query "+query)
+		}
+		if got := f.storedSkip(t); got != held {
+			t.Errorf("after the refused undos the row is %q, want %q", got, held)
+		}
+		if got := f.audits(t, "release.version_unskipped"); len(got) != 0 {
+			t.Errorf("the refused undos wrote %d audit entries", len(got))
+		}
+		if s := answered(t, f.unskipRelease(t, cookie, csrf, "v0.4.1"), "the undo of the skipped version"); s.Skip != nil {
+			t.Errorf("after the undo: %+v, want no skip", s.Skip)
+		}
+	})
+
+	// The undo is asked for while the skip of a higher version is in its transaction, which is where that
+	// one asks for the time: whichever way it waits, what it compares with is what that one stored.
+	t.Run("an undo during the skip of another version", func(t *testing.T) {
+		t.Parallel()
+		f, clock := offering(t)
+		cookie, csrf := f.signIn(t, "admin", false)
+		answered(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), "the skip")
+		f.storeReleases(t, "v0.4.1", "v0.4.1")
+		undone := make(chan *httptest.ResponseRecorder, 1)
+		undo := func() { go func() { undone <- f.unskipRelease(t, cookie, csrf, "v0.4.0") }() }
+		clock.onNow.Store(&undo)
+		s := answered(t, f.skipRelease(t, cookie, csrf, "v0.4.1"), "the skip of the higher version")
+		if s.Skip == nil || s.Skip.Version != "v0.4.1" {
+			t.Errorf("after it: %+v, want v0.4.1 skipped", s.Skip)
+		}
+		refused(t, testsupport.Await(t, "the undo to be answered", undone), http.StatusConflict, "release_not_skipped", "the undo")
+		if got := f.storedSkip(t); !strings.Contains(got, `"v0.4.1"`) {
+			t.Errorf("the row is %q, want the skip of v0.4.1", got)
+		}
+		if got := f.audits(t, "release.version_unskipped"); len(got) != 0 {
+			t.Errorf("the refused undo wrote %d audit entries", len(got))
 		}
 	})
 
@@ -677,7 +738,7 @@ func TestReleaseSkipRoutes(t *testing.T) {
 			t.Errorf("while off the state tells of the skip or the offer: %+v", s)
 		}
 		// A choice can still be taken back.
-		if s := answered(t, f.unskipRelease(t, cookie, csrf), "an undo while off"); s.Skip != nil || s.Offer != nil {
+		if s := answered(t, f.unskipRelease(t, cookie, csrf, "v0.4.0"), "an undo while off"); s.Skip != nil || s.Offer != nil {
 			t.Errorf("the answer to an undo while off: %+v", s)
 		}
 		if got := f.storedSkip(t); got != "" {
@@ -729,7 +790,7 @@ func TestReleaseSkipRoutes(t *testing.T) {
 		f.addEnvRole(t, "operator", "", "operator")
 		cookie, csrf := f.signIn(t, "operator", false)
 		refused(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), http.StatusForbidden, "", "a skip as an operator")
-		refused(t, f.unskipRelease(t, cookie, csrf), http.StatusForbidden, "", "an undo as an operator")
+		refused(t, f.unskipRelease(t, cookie, csrf, "v0.4.0"), http.StatusForbidden, "", "an undo as an operator")
 		refused(t, f.skipRelease(t, "", "", "v0.4.0"), http.StatusUnauthorized, "", "a skip anonymously")
 		if got := f.storedSkip(t); got != "" {
 			t.Errorf("a refused skip stored %s", got)

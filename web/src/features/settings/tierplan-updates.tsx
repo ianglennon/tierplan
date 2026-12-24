@@ -211,14 +211,15 @@ function Undo({ version, ...handover }: Handover & { version: string }) {
       action="undo"
       label={t(`${KEY}.undo`)}
       ariaLabel={t(`${KEY}.undoAria`, { version })}
-      run={async () => ({ asked: version, result: await undoSkip() })}
+      run={async () => ({ asked: version, result: await undoSkip(version) })}
       onDone={async ({ asked, result }) => {
         if (result.kind === "ok") {
           await showReleaseState(client, result.state);
           toastSuccess(t(`${KEY}.undone`, { version: asked }));
           return;
         }
-        failureToast(t, result.kind);
+        if (result.kind === "notSkipped") toastInfo(t(`${KEY}.notSkippedNow`));
+        else failureToast(t, result.kind);
         await readReleasesAgain(client);
       }}
     />

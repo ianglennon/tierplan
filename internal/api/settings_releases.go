@@ -34,6 +34,9 @@ const (
 	problemReleaseCheckLocked = "release_check_locked"
 	// problemReleaseNotOffered is the 409 of a skip of a version that is not the offered one (D-30).
 	problemReleaseNotOffered = "release_not_offered"
+	// problemReleaseNotSkipped is the 409 of an undo that names another version than the skipped one
+	// (D-30).
+	problemReleaseNotSkipped = "release_not_skipped"
 )
 
 // ReleaseOfferBody is a release that can be installed.
@@ -115,10 +118,11 @@ type SkipReleaseInput struct {
 	}
 }
 
-// UnskipReleaseInput takes the skip back.
+// UnskipReleaseInput takes the skip of one version back.
 type UnskipReleaseInput struct {
 	// UserAgent is read only to record it in the audit log; it is not part of the contract.
 	UserAgent string `header:"User-Agent" hidden:"true"`
+	Version   string `query:"version" required:"true" maxLength:"64" pattern:"^v[0-9]+\\.[0-9]+\\.[0-9]+$" doc:"The release whose skip to take back, with its v, such as v0.5.0: the version the skip named when it was read"`
 }
 
 // RegisterReleaseSettings registers GET and PUT /api/settings/releases, GET
@@ -317,6 +321,8 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 			return nil, httpx.Problem(http.StatusConflict, problemReleaseCheckOff, "The check for new TierPlan releases is off.")
 		case errors.Is(err, release.ErrNotOffered):
 			return nil, httpx.Problem(http.StatusConflict, problemReleaseNotOffered, "That version is not on offer any more, so nothing was skipped.")
+		case errors.Is(err, release.ErrNotSkipped):
+			return nil, httpx.Problem(http.StatusConflict, problemReleaseNotSkipped, "Another version is skipped now, so nothing was changed.")
 		case err != nil:
 			return nil, fail(action, err)
 		}
@@ -363,13 +369,15 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		Method:      http.MethodDelete,
 		Path:        "/api/settings/releases/skip",
 		Summary:     "Undo the skip of a TierPlan release",
-		Description: "Takes the skip back, whoever made it, also while the check is off. With nothing skipped it answers 200 and writes no audit entry; " +
+		Description: "Takes the skip back, whoever made it, also while the check is off. version is the version the skip named when it was read: " +
+			"409 " + problemReleaseNotSkipped + " when another version is the skipped one, and then nothing is changed. " +
+			"With nothing skipped it answers 200 and writes no audit entry; " +
 			"otherwise it is audited as release.version_unskipped with the version. " +
 			"409 " + problemReleaseCheckUnavailable + " when the server has no release check. Needs settings.write; no API token holds it.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, in *UnskipReleaseInput) (*ReleaseStateOutput, error) {
 		return write(ctx, in.UserAgent, audit.ActionReleaseVersionUnskipped, func(tx *sql.Tx, _ audit.Actor) (string, bool, error) {
-			return d.Releases.UnskipTx(ctx, tx)
+			return d.Releases.UnskipTx(ctx, tx, in.Version)
 		})
 	})
 
