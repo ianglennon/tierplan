@@ -29,6 +29,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/datadir"
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -48,6 +49,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -344,6 +347,9 @@ type authFixture struct {
 	// settingsIngressHosts, when set, is the install's ingress hostnames the settings
 	// routes check the agent URL and the public URL against (plan 28-23).
 	settingsIngressHosts func(context.Context) (map[string]ingress.ClaimInfo, error)
+	// releaseVersion is the version the release check of the settings routes runs as; empty means a release
+	// build. A test that sets it rebuilds the router.
+	releaseVersion string
 	// envWarningsNow is the clock of GET /api/environments/warnings; nil means the wall clock.
 	envWarningsNow func() time.Time
 	// envWarningsVIP reads the virtual IP facts of the same route; nil lists none.
@@ -442,6 +448,19 @@ func newAuthFixture(t *testing.T, cfg config.Config) *authFixture {
 	return f
 }
 
+// releaseCheck is the check for new releases the settings routes are given. It is not run, so it makes no
+// round, and its transport would refuse one.
+func (f *authFixture) releaseCheck(log *slog.Logger) *release.Service {
+	version := f.releaseVersion
+	if version == "" {
+		version = "v0.3.0"
+	}
+	return release.New(release.Options{
+		Store: f.st, DataDir: f.dataInfo.Path, Version: version, SourceURL: buildinfo.SourceURL,
+		Enabled: f.inst.ReleaseCheckEnabled, Transport: releasetest.NewRegistry(), Log: log,
+	})
+}
+
 // build assembles the router from the fixture's long-lived parts, the way
 // server.Build does. Calling it again is a restart: everything in memory is
 // new, everything in the database is kept.
@@ -503,7 +522,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		Access: f.access, Store: f.st, Checker: checker, Instance: f.inst, Sessions: f.sess,
 		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	})
-	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Log: log})
+	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Log: log})
 	if f.vulndb != nil {
 		vd := *f.vulndb
 		if vd.Store == nil {

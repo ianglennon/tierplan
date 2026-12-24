@@ -369,6 +369,10 @@ func (s *Server) stop() {
 	s.cancel = nil
 }
 
+// Setenv sets a TIERPLAN_* setting for the servers Restart builds from now on, as an operator who
+// changes the container's environment does; an empty value unsets it.
+func (s *Server) Setenv(name, value string) { s.env[name] = value }
+
 // Restart stops the server and starts another on the same address, with the same
 // data directory, certificate and settings, so everything that dials it (the agents)
 // finds it again, as after an upgrade. A non-empty version is set as buildinfo.Version

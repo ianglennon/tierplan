@@ -52,6 +52,10 @@ const (
 	// SettingAPITokensEnabled: "off" makes a write token act as a read token, anything else, or no
 	// row, reads as on.
 	SettingAPITokenWritesEnabled = "api_token_writes_enabled" //nolint:gosec // G101: a setting key, not a credential
+
+	// SettingReleaseCheckEnabled is the switch of TierPlan's check for new releases of itself (D-19):
+	// "off" turns it off, anything else, or no row, reads as on.
+	SettingReleaseCheckEnabled = "release_check_enabled"
 )
 
 // The browser-shell limits: the defaults, and the ranges a stored or submitted value
@@ -555,3 +559,18 @@ func (i *Instance) ApplyAPITokenWrites(on bool) {
 		i.apiTokenWritesOff.Store(!on)
 	}
 }
+
+// ReleaseCheckEnabled is a stub.
+func (i *Instance) ReleaseCheckEnabled() bool { return true }
+
+// ReleaseCheckStored is a stub.
+func (i *Instance) ReleaseCheckStored() bool { return true }
+
+// ReleaseCheckLocked is a stub.
+func (i *Instance) ReleaseCheckLocked() bool { return false }
+
+// SetReleaseCheck is a stub.
+func (i *Instance) SetReleaseCheck(context.Context, *sql.Tx, *sqlc.Queries, bool) error { return nil }
+
+// ApplyReleaseCheck is a stub.
+func (i *Instance) ApplyReleaseCheck(bool) {}

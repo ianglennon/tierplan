@@ -58,6 +58,10 @@ func newReleaseRig(t *testing.T, version string, seams ...func(*server.ReleaseCh
 
 // releaseState is the body of the state route.
 type releaseState struct {
+	Enabled           bool   `json:"enabled"`
+	StoredEnabled     bool   `json:"storedEnabled"`
+	Locked            bool   `json:"locked"`
+	LockVar           string `json:"lockVar"`
 	Running           string `json:"running"`
 	UnavailableReason string `json:"unavailableReason"`
 	Offer             *struct {
@@ -323,8 +327,8 @@ func (r *releaseRig) as(t *testing.T, c caller, method, path, body string) (int,
 	return res.StatusCode, out
 }
 
-// TestReleaseCheckPermissions: reading needs settings.read and Check now needs settings.write, which
-// only an instance admin holds, and no API token reaches either (D-25).
+// TestReleaseCheckPermissions: reading needs settings.read, the switch and Check now need
+// settings.write, which only an instance admin holds, and no API token reaches any of them (D-25).
 func TestReleaseCheckPermissions(t *testing.T) {
 	r := newReleaseRig(t, "v0.3.0")
 	ids := servertest.SeedArchetypes(t, r.Core().Store(), envA, envB)
@@ -336,6 +340,15 @@ func TestReleaseCheckPermissions(t *testing.T) {
 	want := map[string]rbac.Perm{
 		"GET " + releasesPath:      rbac.PermSettingsRead,
 		"POST " + releaseCheckPath: rbac.PermSettingsWrite,
+		"PUT " + releasesPath:      rbac.PermSettingsWrite,
+	}
+	// The switch is sent off, so that a PUT that got through would show.
+	routes := [][2]string{{http.MethodGet, releasesPath}, {http.MethodPost, releaseCheckPath}, {http.MethodPut, releasesPath}}
+	bodyOf := func(method string) string {
+		if method == http.MethodPut {
+			return `{"enabled":false}`
+		}
+		return ""
 	}
 	for _, rec := range server.NewRouter(server.RouterDeps{}).Routes() {
 		if perm, ok := want[rec.Method+" "+rec.Path]; ok {
@@ -353,8 +366,8 @@ func TestReleaseCheckPermissions(t *testing.T) {
 		servertest.ArchetypeEnvAdminA, servertest.ArchetypeOperatorA, servertest.ArchetypeViewerAll, servertest.ArchetypeNoGrant,
 	} {
 		c := session(a)
-		for _, route := range [][2]string{{http.MethodGet, releasesPath}, {http.MethodPost, releaseCheckPath}} {
-			if code, body := r.as(t, c, route[0], route[1], ""); code != http.StatusForbidden {
+		for _, route := range routes {
+			if code, body := r.as(t, c, route[0], route[1], bodyOf(route[0])); code != http.StatusForbidden {
 				t.Errorf("%s: %s %s: %d %s, want 403", a, route[0], route[1], code, body)
 			}
 		}
@@ -367,14 +380,17 @@ func TestReleaseCheckPermissions(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal(body, &created) != nil || created.Secret == "" {
 		t.Fatalf("create a token: status %d", code) // the body holds the secret
 	}
-	for _, route := range [][2]string{{http.MethodGet, releasesPath}, {http.MethodPost, releaseCheckPath}} {
-		code, body := r.as(t, caller{token: created.Secret}, route[0], route[1], "")
+	for _, route := range routes {
+		code, body := r.as(t, caller{token: created.Secret}, route[0], route[1], bodyOf(route[0]))
 		if code != http.StatusForbidden || problemTypeOf(body) != rbac.TokenNotPermitted {
 			t.Errorf("an API token: %s %s: %d %s, want 403 %s", route[0], route[1], code, body, rbac.TokenNotPermitted)
 		}
 	}
 	if sent := r.registry.Requests(); len(sent) != 0 {
 		t.Fatalf("a refused caller made the server send %d requests", len(sent))
+	}
+	if st := r.state(t); !st.Enabled || !st.StoredEnabled {
+		t.Fatalf("a refused caller turned the check off: %+v", st)
 	}
 
 	admin := session(servertest.ArchetypeInstanceAdmin)

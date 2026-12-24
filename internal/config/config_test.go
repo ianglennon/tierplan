@@ -1229,3 +1229,40 @@ func TestAPITokenWritesEnv(t *testing.T) {
 		t.Errorf("Names() does not list %s", config.EnvAPITokenWrites)
 	}
 }
+
+func TestReleaseCheckEnv(t *testing.T) {
+	for _, raw := range []string{"", "on", "ON", "true", "off", "False"} {
+		env := envMap{}
+		if raw != "" {
+			env["TIERPLAN_RELEASE_CHECK"] = raw
+		}
+		c, err := load(t, nil, env, files{})
+		if err != nil {
+			t.Fatalf("TIERPLAN_RELEASE_CHECK=%q: %v", raw, err)
+		}
+		switch raw {
+		case "":
+			if c.ReleaseCheck != nil {
+				t.Errorf("empty or unset gave %v, want nil", *c.ReleaseCheck)
+			}
+		case "on", "ON", "true":
+			if c.ReleaseCheck == nil || !*c.ReleaseCheck {
+				t.Errorf("TIERPLAN_RELEASE_CHECK=%q gave %v, want true", raw, c.ReleaseCheck)
+			}
+		default:
+			if c.ReleaseCheck == nil || *c.ReleaseCheck {
+				t.Errorf("TIERPLAN_RELEASE_CHECK=%q gave %v, want false", raw, c.ReleaseCheck)
+			}
+		}
+		if c.APITokens != nil || c.APITokenWrites != nil {
+			t.Errorf("TIERPLAN_RELEASE_CHECK=%q moved a token switch (%v, %v); the switches are separate", raw, c.APITokens, c.APITokenWrites)
+		}
+	}
+	_, err := load(t, nil, envMap{"TIERPLAN_RELEASE_CHECK": "maybe"}, files{})
+	if err == nil || !strings.Contains(err.Error(), "TIERPLAN_RELEASE_CHECK") {
+		t.Errorf("TIERPLAN_RELEASE_CHECK=maybe error = %v, want one naming the variable", err)
+	}
+	if !strings.Contains(strings.Join(config.Names(), " "), config.EnvReleaseCheck) {
+		t.Errorf("Names() does not list %s", config.EnvReleaseCheck)
+	}
+}

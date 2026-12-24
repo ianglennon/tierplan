@@ -75,6 +75,9 @@ const (
 	// EnvAPITokenWrites turns read-write API tokens on or off for the whole server and locks the
 	// setting for the life of the process (D-14). While off, a write token acts as a read token.
 	EnvAPITokenWrites = "TIERPLAN_API_TOKEN_WRITES" //nolint:gosec // G101: a variable name, not a credential
+	// EnvReleaseCheck turns TierPlan's check for new releases of itself on or off and locks the setting
+	// for the life of the process (D-17, D-18). It has nothing to do with the image update checks.
+	EnvReleaseCheck = "TIERPLAN_RELEASE_CHECK"
 )
 
 // The challenge and provider names the environment accepts. They equal acme.ChallengeHTTP01,
@@ -106,6 +109,9 @@ type Config struct {
 	// APITokenWrites is TIERPLAN_API_TOKEN_WRITES: nil when unset (the stored setting applies, on by
 	// default), otherwise the switch value, which locks the setting (D-14).
 	APITokenWrites *bool
+	// ReleaseCheck is TIERPLAN_RELEASE_CHECK: nil when unset (the stored setting applies, on by
+	// default), otherwise the switch value, which locks the setting (D-18).
+	ReleaseCheck *bool
 
 	EncryptionKey string // secret
 	// TrustedProxies are the peers whose forwarded headers are believed (D-39).
