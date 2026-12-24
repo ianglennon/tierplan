@@ -182,7 +182,9 @@ function failureToast(t: ReturnType<typeof useT>, kind: "error" | "off" | "unrea
   toastError(t(kind === "unreachable" ? "common.errors.unreachable" : "common.mutationFailed"));
 }
 
-// Skip this version needs no confirmation: Undo takes it back (D-29).
+// Skip this version needs no confirmation: Undo takes it back (D-29). The answer carries the version
+// it was asked for: a read can bring another one to the page while the request is out, and the toast
+// is about the one that was pressed. Undo does the same.
 function Skip({ version, ...handover }: Handover & { version: string }) {
   const t = useT();
   const client = useQueryClient();
@@ -192,15 +194,16 @@ function Skip({ version, ...handover }: Handover & { version: string }) {
       {...handover}
       action="skip"
       label={t(`${KEY}.skip`)}
-      run={() => skipRelease(version)}
-      onDone={async (result) => {
+      run={async () => ({ asked: version, result: await skipRelease(version) })}
+      onDone={async ({ asked, result }) => {
         if (result.kind === "ok") {
           await showReleaseState(client, result.state);
-          toastSuccess(t(`${KEY}.skipped`, { version }));
+          toastSuccess(t(`${KEY}.skipped`, { version: asked }));
           return;
         }
-        if (result.kind === "notOffered") toastInfo(t(`${KEY}.notOfferedNow`, { version }));
-        else failureToast(t, result.kind);
+        if (result.kind === "notOffered") {
+          toastInfo(t(`${KEY}.notOfferedNow`, { version: asked }));
+        } else failureToast(t, result.kind);
         await readAgain();
       }}
     />
@@ -217,11 +220,11 @@ function Undo({ version, ...handover }: Handover & { version: string }) {
       action="undo"
       label={t(`${KEY}.undo`)}
       ariaLabel={t(`${KEY}.undoAria`, { version })}
-      run={undoSkip}
-      onDone={async (result) => {
+      run={async () => ({ asked: version, result: await undoSkip() })}
+      onDone={async ({ asked, result }) => {
         if (result.kind === "ok") {
           await showReleaseState(client, result.state);
-          toastSuccess(t(`${KEY}.undone`, { version }));
+          toastSuccess(t(`${KEY}.undone`, { version: asked }));
           return;
         }
         failureToast(t, result.kind);

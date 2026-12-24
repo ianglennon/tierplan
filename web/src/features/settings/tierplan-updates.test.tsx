@@ -957,6 +957,55 @@ describe("Skip this version and Undo", () => {
     expect(toastSuccess).not.toHaveBeenCalled();
   });
 
+  // A read brings a newer release to the page before the answer is there.
+  const NEWER = "v0.5.0";
+  it.each([
+    [
+      "a skip",
+      OFFERED,
+      skipButton,
+      { ...OFFERED, offer: { version: NEWER } },
+      answer(SKIPPED),
+      toastSuccess,
+      "Skipped TierPlan v0.4.0.",
+    ],
+    [
+      "a skip that was refused",
+      OFFERED,
+      skipButton,
+      { ...OFFERED, offer: { version: NEWER } },
+      problem(409, "release_not_offered"),
+      toastInfo,
+      "v0.4.0 is no longer offered, so nothing was skipped.",
+    ],
+    [
+      "an undo",
+      SKIPPED,
+      undoButton,
+      { ...SKIPPED, offer: { version: NEWER }, skip: { ...SKIP, version: NEWER } },
+      answer(OFFERED),
+      toastSuccess,
+      "TierPlan v0.4.0 is no longer skipped.",
+    ],
+  ])(
+    "names the version that was pressed in the toast of %s",
+    async (_name, body, button, meanwhile, end, toast, said) => {
+      let release: (r: Response | Promise<Response>) => void = () => {};
+      const waiting = () => new Promise<Response>((resolve) => (release = resolve));
+      skipAnswer = waiting;
+      undoAnswer = waiting;
+      await open(body);
+      press(button());
+      await waitFor(() => expect(writes()).toHaveLength(1));
+      stateAnswer = answer(meanwhile);
+      await act(() => queryClient.invalidateQueries({ queryKey: ["settings", "releases"] }));
+      await waitFor(() => expect(lines()[0]).toContain(NEWER));
+      await act(async () => release(end()));
+      await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+      expect(toast).toHaveBeenCalledWith(said);
+    },
+  );
+
   const UNREACHABLE = "Can't reach TierPlan. Check your connection and try again.";
   const FAILED = "Something went wrong. Try again.";
 
