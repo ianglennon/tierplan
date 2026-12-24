@@ -133,7 +133,8 @@ func (m *Manager) Status(ctx context.Context) (Status, error) {
 	now := m.clock.Now()
 	var active *RunView
 	m.mu.Lock()
-	if ar := m.active; ar != nil {
+	// A run whose job is still being started has no ID yet and is not shown.
+	if ar := m.active; ar != nil && ar.jobID != "" {
 		active = &RunView{
 			JobID: ar.jobID, Kind: ar.kind, Trigger: ar.trigger, Outcome: OutcomeRunning, Challenge: ar.challenge,
 			StartedAt: ar.startedAt,

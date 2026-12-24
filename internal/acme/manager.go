@@ -119,7 +119,7 @@ type Deps struct {
 	Store      *Store
 	Client     *Client
 	Challenges *Challenges
-	Jobs       *jobs.Hub
+	Jobs       JobStarter
 	Installer  Installer
 	// Clock is the only source of time; nil is the wall clock.
 	Clock stackops.Clock
@@ -210,6 +210,11 @@ type Manager struct {
 
 	// suggest is the last answer of the DNS-01 suggestion's host lookup (dns_status.go).
 	suggest suggestCache
+}
+
+// JobStarter starts the job of a run. It is the *jobs.Hub.
+type JobStarter interface {
+	StartFor(ctx context.Context, spec jobs.Spec, run func(ctx context.Context, r *jobs.Reporter)) (jobs.Job, error)
 }
 
 // activeRun is the one run in progress.
@@ -1005,7 +1010,9 @@ type runParams struct {
 }
 
 // startRun starts the one background run. The caller has checked that none is active; the check is
-// repeated under the lock that records the new one. ctx says who asked: an admin's request carries a
+// repeated under the lock that reserves the slot. The lock is not held while the job is started, since that
+// writes to the database and the status reads under the same lock; until the job has started the reserved run
+// has no job ID. ctx says who asked: an admin's request carries a
 // jobs.Request, so its run is refused when it cannot be recorded; the scheduler's contexts carry none. The
 // run itself takes nothing of ctx.
 func (m *Manager) startRun(ctx context.Context, p runParams) (RunStart, error) {
@@ -1013,18 +1020,20 @@ func (m *Manager) startRun(ctx context.Context, p runParams) (RunStart, error) {
 	if owner == "" {
 		owner = OwnerScheduler
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.active != nil || m.dnsBusy {
-		return RunStart{}, ErrRunActive
-	}
-	if m.unrecorded != nil {
-		return RunStart{}, errRunUnrecorded
-	}
 	if p.challenge == "" {
 		p.challenge = ChallengeHTTP01
 	}
 	ar := &activeRun{kind: p.req.Kind, trigger: p.trigger, challenge: p.challenge, startedAt: m.clock.Now()}
+	if err := m.reserve(ar); err != nil {
+		return RunStart{}, err
+	}
+	// Until there is a job, nothing else frees the slot: an error and a panic both do it here.
+	started := false
+	defer func() {
+		if !started {
+			m.free(ar)
+		}
+	}()
 	// An admin's run waits for its caller's run-started hook, so the caller's request row comes before the run's
 	// outcome row (audit.go). Any other run starts at once.
 	var hold *runHold
@@ -1042,9 +1051,35 @@ func (m *Manager) startRun(ctx context.Context, p runParams) (RunStart, error) {
 	if err != nil {
 		return RunStart{}, fmt.Errorf("start the certificate run: %w", err)
 	}
+	started = true
+	// A run that does not wait may have ended and freed the slot already: only its ID is set here.
+	m.mu.Lock()
 	ar.jobID = job.ID
-	m.active = ar
+	m.mu.Unlock()
 	return RunStart{JobID: job.ID, hold: hold}, nil
+}
+
+// reserve takes the single-run slot for ar.
+func (m *Manager) reserve(ar *activeRun) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active != nil || m.dnsBusy {
+		return ErrRunActive
+	}
+	if m.unrecorded != nil {
+		return errRunUnrecorded
+	}
+	m.active = ar
+	return nil
+}
+
+// free gives the slot back, when it is still ar's.
+func (m *Manager) free(ar *activeRun) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active == ar {
+		m.active = nil
+	}
 }
 
 // run is one run's own bookkeeping.
@@ -1061,11 +1096,7 @@ func (x *run) end(outcome string) {
 		return
 	}
 	x.ended = true
-	x.m.mu.Lock()
-	if x.m.active == x.ar {
-		x.m.active = nil
-	}
-	x.m.mu.Unlock()
+	x.m.free(x.ar)
 	if x.m.d.RunEnded != nil {
 		x.m.d.RunEnded(x.id, outcome)
 	}
