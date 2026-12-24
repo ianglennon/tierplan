@@ -6,6 +6,7 @@ package stackops_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // A job's items are stored for a week and shown to everyone who sees the environment (D-46). Here the engine repeats a
@@ -172,4 +174,63 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 		}
 		wantItemsWithout(t, job, systemToken)
 	})
+}
+
+// A start waits for the services, and what the swarm says of their tasks is kept with the job: masked with the stack's
+// secrets, and not at all when those cannot be read.
+func TestStartKeepsNoWordsItCannotMask(t *testing.T) {
+	t.Parallel()
+	for _, unreadable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("unreadable=%t", unreadable), func(t *testing.T) {
+			t.Parallel()
+			rig := newSwarmRig(t, nil)
+			st, store := rig.deployedStack(t, "lifecycle", lifecycleTwo, nil)
+			store.rev.Copy.Vars = []stacks.Var{{Name: "TOKEN", Value: jobTextSecret, Secret: true}}
+			if res, _ := rig.stop(t, st, store); !res.OK() {
+				t.Fatalf("stop = %+v", res)
+			}
+			store.unreadable = unreadable
+			clk := newStepClock()
+			rig.deps.Clock = clk
+			dead := dockertest.FakeServiceTask{Slot: 1, State: "failed", Desired: "shutdown", Err: "starting container failed: bad TOKEN=" + jobTextSecret}
+			rig.fake.SetServiceTasks("lifecycle_api", dead, dead)
+
+			id, res, done := startLifecycleJob(t, rig, stackops.LifecycleStart, st, "", store, stackops.Caller{})
+			clk.Tick(t, stackops.PollInterval)
+			job, err := rig.hub.Wait(testsupport.Context(t), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			testsupport.Await(t, "the start function to return", done)
+
+			if res.Code != stackops.CodeTasksFailed {
+				t.Fatalf("start = %+v, want tasks failed", *res)
+			}
+			tasks := 0
+			for _, it := range job.Items {
+				if it.Kind == stackops.KindTask {
+					tasks++
+				}
+				if unreadable && it.Detail != "" {
+					t.Errorf("item %s keeps words that could not be masked: %q", it.ID, it.Detail)
+				}
+			}
+			if tasks == 0 {
+				t.Errorf("no task item was shown: %+v", job.Items)
+			}
+			lines, _ := rig.hub.Output(id)
+			for _, l := range lines {
+				if strings.Contains(l.Text, jobTextSecret) {
+					t.Errorf("an output line holds the secret: %q", l.Text)
+				}
+			}
+			if unreadable {
+				if raw, _ := json.Marshal(job); strings.Contains(string(raw), jobTextSecret) {
+					t.Errorf("the job holds the secret: %s", raw)
+				}
+				return
+			}
+			wantItemsWithout(t, job, jobTextSecret)
+		})
+	}
 }

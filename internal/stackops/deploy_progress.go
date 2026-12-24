@@ -59,6 +59,8 @@ const (
 type progress struct {
 	r    *jobs.Reporter
 	mask func(string) string
+	// noWords drops the engine's texts altogether: the stack's secrets could not be read, so mask cannot hide them.
+	noWords bool
 	// added are the items this deploy added, in the order they were added.
 	added []addedItem
 
@@ -117,6 +119,14 @@ func (p *progress) detail(id, text string) {
 		return
 	}
 	p.r.Detail(id, p.mask(text))
+}
+
+// engineText is a text of the engine as the job may keep it: masked, or empty when the secrets to mask are not known.
+func (p *progress) engineText(text string) string {
+	if p.noWords {
+		return ""
+	}
+	return jobs.Clean(text, p.mask)
 }
 
 // add puts a waiting item in the job and remembers it under name, the name the engine knows the
@@ -295,7 +305,7 @@ func (p *progress) converging(name string, c Convergence, tasks []taskLine) {
 			continue
 		}
 		p.shown[tid] = t
-		detail := jobs.Clean(t.errText, p.mask)
+		detail := p.engineText(t.errText)
 		p.r.Update(tid, func(it *jobs.Item) {
 			it.State = jobs.ItemRunning
 			it.Result = map[string]string{"state": t.state, "node": t.node}
@@ -351,6 +361,9 @@ func (p *progress) unsettled(name, code, words string, result map[string]string)
 	}
 	delete(p.accepted, id)
 	p.endTasksLocked(id)
+	if p.noWords {
+		words = ""
+	}
 	p.detail(id, words)
 	if words != "" {
 		p.line("Service " + name + ": " + words)

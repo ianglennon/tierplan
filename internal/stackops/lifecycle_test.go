@@ -6,6 +6,7 @@ package stackops_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,9 +34,14 @@ type lifecycleStore struct {
 	have    bool
 	pins    map[string]string
 	stopped map[string]bool
+	// unreadable makes the read of the stack's secrets fail.
+	unreadable bool
 }
 
 func (s *lifecycleStore) StoredSecrets(context.Context, string) (stacks.Masker, error) {
+	if s.unreadable {
+		return stacks.Masker{}, errors.New("the definition cannot be read")
+	}
 	return stacks.NewMasker(s.rev.Copy.Vars, s.rev.Copy.Files), nil
 }
 

@@ -111,9 +111,9 @@ type lifecycle struct {
 }
 
 func (d Deps) newLifecycle(ctx context.Context, in LifecycleInput, r *jobs.Reporter) *lifecycle {
-	mask, words := d.stackText(ctx, in.Store, in.Stack)
+	mask, words, known := d.stackText(ctx, in.Store, in.Stack)
 	prog := newProgress(r, stacks.Masker{})
-	prog.mask = mask
+	prog.mask, prog.noWords = mask, !known
 	return &lifecycle{d: d, in: in, r: r, prog: prog, words: words, final: itemEnd{state: jobs.ItemDone}}
 }
 

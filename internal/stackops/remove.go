@@ -444,7 +444,7 @@ type removal struct {
 
 func (d Deps) newRemoval(ctx context.Context, in RemoveInput, r *jobs.Reporter) *removal {
 	specs := RemoveItemSpecs(in.Stack.Target, in.Volumes, in.KeepDefinition)
-	mask, words := d.stackText(ctx, in.Store, in.Stack)
+	mask, words, _ := d.stackText(ctx, in.Store, in.Stack)
 	x := &removal{d: d, in: in, r: r, mask: mask, words: words, ended: map[string]bool{}, labels: map[string]string{}, final: itemEnd{state: jobs.ItemDone}}
 	for _, s := range specs {
 		x.order = append(x.order, s.ID)

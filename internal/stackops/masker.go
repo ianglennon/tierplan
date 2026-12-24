@@ -71,15 +71,15 @@ func (r Repo) StoredSecrets(ctx context.Context, stackID string) (stacks.Masker,
 // stackText builds how an operation on an existing stack keeps text from the engine: mask hides the stack's secrets and
 // words are the engine's own words about an error. It is read before anything is changed, since a removal deletes the
 // definition. When the definition cannot be read the operation goes on and words is empty for every error: what the
-// engine said is then not stored.
-func (d Deps) stackText(ctx context.Context, store secretReader, st Stack) (mask func(string) string, words func(error) string) {
+// engine said is then not stored. known says which it was, for the texts that do not pass through words, such as a task's error.
+func (d Deps) stackText(ctx context.Context, store secretReader, st Stack) (mask func(string) string, words func(error) string, known bool) {
 	err := errors.New("stackops: no store to read the stack's secrets from")
 	if store != nil {
 		var m stacks.Masker
 		if m, err = store.StoredSecrets(ctx, st.ID); err == nil {
-			return m.Mask, engineWords
+			return m.Mask, engineWords, true
 		}
 	}
 	d.log().Warn("could not read a stack's secrets, so the engine's words are not kept", "environment", st.EnvID, "stack", st.Name, "error", err)
-	return stacks.Masker{}.Mask, func(error) string { return "" }
+	return stacks.Masker{}.Mask, func(error) string { return "" }, false
 }
