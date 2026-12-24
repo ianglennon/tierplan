@@ -1583,6 +1583,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
 	// The check for new TierPlan releases makes no request before it is run in the background below.
 	releases := buildReleases(st, inst, info.Path, bo.releaseCheck, log)
+	// A skip of the running version or of a lower one is over (D-30): removed before anything reads it.
+	if err := releases.ForgetInstalledSkip(ctx); err != nil {
+		log.Warn("release check: the skip of an installed release was not removed", "error", err)
+	}
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,

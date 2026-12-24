@@ -41,13 +41,48 @@ type standing struct {
 	notice string
 }
 
-func standingOf(Build, bool, string, Skip) standing { return standing{} }
+// standingOf is the one rule of offer, skip and notice, which State, Notes, Notice and SkipTx all
+// follow, so that About and the bell cannot say different things. offered is the stored offer. It is
+// none once the running version has reached it, and none is told while the check is off or on a build
+// that does not check. While a higher version is skipped no lower one is offered in its place, also
+// when the skipped one was withdrawn or no longer verifies (D-30). The skipped version itself stays
+// on offer and is no notice; a higher one is offered and told of again.
+func standingOf(build Build, enabled bool, offered string, skip Skip) standing {
+	var st standing
+	// semver puts an empty version below every other: with nothing skipped every offer is above it.
+	if !enabled || build.Unavailable != "" || semver.Compare(offered, build.Version) <= 0 {
+		return st
+	}
+	if semver.Compare(skip.Version, build.Version) > 0 && semver.Compare(skip.Version, offered) >= 0 {
+		st.skip = skip
+	}
+	if semver.Compare(offered, skip.Version) >= 0 {
+		st.offer = offered
+	}
+	if semver.Compare(offered, skip.Version) > 0 {
+		st.notice = offered
+	}
+	return st
+}
 
-// Notice is the version the bell tells of.
-func (s *Service) Notice(context.Context) (string, error) { return "", nil }
-
-// ForgetInstalledSkip removes a skip that is over.
-func (s *Service) ForgetInstalledSkip(context.Context) error { return nil }
+// ForgetInstalledSkip removes the skip once the running version is the skipped one or above it, so
+// that going back to an older TierPlan later tells of the release again (D-30). The server calls it at
+// start. It writes no audit entry, since nobody chose it. A build that does not check leaves the row:
+// it has no version to compare.
+func (s *Service) ForgetInstalledSkip(ctx context.Context) error {
+	if !s.Checks() {
+		return nil
+	}
+	skip, _, err := s.storedSkip(ctx, s.store.RQ)
+	if err != nil || !semver.IsValid(skip.Version) || semver.Compare(s.build.Version, skip.Version) < 0 {
+		return err
+	}
+	if err := s.store.Q.DeleteSetting(ctx, SettingSkip); err != nil {
+		return fmt.Errorf("delete %s: %w", SettingSkip, err)
+	}
+	s.log.Info("release check: the skip is removed, the skipped version or a higher one runs", "skipped", skip.Version, "running", s.build.Version)
+	return nil
+}
 
 // ErrNotOffered is what SkipTx answers for a version that is not the offered one.
 var ErrNotOffered = errors.New("that version is not the one on offer")
@@ -73,8 +108,8 @@ func (s *Service) SkipTx(ctx context.Context, tx *sql.Tx, version, userID, userN
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("read the release check state: %w", err)
 	}
-	// With no row the offer is empty.
-	if row.OfferedVersion != version || semver.Compare(version, s.build.Version) <= 0 {
+	// With no row the offer is empty, and so is what is on offer.
+	if standingOf(s.build, true, row.OfferedVersion, held).offer != version {
 		return false, ErrNotOffered
 	}
 	now := s.clock.Now().UTC()

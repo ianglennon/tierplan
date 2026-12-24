@@ -25,9 +25,11 @@ type State struct {
 	// Unavailable says why this build does not check (UnavailableNotRelease,
 	// UnavailableOtherSource); empty when it does.
 	Unavailable string
-	// Offer is the verified release newer than Running, with its v; empty when there is none.
+	// Offer is the verified release newer than Running, with its v; empty when there is none, and
+	// while a higher version than the one found is skipped.
 	Offer string
-	// Skip is the release an admin passed over; its Version is empty when there is none to tell of.
+	// Skip is the release an admin passed over, when it is the offered one or above it; its Version is
+	// empty when there is none to tell of.
 	Skip Skip
 	// Blocked is the highest release above Offer, or above Running when there is none, that the last
 	// round that did not fail would not offer (D-24).
@@ -44,7 +46,8 @@ type State struct {
 
 // State is what the check knows now. It reads the stored row on each call and keeps no copy, so
 // what it says is the same after a restart. The offer and what is blocked are derived against the
-// running version, so an offer that has been installed is gone without a request (D-16). A build that does not check says
+// running version, so an offer that has been installed is gone without a request (D-16), and with the
+// skipped version by standingOf, so undoing a skip offers again without one. A build that does not check says
 // only that, whatever an earlier build left in the database: semver puts every version above one it
 // cannot read, and an edge build sorts below the release it was built after. While the check is off
 // nothing it found is told either, so that no client can show an old result as current (D-20); the
@@ -67,21 +70,38 @@ func (s *Service) State(ctx context.Context) (State, error) {
 	}
 	st.LastCheckAt, st.LastOKAt = timeOf(row.LastCheckAt), timeOf(row.LastOkAt)
 	st.LastErrorCode = row.LastErrorCode
-	// semver puts an empty version below every other.
-	if semver.Compare(row.OfferedVersion, s.build.Version) > 0 {
-		st.Offer = row.OfferedVersion
-	}
 	skip, _, err := s.storedSkip(ctx, s.store.RQ)
 	if err != nil {
 		return State{}, err
 	}
-	if semver.Compare(skip.Version, s.build.Version) > 0 {
-		st.Skip = skip
-	}
+	stands := standingOf(s.build, true, row.OfferedVersion, skip)
+	st.Offer, st.Skip = stands.offer, stands.skip
+	// semver puts an empty version below every other.
 	if semver.Compare(row.BlockedVersion, s.build.Version) > 0 {
 		st.Blocked = BlockedRelease{Version: row.BlockedVersion, Reason: row.BlockedReason}
 	}
 	return st, nil
+}
+
+// Notice is the version an admin is told of without being asked, with its v; empty when there is
+// none: nothing newer, the offered release skipped, the check off or a build that does not check. It
+// reads two stored rows and starts no request.
+func (s *Service) Notice(ctx context.Context) (string, error) {
+	if !s.enabled() {
+		return "", nil
+	}
+	row, err := s.store.RQ.GetReleaseCheckState(ctx)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the release check state: %w", err)
+	}
+	skip, _, err := s.storedSkip(ctx, s.store.RQ)
+	if err != nil {
+		return "", err
+	}
+	return standingOf(s.build, true, row.OfferedVersion, skip).notice, nil
 }
 
 // ReleaseNotes are what is kept of the notes of one release.
@@ -106,7 +126,8 @@ type Notes struct {
 
 // Notes are the stored notes of the releases above the running version up to the offered one, newest
 // first. It makes no request. There are none without an offer, and so none while the check is off, on
-// a build that does not check, and once the offered release is the running one.
+// a build that does not check, once the offered release is the running one and while a higher version
+// than the one found is skipped. The skipped release that is on offer has its notes as any other.
 func (s *Service) Notes(ctx context.Context) (Notes, error) {
 	st, err := s.State(ctx)
 	if err != nil || st.Offer == "" {

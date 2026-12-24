@@ -62,8 +62,8 @@ type ReleaseStateBody struct {
 	LockVar           string                       `json:"lockVar,omitempty" doc:"The environment variable that fixes the switch; left out when it is not locked"`
 	Running           string                       `json:"running" doc:"The running version"`
 	UnavailableReason string                       `json:"unavailableReason" doc:"Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check"`
-	Offer             Nullable[ReleaseOfferBody]   `json:"offer" doc:"The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet or the check is off"`
-	Skip              Nullable[ReleaseSkipBody]    `json:"skip" doc:"The release an admin skipped, for the whole install; null when there is none or the check is off"`
+	Offer             Nullable[ReleaseOfferBody]   `json:"offer" doc:"The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet, a higher version than the one found is skipped or the check is off. A skipped release that is found stays the offer"`
+	Skip              Nullable[ReleaseSkipBody]    `json:"skip" doc:"The release an admin skipped, for the whole install, while it is the offer or above what the last check found; null when there is none, a higher version is offered or the check is off"`
 	Blocked           Nullable[ReleaseBlockedBody] `json:"blocked" doc:"The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off"`
 	LastCheckAt       string                       `json:"lastCheckAt,omitempty" format:"date-time" doc:"When the last check ended; absent when there has been none and while the check is off"`
 	LastOkAt          string                       `json:"lastOkAt,omitempty" format:"date-time" doc:"When the last check that did not fail ended; absent when there has been none and while the check is off"`
@@ -87,7 +87,7 @@ type ReleaseNotesBody struct {
 
 // ReleaseNotesListBody is the notes of the releases an upgrade to the offer would bring.
 type ReleaseNotesListBody struct {
-	Releases     []ReleaseNotesBody `json:"releases" nullable:"false" doc:"The releases above the running version up to the offered one, newest first, ten at most; empty when nothing is offered or the check is off"`
+	Releases     []ReleaseNotesBody `json:"releases" nullable:"false" doc:"The releases above the running version up to the offered one, a skipped one included, newest first, ten at most; empty when nothing is offered or the check is off"`
 	OlderOmitted bool               `json:"olderOmitted" doc:"True when there are more releases between the running version and the offer than are listed, all of them older"`
 }
 
@@ -199,6 +199,7 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 			"Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. " +
 			"Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. " +
 			"The list is empty when nothing is offered, while the check is off and on a build that does not check. " +
+			"A skipped release that is the offer has its notes listed as any other. " +
 			"409 " + problemReleaseCheckUnavailable + " when the server has no release check. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*ReleaseNotesOutput, error) {

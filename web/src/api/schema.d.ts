@@ -6411,7 +6411,7 @@ export interface paths {
         };
         /**
          * Get the release notes of the newer TierPlan releases
-         * @description The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. The list is empty when nothing is offered, while the check is off and on a build that does not check. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
+         * @description The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. The list is empty when nothing is offered, while the check is off and on a build that does not check. A skipped release that is the offer has its notes listed as any other. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
          */
         get: operations["getReleaseNotes"];
         put?: never;
@@ -15041,7 +15041,7 @@ export interface components {
         ReleaseNotesListBody: {
             /** @description True when there are more releases between the running version and the offer than are listed, all of them older */
             olderOmitted: boolean;
-            /** @description The releases above the running version up to the offered one, newest first, ten at most; empty when nothing is offered or the check is off */
+            /** @description The releases above the running version up to the offered one, a skipped one included, newest first, ten at most; empty when nothing is offered or the check is off */
             releases: components["schemas"]["ReleaseNotesBody"][];
         };
         ReleaseOfferBody: {
@@ -15082,11 +15082,11 @@ export interface components {
             lockVar?: string;
             /** @description True while the TIERPLAN_RELEASE_CHECK environment variable fixes the switch */
             locked: boolean;
-            /** @description The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet or the check is off */
+            /** @description The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet, a higher version than the one found is skipped or the check is off. A skipped release that is found stays the offer */
             offer: components["schemas"]["ReleaseOfferBody"] | null;
             /** @description The running version */
             running: string;
-            /** @description The release an admin skipped, for the whole install; null when there is none or the check is off */
+            /** @description The release an admin skipped, for the whole install, while it is the offer or above what the last check found; null when there is none, a higher version is offered or the check is off */
             skip: components["schemas"]["ReleaseSkipBody"] | null;
             /** @description The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed */
             storedEnabled: boolean;
