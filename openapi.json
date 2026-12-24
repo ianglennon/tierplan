@@ -18729,6 +18729,30 @@
         ],
         "type": "object"
       },
+      "ReleaseSkipBody": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "When it was skipped",
+            "format": "date-time",
+            "type": "string"
+          },
+          "userName": {
+            "description": "Who skipped it, by the name they had then",
+            "type": "string"
+          },
+          "version": {
+            "description": "The skipped release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "userName",
+          "at"
+        ],
+        "type": "object"
+      },
       "ReleaseStateBody": {
         "additionalProperties": false,
         "properties": {
@@ -18788,6 +18812,17 @@
             "description": "The running version",
             "type": "string"
           },
+          "skip": {
+            "description": "The release an admin skipped, for the whole install; null when there is none or the check is off",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseSkipBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "storedEnabled": {
             "description": "The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed",
             "type": "boolean"
@@ -18804,6 +18839,7 @@
           "running",
           "unavailableReason",
           "offer",
+          "skip",
           "blocked",
           "lastErrorCode",
           "checking"
@@ -23163,6 +23199,21 @@
         "required": [
           "idleMinutes",
           "maxPerUser"
+        ],
+        "type": "object"
+      },
+      "SkipReleaseInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The release to skip, with its v, such as v0.5.0: the version the offer named when it was read",
+            "maxLength": 64,
+            "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
         ],
         "type": "object"
       },
@@ -62581,6 +62632,104 @@
           }
         ],
         "summary": "Get the release notes of the newer TierPlan releases",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases/skip": {
+      "delete": {
+        "description": "Takes the skip back, whoever made it, also while the check is off. With nothing skipped it answers 200 and writes no audit entry; otherwise it is audited as release.version_unskipped with the version. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.",
+        "operationId": "unskipRelease",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Undo the skip of a TierPlan release",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      },
+      "put": {
+        "description": "Passes over the offered release for the whole install, with who and when. version is the version the offer named when it was read: 409 release_not_offered when it is not the offered one any more, and then nothing is skipped. A skip of the version that is skipped already answers 200, keeps the first person and time and is not audited. Each skip is audited as release.version_skipped with the version. 409 release_check_off while the check is off, and 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.",
+        "operationId": "skipRelease",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipReleaseInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Skip one TierPlan release",
         "tags": [
           "settings"
         ],

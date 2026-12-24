@@ -27,6 +27,8 @@ type State struct {
 	Unavailable string
 	// Offer is the verified release newer than Running, with its v; empty when there is none.
 	Offer string
+	// Skip is the release an admin passed over; its Version is empty when there is none to tell of.
+	Skip Skip
 	// Blocked is the highest release above Offer, or above Running when there is none, that the last
 	// round that did not fail would not offer (D-24).
 	Blocked BlockedRelease
@@ -68,6 +70,13 @@ func (s *Service) State(ctx context.Context) (State, error) {
 	// semver puts an empty version below every other.
 	if semver.Compare(row.OfferedVersion, s.build.Version) > 0 {
 		st.Offer = row.OfferedVersion
+	}
+	skip, _, err := s.storedSkip(ctx, s.store.RQ)
+	if err != nil {
+		return State{}, err
+	}
+	if semver.Compare(skip.Version, s.build.Version) > 0 {
+		st.Skip = skip
 	}
 	if semver.Compare(row.BlockedVersion, s.build.Version) > 0 {
 		st.Blocked = BlockedRelease{Version: row.BlockedVersion, Reason: row.BlockedReason}

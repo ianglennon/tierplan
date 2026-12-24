@@ -6422,6 +6422,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/releases/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Skip one TierPlan release
+         * @description Passes over the offered release for the whole install, with who and when. version is the version the offer named when it was read: 409 release_not_offered when it is not the offered one any more, and then nothing is skipped. A skip of the version that is skipped already answers 200, keeps the first person and time and is not audited. Each skip is audited as release.version_skipped with the version. 409 release_check_off while the check is off, and 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.
+         */
+        put: operations["skipRelease"];
+        post?: never;
+        /**
+         * Undo the skip of a TierPlan release
+         * @description Takes the skip back, whoever made it, also while the check is off. With nothing skipped it answers 200 and writes no audit entry; otherwise it is audited as release.version_unskipped with the version. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
+         */
+        delete: operations["unskipRelease"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -15024,6 +15048,17 @@ export interface components {
             /** @description The release, with its v, such as v0.5.0 */
             version: string;
         };
+        ReleaseSkipBody: {
+            /**
+             * Format: date-time
+             * @description When it was skipped
+             */
+            at: string;
+            /** @description Who skipped it, by the name they had then */
+            userName: string;
+            /** @description The skipped release, with its v, such as v0.5.0 */
+            version: string;
+        };
         ReleaseStateBody: {
             /** @description The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off */
             blocked: components["schemas"]["ReleaseBlockedBody"] | null;
@@ -15051,6 +15086,8 @@ export interface components {
             offer: components["schemas"]["ReleaseOfferBody"] | null;
             /** @description The running version */
             running: string;
+            /** @description The release an admin skipped, for the whole install; null when there is none or the check is off */
+            skip: components["schemas"]["ReleaseSkipBody"] | null;
             /** @description The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed */
             storedEnabled: boolean;
             /** @description Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check */
@@ -16825,6 +16862,10 @@ export interface components {
              * @description The most open shells one person may hold across all environments
              */
             maxPerUser: number;
+        };
+        SkipReleaseInputBody: {
+            /** @description The release to skip, with its v, such as v0.5.0: the version the offer named when it was read */
+            version: string;
         };
         SmallSubnetsBody: {
             /** @description True when a stack deployed here gets a small subnet of its own for its networks */
@@ -36177,6 +36218,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseNotesListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    skipRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipReleaseInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    unskipRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
                 };
             };
             /** @description Error */

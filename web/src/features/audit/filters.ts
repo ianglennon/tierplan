@@ -286,6 +286,9 @@ export const KNOWN_ACTIONS: readonly string[] = [
   // The scan gate (Phase 35): a block it recorded and an override that let one through.
   "vuln.override_used",
   "vuln.block_recorded",
+  // The release check (Phase 50): a version of TierPlan an admin skipped, and the undo.
+  "release.version_skipped",
+  "release.version_unskipped",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped

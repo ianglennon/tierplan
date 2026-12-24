@@ -84,6 +84,10 @@
       "settings": {
         "updated": "Updated settings"
       },
+      "release": {
+        "version_skipped": "Skipped a TierPlan release",
+        "version_unskipped": "Undid a skipped TierPlan release"
+      },
       "environment": {
         "added": "Added environment",
         "renamed": "Renamed environment",

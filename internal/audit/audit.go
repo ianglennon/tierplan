@@ -311,6 +311,15 @@ const (
 	ActionImageBulkUpdated = "image.bulk_updated"
 )
 
+// The release check actions (Phase 50, REL-05). They are instance-level: the target is TargetType and TargetID
+// "settings" and none carries an environment.
+const (
+	// An admin skipped one release of TierPlan for the whole install, or took the skip back (D-29). The entry names the
+	// version. A skip the start removes, because that version runs, writes none (D-30).
+	ActionReleaseVersionSkipped   = "release.version_skipped"
+	ActionReleaseVersionUnskipped = "release.version_unskipped"
+)
+
 // The HTTPS and Let's Encrypt actions (Phase 17, SET-04). They are instance-level: the target of every row is
 // TargetType "https", TargetID "https", and none carries an environment. A run's outcome (issued, renewed, run_failed)
 // is written by the system principal SystemACME; an admin who started the run is named only in the detail started_by.

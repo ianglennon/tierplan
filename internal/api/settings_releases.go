@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -31,11 +32,20 @@ const (
 	// problemReleaseCheckLocked is the 409 every write to the switch answers with while
 	// TIERPLAN_RELEASE_CHECK fixes it (D-19).
 	problemReleaseCheckLocked = "release_check_locked"
+	// problemReleaseNotOffered is the 409 of a skip of a version that is not the offered one (D-30).
+	problemReleaseNotOffered = "release_not_offered"
 )
 
 // ReleaseOfferBody is a release that can be installed.
 type ReleaseOfferBody struct {
 	Version string `json:"version" doc:"The release, with its v, such as v0.5.0"`
+}
+
+// ReleaseSkipBody is a release an admin passed over.
+type ReleaseSkipBody struct {
+	Version  string `json:"version" doc:"The skipped release, with its v, such as v0.5.0"`
+	UserName string `json:"userName" doc:"Who skipped it, by the name they had then"`
+	At       string `json:"at" format:"date-time" doc:"When it was skipped"`
 }
 
 // ReleaseBlockedBody is a newer release that is not offered.
@@ -53,6 +63,7 @@ type ReleaseStateBody struct {
 	Running           string                       `json:"running" doc:"The running version"`
 	UnavailableReason string                       `json:"unavailableReason" doc:"Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check"`
 	Offer             Nullable[ReleaseOfferBody]   `json:"offer" doc:"The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet or the check is off"`
+	Skip              Nullable[ReleaseSkipBody]    `json:"skip" doc:"The release an admin skipped, for the whole install; null when there is none or the check is off"`
 	Blocked           Nullable[ReleaseBlockedBody] `json:"blocked" doc:"The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off"`
 	LastCheckAt       string                       `json:"lastCheckAt,omitempty" format:"date-time" doc:"When the last check ended; absent when there has been none and while the check is off"`
 	LastOkAt          string                       `json:"lastOkAt,omitempty" format:"date-time" doc:"When the last check that did not fail ended; absent when there has been none and while the check is off"`
@@ -95,10 +106,26 @@ type UpdateReleaseSettingsInput struct {
 	}
 }
 
+// SkipReleaseInput passes over one version.
+type SkipReleaseInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	Body      struct {
+		Version string `json:"version" required:"true" maxLength:"64" pattern:"^v[0-9]+\\.[0-9]+\\.[0-9]+$" doc:"The release to skip, with its v, such as v0.5.0: the version the offer named when it was read"`
+	}
+}
+
+// UnskipReleaseInput takes the skip back.
+type UnskipReleaseInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+}
+
 // RegisterReleaseSettings registers GET and PUT /api/settings/releases, GET
 // /api/settings/releases/notes and POST /api/settings/releases/check: whether there is a newer
-// TierPlan, what it changes, the switch of the check, and asking again (REL-01 to REL-04). All need a global settings permission, which no token ever
-// holds (D-25). With no release check in the dependencies the routes are there all the same, so that
+// TierPlan, what it changes, the switch of the check, and asking again (REL-01 to REL-04), and PUT and DELETE
+// /api/settings/releases/skip: passing over one version and taking that back (REL-05). All need a global settings
+// permission, which no token ever holds (D-25). With no release check in the dependencies the routes are there all the same, so that
 // the document is complete, and answer 409.
 func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 	if d.Log == nil {
@@ -125,6 +152,9 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		}
 		if s.Offer != "" {
 			b.Offer = Some(ReleaseOfferBody{Version: s.Offer})
+		}
+		if s.Skip.Version != "" {
+			b.Skip = Some(ReleaseSkipBody{Version: s.Skip.Version, UserName: s.Skip.UserName, At: s.Skip.At.UTC().Format(time.RFC3339Nano)})
 		}
 		if s.Blocked.Version != "" {
 			b.Blocked = Some(ReleaseBlockedBody{Version: s.Blocked.Version, Reason: s.Blocked.Reason})
@@ -246,6 +276,92 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		// After the switch is in force: off ends the round under way, on starts one.
 		d.Releases.SwitchChanged(in.Body.Enabled)
 		return current(ctx)
+	})
+
+	// write makes one change of the skip, and its audit entry when it changed something, in one
+	// transaction, and answers the state after it.
+	write := func(ctx context.Context, userAgent, action string, change func(*sql.Tx, audit.Actor) (version string, changed bool, err error)) (*ReleaseStateOutput, error) {
+		if d.Releases == nil {
+			return nil, unavailable()
+		}
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		fail := func(what string, err error) error {
+			d.Log.Error("release check settings request failed", "step", what, "error", err)
+			return huma.Error500InternalServerError("internal error")
+		}
+		// The switch cannot turn between asking it and the commit.
+		mu.Lock()
+		defer mu.Unlock()
+		tx, err := d.Store.Write.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, fail("begin", err)
+		}
+		defer func() { _ = tx.Rollback() }() // a no-op once committed
+		version, changed, err := change(tx, p.AuditActor())
+		switch {
+		case errors.Is(err, release.ErrUnavailable):
+			return nil, unavailable()
+		case errors.Is(err, release.ErrOff):
+			return nil, httpx.Problem(http.StatusConflict, problemReleaseCheckOff, "The check for new TierPlan releases is off.")
+		case errors.Is(err, release.ErrNotOffered):
+			return nil, httpx.Problem(http.StatusConflict, problemReleaseNotOffered, "That version is not on offer any more, so nothing was skipped.")
+		case err != nil:
+			return nil, fail(action, err)
+		}
+		if changed {
+			details := map[string]string{}
+			if version != "" {
+				details["version"] = version
+			}
+			if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
+				Actor: p.AuditActor(), Action: action, TargetType: targetSettings, TargetID: targetSettings,
+				Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: userAgent,
+				Details: details,
+			}); err != nil {
+				return nil, fail("audit the skip", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fail("commit", err)
+		}
+		return current(ctx)
+	}
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "skipRelease",
+		Method:      http.MethodPut,
+		Path:        "/api/settings/releases/skip",
+		Summary:     "Skip one TierPlan release",
+		Description: "Passes over the offered release for the whole install, with who and when. version is the version the offer named when it was read: " +
+			"409 " + problemReleaseNotOffered + " when it is not the offered one any more, and then nothing is skipped. " +
+			"A skip of the version that is skipped already answers 200, keeps the first person and time and is not audited. " +
+			"Each skip is audited as release.version_skipped with the version. " +
+			"409 " + problemReleaseCheckOff + " while the check is off, and 409 " + problemReleaseCheckUnavailable +
+			" when this server does not check for releases. Needs settings.write; no API token holds it.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, in *SkipReleaseInput) (*ReleaseStateOutput, error) {
+		return write(ctx, in.UserAgent, audit.ActionReleaseVersionSkipped, func(tx *sql.Tx, who audit.Actor) (string, bool, error) {
+			changed, err := d.Releases.SkipTx(ctx, tx, in.Body.Version, who.ID, who.Name)
+			return in.Body.Version, changed, err
+		})
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "unskipRelease",
+		Method:      http.MethodDelete,
+		Path:        "/api/settings/releases/skip",
+		Summary:     "Undo the skip of a TierPlan release",
+		Description: "Takes the skip back, whoever made it, also while the check is off. With nothing skipped it answers 200 and writes no audit entry; " +
+			"otherwise it is audited as release.version_unskipped with the version. " +
+			"409 " + problemReleaseCheckUnavailable + " when the server has no release check. Needs settings.write; no API token holds it.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, in *UnskipReleaseInput) (*ReleaseStateOutput, error) {
+		return write(ctx, in.UserAgent, audit.ActionReleaseVersionUnskipped, func(tx *sql.Tx, _ audit.Actor) (string, bool, error) {
+			return d.Releases.UnskipTx(ctx, tx)
+		})
 	})
 
 	httpx.Register(r, huma.Operation{
