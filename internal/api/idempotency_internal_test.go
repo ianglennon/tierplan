@@ -950,7 +950,11 @@ func TestIdempotencyHelperMarksEveryAnswerToARepeat(t *testing.T) {
 
 	// A second process on the record: its hub does not hold the job, which still reads running, so it asks the record.
 	next := newKeyRig(t, st, func(d *JobsDeps) {
-		d.Store = unreadableJobs{d.Store.(*jobstore.Store)}
+		record, ok := d.Store.(*jobstore.Store)
+		if !ok {
+			t.Fatalf("the rig's record is a %T", d.Store)
+		}
+		d.Store = unreadableJobs{record}
 	})
 	rec := next.send(probeRequest{keys: key("k")})
 	assertRefused(t, rec, http.StatusServiceUnavailable, problemJobsUnavail)
