@@ -469,7 +469,9 @@ once it is back to see them.
 
 Every deploy is stored as a **revision** of the stack: its compose file, its other files, its variables, the image
 digests it pinned and the compose file as it was rendered. The **History** tab, after Editor, lists them newest
-first. History only grows: nothing is rewritten, and a roll back adds a revision of its own.
+first. History only grows: nothing is rewritten, and a roll back adds a revision of its own. A deploy or a roll back
+that is refused before it starts (too many jobs running, or the job cannot be recorded) tried nothing: it leaves no
+revision, and the draft and the version a roll back offers stay as they were.
 
 | Column | Shows |
 |--------|-------|

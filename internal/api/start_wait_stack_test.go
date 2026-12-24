@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/api"
@@ -307,7 +306,7 @@ func TestStartWaitStackRemovalOfAnEnvironmentThatGoesAway(t *testing.T) {
 	}
 }
 
-// A deploy whose job cannot be written is refused: 503, the revision failed and the lock free. A deploy the server makes for
+// A deploy whose job cannot be written is refused: 503, no revision kept and the lock free. A deploy the server makes for
 // itself, as a git poll or a webhook does, runs all the same and is charged to no token (D-08).
 func TestStartWaitStackSystemDeployRunsUnrecorded(t *testing.T) {
 	t.Parallel()
@@ -328,8 +327,8 @@ func TestStartWaitStackSystemDeployRunsUnrecorded(t *testing.T) {
 	if got := problemDetail(t, rec); got != notRecordedDetail {
 		t.Errorf("detail = %q, want %q", got, notRecordedDetail)
 	}
-	if revs := f.revisions(t, st.ID); len(revs) != 1 || revs[0].Outcome != "failed" {
-		t.Errorf("revisions = %+v, want the one, failed", revs)
+	if revs := f.revisions(t, st.ID); len(revs) != 0 {
+		t.Errorf("revisions = %+v, want none for a deploy that was refused", revs)
 	}
 	assertNoLock(t, f, e.ID)
 	if n := f.jobWaits.Held(); n != 0 {
@@ -349,7 +348,7 @@ func TestStartWaitStackSystemDeployRunsUnrecorded(t *testing.T) {
 			t.Errorf("%s: job = %+v (found %v), want no token", trigger, job, ok)
 		}
 	}
-	if revs := f.revisions(t, st.ID); !slices.Equal([]string{revs[1].Outcome, revs[2].Outcome}, []string{"good", "good"}) {
+	if revs := f.revisions(t, st.ID); len(revs) != 2 || revs[0].Outcome != "good" || revs[1].Outcome != "good" {
 		t.Errorf("revisions = %+v, want the two system deploys good", revs)
 	}
 }

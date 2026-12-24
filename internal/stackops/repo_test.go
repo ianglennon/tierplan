@@ -1012,6 +1012,66 @@ func TestRebaseDraftMovesWhereTheDraftStartedAndTouchesNothingElse(t *testing.T)
 	}
 }
 
+// The draft an accepted deploy took is rebased with what was saved on top of it; one discarded and written anew is not.
+func TestRebaseDeployedDraftMovesOnlyTheDraftThatWasDeployed(t *testing.T) {
+	t.Parallel()
+	f := newRepo(t)
+	ctx := context.Background()
+	st, _, _ := f.repo.CreateStack(ctx, f.envID, "web", stacks.TargetSwarm, "ada", stacks.WorkingCopy{Files: []stacks.File{compose("one")}})
+	deployed, err := f.repo.Draft(ctx, st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.repo.SaveDraft(ctx, st.ID, deployed.Version, "cy", stacks.WorkingCopy{Files: []stacks.File{compose("two")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.RebaseDeployedDraft(ctx, deployed.ID, 1); err != nil {
+		t.Fatalf("RebaseDeployedDraft: %v", err)
+	}
+	if got, _ := f.repo.Draft(ctx, st.ID); got.BaseSeq != 1 {
+		t.Errorf("base of a draft saved on top of the deployed one = %d, want 1", got.BaseSeq)
+	}
+
+	_, _, err = f.repo.DiscardDraft(ctx, st.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, _, err := f.repo.SaveDraft(ctx, st.ID, 0, "cy", stacks.WorkingCopy{Files: []stacks.File{compose("three")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.repo.RebaseDeployedDraft(ctx, deployed.ID, 2); err != nil {
+		t.Fatalf("RebaseDeployedDraft: %v", err)
+	}
+	if got, _ := f.repo.Draft(ctx, st.ID); got.BaseSeq != fresh.BaseSeq {
+		t.Errorf("base of a draft written anew = %d, want it still %d", got.BaseSeq, fresh.BaseSeq)
+	}
+}
+
+// Only a pending revision can be taken out of the history.
+func TestDeletePendingRevisionKeepsOneThatEnded(t *testing.T) {
+	t.Parallel()
+	f := newRepo(t)
+	ctx := context.Background()
+	st, _, _ := f.repo.CreateStack(ctx, f.envID, "web", stacks.TargetSwarm, "ada", stacks.WorkingCopy{Files: []stacks.File{compose("one")}})
+	ended := goodRevision(t, f, st.ID, "ada")
+	pending, err := f.repo.NewRevision(ctx, st.ID, "ada", stackops.OriginDeploy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{ended.ID, pending.ID} {
+		if err := f.repo.DeletePendingRevision(ctx, id); err != nil {
+			t.Fatalf("DeletePendingRevision: %v", err)
+		}
+	}
+	if _, err := f.repo.Revision(ctx, st.ID, ended.Seq); err != nil {
+		t.Errorf("the good revision: %v, want it kept", err)
+	}
+	if _, err := f.repo.Revision(ctx, st.ID, pending.Seq); !errors.Is(err, stackops.ErrRevisionNotFound) {
+		t.Errorf("the pending revision: %v, want ErrRevisionNotFound", err)
+	}
+}
+
 func TestRebaseDraftAtMovesTheBaseForwardOnlyAtTheVersion(t *testing.T) {
 	t.Parallel()
 	f := newRepo(t)

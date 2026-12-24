@@ -242,7 +242,7 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. " +
 			"A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. " +
 			"A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. " + stackJobLimits +
-			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and the revision made for it reads failed. " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and no revision is kept. " +
 			"Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. " +
 			"Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). " +
 			"With mode update, only the services named in services take a newly looked-up digest (the ones the review chose, sent as pins) and every other service keeps the digest it runs; a request that names no service, or one the stack does not have, is 422 services_invalid and nothing is stored. " +
@@ -268,7 +268,7 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"A stack of a standalone host rolls back the same way, through the Compose SDK: the containers whose configuration differs are recreated from the images the revision stored, networks and volumes a later revision added stay on the host, and the foreign-project check is made before anything is written. " +
 			"With mode restore, the roll back puts the deployed revision back to undo what was changed outside the stack (drift): revision must be the deployed one (409 deployed_changed when it is not, 409 no_deployed_revision when the stack has none, 422 revision_required without it), it is audited as stack.deployed with the mode restore and the job's mode is restore. Everything else is a roll back's, and it is recorded as a revision of origin rollback restoring the deployed one. " +
 			stackJobLimits +
-			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and the revision made for it reads failed. " +
+			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and no revision is kept. " +
 			"A roll back is only ever sent by a person; nothing rolls a stack back by itself. Needs stacks.deploy (Operator).",
 		Tags: []string{"stacks"}, DefaultStatus: http.StatusAccepted,
 	}, rbac.Requirement{Perm: rbac.PermStacksDeploy, Scope: rbac.ScopeEnvironment},
@@ -458,7 +458,7 @@ func (o deployOpts) recordTrigger(ctx context.Context, d StacksDeps, envID strin
 		return nil
 	}
 	if err := repo.SetSyncTrigger(ctx, rev.ID, o.Trigger); err != nil {
-		_ = repo.SetOutcome(context.WithoutCancel(ctx), rev.ID, stackops.OutcomeFailed, "", "")
+		dropRevision(ctx, d, rev.StackID, *rev)
 		return stackInternal(d, "record the trigger", envID, err)
 	}
 	rev.SyncTrigger = o.Trigger
@@ -640,12 +640,6 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 	if err := o.recordTrigger(ctx, d, env.ID, repo, &rev); err != nil {
 		return nil, err
 	}
-	// The draft is now the content of this revision, so it starts from it: the next review does not
-	// take this deploy for one made by someone else.
-	if err := repo.RebaseDraft(ctx, st.ID, rev.Seq); err != nil {
-		_ = repo.SetOutcome(context.WithoutCancel(ctx), rev.ID, stackops.OutcomeFailed, "", "")
-		return nil, stackInternal(d, "rebase the draft", env.ID, err)
-	}
 	// The masked rendering is what the next review compares its own with. It is stored before the
 	// job starts, with the images this deploy was told to use, and again when the deploy ends good,
 	// with the images it ran with.
@@ -678,6 +672,7 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 			d.ops().DeploySwarm(jctx, swarmIn, r)
 		},
 		rendering: rendering, release: release, owned: &jobOwnsLock,
+		accepted: rebaseDeployed(d, repo, st.ID, draft.ID, rev.Seq),
 	})
 	if err != nil {
 		return nil, err
@@ -824,10 +819,6 @@ func deployStandaloneStack(ctx context.Context, d StacksDeps, p, viewer *rbac.Pr
 	if err := o.recordTrigger(ctx, d, env.ID, repo, &rev); err != nil {
 		return nil, err
 	}
-	if err := repo.RebaseDraft(ctx, st.ID, rev.Seq); err != nil {
-		_ = repo.SetOutcome(context.WithoutCancel(ctx), rev.ID, stackops.OutcomeFailed, "", "")
-		return nil, stackInternal(d, "rebase the draft", env.ID, err)
-	}
 	rendering := revisionRendering{repo: repo, loaded: checked.Loaded, masker: masker}
 	var startPins map[string]stacks.LivePin
 	if body.Pins != nil {
@@ -860,7 +851,32 @@ func deployStandaloneStack(ctx context.Context, d StacksDeps, p, viewer *rbac.Pr
 			d.ops().DeployStandalone(jctx, standaloneIn, r)
 		},
 		rendering: rendering, release: release, owned: &jobOwnsLock,
+		accepted: rebaseDeployed(d, repo, st.ID, draft.ID, rev.Seq),
 	})
+}
+
+// rebaseDeployed is what an accepted deploy of the draft does to it: the draft is now the content of revision seq, so it
+// starts from it and the next review does not take this deploy for one made by someone else. A deploy that is refused
+// never gets here, and leaves the draft's base as it was. A failure is logged: the draft keeps its older base, and its
+// next deploy asks the person to confirm.
+func rebaseDeployed(d StacksDeps, repo stackops.Repo, stackID, draftID string, seq int64) func(context.Context) {
+	return func(ctx context.Context) {
+		if err := repo.RebaseDeployedDraft(ctx, draftID, seq); err != nil {
+			d.Log.Warn("could not rebase the draft of a deployed stack", "stack", stackID, "revision", seq, "error", err)
+		}
+	}
+}
+
+// dropRevision removes the revision of an operation that was refused before it could start (DeletePendingRevision). A
+// stop, a start and a removal take none. A failure is logged: the revision then stays pending in the history.
+func dropRevision(ctx context.Context, d StacksDeps, stackID string, rev stackops.Snapshot) {
+	if rev.ID == "" {
+		return
+	}
+	repo := d.repo()
+	if err := repo.DeletePendingRevision(context.WithoutCancel(ctx), rev.ID); err != nil {
+		d.Log.Error("could not remove the revision of a refused operation", "stack", stackID, "revision", rev.Seq, "error", err)
+	}
 }
 
 // rollbackStack redeploys the last version of a stack that ran well. It is judged like a deploy and runs
@@ -1218,12 +1234,6 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	if kind == "" {
 		kind = stackDeployJobKind
 	}
-	// A stop and a start take no revision; there is none to mark failed.
-	failRevision := func() {
-		if l.rev.ID != "" {
-			_ = repo.SetOutcome(reqCtx, l.rev.ID, stackops.OutcomeFailed, "", "")
-		}
-	}
 	meta := map[string]string{
 		metaStackID: l.st.ID, metaStackName: l.st.Name, metaMode: l.mode, metaStartedBy: l.p.Name, metaEnvName: l.env.Name,
 	}
@@ -1268,11 +1278,11 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 		_ = runStackDeploy(jctx, d, l, r)
 	})
 	if errors.Is(err, jobs.ErrTooMany) {
-		failRevision()
+		dropRevision(reqCtx, d, l.st.ID, l.rev)
 		return nil, httpx.TooManyJobs(problemTooManyDeploys, "You already have 5 jobs running. Wait for one to finish.")
 	}
 	if err != nil {
-		failRevision()
+		dropRevision(reqCtx, d, l.st.ID, l.rev)
 		return nil, stackInternal(d, "start the deploy job", l.env.ID, err)
 	}
 	// The job owns the lock now, and the holder can name it.
@@ -1280,9 +1290,12 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 	d.Locks.Attach(l.env.ID, job.ID)
 	row, err := repo.StartDeploy(reqCtx, l.st.ID, l.env.ID, l.kind, l.rev.Seq, job.ID, l.p.Name)
 	if err != nil {
+		// The job has started and stays on record, cancelled: it no longer names the revision that is removed, whose
+		// number the next one takes. Both are done before the job may run and free the lock.
+		d.Jobs.DropMeta(job.ID, metaRecorded)
+		dropRevision(reqCtx, d, l.st.ID, l.rev)
 		_ = d.Jobs.Cancel(job.ID)
 		close(ready)
-		failRevision()
 		return nil, stackInternal(d, "record the deploy", l.env.ID, err)
 	}
 	deploy = row

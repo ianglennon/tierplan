@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/jobs"
-	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stackops/stackopstest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -256,26 +255,11 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 		},
 		"deploy": func(t *testing.T, f *envFix, _ envBody) {
 			t.Helper()
-			repo := stackops.Repo{Store: f.st, Vault: f.v}
-			var stackID string
-			if err := f.st.Read.QueryRow(`SELECT id FROM stacks`).Scan(&stackID); err != nil {
-				t.Fatal(err)
+			if n := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision'`); n != 0 {
+				t.Errorf("%d revisions are kept for a deploy that was refused, want none", n)
 			}
-			rev, err := repo.Revision(context.Background(), stackID, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if rev.Outcome != stackops.OutcomeFailed {
-				t.Errorf("the revision's outcome = %q, want %q", rev.Outcome, stackops.OutcomeFailed)
-			}
-			if row, found, err := repo.LatestDeploy(context.Background(), stackID); err != nil || found {
-				t.Errorf("a deploy is on record: %+v (%v), want none", row, err)
-			}
-		},
-		"roll back": func(t *testing.T, f *envFix, _ envBody) {
-			t.Helper()
-			if n := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision' AND outcome = ?`, stackops.OutcomePending); n != 0 {
-				t.Errorf("%d revisions read as still deploying, want none", n)
+			if n := f.count(t, `SELECT COUNT(*) FROM stack_deploys`); n != 0 {
+				t.Errorf("%d deploys are on record, want none", n)
 			}
 		},
 		"stop": func(t *testing.T, f *envFix, _ envBody) {
@@ -309,9 +293,6 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 			t.Helper()
 			if n := f.count(t, `SELECT COUNT(*) FROM image_update_runs`); n != 0 {
 				t.Errorf("%d update runs are on record, want none", n)
-			}
-			if n := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision' AND outcome = ?`, stackops.OutcomePending); n != 0 {
-				t.Errorf("%d revisions read as still deploying, want none", n)
 			}
 			if n := len(f.fake.ServiceUpdates()); n != 0 {
 				t.Errorf("%d service updates, want none", n)
@@ -350,6 +331,7 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				}
 				audited := f.count(t, `SELECT COUNT(*) FROM audit_log`)
 				deploys := f.count(t, `SELECT COUNT(*) FROM stack_deploys`)
+				revisions := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision'`)
 				before := len(f.jobHub.List(func(jobs.Job) bool { return true }))
 				record.fail.Store(true)
 
@@ -385,6 +367,9 @@ func TestStartNotRecordedLeavesNothing(t *testing.T) {
 				}
 				if got := f.count(t, `SELECT COUNT(*) FROM stack_deploys`); got != deploys {
 					t.Errorf("deploy rows went from %d to %d, want none for a start that was refused", deploys, got)
+				}
+				if got := f.count(t, `SELECT COUNT(*) FROM stack_snapshots WHERE kind = 'revision'`); got != revisions {
+					t.Errorf("revisions went from %d to %d, want none kept for a start that was refused", revisions, got)
 				}
 				if held, ok := f.stackLocks.Held(e.ID); ok {
 					t.Errorf("the environment's lock is still held by %+v", held)

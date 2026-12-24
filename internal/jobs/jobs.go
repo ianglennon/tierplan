@@ -874,6 +874,16 @@ func (h *Hub) BeginStop() {
 	h.stopBegun = true
 }
 
+// DropMeta removes a key from a running job's Meta, for a fact that stopped being true after the job started. It changes
+// nothing for a job the hub does not hold or one that has ended.
+func (h *Hub) DropMeta(id, key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e, ok := h.jobs[id]; ok && !e.job.Finished() {
+		delete(e.job.Meta, key)
+	}
+}
+
 // Get returns a copy of the job, and false when the hub has none of that ID.
 func (h *Hub) Get(id string) (Job, bool) {
 	h.mu.Lock()

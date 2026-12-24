@@ -61,6 +61,20 @@ func (q *Queries) DeleteDraft(ctx context.Context, id string) (int64, error) {
 	return result.RowsAffected()
 }
 
+const deletePendingRevision = `-- name: DeletePendingRevision :execrows
+DELETE FROM stack_snapshots WHERE id = ? AND kind = 'revision' AND outcome = 'pending'
+`
+
+// A revision whose operation was refused before it could start: nothing was tried, so it is not history. Only a
+// revision still pending is removed. Its files and variables go with it (ON DELETE CASCADE).
+func (q *Queries) DeletePendingRevision(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deletePendingRevision, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteSnapshotFiles = `-- name: DeleteSnapshotFiles :exec
 DELETE FROM stack_snapshot_files WHERE snapshot_id = ?
 `
@@ -1203,6 +1217,24 @@ type SetDraftBaseSeqParams struct {
 // A deploy of the draft makes the draft the content of the new revision, so the draft now starts from it.
 func (q *Queries) SetDraftBaseSeq(ctx context.Context, arg SetDraftBaseSeqParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, setDraftBaseSeq, arg.BaseSeq, arg.StackID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const setDraftBaseSeqByID = `-- name: SetDraftBaseSeqByID :execrows
+UPDATE stack_snapshots SET base_seq = ? WHERE id = ? AND kind = 'draft'
+`
+
+type SetDraftBaseSeqByIDParams struct {
+	BaseSeq int64
+	ID      string
+}
+
+// The same for one draft row: a draft discarded and written anew since it was deployed keeps its own base.
+func (q *Queries) SetDraftBaseSeqByID(ctx context.Context, arg SetDraftBaseSeqByIDParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setDraftBaseSeqByID, arg.BaseSeq, arg.ID)
 	if err != nil {
 		return 0, err
 	}

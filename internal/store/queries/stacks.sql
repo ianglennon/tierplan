@@ -151,6 +151,15 @@ FROM stack_snapshots WHERE stack_id = ? AND kind = 'revision' AND seq = ?;
 -- A deploy of the draft makes the draft the content of the new revision, so the draft now starts from it.
 UPDATE stack_snapshots SET base_seq = ? WHERE stack_id = ? AND kind = 'draft';
 
+-- name: SetDraftBaseSeqByID :execrows
+-- The same for one draft row: a draft discarded and written anew since it was deployed keeps its own base.
+UPDATE stack_snapshots SET base_seq = ? WHERE id = ? AND kind = 'draft';
+
+-- name: DeletePendingRevision :execrows
+-- A revision whose operation was refused before it could start: nothing was tried, so it is not history. Only a
+-- revision still pending is removed. Its files and variables go with it (ON DELETE CASCADE).
+DELETE FROM stack_snapshots WHERE id = ? AND kind = 'revision' AND outcome = 'pending';
+
 -- name: SetSnapshotPins :execrows
 UPDATE stack_snapshots SET pins = ? WHERE id = ? AND kind = 'revision';
 
