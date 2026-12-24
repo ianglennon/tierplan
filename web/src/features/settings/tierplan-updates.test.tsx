@@ -142,11 +142,15 @@ const textOf = (el: Element) => {
   return copy.textContent;
 };
 const sectionElement = () => screen.getByRole("region", { name: "TierPlan updates" });
+// The switch has tests of its own (release-check-switch.test.tsx).
+const notTheSwitch = (el: Element) => el.closest("fieldset") === null;
 // Every paragraph under the description: the sentence, its detail and the quiet lines, in order.
-const lines = () => Array.from(sectionElement().querySelectorAll("p"), textOf).slice(1);
+const lines = () =>
+  Array.from(sectionElement().querySelectorAll("p")).filter(notTheSwitch).map(textOf).slice(1);
 const controls = (role: "button" | "link") =>
   section()
     .queryAllByRole(role)
+    .filter(notTheSwitch)
     .map((el) => el.getAttribute("aria-label") ?? el.textContent);
 
 // What a screen reader is told of a check the person started.
@@ -449,6 +453,8 @@ describe("the TierPlan updates section", () => {
     ).toEqual(row.facts);
     expect(controls("button")).toEqual(row.buttons);
     expect(controls("link")).toEqual(row.links);
+    // Every row but a build that never checks has the switch.
+    expect(screen.queryByRole("switch") === null).toBe(row.name.startsWith("3,"));
     expect(sectionElement().querySelector('[role="alert"]')).toBeNull();
     expect(sectionElement().textContent).not.toMatch(/update check|!/i);
   });
