@@ -419,6 +419,14 @@ func (s *Staged) rewrite(ctx context.Context, st *store.Store, export, target *v
 	if _, err := tx.ExecContext(ctx, "DELETE FROM idempotency_keys"); err != nil {
 		return fmt.Errorf("drop the restored idempotency keys: %w", err)
 	}
+	// Nor does what the release check found (Phase 50, D-31): a restored server must not believe a signature check that
+	// another database claims. Same second lock; it checks again.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM release_versions"); err != nil {
+		return fmt.Errorf("drop the restored release versions: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM release_check_state"); err != nil {
+		return fmt.Errorf("drop the restored release check state: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("prepare the staged database: %w", err)
 	}

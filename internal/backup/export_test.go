@@ -261,6 +261,9 @@ func (f *exportFixture) seedExcluded(t *testing.T) {
 	f.exec(t, `INSERT INTO jobs (id, kind, env_id, owner, token_id, idem_scope, idem_key, state, created_at, finished_at, items)
 		VALUES ('job-1', 'pull', 'env-1', 'user:u1', 'tok-1', 'token:tok-1', 'key-hash', 'done', 1, 2, '[]')`)
 	f.exec(t, `INSERT INTO idempotency_keys (scope, key_hash, fingerprint, answer, created_at) VALUES ('token:tok-1', 'key-hash', 'f', NULL, 1)`)
+	// Nor does what the release check found: it is derived from the registry (Phase 50, D-31).
+	f.exec(t, `INSERT INTO release_check_state (id, last_check_at, offered_version) VALUES (1, 1, 'v9.9.9')`)
+	f.exec(t, `INSERT INTO release_versions (version, status) VALUES ('v9.9.9', 'verified')`)
 	// The state of the last check of a git stack is derived: a restored instance checks again (Phase 9).
 	f.exec(t, `INSERT INTO stacks (id, env_id, name, target, source_kind, created_by, created_at)
 		VALUES ('stack-1', 'env-1', 'web', 'standalone', 'inline', 'u1', 1)`)
