@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import { RELEASE_NOTES_KEY } from "@/api/releases";
+import { WARNINGS_KEY } from "@/api/warnings";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import "@/i18n";
@@ -16,8 +18,12 @@ import { settled, waitUnderFakeClock } from "@/test-settle";
 // The "TierPlan updates" section of Settings > About (REL-04; D-01, D-20, D-22 to D-25, D-29).
 // The sentences are the UI spec's, written out in full.
 
-const toastError = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/toast", () => ({ toastError, toastInfo: vi.fn(), toastSuccess: vi.fn() }));
+const { toastError, toastInfo, toastSuccess } = vi.hoisted(() => ({
+  toastError: vi.fn(),
+  toastInfo: vi.fn(),
+  toastSuccess: vi.fn(),
+}));
+vi.mock("@/lib/toast", () => ({ toastError, toastInfo, toastSuccess }));
 
 const ADMIN = makeMe({
   instanceAdmin: true,
@@ -51,6 +57,10 @@ let me: typeof ADMIN;
 let calls: { method: string; path: string; csrf: string | null }[];
 let stateAnswer: () => Response | Promise<Response>;
 let checkAnswer: () => Response | Promise<Response>;
+let skipAnswer: () => Response | Promise<Response>;
+let undoAnswer: () => Response | Promise<Response>;
+// The bodies the skip was sent with.
+let skipped: unknown[];
 
 const answer =
   (body: unknown, status = 200) =>
@@ -62,7 +72,12 @@ beforeEach(() => {
   calls = [];
   stateAnswer = answer(NEVER);
   checkAnswer = answer({ ...NEVER, checking: true }, 202);
+  skipAnswer = answer(SKIPPED);
+  undoAnswer = answer(OFFERED);
+  skipped = [];
   toastError.mockClear();
+  toastInfo.mockClear();
+  toastSuccess.mockClear();
   setCsrfToken(null);
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   vi.stubGlobal(
@@ -73,6 +88,11 @@ beforeEach(() => {
       if (path === "/api/me") return Response.json(me);
       if (path === "/api/settings/releases") return stateAnswer();
       if (path === "/api/settings/releases/check") return checkAnswer();
+      if (path === "/api/settings/releases/skip") {
+        if (req.method === "DELETE") return undoAnswer();
+        skipped.push(await req.clone().json());
+        return skipAnswer();
+      }
       return Response.json({}, { status: 404 });
     }),
   );
@@ -128,6 +148,28 @@ const controls = (role: "button" | "link") =>
   section()
     .queryAllByRole(role)
     .map((el) => el.getAttribute("aria-label") ?? el.textContent);
+
+// What a screen reader is told of a check the person started.
+const announced = () =>
+  sectionElement().querySelector('[role="status"][aria-live="polite"]')?.textContent;
+const heading = () => screen.getByRole("heading", { name: "TierPlan updates" });
+// The bell's list and the release notes are read again when what they tell of has changed.
+const seedNews = () => {
+  queryClient.setQueryData(WARNINGS_KEY, { items: [] });
+  queryClient.setQueryData(RELEASE_NOTES_KEY, { releases: [] });
+};
+const stale = () => [
+  queryClient.getQueryState(WARNINGS_KEY)?.isInvalidated,
+  queryClient.getQueryState(RELEASE_NOTES_KEY)?.isInvalidated,
+];
+const FRESH = [false, false];
+const STALE = [true, true];
+const problem = (status: number, type?: string) => () =>
+  Response.json(type ? { status, type } : { status }, {
+    status,
+    headers: { "Content-Type": "application/problem+json" },
+  });
+const offline = () => Promise.reject(new TypeError("offline"));
 
 const HOW_TO_UPGRADE = "How to upgrade (opens in a new tab)";
 const RATE_LIMITED = `The last check failed. ghcr.io asked TierPlan to wait before trying again. Last successful check <${OK_AT}>.`;
@@ -467,10 +509,18 @@ describe("Check now", () => {
     return button;
   };
   const advance = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+  // One read, 2 seconds on, that finds the check over.
+  const finish = async (body: object) => {
+    stateAnswer = answer(body);
+    await advance(2000);
+    await waitUnderFakeClock(() => expect(checkButton()?.textContent).toBe("Check now"));
+  };
 
   it("asks for a check and reads the state every 2 seconds until it is over", async () => {
     renderSection();
     await loaded();
+    seedNews();
+    expect(announced()).toBe("");
     stateAnswer = answer({ ...NEVER, checking: true });
     fakeClock();
     const button = await press();
@@ -481,26 +531,70 @@ describe("Check now", () => {
     // The button keeps the focus: it is not disabled, it says it is.
     expect(document.activeElement).toBe(button);
     expect(button.getAttribute("aria-disabled")).toBe("true");
-    expect(section().getByText("Checking for new releases…")).toBeTruthy();
+    expect(lines()[0]).toBe("Checking for new releases…");
+    expect(announced()).toBe("Checking for new releases…");
 
     let before = reads();
     await advance(2000);
     expect(reads()).toBe(before + 1);
 
-    stateAnswer = answer(OFFERED);
-    before = reads();
+    // The offer can be there while the check still runs, its notes not yet.
+    stateAnswer = answer({ ...OFFERED, checking: true });
     await advance(2000);
+    await waitUnderFakeClock(() => expect(lines()).toEqual(["TierPlan v0.4.0 is available."]));
+    expect(announced()).toBe("Checking for new releases…");
+    seedNews();
+
+    before = reads();
+    await finish(OFFERED);
     expect(reads()).toBe(before + 1);
-    await waitUnderFakeClock(() =>
-      expect(section().getByText("TierPlan v0.4.0 is available.")).toBeTruthy(),
-    );
-    expect(checkButton()?.textContent).toBe("Check now");
     expect(button.getAttribute("aria-disabled")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available.");
+    expect(stale()).toEqual(STALE);
 
     // The check is over: nothing reads the state again.
     before = reads();
     await advance(20_000);
     expect(reads()).toBe(before);
+  });
+
+  it("announces the reason of a check that failed, with no toast", async () => {
+    renderSection();
+    await loaded();
+    stateAnswer = answer({ ...NEVER, checking: true });
+    fakeClock();
+    await press();
+    await finish({ ...UP_TO_DATE, lastOkAt: OK_AT, lastErrorCode: "registry_refused" });
+    expect(announced()).toBe("Check failed. ghcr.io refused the request.");
+    expect(toastError).not.toHaveBeenCalled();
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(sectionElement().querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("announces the end of a check that is over in the answer itself", async () => {
+    checkAnswer = answer(UP_TO_DATE, 202);
+    renderSection();
+    await loaded();
+    seedNews();
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(announced()).toBe("Check finished. TierPlan is up to date."));
+    expect(stale()).toEqual(STALE);
+  });
+
+  it("shows a check the server started by itself, and announces nothing", async () => {
+    stateAnswer = answer({ ...UP_TO_DATE, checking: true });
+    fakeClock();
+    renderSection();
+    await waitUnderFakeClock(() => expect(checkButton()?.textContent).toBe("Checking…"));
+    expect(checkButton()?.getAttribute("aria-disabled")).toBe("true");
+    seedNews();
+    await advance(2000);
+    expect(stale()).toEqual(FRESH);
+    await finish(OFFERED);
+    expect(lines()).toEqual(["TierPlan v0.4.0 is available."]);
+    expect(announced()).toBe("");
+    expect(stale()).toEqual(STALE);
   });
 
   it("stops reading when the section is left", async () => {
@@ -530,10 +624,58 @@ describe("Check now", () => {
     expect(posts()).toHaveLength(1);
   });
 
+  it("says a check was started less than a minute ago, and changes nothing else", async () => {
+    checkAnswer = () =>
+      Response.json(
+        { status: 429, type: "too_many_requests" },
+        { status: 429, headers: { "Retry-After": "40" } },
+      );
+    renderSection();
+    await loaded();
+    const before = reads();
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() =>
+      expect(toastInfo).toHaveBeenCalledWith(
+        "A check was started less than a minute ago. Try again in a minute.",
+      ),
+    );
+    await act(() => settled(queryClient));
+    await waitFor(() => expect(checkButton()?.textContent).toBe("Check now"));
+    expect(reads()).toBe(before);
+    expect(announced()).toBe("");
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it("reads the state again when the check was turned off, and keeps the focus in the section", async () => {
+    checkAnswer = problem(409, "release_check_off");
+    renderSection();
+    await loaded();
+    const button = screen.getByRole("button", { name: "Check now" });
+    button.focus();
+    stateAnswer = answer({ ...NEVER, enabled: false, storedEnabled: false });
+    fireEvent.click(button);
+    expect(await screen.findByText("Checking for new TierPlan releases is off.")).toBeTruthy();
+    expect(toastInfo).toHaveBeenCalledWith("The release check is off, so nothing was checked.");
+    expect(checkButton()).toBeNull();
+    expect(document.activeElement).toBe(heading());
+    expect(announced()).toBe("");
+  });
+
+  it("moves the focus to the heading when the check is turned off elsewhere", async () => {
+    stateAnswer = answer(UP_TO_DATE);
+    renderSection();
+    await loaded();
+    screen.getByRole("button", { name: "Check now" }).focus();
+    stateAnswer = answer({ ...NEVER, enabled: false, storedEnabled: false });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["settings", "releases"] }));
+    await waitFor(() => expect(checkButton()).toBeNull());
+    expect(document.activeElement).toBe(heading());
+  });
+
   it.each([
-    ["is refused", () => Response.json({ status: 409 }, { status: 409 })],
-    ["gets no answer", () => Promise.reject(new TypeError("offline"))],
-  ])("says so and reads the state again when the request %s", async (_name, failed) => {
+    ["the server fails", problem(500)],
+    ["there is no answer", offline],
+  ])("says so and reads the state again when %s", async (_name, failed) => {
     checkAnswer = failed;
     renderSection();
     await loaded();
@@ -545,5 +687,125 @@ describe("Check now", () => {
     await waitFor(() => expect(reads()).toBe(before + 1));
     await waitFor(() => expect(checkButton()?.textContent).toBe("Check now"));
     expect(checkButton()?.getAttribute("aria-disabled")).toBeNull();
+    expect(announced()).toBe("");
+  });
+});
+
+describe("Skip this version and Undo", () => {
+  const skipButton = () => screen.getByRole("button", { name: "Skip this version" });
+  const undoButton = () => screen.getByRole("button", { name: "Undo skipping v0.4.0" });
+  const writes = () => calls.filter((c) => c.path === "/api/settings/releases/skip");
+  // Focused first, as a click in a browser leaves it.
+  const press = (button: HTMLElement) => {
+    button.focus();
+    fireEvent.click(button);
+  };
+  const open = async (body: object) => {
+    stateAnswer = answer(body);
+    renderSection();
+    await loaded();
+    seedNews();
+  };
+
+  it("skips the version on the page and hands the focus to Undo", async () => {
+    await open(OFFERED);
+    press(skipButton());
+    await waitFor(() => expect(undoButton()).toBe(document.activeElement));
+    expect(skipped).toEqual([{ version: "v0.4.0" }]);
+    expect(writes()).toEqual([
+      { method: "PUT", path: "/api/settings/releases/skip", csrf: "csrf-1" },
+    ]);
+    expect(lines()[0]).toBe("TierPlan v0.4.0 is skipped.");
+    expect(undoButton().textContent).toBe("Undo");
+    expect(toastSuccess).toHaveBeenCalledWith("Skipped TierPlan v0.4.0.");
+    expect(stale()).toEqual(STALE);
+  });
+
+  it("takes the skip back and hands the focus to Skip this version", async () => {
+    await open(SKIPPED);
+    press(undoButton());
+    await waitFor(() => expect(skipButton()).toBe(document.activeElement));
+    expect(writes()).toEqual([
+      { method: "DELETE", path: "/api/settings/releases/skip", csrf: "csrf-1" },
+    ]);
+    expect(lines()).toEqual(["TierPlan v0.4.0 is available."]);
+    expect(toastSuccess).toHaveBeenCalledWith("TierPlan v0.4.0 is no longer skipped.");
+    expect(stale()).toEqual(STALE);
+  });
+
+  it("hands the focus to the heading when undoing leaves nothing to skip", async () => {
+    undoAnswer = answer(UP_TO_DATE);
+    await open({ ...UP_TO_DATE, skip: SKIP });
+    press(undoButton());
+    await waitFor(() => expect(document.activeElement).toBe(heading()));
+    expect(lines()).toEqual(["TierPlan is up to date."]);
+  });
+
+  it.each([
+    ["Skip this version", OFFERED, skipButton, SKIPPED],
+    ["Undo", SKIPPED, undoButton, OFFERED],
+  ])(
+    "sends one request while %s is out, and keeps its focus",
+    async (_name, body, button, after) => {
+      let release: (r: Response) => void = () => {};
+      const waiting = () => new Promise<Response>((resolve) => (release = resolve));
+      skipAnswer = waiting;
+      undoAnswer = waiting;
+      await open(body);
+      const pressed = button();
+      press(pressed);
+      fireEvent.click(pressed);
+      await waitFor(() => expect(pressed.getAttribute("aria-disabled")).toBe("true"));
+      fireEvent.click(pressed);
+      expect(pressed.hasAttribute("disabled")).toBe(false);
+      expect(pressed.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+      expect(document.activeElement).toBe(pressed);
+      await act(async () => release(Response.json(after)));
+      await waitFor(() => expect(toastSuccess).toHaveBeenCalledTimes(1));
+      expect(writes()).toHaveLength(1);
+    },
+  );
+
+  it("says the version is not offered any more, and reads the state again", async () => {
+    skipAnswer = problem(409, "release_not_offered");
+    await open(OFFERED);
+    stateAnswer = answer(UP_TO_DATE);
+    const before = reads();
+    press(skipButton());
+    expect(await screen.findByText("TierPlan is up to date.")).toBeTruthy();
+    expect(toastInfo).toHaveBeenCalledWith("v0.4.0 is no longer offered, so nothing was skipped.");
+    expect(reads()).toBe(before + 1);
+    expect(document.activeElement).toBe(heading());
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  const UNREACHABLE = "Can't reach TierPlan. Check your connection and try again.";
+  const FAILED = "Something went wrong. Try again.";
+
+  it.each([
+    ["the check was turned off", problem(409, "release_check_off"), FAILED],
+    ["the server fails", problem(500), FAILED],
+    ["there is no answer", offline, UNREACHABLE],
+  ])("says so and reads the state again when a skip meets: %s", async (_name, failed, said) => {
+    skipAnswer = failed;
+    await open(OFFERED);
+    const before = reads();
+    press(skipButton());
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(said));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    await waitFor(() => expect(skipButton().getAttribute("aria-disabled")).toBeNull());
+  });
+
+  it.each([
+    ["the server fails", problem(500), FAILED],
+    ["there is no answer", offline, UNREACHABLE],
+  ])("says so and reads the state again when an undo meets: %s", async (_name, failed, said) => {
+    undoAnswer = failed;
+    await open(SKIPPED);
+    const before = reads();
+    press(undoButton());
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(said));
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    await waitFor(() => expect(undoButton().getAttribute("aria-disabled")).toBeNull());
   });
 });

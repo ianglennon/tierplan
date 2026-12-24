@@ -11,6 +11,10 @@ export type ReleaseState = components["schemas"]["ReleaseStateBody"];
 // How often the state is read while a check is running.
 export const CHECK_POLL_MS = 2000;
 
+// The query key of GET /api/settings/releases/notes. It is not under the state's own key, so that a
+// read of the state does not take the notes with it.
+export const RELEASE_NOTES_KEY = ["settings", "release-notes"] as const;
+
 // The ["settings", "releases"] query: what the server knows of newer TierPlan releases. Reading it
 // starts no check. It is read again only while its answer says a check is running, and only while
 // something on the page is showing it.
