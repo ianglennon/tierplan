@@ -34,6 +34,7 @@ func init() {
 // LifecycleStore is the stored side of a stop and a start: the stack's own record that it is stopped, and the
 // last version that ran well, whose project a start brings back. Repo is the one implementation.
 type LifecycleStore interface {
+	secretReader
 	// SetStopped records that the stack is stopped (true) or running again (false).
 	SetStopped(ctx context.Context, stackID string, stopped bool) error
 	// LatestGoodRevision is the newest revision whose deploy succeeded, with its content opened.
@@ -54,8 +55,6 @@ type LifecycleInput struct {
 	Stack  Stack
 	Caller Caller
 	Store  LifecycleStore
-	// Masker hides the stack's secret values in every text a remote system sent that the job keeps.
-	Masker stacks.Masker
 	// OnDone, when set, is called once with the result before the job's last item is finished, so a job that
 	// reads as finished has already been recorded by the caller.
 	OnDone func(LifecycleResult)
@@ -106,11 +105,16 @@ type lifecycle struct {
 	prog   *progress
 	final  itemEnd
 	detail string
-	res    LifecycleResult
+	// words are the engine's words about an error, empty when the stack's secrets could not be read (stackText).
+	words func(error) string
+	res   LifecycleResult
 }
 
-func (d Deps) newLifecycle(in LifecycleInput, r *jobs.Reporter) *lifecycle {
-	return &lifecycle{d: d, in: in, r: r, prog: newProgress(r, in.Masker), final: itemEnd{state: jobs.ItemDone}}
+func (d Deps) newLifecycle(ctx context.Context, in LifecycleInput, r *jobs.Reporter) *lifecycle {
+	mask, words := d.stackText(ctx, in.Store, in.Stack)
+	prog := newProgress(r, stacks.Masker{})
+	prog.mask = mask
+	return &lifecycle{d: d, in: in, r: r, prog: prog, words: words, final: itemEnd{state: jobs.ItemDone}}
 }
 
 // end tells the caller the result and finishes the last item.
@@ -156,7 +160,7 @@ func (l *lifecycle) fail(item, code, name string) { l.failWith(item, code, name,
 
 // failErr fails an item whose cause is an error from the engine, whose words the item keeps.
 func (l *lifecycle) failErr(item, code, name string, err error) {
-	l.detail = engineWords(err)
+	l.detail = l.words(err)
 	l.fail(item, code, name)
 }
 
@@ -177,7 +181,7 @@ func (l *lifecycle) failStep(ctx context.Context, item string, err error) {
 // the service it was about and what already stopped stays stopped. The last item is finished only after
 // in.OnDone returns.
 func (d Deps) Stop(ctx context.Context, in LifecycleInput, r *jobs.Reporter) LifecycleResult {
-	l := d.newLifecycle(in, r)
+	l := d.newLifecycle(ctx, in, r)
 	defer l.end()
 	if in.Stack.Target == stacks.TargetStandalone {
 		l.stopStandalone(ctx)
@@ -194,7 +198,7 @@ func (d Deps) Stop(ctx context.Context, in LifecycleInput, r *jobs.Reporter) Lif
 // secrets and configs in them again. A service that has to be created is judged by the host-access policy for
 // the caller again, just as a deploy is. The stack is marked running once everything is.
 func (d Deps) Start(ctx context.Context, in LifecycleInput, r *jobs.Reporter) LifecycleResult {
-	l := d.newLifecycle(in, r)
+	l := d.newLifecycle(ctx, in, r)
 	defer l.end()
 	if in.Stack.Target == stacks.TargetStandalone {
 		l.startStandalone(ctx)
@@ -501,8 +505,6 @@ func (l *lifecycle) startSwarm(ctx context.Context) {
 		l.fail(ItemCheck, code, "")
 		return
 	}
-	// What a remote system says about a service made again can echo a value of the revision's: hide them all.
-	l.prog.mask = stacks.NewMasker(plan.rev.Copy.Vars, plan.rev.Copy.Files).Mask
 	if len(plan.scale) == 0 && len(plan.missing) == 0 && plan.rev.ID == "" {
 		l.fail(ItemCheck, CodeNoRevision, "")
 		return

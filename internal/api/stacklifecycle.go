@@ -180,7 +180,6 @@ func lifecycleStack(ctx context.Context, d StacksDeps, in *StackLifecycleInput, 
 	var lres stackops.LifecycleResult
 	input := stackops.LifecycleInput{
 		EnvID: env.ID, NodeID: node, Stack: st, Caller: caller, Store: repo,
-		Masker: stacks.NewMasker(nil, nil),
 	}
 	out, err := launchStackDeploy(ctx, d, launch{
 		p: p, env: env, st: st, mode: mode, kind: mode, userAgent: in.UserAgent, jobKind: kind,

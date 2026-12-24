@@ -41,32 +41,30 @@ func (d Deps) startProject(ctx context.Context, c *dockerx.Client, p *types.Proj
 // writes into a container again before it starts. The Compose SDK needs it to stop the containers in
 // depends_on order and to inject the secrets and configs at a start; it creates nothing from it, so no
 // image is looked up and none is pulled.
-func (d Deps) standaloneProject(ctx context.Context, st Stack, store LifecycleStore) (*types.Project, stacks.Masker, error) {
-	none := stacks.NewMasker(nil, nil)
+func (d Deps) standaloneProject(ctx context.Context, st Stack, store LifecycleStore) (*types.Project, error) {
 	if store == nil {
-		return nil, none, errors.New("stackops: no store to read the last deployed version from")
+		return nil, errors.New("stackops: no store to read the last deployed version from")
 	}
 	rev, ok, err := store.LatestGoodRevision(ctx, st.ID)
 	if err != nil {
-		return nil, none, err
+		return nil, err
 	}
 	if !ok {
-		return nil, none, errNoRevision
+		return nil, errNoRevision
 	}
-	masker := stacks.NewMasker(rev.Copy.Vars, rev.Copy.Files)
 	pins, err := store.RevisionPins(ctx, rev.ID)
 	if err != nil {
-		return nil, masker, err
+		return nil, err
 	}
 	// ingress: unattached, Start only starts the containers a deploy made, with the networks they were made with
 	loaded, err := stacks.Deployable(ctx, stacks.CheckInput{Name: st.Name, Target: stacks.TargetStandalone, Copy: rev.Copy})
 	if err != nil {
-		return nil, masker, err
+		return nil, err
 	}
 	project := loaded.Project
 	objs, err := stacks.ResolveObjectsFor(stacks.TargetStandalone, project, stacks.NewFileSet(rev.Copy.Files), stacks.ObjectVars(rev.Copy))
 	if err != nil {
-		return nil, masker, err
+		return nil, err
 	}
 	refs := map[string]string{}
 	for _, it := range standaloneItems(project) {
@@ -76,9 +74,9 @@ func (d Deps) standaloneProject(ctx context.Context, st Stack, store LifecycleSt
 		}
 	}
 	if err := stacks.PrepareStandalone(project, st.ID, refs, objs); err != nil {
-		return nil, masker, err
+		return nil, err
 	}
-	return project, masker, nil
+	return project, nil
 }
 
 // standaloneLifecycle checks the host and the stack for a stop or a start, and runs the SDK's call on the
@@ -109,9 +107,7 @@ func (l *lifecycle) standaloneLifecycle(ctx context.Context, mode string) {
 		l.fail(ItemCheck, CodeNameClash, "")
 		return
 	}
-	project, masker, err := d.standaloneProject(ctx, in.Stack, in.Store)
-	// The SDK's own words can echo a value the project carries (a stack file's secret rides in its environment).
-	l.prog.mask = masker.Mask
+	project, err := d.standaloneProject(ctx, in.Stack, in.Store)
 	if err != nil {
 		code := CodeStackInvalid
 		if errors.Is(err, errNoRevision) {

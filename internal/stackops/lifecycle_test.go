@@ -35,6 +35,10 @@ type lifecycleStore struct {
 	stopped map[string]bool
 }
 
+func (s *lifecycleStore) StoredSecrets(context.Context, string) (stacks.Masker, error) {
+	return stacks.NewMasker(s.rev.Copy.Vars, s.rev.Copy.Files), nil
+}
+
 func (s *lifecycleStore) SetStopped(_ context.Context, stackID string, stopped bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -113,13 +113,47 @@ func TestJobTextHoldsNoSecret(t *testing.T) {
 			c.RemoveErrors = map[string]string{"rm_back": "rpc error: rm_back is used by TOKEN=" + jobTextSecret}
 		})
 
-		_, job := rig.remove(t, stackops.RemoveInput{Store: &removeStore{}, Masker: stacks.NewMasker(vars, nil)})
+		// As the route does: the input names the store, and the engine gets the secrets from it.
+		_, job := rig.remove(t, stackops.RemoveInput{Store: &removeStore{vars: vars}})
 
 		wantItemsWithout(t, job, jobTextSecret)
 		row := itemByID(t, job, stackops.ItemRemoveNetworks)
 		if row.State != jobs.ItemFailed || row.Code != stackops.CodeRemoveFailed {
 			t.Errorf("networks step = %+v, want it failed with remove_failed", row)
 		}
+	})
+
+	t.Run("stack remove, a definition that cannot be read", func(t *testing.T) {
+		t.Parallel()
+		rig := removeRig(t, func(c *dockertest.FakeConfig) {
+			c.RemoveErrors = map[string]string{"rm_back": "rpc error: rm_back is used by TOKEN=" + jobTextSecret}
+		})
+
+		_, job := rig.remove(t, stackops.RemoveInput{Store: &removeStore{unreadable: true}})
+
+		row := itemByID(t, job, stackops.ItemRemoveNetworks)
+		if row.State != jobs.ItemFailed || row.Code != stackops.CodeRemoveFailed || row.Detail != "" {
+			t.Errorf("networks step = %+v, want it failed with remove_failed and none of the engine's words", row)
+		}
+		if raw, _ := json.Marshal(job.Items); strings.Contains(string(raw), jobTextSecret) {
+			t.Errorf("an item holds the secret: %s", raw)
+		}
+	})
+
+	t.Run("swarm stack stop, the engine's refusal", func(t *testing.T) {
+		t.Parallel()
+		rig := removeRig(t, func(c *dockertest.FakeConfig) {
+			c.ServiceRows[0].UpdateError = "rpc error: rm_web still needs TOKEN=" + jobTextSecret
+		})
+		store := &lifecycleStore{rev: stackops.Snapshot{Copy: stacks.WorkingCopy{Vars: vars}}}
+		st := stackops.Stack{ID: rmID, Name: "rm", Target: stacks.TargetSwarm}
+
+		res, job := rig.stop(t, st, store)
+
+		if res.OK() || job.State == jobs.JobDone {
+			t.Fatalf("result = %+v, job %s: want a failed stop", res, job.State)
+		}
+		wantItemsWithout(t, job, jobTextSecret)
 	})
 
 	// The system project is what ingress_enable and ingress_ensure deploy on a standalone host: its join token is in the
