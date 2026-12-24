@@ -214,6 +214,8 @@ type authFixture struct {
 	stackDeps  api.StacksDeps
 	// stackBeforeJob is called in a deploy just before its job starts (plan 07-18).
 	stackBeforeJob func(context.Context)
+	// stackRolledBack, when set, takes the place of git sync's hook for an accepted roll back.
+	stackRolledBack func(context.Context, stackops.Stack, stackops.Snapshot, audit.Actor)
 	// stackBeforeLock is called just before a stack operation takes the environment's lock, which is after the
 	// operation read everything it judged the request with and before it writes anything (plan 24 review, IN-05).
 	stackBeforeLock func(envID string)
@@ -739,6 +741,9 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			f.stackLocks = stackops.NewLocks()
 		}
 		stackDeps.Locks, stackDeps.Envs = f.stackLocks, f.envSvc
+		if f.stackRolledBack != nil {
+			stackDeps.GitRolledBack = f.stackRolledBack
+		}
 		stackDeps.Scan = f.scanGate
 		stackDeps.Starts = starts
 		stackDeps.ScanReview = f.scanReview

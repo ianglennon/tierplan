@@ -1224,9 +1224,16 @@ func runStackDeploy(ctx context.Context, d StacksDeps, l launch, r *jobs.Reporte
 // launchStackDeploy starts the job of a deploy or a roll back and records it, answering 202 with the
 // job. The job needs the deploy row's ID and the row needs the job's ID, so the run waits on ready until
 // the row is written. The job frees the lock when the operation ends, before the job reads as finished.
+//
+// The run waits for ready alone, not for its context: once the row is written, only the run ends it, so a
+// cancel or a server stop that arrives first is run with a cancelled context and recorded as one. The handler
+// closes ready on every path, a panic included, and waits on nothing of the hub's before it does, so a hub
+// that is closing and waiting for its jobs is never waiting on itself.
 func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeployOutput, error) {
 	repo := d.repo()
 	ready := make(chan struct{})
+	goOn := sync.OnceFunc(func() { close(ready) })
+	defer goOn()
 	var deploy stackops.DeployRow
 	reqCtx := context.WithoutCancel(ctx)
 	l.deploy, l.persist = &deploy, reqCtx
@@ -1267,11 +1274,7 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 		// drift check can look at the stack again (D-22). Whatever the operation was, and however it ended.
 		defer d.driftRecheck(l.env.ID, l.st.ID)
 		defer l.release()
-		select {
-		case <-ready:
-		case <-jctx.Done():
-			return
-		}
+		<-ready
 		if deploy.ID == "" {
 			return // the row could not be written: the handler cancelled the job
 		}
@@ -1295,14 +1298,13 @@ func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeplo
 		d.Jobs.DropMeta(job.ID, metaRecorded)
 		dropRevision(reqCtx, d, l.st.ID, l.rev)
 		_ = d.Jobs.Cancel(job.ID)
-		close(ready)
 		return nil, stackInternal(d, "record the deploy", l.env.ID, err)
 	}
 	deploy = row
 	if l.accepted != nil {
 		l.accepted(reqCtx)
 	}
-	close(ready)
+	goOn()
 	return &StackDeployOutput{CacheControl: "no-store", Body: StackDeployBody{JobID: job.ID, Revision: l.rev.Seq}}, nil
 }
 
