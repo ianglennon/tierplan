@@ -61,6 +61,12 @@ let skipAnswer: () => Response | Promise<Response>;
 let undoAnswer: () => Response | Promise<Response>;
 // The bodies the skip was sent with.
 let skipped: unknown[];
+let notesAnswer: () => Response | Promise<Response>;
+const NOTES_PATH = "/api/settings/releases/notes";
+const ONE_NOTE = {
+  releases: [{ version: "v0.4.0", body: "Words of v0.4.0.", truncated: false, missing: false }],
+  olderOmitted: false,
+};
 
 const answer =
   (body: unknown, status = 200) =>
@@ -75,6 +81,7 @@ beforeEach(() => {
   skipAnswer = answer(SKIPPED);
   undoAnswer = answer(OFFERED);
   skipped = [];
+  notesAnswer = answer(ONE_NOTE);
   toastError.mockClear();
   toastInfo.mockClear();
   toastSuccess.mockClear();
@@ -87,6 +94,7 @@ beforeEach(() => {
       calls.push({ method: req.method, path, csrf: req.headers.get("X-CSRF-Token") });
       if (path === "/api/me") return Response.json(me);
       if (path === "/api/settings/releases") return stateAnswer();
+      if (path === NOTES_PATH) return notesAnswer();
       if (path === "/api/settings/releases/check") return checkAnswer();
       if (path === "/api/settings/releases/skip") {
         if (req.method === "DELETE") return undoAnswer();
@@ -142,8 +150,11 @@ const textOf = (el: Element) => {
   return copy.textContent;
 };
 const sectionElement = () => screen.getByRole("region", { name: "TierPlan updates" });
-// The switch has tests of its own (release-check-switch.test.tsx).
-const notTheSwitch = (el: Element) => el.closest("fieldset") === null;
+// The switch and the release notes have tests of their own (release-check-switch.test.tsx,
+// release-notes.test.tsx).
+const notTheSwitch = (el: Element) => el.closest('fieldset, [data-slot="release-notes"]') === null;
+const notesReads = () => calls.filter((c) => c.path === NOTES_PATH).length;
+const notesBlock = () => sectionElement().querySelector('[data-slot="release-notes"]');
 // Every paragraph under the description: the sentence, its detail and the quiet lines, in order.
 const lines = () =>
   Array.from(sectionElement().querySelectorAll("p")).filter(notTheSwitch).map(textOf).slice(1);
@@ -455,8 +466,50 @@ describe("the TierPlan updates section", () => {
     expect(controls("link")).toEqual(row.links);
     // Every row but a build that never checks has the switch.
     expect(screen.queryByRole("switch") === null).toBe(row.name.startsWith("3,"));
+    // Only an offer, skipped or not, has notes; without one they are not even asked for.
+    const withNotes = row.name.startsWith("8,") || row.name === "7, the offered version is skipped";
+    expect(notesReads()).toBe(withNotes ? 1 : 0);
+    expect(notesBlock() !== null).toBe(withNotes);
     expect(sectionElement().querySelector('[role="alert"]')).toBeNull();
     expect(sectionElement().textContent).not.toMatch(/update check|!/i);
+  });
+
+  it("draws the release notes after the switch, under a separator", async () => {
+    stateAnswer = answer(OFFERED);
+    renderSection();
+    expect(await screen.findByText("Words of v0.4.0.")).toBeTruthy();
+    const block = notesBlock() as HTMLElement;
+    const toggle = screen.getByRole("switch");
+    expect(toggle.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(block.firstElementChild?.getAttribute("data-slot")).toBe("separator");
+  });
+
+  it("keeps the offer, Skip and How to upgrade when the notes cannot be read", async () => {
+    stateAnswer = answer(OFFERED);
+    notesAnswer = answer({}, 500);
+    renderSection();
+    expect(await screen.findByText("Couldn't load the release notes.")).toBeTruthy();
+    await loaded();
+    expect(lines()).toEqual(["TierPlan v0.4.0 is available."]);
+    expect(controls("button")).toEqual(["Check now", "Skip this version"]);
+    expect(controls("link")).toEqual([HOW_TO_UPGRADE]);
+  });
+
+  it("reads the notes again after a check, which may have got the ones that were missing", async () => {
+    stateAnswer = answer(OFFERED);
+    notesAnswer = answer({
+      releases: [{ version: "v0.4.0", body: "", truncated: false, missing: true }],
+      olderOmitted: false,
+    });
+    checkAnswer = answer(OFFERED, 202);
+    renderSection();
+    await loaded();
+    expect(await screen.findByText(/couldn't get these notes/)).toBeTruthy();
+    expect(notesReads()).toBe(1);
+    notesAnswer = answer(ONE_NOTE);
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Words of v0.4.0.")).toBeTruthy();
+    expect(notesReads()).toBe(2);
   });
 
   it("links to the upgrade guide on the main branch, in a new tab", async () => {
