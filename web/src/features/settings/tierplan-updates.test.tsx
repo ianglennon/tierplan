@@ -731,6 +731,19 @@ describe("Check now", () => {
     expect(document.activeElement).toBe(heading());
   });
 
+  it("forgets what it announced when the check is turned off", async () => {
+    checkAnswer = answer(OFFERED, 202);
+    renderSection();
+    await loaded();
+    fireEvent.click(screen.getByRole("button", { name: "Check now" }));
+    await waitFor(() => expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available."));
+    stateAnswer = answer({ ...NEVER, enabled: false, storedEnabled: false });
+    await act(() => queryClient.invalidateQueries({ queryKey: ["settings", "releases"] }));
+    await waitFor(() => expect(checkButton()).toBeNull());
+    // The off state shows no old offer, to a screen reader either (D-20).
+    expect(announced()).toBe("");
+  });
+
   it.each([
     ["the server fails", problem(500)],
     ["there is no answer", offline],

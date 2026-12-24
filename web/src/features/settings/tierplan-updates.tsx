@@ -434,6 +434,8 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   useEffect(() => {
     const before = wasChecking.current;
     wasChecking.current = state?.checking;
+    // Nothing said of an earlier check stays while the check is off: it can name an offer (D-20).
+    if (state?.enabled === false) setAnnouncement("");
     if (!state || state.checking || before !== true) return;
     void refreshReleaseNews(client);
     if (awaited.current) finished(state);
