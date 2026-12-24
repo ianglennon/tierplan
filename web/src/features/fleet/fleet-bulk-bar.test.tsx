@@ -308,7 +308,7 @@ describe("FleetBulkBar", () => {
     );
   });
 
-  it("says when TierPlan could not record the job of an environment", async () => {
+  it("says when TierPlan could not start the job of an environment", async () => {
     answerRun = () =>
       Response.json({
         bulkId: "bulk1",
@@ -323,7 +323,7 @@ describe("FleetBulkBar", () => {
 
     await waitFor(() =>
       expect(
-        screen.getByText(/1 wasn't started: cache \(TierPlan could not record the job\)/),
+        screen.getByText(/1 wasn't started: cache \(TierPlan could not start the job\)/),
       ).toBeTruthy(),
     );
   });

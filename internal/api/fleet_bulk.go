@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
@@ -41,8 +42,19 @@ const (
 	bulkNotUpdatable   = updates.BulkNotUpdatable
 	bulkTooManyJobs    = "too_many_jobs"
 	bulkNotRecorded    = "jobs_unavailable"
-	bulkReasonsDocText = "no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: TierPlan could not record the job, and nothing was started for that workload"
+	bulkReasonsDocText = "no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: nothing was started for that workload, because TierPlan could not record its job or, in an update run, ran out of time or was stopping before it got to its environment"
 )
+
+// fleetRunTimeout is the longest a fleet update run takes to judge and start its environments, which it does on a context
+// of its own, not the request's: a run whose client has left goes on, so that the answer its Idempotency-Key keeps is about
+// the environments as they are (D-18).
+//
+// For each environment a run makes a few database reads, one read of the engine or the cluster, which through an agent has
+// up to 20 seconds when nothing is cached, and the write of the job's start, which has 5. The updates themselves run in the
+// jobs and are not under this limit. fleetParallel environments are judged at once, so two minutes are at least four rounds
+// of environments that each take all of that, and far more of healthy ones, which answer in well under a second. It is also
+// the longest a repeat with the same key waits for the run.
+const fleetRunTimeout = 2 * time.Minute
 
 // FleetBulkItem names one workload and the environment it is in.
 type FleetBulkItem struct {
@@ -173,6 +185,7 @@ func registerFleetBulk(r *httpx.Router, d UpdatesDeps) {
 			"and the workloads of the other environments are too_many_jobs. Which environments are started is not promised. " +
 			"503 jobs_unavailable with Retry-After when no job started because one could not be recorded; when other environments did start, the workloads of those that could not be recorded are skipped jobs_unavailable. " +
 			"The route takes no wait: follow each job at its statusUrl. " +
+			"Once the request is accepted the run goes on if the client disconnects, for at most 2 minutes, and less when TierPlan is stopping: the workloads of an environment it did not get to are skipped jobs_unavailable. " +
 			"Open to every signed-in person; what they may update is judged for each workload. Reasons: " + bulkReasonsDocText + ".",
 		Tags: []string{"fleet"}, DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
@@ -270,7 +283,9 @@ func registerFleetStart(r *httpx.Router, d UpdatesDeps, op huma.Operation) {
 		if p.Token != nil {
 			q.TokenID = p.Token.ID
 		}
-		body, err := runFleetUpdates(ctx, d, p, q, in)
+		runCtx, cancel := fleetRunContext(ctx, starts.deps.Waits.stopping, d.FleetRunTimeout)
+		defer cancel()
+		body, err := runFleetUpdates(runCtx, d, p, q, in)
 		if err != nil {
 			return nil, err
 		}
@@ -281,6 +296,29 @@ func registerFleetStart(r *httpx.Router, d UpdatesDeps, op huma.Operation) {
 		}
 		return out, nil
 	})
+}
+
+// fleetRunContext is the context of a fleet update run: the values of the request's, the caller and their address among
+// them, without its cancellation. It ends after limit, fleetRunTimeout when that is zero, and at once when stopping is
+// closed, so a run never holds up a stop of the server.
+func fleetRunContext(ctx context.Context, stopping <-chan struct{}, limit time.Duration) (context.Context, context.CancelFunc) {
+	if limit <= 0 {
+		limit = fleetRunTimeout
+	}
+	run, cancel := context.WithTimeout(context.WithoutCancel(ctx), limit)
+	select {
+	case <-stopping:
+		cancel()
+	default:
+		go func() {
+			select {
+			case <-stopping:
+				cancel()
+			case <-run.Done():
+			}
+		}()
+	}
+	return run, cancel
 }
 
 // fleetSight reports, for a repeat of a fleet run, whether the caller can see an environment now: the test the run itself
@@ -451,8 +489,20 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 			refuse(it, reason, "")
 		}
 	}
+	// cut reports that the run's time is over or the server is stopping. What a read made of an environment then says
+	// nothing about it: its workloads were not reached, and are not called offline or anything else they may not be.
+	cut := func() bool { return ctx.Err() != nil }
+	refuseCut := func(list []FleetBulkItem) {
+		d.log().Warn("a bulk update ran out of time or was stopped before it got to an environment", "environment", envID, "error", ctx.Err())
+		for _, it := range list {
+			refuse(it, bulkNotRecorded, "")
+		}
+	}
 	env, readable, err := bulkEnv(ctx, d, perEnv, envID)
 	switch {
+	case err != nil && cut():
+		refuseCut(items)
+		return res
 	case err != nil:
 		d.log().Warn("could not resolve an environment of a bulk update", "environment", envID, "error", err)
 		refuseAll(bulkOffline)
@@ -480,6 +530,10 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 
 	// What the server sees now decides what can be taken, never what the client saw.
 	selectable, err := bulkSelectable(ctx, d, envID)
+	if cut() {
+		refuseCut(permitted)
+		return res
+	}
 	if err != nil {
 		d.log().Warn("could not read an environment to update its workloads in bulk", "environment", envID, "error", err)
 		for _, it := range permitted {
@@ -511,7 +565,19 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 		req.StackItem = bulkStackItem(d, p, env)
 	}
 	jobID, skipped, err := d.Applier.StartBulk(ctx, req)
+	takenItems := func() []FleetBulkItem {
+		list := make([]FleetBulkItem, 0, len(taken))
+		for _, it := range taken {
+			list = append(list, FleetBulkItem{Kind: it.Kind, Name: it.Name})
+		}
+		return list
+	}
 	switch {
+	// A hub that closed starts nothing. A start that was refused, or that skipped everything, after the run was cut off
+	// was judged on reads that were cut off with it.
+	case errors.Is(err, jobs.ErrHubClosed), jobID == "" && cut():
+		refuseCut(takenItems())
+		return res
 	case errors.Is(err, jobs.ErrTooMany):
 		for _, it := range taken {
 			refuse(FleetBulkItem{Kind: it.Kind, Name: it.Name}, bulkTooManyJobs, "")
@@ -531,6 +597,10 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 		return res
 	}
 	for _, s := range skipped {
+		// A workload skipped beside a started job, by reads that may have been cut off, is one that was not reached.
+		if cut() && s.Reason != bulkNoPermission {
+			s.Reason, s.Code = bulkNotRecorded, ""
+		}
 		refuse(FleetBulkItem{Kind: s.Kind, Name: s.Name}, s.Reason, s.Code)
 	}
 	res.jobID = jobID

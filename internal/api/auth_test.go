@@ -172,6 +172,10 @@ type authFixture struct {
 	// updateApplier, when set, changes the applier of image updates the routes are built with (plan 12-15): a test
 	// sets its clock, its convergence timeout or the stacks it reads as managed.
 	updateApplier func(*updates.Applier)
+	// stackEnvs, when set, wraps the environment lookup of the stack and update routes, so a test can hold one.
+	stackEnvs func(httpx.EnvResolver) httpx.EnvResolver
+	// fleetRunTimeout is how long a fleet update run may take, zero for the default.
+	fleetRunTimeout time.Duration
 	// scanGate, when set, is the scan-before-switch gate the stack routes, the deployers and the image update applier are
 	// built with (plan 35-08); nil means no gate.
 	scanGate stackops.ScanGate
@@ -741,6 +745,9 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			f.stackLocks = stackops.NewLocks()
 		}
 		stackDeps.Locks, stackDeps.Envs = f.stackLocks, f.envSvc
+		if f.stackEnvs != nil {
+			stackDeps.Envs = f.stackEnvs(stackDeps.Envs)
+		}
 		if f.stackRolledBack != nil {
 			stackDeps.GitRolledBack = f.stackRolledBack
 		}
@@ -763,6 +770,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterUpdates(r, api.UpdatesDeps{
 			Updates: updateSvc, Checker: checker, Store: f.st, Audit: f.aud, Policies: &updates.PolicyStore{Q: f.st.Q, W: f.st.Write},
 			Scheduler: &updates.Scheduler{Loc: time.UTC}, Applier: applier, Stacks: stackDeps, Starts: starts, Now: f.clk.now, Log: log,
+			FleetRunTimeout: f.fleetRunTimeout,
 		})
 		// A git stack with auto-deploy on deploys through the same deployer a background service would use.
 		gitDeps.Sync.SetDeployer(api.NewStackDeployer(stackDeps).GitDeployer())

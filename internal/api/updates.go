@@ -53,6 +53,9 @@ type UpdatesDeps struct {
 	Stacks StacksDeps
 	// Starts is what the start routes share: the slots and the stop signal of their waits. Nil waits for no job.
 	Starts *JobStarts
+	// FleetRunTimeout is how long a fleet update run may take to judge and start its environments. Zero means
+	// fleetRunTimeout.
+	FleetRunTimeout time.Duration
 	// Heartbeat is how often an idle update stream gets a ping, MaxStreamsPerUser how many one person may hold open
 	// and MaxLifetime how long one may live. Zero takes the defaults.
 	Heartbeat, MaxLifetime time.Duration

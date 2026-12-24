@@ -283,7 +283,7 @@
         "moved": "a newer version appeared",
         "not_updatable": "it can't be updated this way",
         "too_many_jobs": "you have too many jobs running",
-        "jobs_unavailable": "TierPlan could not record the job"
+        "jobs_unavailable": "TierPlan could not start the job"
       }
     }
   }

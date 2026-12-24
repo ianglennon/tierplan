@@ -28,13 +28,19 @@ import (
 type partRecord struct {
 	*jobstore.Store
 	bad envRecord
+	// recorded, when set, is called once a job's start is on record.
+	recorded func()
 }
 
 func (p *partRecord) Started(ctx context.Context, j jobs.Job) error {
 	if err := p.bad.Started(ctx, j); err != nil {
 		return err
 	}
-	return p.Store.Started(ctx, j)
+	err := p.Store.Started(ctx, j)
+	if err == nil && p.recorded != nil {
+		p.recorded()
+	}
+	return err
 }
 
 // keyedFleet is heldFleet of two environments whose jobs and keys are recorded, with olive, who is Operator of both.
@@ -47,7 +53,7 @@ type keyedFleet struct {
 	session, token authReq
 }
 
-func newKeyedFleet(t *testing.T) *keyedFleet {
+func newKeyedFleet(t *testing.T, tunes ...func(*envFix)) *keyedFleet {
 	t.Helper()
 	k := &keyedFleet{}
 	f, envIDs, _, release := heldFleet(t, 2, func(f *envFix) {
@@ -56,6 +62,9 @@ func newKeyedFleet(t *testing.T) *keyedFleet {
 		f.jobHub = jobs.New(jobs.Options{Store: k.record})
 		t.Cleanup(f.jobHub.Close)
 		f.jobRecord, f.jobNow = record, time.Now
+		for _, tune := range tunes {
+			tune(f)
+		}
 	})
 	k.f, k.a, k.b, k.release = f, envIDs[0], envIDs[1], release
 	f.addUser(t, "olive", false)
