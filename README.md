@@ -20,7 +20,7 @@ Licence: [Apache-2.0](LICENSE). See [NOTICE](NOTICE) for the copyright line and 
 
 > **Mounting `/var/run/docker.sock` gives TierPlan, and every admin who signs in to it, root-equivalent control of that host.** Anyone who can use the Docker API can start a privileged container and read or change anything on the machine. Only mount the socket on a host you intend TierPlan to manage, protect the admin accounts accordingly, and see [docs/threat-model.md](docs/threat-model.md) for what this means in practice.
 
-TierPlan sends no telemetry and makes no outbound calls you did not configure. The web interface loads nothing from other origins (no CDN, no analytics, bundled fonts), and its Content-Security-Policy keeps it that way.
+TierPlan sends no telemetry. It connects to what you set it up with: your hosts, the registries your images come from (for the image update checks, which are on by default), your git repositories and the like. A release build also [checks for new TierPlan releases](docs/upgrade.md#version-checks) on its own, which you can turn off. The web interface loads nothing from other origins (no CDN, no analytics, bundled fonts), and its Content-Security-Policy keeps it that way.
 
 ## Install
 
@@ -193,7 +193,7 @@ TierPlan needs to be reachable from the host over `wss://` with a certificate th
 - **Back up `/data/tierplan.key` together with the database** (`/data/tierplan.db`). The key encrypts stored secrets and keys the audit log's integrity chain. Lose it and those secrets cannot be read and `tierplan audit verify` cannot check the log. TierPlan shows a reminder until an admin acknowledges it. A backup that holds both the key and the database holds everything, so protect it like a password store. If you supply `TIERPLAN_ENCRYPTION_KEY` yourself, no key file is written and you keep that value safe.
 - Before it applies a database migration to an existing database, TierPlan writes a snapshot to `/data/backups` and keeps the newest three. If the volume has less than twice the database's size free, it refuses to start rather than fill the volume; `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` skips the snapshot.
 - **Downgrades are refused.** A database written by a newer schema stops an older binary at startup, naming both versions and the newest snapshot.
-- **Upgrading** means replacing the container on the same volume. [docs/upgrade.md](docs/upgrade.md) covers `docker run` and compose, what happens on start, how to check the audit chain afterwards and how to roll back. TierPlan never checks for new versions itself.
+- **Upgrading** means replacing the container on the same volume. [docs/upgrade.md](docs/upgrade.md) covers `docker run` and compose, what happens on start, how to check the audit chain afterwards and how to roll back. TierPlan tells instance admins about a new release and installs nothing; see [Version checks](docs/upgrade.md#version-checks).
 
 ## Operations
 
