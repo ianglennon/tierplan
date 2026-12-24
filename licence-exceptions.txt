@@ -77,3 +77,11 @@ go github.com/alibabacloud-go/endpoint-util Unknown  # v1.1.0 has no LICENSE fil
 go github.com/apparentlymart/go-textseg/v15 Unicode-DFS-2016  # LICENSE of v15.0.0: MIT for the code, Unicode-DFS-2016 for the generated grapheme tables; permissive, attribution only
 go github.com/spdx/tools-golang GPL-2.0  # LICENSE.code of v0.5.7: "Apache-2.0 OR GPL-2.0-or-later" at the user's option; TierPlan takes Apache-2.0
 go github.com/xi2/xz XZ  # LICENSE of 48954b6210f8: all files "put into the public domain. You can do whatever you want with these files"
+
+# --- Reviewed 2026-12-24 (plan 50-01), the tree of sigstore-go (release verification) ---
+
+# github.com/sigstore/sigstore-go v1.4.2 (Apache-2.0) pulls this module in. Its LICENSE file holds only the
+# Apache License 2.0 notice ("Licensed under the Apache License, Version 2.0 ..."), not the full text
+# go-licenses matches against, and the headers of its Go source carry the same notice. Read from the module
+# cache at v0.0.0-20241213102144-19d51d7fe467.
+go github.com/cyberphone/json-canonicalization Unknown  # Apache-2.0 (LICENSE and source header); go-licenses cannot classify it

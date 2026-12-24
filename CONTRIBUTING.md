@@ -20,7 +20,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): 
 
 ## Prerequisites
 
-- **Go 1.27** (`go.mod` says `go 1.27`). `go.mod` also pins `toolchain go1.27.5` for builds and releases; the go command downloads that toolchain by itself under the default `GOTOOLCHAIN=auto` when your installed 1.27 is older.
+- **Go 1.27** (`go.mod` says `go 1.27.3`, because a dependency, sigstore-go, needs it). `go.mod` also pins `toolchain go1.27.5` for builds and releases; the go command downloads that toolchain by itself under the default `GOTOOLCHAIN=auto` when your installed 1.27 is older.
 - **Node 24** (the version CI uses) and **pnpm through corepack**. The version is pinned in `web/package.json` (`packageManager`), so run `corepack enable` once and use `pnpm` normally. Do not install pnpm with `npm i -g pnpm`: the pinned version would be ignored.
 - **Docker is optional.** You need it only for `make test-int`, `make test-swarm`, `make dev-swarm` and `make e2e`, plus `make image` and `make image-smoke`. Membership of the `docker` group is root-equivalent on that machine; use a throwaway machine or VM if that worries you.
 
