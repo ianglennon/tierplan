@@ -32,6 +32,8 @@ var (
 	ErrRefused = errors.New("the release check may not make this request")
 	// ErrOff is any request while the check is off.
 	ErrOff = errors.New("the release check is off")
+	// ErrRateLimited is a request to a host that asked to be left alone.
+	ErrRateLimited = errors.New("the release check was asked to wait")
 )
 
 const (

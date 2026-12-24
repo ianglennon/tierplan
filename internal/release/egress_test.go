@@ -20,6 +20,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/regclient/regclient/types/errs"
 
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -51,6 +54,21 @@ func newTestService(base http.RoundTripper, enabled func() bool) *Service {
 	})
 }
 
+// newTestStore is a migrated database of the test's own.
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(testsupport.Context(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if _, err := store.Migrate(testsupport.Context(t), st, store.MigrateOptions{AppVersion: "test", DataDir: dir, SkipBackup: true}); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
 // get makes a GET with the check's client and closes the answer.
 func get(t *testing.T, client *http.Client, target string) error {
 	t.Helper()
@@ -78,15 +96,7 @@ func TestEgressWholeCheck(t *testing.T) {
 	}
 	t.Setenv("DOCKER_CONFIG", docker)
 
-	dir := t.TempDir()
-	st, err := store.Open(testsupport.Context(t), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	if _, err := store.Migrate(testsupport.Context(t), st, store.MigrateOptions{AppVersion: "test", DataDir: dir, SkipBackup: true}); err != nil {
-		t.Fatal(err)
-	}
+	st := newTestStore(t)
 	if err := st.Q.InsertRegistryCredential(testsupport.Context(t), sqlc.InsertRegistryCredentialParams{
 		ID: "0198c0de-0000-7000-8000-000000000001", Name: "ghcr", Type: "generic", Host: "ghcr.io",
 		Username: "someone", SecretSealed: password, SecretLast4: "g-in",
@@ -455,5 +465,142 @@ func TestEgressProxy(t *testing.T) {
 	}
 	if want := (http.Header{"User-Agent": {"tierplan/v0.3.0"}}); !reflect.DeepEqual(got.header, want) {
 		t.Errorf("the CONNECT carries %v, want %v", got.header, want)
+	}
+}
+
+// TestEgressRateLimited holds the guard to leaving a host alone after a 403 or a 429 until the time
+// the answer named, and to handing the answer itself to the caller (D-08).
+func TestEgressRateLimited(t *testing.T) {
+	for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var asked []string
+			clock := newTestClock()
+			s := New(Options{
+				Version: "v0.3.0", SourceURL: repositoryURL, Clock: clock, Log: slog.New(slog.DiscardHandler),
+				Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					asked = append(asked, req.URL.Host)
+					if len(asked) == 1 {
+						return answer(req, status, http.Header{"Retry-After": {"120"}}), nil
+					}
+					return answer(req, http.StatusOK, nil), nil
+				}),
+			})
+			// The answer comes back with its status, and without the time, which the library that
+			// made the request would otherwise sleep for.
+			req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, "https://ghcr.io/v2/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != status || res.Header.Get("Retry-After") != "" {
+				t.Errorf("answered %d with Retry-After %q, want %d and none", res.StatusCode, res.Header.Get("Retry-After"), status)
+			}
+
+			until := clock.Now().Add(2 * time.Minute)
+			clock.advance(2*time.Minute - time.Nanosecond)
+			err = get(t, s.client, "https://ghcr.io/v2/")
+			if !errors.Is(err, ErrRateLimited) || errors.Is(err, ErrRefused) || errors.Is(err, ErrOff) {
+				t.Errorf("while blocked: %v, want ErrRateLimited", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "ghcr.io until "+until.Format(time.RFC3339)) {
+				t.Errorf("the refusal does not name the host and the time: %v", err)
+			}
+			if err := get(t, s.client, "https://api.github.com/x"); err != nil {
+				t.Errorf("another host while ghcr.io is blocked: %v", err)
+			}
+			if want := []string{registryHost, notesHost}; !slices.Equal(asked, want) {
+				t.Fatalf("asked %v, want %v", asked, want)
+			}
+
+			clock.advance(time.Nanosecond)
+			if err := get(t, s.client, "https://ghcr.io/v2/"); err != nil {
+				t.Errorf("at the end of the block: %v", err)
+			}
+			if len(asked) != 3 {
+				t.Errorf("asked %v, want a third request at the end of the block", asked)
+			}
+		})
+	}
+}
+
+// rounds is a service of a v0.3.0 build with a database and a clock that stands still, whose round
+// is run by the test.
+func rounds(t *testing.T, clock *testClock, base http.RoundTripper) (*Service, *Outcome) {
+	t.Helper()
+	outcome := &Outcome{}
+	s := New(Options{
+		Store: newTestStore(t), Version: "v0.3.0", SourceURL: repositoryURL, Transport: base, Clock: clock,
+		EmbeddedRoot: releasetest.TrustedRoot(), Log: slog.New(slog.DiscardHandler),
+		Ended: func(o Outcome) { *outcome = o },
+	})
+	return s, outcome
+}
+
+// TestEgressTokenRefusedBlocksOnce is a registry that refuses the token: the round stops there, and
+// the next rounds ask nothing until the hour is over.
+func TestEgressTokenRefusedBlocksOnce(t *testing.T) {
+	registry := releasetest.NewRegistry()
+	var asked []string
+	clock := newTestClock()
+	s, outcome := rounds(t, clock, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		asked = append(asked, req.URL.Path)
+		if req.URL.Path == "/token" {
+			return answer(req, http.StatusForbidden, nil), nil
+		}
+		return registry.RoundTrip(req)
+	}))
+
+	s.round(testsupport.Context(t))
+	// The tags, which ask for a token, and the token.
+	want := []string{"/v2/ianglennon/tierplan/tags/list", "/token"}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("asked %v, want %v", asked, want)
+	}
+	if outcome.Err == nil || outcome.Code == "" {
+		t.Fatalf("the round did not fail: %+v", outcome)
+	}
+
+	clock.advance(time.Hour - time.Nanosecond)
+	s.round(testsupport.Context(t))
+	if !slices.Equal(asked, want) {
+		t.Errorf("a round within the hour asked %v", asked[len(want):])
+	}
+	if !errors.Is(outcome.Err, ErrRateLimited) {
+		t.Errorf("a round within the hour failed with %v, want ErrRateLimited", outcome.Err)
+	}
+
+	clock.advance(time.Nanosecond)
+	s.round(testsupport.Context(t))
+	if want = append(want, want...); !slices.Equal(asked, want) {
+		t.Errorf("asked %v, want %v after the hour", asked, want)
+	}
+}
+
+// TestEgressNoWaiting holds regclient to not waiting inside a round: an answer that names a time
+// ends the round at once. The round's context would end a wait, and it is then found ended.
+func TestEgressNoWaiting(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusInternalServerError} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			asked := 0
+			s, outcome := rounds(t, newTestClock(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				asked++
+				return answer(req, status, http.Header{"Retry-After": {"3600"}}), nil
+			}))
+			ctx := testsupport.Context(t)
+			s.round(ctx)
+			if ctx.Err() != nil {
+				t.Fatalf("the round waited until its context ended: %v", ctx.Err())
+			}
+			if asked != 1 || outcome.Cancelled || outcome.Err == nil {
+				t.Errorf("%d requests and %+v, want one and a failed round", asked, outcome)
+			}
+			if status == http.StatusTooManyRequests && !errors.Is(outcome.Err, errs.ErrHTTPRateLimit) {
+				t.Errorf("the round failed with %v, want the registry's rate limit", outcome.Err)
+			}
+		})
 	}
 }
