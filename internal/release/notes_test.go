@@ -55,16 +55,6 @@ func (r *roundRig) notesAsked(t *testing.T, skip int) []string {
 	return out
 }
 
-// checkNow is a round a person asked for, a minute after the last.
-func (r *roundRig) checkNow(t *testing.T) Outcome {
-	t.Helper()
-	r.clock.advance(time.Minute)
-	if result, _, err := r.CheckNow(testsupport.Context(t)); err != nil || result != CheckStarted {
-		t.Fatalf("CheckNow: %v, %v", result, err)
-	}
-	return r.run(t)
-}
-
 // notesOf is what is stored of the notes of version: the text, and whether it was cut and fetched.
 func (r *roundRig) notesOf(t *testing.T, version string) (text string, truncated, fetched bool) {
 	t.Helper()
@@ -72,9 +62,10 @@ func (r *roundRig) notesOf(t *testing.T, version string) (text string, truncated
 	return row.Notes, row.NotesTruncated != 0, row.NotesFetchedAt != 0
 }
 
-// TestNotesFetchedOnce: the notes of every release above the running one up to the offer are read in
-// the check that found the offer, once. Check now reads the offered one again (D-28).
-func TestNotesFetchedOnce(t *testing.T) {
+// TestNotesOfTheOfferAreReadAgain: the notes of every release above the running one up to the offer are
+// read in the check that found the offer (D-28). Each later one, whoever asked for it, reads those of the
+// offered release again and of no other, so a text that was completed after it was published arrives (D-45).
+func TestNotesOfTheOfferAreReadAgain(t *testing.T) {
 	versions := []string{"v0.3.1", "v0.3.2", "v0.4.0"}
 	noted := func(t *testing.T) *roundRig {
 		t.Helper()
@@ -105,32 +96,46 @@ func TestNotesFetchedOnce(t *testing.T) {
 	}
 	r.ownDigests(t, "v0.4.0")
 
-	sent := len(r.notes.Requests())
-	r.clock.advance(6 * time.Hour)
-	r.offers(t, "v0.4.0")
-	if got := r.notesAsked(t, sent); len(got) != 0 {
-		t.Errorf("a second check asked for the notes of %v again", got)
-	}
-
+	// Nobody asks for these rounds: they are what the schedule makes.
 	r.notes.Notes("v0.4.0", http.StatusOK, "corrected")
 	r.notes.Notes("v0.3.2", http.StatusOK, "also changed")
-	if out := r.checkNow(t); out.Offer != "v0.4.0" || out.Err != nil {
-		t.Fatalf("round: %+v", out)
-	}
-	if got := r.notesAsked(t, sent); !slices.Equal(got, []string{"v0.4.0"}) {
-		t.Errorf("Check now asked for the notes of %v, want v0.4.0 alone", got)
-	}
-	if text, _, _ := r.notesOf(t, "v0.4.0"); text != "corrected" {
-		t.Errorf("stored %q, want the corrected text", text)
+	for range 2 {
+		sent := len(r.notes.Requests())
+		r.clock.advance(6 * time.Hour)
+		r.offers(t, "v0.4.0")
+		if got := r.notesAsked(t, sent); !slices.Equal(got, []string{"v0.4.0"}) {
+			t.Errorf("a later check asked for the notes of %v, want v0.4.0 alone", got)
+		}
+		if text, _, _ := r.notesOf(t, "v0.4.0"); text != "corrected" {
+			t.Errorf("stored %q, want the corrected text", text)
+		}
+		if at := r.stored(t, "v0.4.0").NotesFetchedAt; at != r.clock.Now().UnixNano() {
+			t.Errorf("fetched at %d, want the time of the later round", at)
+		}
 	}
 	if text, _, _ := r.notesOf(t, "v0.3.2"); text != "notes of v0.3.2" {
 		t.Errorf("stored %q for v0.3.2, want the text read before", text)
 	}
-	// The round after it was asked for by nobody.
-	sent = len(r.notes.Requests())
-	r.offers(t, "v0.4.0")
-	if got := r.notesAsked(t, sent); len(got) != 0 {
-		t.Errorf("the round after Check now asked for the notes of %v", got)
+
+	// GitHub fails at the offered one: the check succeeds, and the text it has stays.
+	before := r.stored(t, "v0.4.0")
+	for _, status := range []int{http.StatusNotFound, http.StatusInternalServerError, http.StatusForbidden} {
+		r.notes.Notes("v0.4.0", status, "")
+		r.clock.advance(6 * time.Hour)
+		sent := len(r.notes.Requests())
+		r.offers(t, "v0.4.0")
+		if got := r.notesAsked(t, sent); !slices.Equal(got, []string{"v0.4.0"}) {
+			t.Errorf("%d: asked for the notes of %v, want v0.4.0", status, got)
+		}
+		if row := checkState(t, r.store); row.LastErrorCode != "" || row.LastOkAt != r.clock.Now().UnixNano() {
+			t.Errorf("%d: stored %+v, want a successful check", status, row)
+		}
+		if after := r.stored(t, "v0.4.0"); after.Notes != "corrected" || after.NotesFetchedAt != before.NotesFetchedAt {
+			t.Errorf("%d: stored %q, fetched at %d; want the earlier text and its time kept", status, after.Notes, after.NotesFetchedAt)
+		}
+		if notes, err := r.Notes(testsupport.Context(t)); err != nil || notes.Releases[0].Missing || notes.Releases[0].Body != "corrected" {
+			t.Errorf("%d: told of %+v, %v; want the earlier text and not missing", status, notes.Releases, err)
+		}
 	}
 
 	// A version that was seen is judged later, and one that was judged is not taken for seen.
@@ -140,41 +145,6 @@ func TestNotesFetchedOnce(t *testing.T) {
 		t.Errorf("statuses: %v", got)
 	}
 	r.ownDigests(t, "v0.4.0")
-
-	// Who joins a round before it reads the notes is served by it: before it has begun, and while it
-	// is under way.
-	joins := map[string]func(t *testing.T, r *roundRig){
-		"a round that has not begun": func(t *testing.T, r *roundRig) {
-			r.clock.advance(time.Minute)
-			r.SwitchChanged(true) // the round is asked for, and not by Check now
-			if result, _, err := r.CheckNow(testsupport.Context(t)); err != nil || result != CheckJoined {
-				t.Fatalf("CheckNow: %v, %v", result, err)
-			}
-		},
-		"a round under way": func(t *testing.T, r *roundRig) {
-			r.source.Before(func(step string) error {
-				if step != releasetest.StepTags {
-					return nil
-				}
-				if result, _, err := r.CheckNow(testsupport.Context(t)); err != nil || result != CheckJoined {
-					t.Errorf("CheckNow during the round: %v, %v", result, err)
-				}
-				return nil
-			})
-		},
-	}
-	for name, join := range joins {
-		t.Run(name, func(t *testing.T) {
-			r := noted(t)
-			r.offers(t, "v0.4.0")
-			sent := len(r.notes.Requests())
-			join(t, r)
-			r.offers(t, "v0.4.0")
-			if got := r.notesAsked(t, sent); !slices.Equal(got, []string{"v0.4.0"}) {
-				t.Errorf("asked for the notes of %v, want v0.4.0 again", got)
-			}
-		})
-	}
 }
 
 // TestNotesNeverFailACheck: whatever GitHub does, the check succeeds and the offer stands; what was
@@ -369,8 +339,8 @@ func TestNotesCaps(t *testing.T) {
 			t.Errorf("asked for %v, want %v", got, newest)
 		}
 		r.offers(t, "v0.15.0")
-		if n := len(r.notes.Requests()); n != maxNotes {
-			t.Errorf("%d requests after two checks, want %d: the older releases are not shown", n, maxNotes)
+		if got := r.notesAsked(t, maxNotes); !slices.Equal(got, newest[:1]) {
+			t.Errorf("a second check asked for %v, want the offered one alone: the older releases are not shown", got)
 		}
 		// All of them are known to exist, the two whose notes are not read included.
 		if got := statuses(t, r.store); len(got) != len(versions) || got["v0.4.0"] != "seen" {
@@ -409,20 +379,22 @@ func TestNotesCaps(t *testing.T) {
 		})
 	}
 
-	// A release with no body at all is stored as empty, so it is not asked for again.
+	// A release with no body at all is stored as empty, so one below the offer is not asked for again.
 	for _, body := range []string{`{"body":null}`, `{}`} {
 		t.Run(body, func(t *testing.T) {
-			r := newRoundRig(t, "v0.4.0")
+			r := newRoundRig(t, "v0.3.1", "v0.4.0")
 			asked := 0
 			r.github = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				asked++
+				if strings.HasSuffix(req.URL.Path, "/v0.3.1") {
+					asked++
+				}
 				res := answer(req, http.StatusOK, nil)
 				res.Body = io.NopCloser(strings.NewReader(body))
 				return res, nil
 			})
 			r.offers(t, "v0.4.0")
 			r.offers(t, "v0.4.0")
-			if text, _, fetched := r.notesOf(t, "v0.4.0"); text != "" || !fetched || asked != 1 {
+			if text, _, fetched := r.notesOf(t, "v0.3.1"); text != "" || !fetched || asked != 1 {
 				t.Errorf("stored %q, fetched %v, after %d requests", text, fetched, asked)
 			}
 		})

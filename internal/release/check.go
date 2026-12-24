@@ -73,7 +73,6 @@ func (s *Service) round(ctx context.Context) {
 	roundCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	s.mu.Lock()
-	s.byPerson, s.askedPerson = s.askedPerson, false
 	s.asked, s.stop, s.stopped = false, stop, false
 	s.mu.Unlock()
 

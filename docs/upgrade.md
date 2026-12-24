@@ -210,11 +210,12 @@ other host, a redirect to one included.
 | --- | --- | --- |
 | `ghcr.io` | The tags of the server image. For a newer version, the digests of its four images and their signatures | Every check |
 | `pkg-containers.githubusercontent.com` | The signature files, which `ghcr.io` redirects to it | When a signature has to be verified |
-| `api.github.com` | The release notes, one release at a time, by its tag | When there is a newer release on offer |
+| `api.github.com` | The release notes, one release at a time, by its tag | Every check while a newer release is on offer |
 | `tuf-repo-cdn.sigstore.dev` | Sigstore's current trusted root, which signatures are judged against | When a signature has to be verified |
 
-The notes of a release are asked for once, and those of the offered release again when you choose
-**Check now**.
+The notes of the offered release are asked for again at every check, so what is added to them after
+it came out arrives by itself. Those of the versions between yours and it are asked for once. When
+they cannot be read, TierPlan keeps the text it has.
 
 ### What is sent
 

@@ -119,14 +119,14 @@ func stopsNotes(status int) bool {
 }
 
 // fetchNotes reads and stores the notes of releases, which are highest first and begin with the
-// offered one: of the newest maxNotes, those not stored yet, and the offered one again when a person
-// asked for the round (D-28). Nothing that goes wrong here fails the check, and a later one tries
+// offered one: of the newest maxNotes, those not stored yet (D-28), and the offered one again in every
+// round, since the project may write what an upgrade takes into its notes after they are published
+// (D-45). Nothing that goes wrong here fails the check or touches what is stored, and a later one tries
 // again. When ctx ends, the request under way ends with it and nothing more is stored.
 func (s *Service) fetchNotes(ctx context.Context, releases []string) {
 	source := notesClient{client: s.client}
 	for i, version := range releases[:min(len(releases), maxNotes)] {
-		// Asked here and not when the round began, so that a person who joined it since is served.
-		if i > 0 || !s.askedByPerson() {
+		if i > 0 {
 			row, err := s.store.RQ.GetReleaseVersion(ctx, version)
 			if err != nil {
 				if ctx.Err() == nil {
