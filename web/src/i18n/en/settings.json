@@ -203,7 +203,21 @@
         "notes": {
           "newTab": "(opens in a new tab)",
           "code": "Code",
-          "table": "Table in the release notes"
+          "table": "Table in the release notes",
+          "disclosure": "Release notes for {{version}}",
+          "github": "View on GitHub",
+          "githubAria": "View on GitHub: release {{version}} (opens in a new tab)",
+          "loading": "Loading release notes…",
+          "loadFailed": "Couldn't load the release notes.",
+          "chunkFailed": "Couldn't show the release notes.",
+          "reload": "Reload page",
+          "missing": "TierPlan couldn't get these notes from GitHub. It tries again at a later check.",
+          "empty": "This release has no notes.",
+          "truncated": "These notes are too long to show in full.",
+          "fullNotes": "Read the full notes on GitHub.",
+          "older": "Only the newest {{count}} releases are shown.",
+          "allReleases": "All releases on GitHub",
+          "allReleasesAria": "All releases on GitHub (opens in a new tab)"
         }
       },
       "vulnData": {

@@ -9,6 +9,8 @@ import type { components } from "@/api/schema";
 import { WARNINGS_KEY } from "@/api/warnings";
 
 export type ReleaseState = components["schemas"]["ReleaseStateBody"];
+export type ReleaseNotesList = components["schemas"]["ReleaseNotesListBody"];
+export type ReleaseNote = components["schemas"]["ReleaseNotesBody"];
 
 // How often the state is read while a check is running.
 export const CHECK_POLL_MS = 2000;
@@ -29,6 +31,19 @@ export const releasesQuery = queryOptions({
   },
   refetchInterval: (query) => (query.state.data?.checking ? CHECK_POLL_MS : false),
 });
+
+// The notes of the releases up to the offered one, as the server stored them. The offer is part of
+// the key and is not sent: it keeps the notes of one offer from being shown under another. Only a
+// page that has an offer to show asks for them.
+export const releaseNotesQuery = (offer: string) =>
+  queryOptions({
+    queryKey: [...RELEASE_NOTES_KEY, offer],
+    queryFn: async () => {
+      const { data } = await api.GET("/api/settings/releases/notes");
+      if (!data) throw new Error("GET /api/settings/releases/notes failed");
+      return data;
+    },
+  });
 
 // refreshReleaseNews reads again what tells of a release elsewhere: the bell and the notes. A check
 // that ended, a skip, an undo and a saved switch each change it.

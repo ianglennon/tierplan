@@ -33,6 +33,7 @@ import {
   ReleaseCheckSwitch,
   ReleaseCheckSwitchLoading,
 } from "@/features/settings/release-check-switch";
+import { ReleaseNotes } from "@/features/settings/release-notes";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -360,6 +361,7 @@ function Answer({
           />
         </>
       ) : null}
+      {status.notes && state.offer ? <ReleaseNotes offer={state.offer.version} /> : null}
     </>
   );
 }
