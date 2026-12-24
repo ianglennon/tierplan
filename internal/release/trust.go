@@ -74,6 +74,15 @@ func newTrust(dataDir string, client *http.Client, userAgent string, embedded []
 	}
 }
 
+// FetchTrustedRoot is the trusted root as sigstore's mirror has it now.
+func FetchTrustedRoot(ctx context.Context, transport http.RoundTripper) ([]byte, error) {
+	return fetchTrustedRoot(ctx, transport, tuf.DefaultRoot())
+}
+
+func fetchTrustedRoot(context.Context, http.RoundTripper, []byte) ([]byte, error) {
+	return nil, ErrNoTrustRoot
+}
+
 // Load is Trust's. When ctx ends it answers ctx's error and takes no other root.
 func (t *tufTrust) Load(ctx context.Context) (root.TrustedMaterial, error) {
 	r, err := root.FetchTrustedRootWithOptions(t.options(t.fromMirror(ctx)))

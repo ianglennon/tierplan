@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/theupdateframework/go-tuf/v2/metadata"
 
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -387,5 +389,50 @@ func TestTrustIsLoadedOnlyWhenNeeded(t *testing.T) {
 				t.Errorf("the mirror was asked: %v, want %v", asked, tc.asks)
 			}
 		})
+	}
+}
+
+// TestFetchTrustedRoot is the step the refresh tool runs: the mirror's file as it is signed, and
+// nothing from a repository that another root signed or from anywhere but the mirror.
+func TestFetchTrustedRoot(t *testing.T) {
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	mirror := releasetest.NewTUF(namedRoot("mirror"), time.Now().Add(time.Hour))
+
+	recorder := releasetest.NewRecorder(mirror)
+	got, err := fetchTrustedRoot(testsupport.Context(t), recorder, mirror.Root())
+	if err != nil || !bytes.Equal(got, namedRoot("mirror")) {
+		t.Errorf("fetched %d bytes with %v, want the mirror's trusted root", len(got), err)
+	}
+	recorder.Check(t, buildinfo.Get().Version)
+
+	// The exported function trusts sigstore's own root, which did not sign this repository.
+	got, err = FetchTrustedRoot(testsupport.Context(t), mirror)
+	var unsigned *metadata.ErrUnsignedMetadata
+	if !errors.As(err, &unsigned) || got != nil {
+		t.Errorf("another root's repository: %d bytes with %v, want none and unsigned metadata", len(got), err)
+	}
+
+	// There is no cache and no built-in file to fall back to.
+	mirror.SetDown(true)
+	if got, err = fetchTrustedRoot(testsupport.Context(t), mirror, mirror.Root()); err == nil || got != nil {
+		t.Errorf("mirror down: %d bytes with %v, want none and an error", len(got), err)
+	}
+
+	if left, err := os.ReadDir(temp); err != nil || len(left) != 0 {
+		t.Errorf("left behind in the temporary directory: %v %v", left, err)
+	}
+}
+
+// TestEmbeddedRootParses holds the file a release is built with to being a trusted root that the
+// verifier can use. scripts/release-trusted-root.go refreshes it.
+func TestEmbeddedRootParses(t *testing.T) {
+	r, err := root.NewTrustedRootFromJSON(builtInRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.FulcioCertificateAuthorities()) == 0 || len(r.RekorLogs()) == 0 || len(r.TimestampingAuthorities()) == 0 {
+		t.Errorf("%d certificate authorities, %d transparency logs and %d timestamp authorities, want some of each",
+			len(r.FulcioCertificateAuthorities()), len(r.RekorLogs()), len(r.TimestampingAuthorities()))
 	}
 }
