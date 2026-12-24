@@ -27,6 +27,10 @@ type releaseSettingsResp struct {
 	Offer         *struct {
 		Version string `json:"version"`
 	} `json:"offer"`
+	Blocked *struct {
+		Version string `json:"version"`
+		Reason  string `json:"reason"`
+	} `json:"blocked"`
 	LastCheckAt   string `json:"lastCheckAt"`
 	LastOkAt      string `json:"lastOkAt"`
 	LastErrorCode string `json:"lastErrorCode"`
@@ -54,17 +58,17 @@ func (f *authFixture) checkReleases(t *testing.T, cookie, csrf string) *httptest
 	return f.call(t, authReq{method: http.MethodPost, path: releaseSettingsPath + "/check", cookie: cookie, csrf: csrf})
 }
 
-// storeFailedCheckWithOffer stores what a round that offered v0.4.0 and a later one that failed
-// leave behind.
+// storeFailedCheckWithOffer stores what a round that offered v0.4.0, and would not offer v0.5.0,
+// and a later one that failed leave behind.
 func (f *authFixture) storeFailedCheckWithOffer(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	if err := f.st.Q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{CheckedAt: at.UnixNano(), OfferedVersion: "v0.4.0"}); err != nil {
+	if err := f.st.Q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{CheckedAt: at.UnixNano(), OfferedVersion: "v0.4.0", BlockedVersion: "v0.5.0", BlockedReason: "unverified"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.st.Q.SaveReleaseCheckFailure(ctx, sqlc.SaveReleaseCheckFailureParams{
-		CheckedAt: at.Add(time.Hour).UnixNano(), Code: "unexpected_answer",
+		CheckedAt: at.Add(time.Hour).UnixNano(), Code: "rate_limited",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -92,8 +96,11 @@ func TestReleaseSettings(t *testing.T) {
 		if rec.Code != http.StatusOK || !on.Enabled || !on.StoredEnabled || on.Locked || on.LockVar != "" {
 			t.Fatalf("got %d %+v, want 200, enabled, stored, not locked, no lockVar", rec.Code, on)
 		}
-		if on.Offer == nil || on.LastCheckAt == "" || on.LastOkAt == "" || on.LastErrorCode != "unexpected_answer" {
-			t.Fatalf("state while on: %+v, want the stored result", on)
+		if on.Offer == nil || on.LastCheckAt != "2026-01-01T13:00:00Z" || on.LastOkAt != "2026-01-01T12:00:00Z" || on.LastErrorCode != "rate_limited" {
+			t.Fatalf("state while on: %+v, want the stored result, the failed check an hour after the last success", on)
+		}
+		if on.Blocked == nil || on.Blocked.Version != "v0.5.0" || on.Blocked.Reason != "unverified" {
+			t.Fatalf("blocked: %+v, want v0.5.0 unverified", on.Blocked)
 		}
 
 		rec = f.putReleaseSettings(t, cookie, csrf, `{"enabled":false}`)
@@ -106,7 +113,7 @@ func TestReleaseSettings(t *testing.T) {
 		}
 		_, read := f.getReleaseSettings(t, cookie)
 		for name, s := range map[string]releaseSettingsResp{"PUT": off, "GET": read} {
-			if s.Enabled || s.StoredEnabled || s.Offer != nil || s.LastCheckAt != "" || s.LastOkAt != "" || s.LastErrorCode != "" || s.Running != "v0.3.0" {
+			if s.Enabled || s.StoredEnabled || s.Offer != nil || s.Blocked != nil || s.LastCheckAt != "" || s.LastOkAt != "" || s.LastErrorCode != "" || s.Running != "v0.3.0" {
 				t.Errorf("%s while off: %+v, want the switch off, the running version and no result", name, s)
 			}
 		}

@@ -13,6 +13,10 @@ import (
 	"golang.org/x/mod/semver"
 )
 
+// BlockedRelease is a release newer than the running one that is not offered, and why: incomplete or
+// unverified. The zero value is that there is none.
+type BlockedRelease struct{ Version, Reason string }
+
 // State is what the check knows, as the server tells it.
 type State struct {
 	// Running is the running version.
@@ -22,6 +26,9 @@ type State struct {
 	Unavailable string
 	// Offer is the verified release newer than Running, with its v; empty when there is none.
 	Offer string
+	// Blocked is the highest release above Offer, or above Running when there is none, that the last
+	// round that did not fail would not offer (D-24).
+	Blocked BlockedRelease
 	// LastCheckAt is when the last round ended and LastOKAt when the last one that did not fail
 	// did; zero when none has.
 	LastCheckAt time.Time

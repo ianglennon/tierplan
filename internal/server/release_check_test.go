@@ -68,6 +68,10 @@ type releaseState struct {
 	Offer             *struct {
 		Version string `json:"version"`
 	} `json:"offer"`
+	Blocked *struct {
+		Version string `json:"version"`
+		Reason  string `json:"reason"`
+	} `json:"blocked"`
 	LastCheckAt   string `json:"lastCheckAt"`
 	LastOkAt      string `json:"lastOkAt"`
 	LastErrorCode string `json:"lastErrorCode"`
@@ -284,6 +288,7 @@ func TestReleaseCheckNeedsAllFourImages(t *testing.T) {
 		// An image with no referrers under its fallback tag is an unsigned one.
 		referrers := strings.Replace(releasetest.Refs()[image.Repository]["0.4.0"], ":", "-", 1)
 		for name, tag := range map[string]string{"missing": "0.4.0", "unsigned": referrers} {
+			reason := map[string]string{"missing": "incomplete", "unsigned": "unverified"}[name]
 			t.Run(image.Component+" "+name, func(t *testing.T) {
 				r := newReleaseRig(t, "v0.3.0")
 				r.registry.Omit(image.Repository, tag)
@@ -292,6 +297,9 @@ func TestReleaseCheckNeedsAllFourImages(t *testing.T) {
 				}
 				if s := r.state(t); s.Offer != nil || s.LastErrorCode != "" || s.LastOkAt == "" {
 					t.Fatalf("state: %+v, want a successful check with no offer", s)
+				}
+				if s := r.state(t); s.Blocked == nil || s.Blocked.Version != "v0.4.0" || s.Blocked.Reason != reason {
+					t.Fatalf("blocked: %+v, want v0.4.0 %s", s.Blocked, reason)
 				}
 			})
 		}
