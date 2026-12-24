@@ -34,6 +34,8 @@ const chromium = {
 // The containers project follows the dashboard because it starts from the one
 // environment and the engine the dashboard spec left, and it clears what that spec
 // made under names it also uses.
+// The release-notices project follows the version: it needs the admin only and changes nothing on
+// the server, since it gives the browser the answers of the release routes itself.
 // The registries project needs only the admin: it stores one throwaway
 // credential and deletes it, so it sits anywhere after the setup.
 // The agent project adds a second environment and revokes it, so the specs before
@@ -62,6 +64,7 @@ const order = [
   "containers",
   "audit",
   "version",
+  "release-notices",
   "settings",
   "agent",
   "access",
