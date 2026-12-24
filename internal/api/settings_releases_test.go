@@ -5,8 +5,11 @@ package api_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -33,6 +36,11 @@ type releaseSettingsResp struct {
 	Offer         *struct {
 		Version string `json:"version"`
 	} `json:"offer"`
+	Skip *struct {
+		Version  string `json:"version"`
+		UserName string `json:"userName"`
+		At       string `json:"at"`
+	} `json:"skip"`
 	Blocked *struct {
 		Version string `json:"version"`
 		Reason  string `json:"reason"`
@@ -453,6 +461,229 @@ func TestReleaseNotesRoute(t *testing.T) {
 		}
 		if rec, _ := f.getReleaseNotes(t, ""); rec.Code != http.StatusUnauthorized {
 			t.Errorf("anonymously: %d, want 401", rec.Code)
+		}
+	})
+}
+
+const releaseSkipPath = releaseSettingsPath + "/skip"
+
+func (f *authFixture) skipRelease(t *testing.T, cookie, csrf, version string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.call(t, authReq{method: http.MethodPut, path: releaseSkipPath, body: `{"version":"` + version + `"}`, cookie: cookie, csrf: csrf})
+}
+
+func (f *authFixture) unskipRelease(t *testing.T, cookie, csrf string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.call(t, authReq{method: http.MethodDelete, path: releaseSkipPath, cookie: cookie, csrf: csrf})
+}
+
+// storedSkip is the settings row of the skipped release, "" when there is none.
+func (f *authFixture) storedSkip(t *testing.T) string {
+	t.Helper()
+	value, err := f.st.Q.GetSetting(context.Background(), "release_skip")
+	if errors.Is(err, sql.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+// skipAudits is each entry of action as actor, target and the version of its details.
+func (f *authFixture) skipAudits(t *testing.T, action string) []string {
+	t.Helper()
+	var out []string
+	for _, e := range f.audits(t, action) {
+		var raw string
+		if err := f.st.Read.QueryRow(`SELECT details FROM audit_log WHERE action = ? AND actor_id = ?`, action, e.ActorID).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%s %s %s %s", e.ActorID, e.TargetID, e.Result, raw))
+	}
+	return out
+}
+
+// TestReleaseSkipRoutes: one admin passes over the offered version for the whole install and any
+// admin takes that back, both audited (D-29, D-30). The running version is v0.3.0.
+func TestReleaseSkipRoutes(t *testing.T) {
+	t.Parallel()
+
+	// offering is a fixture whose check offered v0.4.0, on a clock at noon of 2026-01-01.
+	offering := func(t *testing.T) (*authFixture, *releaseClock) {
+		t.Helper()
+		f, clock := newAuthFixture(t, config.Config{}), &releaseClock{}
+		clock.add(time.Duration(time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC).UnixNano()))
+		f.releaseOptions = func(o *release.Options) { o.Clock = clock }
+		f.h = f.build(t)
+		f.storeReleases(t, "v0.4.0", "v0.4.0")
+		return f, clock
+	}
+	answered := func(t *testing.T, rec *httptest.ResponseRecorder, when string) releaseSettingsResp {
+		t.Helper()
+		var s releaseSettingsResp
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &s) != nil {
+			t.Fatalf("%s: %d %s, want 200 and the state", when, rec.Code, rec.Body)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+			t.Errorf("%s: Cache-Control = %q, want no-store", when, cc)
+		}
+		return s
+	}
+	refused := func(t *testing.T, rec *httptest.ResponseRecorder, status int, problem, when string) {
+		t.Helper()
+		if rec.Code != status || (problem != "" && decodeProblem(t, rec).Type != problem) {
+			t.Errorf("%s: %d %s, want %d %s", when, rec.Code, rec.Body, status, problem)
+		}
+	}
+
+	t.Run("skip and undo, kept with who and when and audited once each", func(t *testing.T) {
+		t.Parallel()
+		f, clock := offering(t)
+		f.addUser(t, "second", true)
+		cookie, csrf := f.signIn(t, "admin", false)
+		other, otherCSRF := f.signIn(t, "second", false)
+
+		if _, s := f.getReleaseSettings(t, cookie); s.Skip != nil || s.Offer == nil {
+			t.Fatalf("before any skip: %+v", s)
+		}
+		s := answered(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), "the skip")
+		if s.Skip == nil || s.Skip.Version != "v0.4.0" || s.Skip.UserName != "admin" || s.Skip.At != "2026-01-01T12:00:00Z" {
+			t.Fatalf("skip in the state: %+v, want v0.4.0 by admin at noon", s.Skip)
+		}
+		if s.Offer == nil || s.Offer.Version != "v0.4.0" {
+			t.Errorf("offer in the state: %+v, want the skipped version still named as the latest", s.Offer)
+		}
+		var row map[string]string
+		if err := json.Unmarshal([]byte(f.storedSkip(t)), &row); err != nil {
+			t.Fatalf("the setting row: %v", err)
+		}
+		want := map[string]string{"version": "v0.4.0", "userId": "id-admin", "userName": "admin", "at": "2026-01-01T12:00:00Z"}
+		if !maps.Equal(row, want) {
+			t.Errorf("the setting row holds %v, want %v", row, want)
+		}
+		entry := `id-admin settings success {"version":"v0.4.0"}`
+		if got := f.skipAudits(t, "release.version_skipped"); !slices.Equal(got, []string{entry}) {
+			t.Errorf("audit after the skip: %v, want %q", got, entry)
+		}
+
+		clock.add(time.Hour)
+		s = answered(t, f.skipRelease(t, other, otherCSRF, "v0.4.0"), "the same again")
+		if s.Skip == nil || s.Skip.UserName != "admin" || s.Skip.At != "2026-01-01T12:00:00Z" {
+			t.Errorf("after a second skip: %+v, want the first person and time", s.Skip)
+		}
+		if got := f.audits(t, "release.version_skipped"); len(got) != 1 {
+			t.Errorf("%d skip entries after a second skip, want 1", len(got))
+		}
+
+		s = answered(t, f.unskipRelease(t, other, otherCSRF), "the undo")
+		if s.Skip != nil || s.Offer == nil {
+			t.Errorf("after the undo: %+v, want the offer and no skip", s)
+		}
+		if got := f.storedSkip(t); got != "" {
+			t.Errorf("the setting row is left after the undo: %s", got)
+		}
+		entry = `id-second settings success {"version":"v0.4.0"}`
+		if got := f.skipAudits(t, "release.version_unskipped"); !slices.Equal(got, []string{entry}) {
+			t.Errorf("audit after the undo: %v, want %q", got, entry)
+		}
+		answered(t, f.unskipRelease(t, cookie, csrf), "an undo with nothing skipped")
+		if got := f.audits(t, "release.version_unskipped"); len(got) != 1 {
+			t.Errorf("%d undo entries after an undo of nothing, want 1", len(got))
+		}
+	})
+
+	t.Run("only the offered version", func(t *testing.T) {
+		t.Parallel()
+		f, _ := offering(t)
+		cookie, csrf := f.signIn(t, "admin", false)
+		for _, version := range []string{"v0.3.9", "v0.4.1", "v0.3.0"} {
+			refused(t, f.skipRelease(t, cookie, csrf, version), http.StatusConflict, "release_not_offered", version)
+		}
+		// The page showed v0.4.0, and a check has found v0.4.1 since.
+		f.storeReleases(t, "v0.4.1", "v0.4.1")
+		refused(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), http.StatusConflict, "release_not_offered", "a version offered a moment ago")
+		for _, body := range []string{`{"version":"0.4.1"}`, `{"version":"v0.4"}`, `{"version":"v0.4.1-rc.1"}`, `{"version":""}`, `{}`} {
+			rec := f.call(t, authReq{method: http.MethodPut, path: releaseSkipPath, body: body, cookie: cookie, csrf: csrf})
+			refused(t, rec, http.StatusUnprocessableEntity, "", body)
+		}
+		if got := f.storedSkip(t); got != "" {
+			t.Errorf("a refused skip stored %s", got)
+		}
+		if got := f.audits(t, "release.version_skipped"); len(got) != 0 {
+			t.Errorf("a refused skip wrote %d audit entries", len(got))
+		}
+	})
+
+	t.Run("while off", func(t *testing.T) {
+		t.Parallel()
+		f, _ := offering(t)
+		cookie, csrf := f.signIn(t, "admin", false)
+		answered(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), "the skip")
+		if rec := f.putReleaseSettings(t, cookie, csrf, `{"enabled":false}`); rec.Code != http.StatusOK {
+			t.Fatalf("PUT false: %d %s", rec.Code, rec.Body)
+		}
+		refused(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), http.StatusConflict, "release_check_off", "a skip while off")
+		if _, s := f.getReleaseSettings(t, cookie); s.Skip != nil || s.Offer != nil {
+			t.Errorf("while off the state tells of the skip or the offer: %+v", s)
+		}
+		// A choice can still be taken back.
+		if s := answered(t, f.unskipRelease(t, cookie, csrf), "an undo while off"); s.Skip != nil || s.Offer != nil {
+			t.Errorf("the answer to an undo while off: %+v", s)
+		}
+		if got := f.storedSkip(t); got != "" {
+			t.Errorf("the setting row is left: %s", got)
+		}
+	})
+
+	t.Run("a build that never checks", func(t *testing.T) {
+		t.Parallel()
+		f := newAuthFixture(t, config.Config{})
+		f.releaseVersion = "dev"
+		f.h = f.build(t)
+		f.storeReleases(t, "v0.4.0", "v0.4.0")
+		cookie, csrf := f.signIn(t, "admin", false)
+		refused(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), http.StatusConflict, "release_check_unavailable", "a skip")
+		if got := f.storedSkip(t); got != "" {
+			t.Errorf("a refused skip stored %s", got)
+		}
+	})
+
+	t.Run("two at the same moment", func(t *testing.T) {
+		t.Parallel()
+		f, _ := offering(t)
+		f.addUser(t, "second", true)
+		cookie, csrf := f.signIn(t, "admin", false)
+		other, otherCSRF := f.signIn(t, "second", false)
+		begin, codes := make(chan struct{}), make(chan int, 2)
+		for _, who := range [][2]string{{cookie, csrf}, {other, otherCSRF}} {
+			go func() {
+				<-begin
+				codes <- f.skipRelease(t, who[0], who[1], "v0.4.0").Code
+			}()
+		}
+		close(begin)
+		for range 2 {
+			if code := testsupport.Await(t, "a skip to be answered", codes); code != http.StatusOK {
+				t.Errorf("a skip answered %d, want 200", code)
+			}
+		}
+		if got := f.audits(t, "release.version_skipped"); len(got) != 1 || f.storedSkip(t) == "" {
+			t.Errorf("%d audit entries and the row %q, want one of each", len(got), f.storedSkip(t))
+		}
+	})
+
+	t.Run("permissions", func(t *testing.T) {
+		t.Parallel()
+		f, _ := offering(t)
+		f.addUser(t, "operator", false)
+		f.addEnvRole(t, "operator", "", "operator")
+		cookie, csrf := f.signIn(t, "operator", false)
+		refused(t, f.skipRelease(t, cookie, csrf, "v0.4.0"), http.StatusForbidden, "", "a skip as an operator")
+		refused(t, f.unskipRelease(t, cookie, csrf), http.StatusForbidden, "", "an undo as an operator")
+		refused(t, f.skipRelease(t, "", "", "v0.4.0"), http.StatusUnauthorized, "", "a skip anonymously")
+		if got := f.storedSkip(t); got != "" {
+			t.Errorf("a refused skip stored %s", got)
 		}
 	})
 }

@@ -433,22 +433,29 @@ func TestReleaseCheckPermissions(t *testing.T) {
 		return caller{cookie: cookie, csrf: csrf}
 	}
 
+	const skipPath = releasesPath + "/skip"
 	want := map[string]rbac.Perm{
 		"GET " + releasesPath:      rbac.PermSettingsRead,
 		"GET " + releaseNotesPath:  rbac.PermSettingsRead,
 		"POST " + releaseCheckPath: rbac.PermSettingsWrite,
 		"PUT " + releasesPath:      rbac.PermSettingsWrite,
+		"PUT " + skipPath:          rbac.PermSettingsWrite,
+		"DELETE " + skipPath:       rbac.PermSettingsWrite,
 	}
 	// The switch is sent off, so that a PUT that got through would show.
 	routes := [][2]string{
 		{http.MethodGet, releasesPath}, {http.MethodGet, releaseNotesPath},
 		{http.MethodPost, releaseCheckPath}, {http.MethodPut, releasesPath},
+		{http.MethodPut, skipPath}, {http.MethodDelete, skipPath},
 	}
-	bodyOf := func(method string) string {
-		if method == http.MethodPut {
-			return `{"enabled":false}`
+	bodyOf := func(method, path string) string {
+		switch {
+		case method != http.MethodPut:
+			return ""
+		case path == skipPath:
+			return `{"version":"v0.4.0"}`
 		}
-		return ""
+		return `{"enabled":false}`
 	}
 	for _, rec := range server.NewRouter(server.RouterDeps{}).Routes() {
 		if perm, ok := want[rec.Method+" "+rec.Path]; ok {
@@ -467,7 +474,7 @@ func TestReleaseCheckPermissions(t *testing.T) {
 	} {
 		c := session(a)
 		for _, route := range routes {
-			if code, body := r.as(t, c, route[0], route[1], bodyOf(route[0])); code != http.StatusForbidden {
+			if code, body := r.as(t, c, route[0], route[1], bodyOf(route[0], route[1])); code != http.StatusForbidden {
 				t.Errorf("%s: %s %s: %d %s, want 403", a, route[0], route[1], code, body)
 			}
 		}
@@ -481,7 +488,7 @@ func TestReleaseCheckPermissions(t *testing.T) {
 		t.Fatalf("create a token: status %d", code) // the body holds the secret
 	}
 	for _, route := range routes {
-		code, body := r.as(t, caller{token: created.Secret}, route[0], route[1], bodyOf(route[0]))
+		code, body := r.as(t, caller{token: created.Secret}, route[0], route[1], bodyOf(route[0], route[1]))
 		if code != http.StatusForbidden || problemTypeOf(body) != rbac.TokenNotPermitted {
 			t.Errorf("an API token: %s %s: %d %s, want 403 %s", route[0], route[1], code, body, rbac.TokenNotPermitted)
 		}
