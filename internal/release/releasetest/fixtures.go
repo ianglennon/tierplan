@@ -3,9 +3,10 @@
 
 // Package releasetest holds what tests of the release check read: the registry objects and release
 // notes of TierPlan's own v0.4.0 and a frozen copy of the public trusted root (testdata/README.md),
-// and it serves stand-ins for GHCR and sigstore's mirror. It is for tests only and nothing that
-// ships imports it. Beside the standard library it imports only the two libraries that sign the
-// mirror's metadata, so that any test package, the server's included, can use it.
+// and it serves stand-ins for GHCR and sigstore's mirror, and fakes of the release source and the
+// verifier. It is for tests only and nothing that ships imports it. It does not import the release
+// package, so that any test package, that one included, can use it: beside the standard library it
+// imports only the two libraries that sign the mirror's metadata and the type of a trusted root.
 //
 // A version is written with its v, as the release tag is; the registry tag is without it. The
 // helpers panic on a fixture that is broken, as no test can go on without it.

@@ -106,7 +106,7 @@ func (s *Service) save(ctx context.Context, found verifiedRelease, code string) 
 // verify, and the zero value when it has none to offer. An error says that it could not tell.
 func (s *Service) find(ctx context.Context) (verifiedRelease, error) {
 	none := verifiedRelease{}
-	source := newGHCR(s.client, s.userAgent, s.log)
+	source := s.source()
 	tags, err := source.Tags(ctx, ServerRepository)
 	if err != nil {
 		return none, err

@@ -21,9 +21,6 @@ const requestTimeout = 30 * time.Second
 // check is off in one that does, it answers ErrOff.
 var ErrUnavailable = errors.New("this server does not check for releases")
 
-// CodeUnexpectedAnswer is why a round failed when nothing more is known about it (D-23).
-const CodeUnexpectedAnswer = "unexpected_answer"
-
 // Clock is the time the check reads and waits on. stackops.Clock is one.
 type Clock interface {
 	Now() time.Time
@@ -83,6 +80,8 @@ type Service struct {
 	userAgent string
 	trust     Trust
 	verifier  Verifier
+	// source makes the release source of one round. It is a field for the tests only.
+	source func() Source
 	clock     Clock
 	log       *slog.Logger
 	ended     func(Outcome)
@@ -115,6 +114,7 @@ func New(o Options) *Service {
 	s.guard = NewGuard(base, o.Version, s.enabled, s.clock)
 	s.client = newClient(s.guard)
 	s.trust = newTrust(o.DataDir, s.client, s.userAgent, o.EmbeddedRoot, s.log)
+	s.source = func() Source { return newGHCR(s.client, s.userAgent, s.log) }
 	return s
 }
 

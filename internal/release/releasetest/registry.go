@@ -67,6 +67,14 @@ func (r *Registry) Omit(repository, version string) {
 	r.omitted[repository+":"+strings.TrimPrefix(version, "v")] = true
 }
 
+// Point moves repository's tag to digest, which may be an object of another repository: the
+// registry serves objects by their digest alone, as a registry that was written to would.
+func (r *Registry) Point(repository, tag, digest string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refs[repository][tag] = digest
+}
+
 // Fail makes every request from now on answer with status; 0 ends that.
 func (r *Registry) Fail(status int) {
 	r.mu.Lock()
