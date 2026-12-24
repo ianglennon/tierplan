@@ -199,6 +199,11 @@
           "saving": "Saving…",
           "onDone": "Release check turned on.",
           "offDone": "Release check turned off."
+        },
+        "notes": {
+          "newTab": "(opens in a new tab)",
+          "code": "Code",
+          "table": "Table in the release notes"
         }
       },
       "vulnData": {

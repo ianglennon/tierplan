@@ -171,6 +171,8 @@ describe("hostile release notes", () => {
     harmless(root);
     expect(root.textContent).toContain("before");
     expect(root.textContent).toContain("after");
+    // Raw HTML is left out whole: it is not shown as text either.
+    expect(root.textContent).not.toContain("<");
     expect(root.textContent).not.toContain("(opens in a new tab)");
   });
 
