@@ -5,7 +5,9 @@ package server_test
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -14,7 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
+	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
@@ -84,10 +88,59 @@ func (r *releaseRig) check(t *testing.T) release.Outcome {
 	return testsupport.Await(t, "the release check to end", r.rounds)
 }
 
+// releaseTables is every column of every row of the two tables of the release check, as text, so that
+// two readings are equal only when nothing was written between them.
+func (r *releaseRig) releaseTables(t *testing.T) string {
+	t.Helper()
+	var out strings.Builder
+	for _, query := range []string{
+		`SELECT * FROM release_check_state ORDER BY id`,
+		`SELECT * FROM release_versions ORDER BY version`,
+	} {
+		out.WriteString(query + "\n")
+		dumpRows(t, r.Core().Store().Read, query, &out)
+	}
+	return out.String()
+}
+
+func dumpRows(t *testing.T, db *sql.DB, query string, out *strings.Builder) {
+	t.Helper()
+	rows, err := db.QueryContext(testsupport.Context(t), query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	columns, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		values := make([]any, len(columns))
+		targets := make([]any, len(columns))
+		for i := range values {
+			targets[i] = &values[i]
+		}
+		if err := rows.Scan(targets...); err != nil {
+			t.Fatal(err)
+		}
+		for i, column := range columns {
+			fmt.Fprintf(out, "%s=%#v ", column, values[i])
+		}
+		out.WriteString("\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestReleaseCheckEndToEnd walks the whole path of a check once: a v0.3.0 server is asked for one,
-// reads the registry, verifies the four images of v0.4.0 and then says that v0.4.0 is available.
+// reads the registry, verifies the four images of v0.4.0, stores what it found and then says that
+// v0.4.0 is available.
 func TestReleaseCheckEndToEnd(t *testing.T) {
-	r := newReleaseRig(t, "v0.3.0")
+	clock := &setClock{}
+	checked := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	clock.set(checked)
+	r := newReleaseRig(t, "v0.3.0", func(o *server.ReleaseCheckOptions) { o.Clock = clock })
 
 	before := r.state(t)
 	if before.Running != "v0.3.0" || before.UnavailableReason != "" || before.Offer != nil ||
@@ -107,6 +160,40 @@ func TestReleaseCheckEndToEnd(t *testing.T) {
 	}
 	if after.LastCheckAt == "" || after.LastOkAt != after.LastCheckAt || after.LastErrorCode != "" || after.Checking {
 		t.Fatalf("state after a successful check: %+v", after)
+	}
+
+	// What is stored: the digests that were verified, which are those of the four indexes (D-13).
+	db := r.Core().Store().Read
+	var version, status, serverDigest, agentDigest, ingressDigest, keepalivedDigest string
+	var verifiedAt int64
+	if err := db.QueryRowContext(testsupport.Context(t), `SELECT version, status, server_digest, agent_digest, ingress_digest, keepalived_digest, verified_at
+		FROM release_versions`).Scan(&version, &status, &serverDigest, &agentDigest, &ingressDigest, &keepalivedDigest, &verifiedAt); err != nil {
+		t.Fatalf("read release_versions: %v", err)
+	}
+	if version != "v0.4.0" || status != "verified" || verifiedAt != checked.UnixNano() {
+		t.Errorf("release_versions: %s %s verified at %d, want v0.4.0 verified at %d", version, status, verifiedAt, checked.UnixNano())
+	}
+	refs := releasetest.Refs()
+	for _, c := range []struct{ repository, got string }{
+		{release.ServerRepository, serverDigest},
+		{release.AgentRepository, agentDigest},
+		{release.IngressRepository, ingressDigest},
+		{release.KeepalivedRepository, keepalivedDigest},
+	} {
+		if want := refs[c.repository]["0.4.0"]; want == "" || c.got != want {
+			t.Errorf("the stored digest of %s is %q, want %q", c.repository, c.got, want)
+		}
+	}
+	var lastCheck, lastOK int64
+	var code, offered string
+	var rows int
+	if err := db.QueryRowContext(testsupport.Context(t), `SELECT last_check_at, last_ok_at, last_error_code, offered_version,
+		(SELECT COUNT(*) FROM release_versions) FROM release_check_state`).Scan(&lastCheck, &lastOK, &code, &offered, &rows); err != nil {
+		t.Fatalf("read release_check_state: %v", err)
+	}
+	if lastCheck != checked.UnixNano() || lastOK != checked.UnixNano() || code != "" || offered != "v0.4.0" || rows != 1 {
+		t.Errorf("release_check_state: checked %d, ok %d, code %q, offer %q, with %d version rows; want both %d, no code, v0.4.0 and 1",
+			lastCheck, lastOK, code, offered, rows, checked.UnixNano())
 	}
 
 	var repositories []string
@@ -133,7 +220,6 @@ func TestReleaseCheckEndToEnd(t *testing.T) {
 		}
 	}
 	// The referrers of each verified index were read, under its fallback tag.
-	refs := releasetest.Refs()
 	for _, image := range release.Images {
 		index := refs[image.Repository]["0.4.0"]
 		want := "/v2/" + strings.TrimPrefix(image.Repository, "ghcr.io/") + "/manifests/" + strings.Replace(index, ":", "-", 1)
@@ -427,5 +513,186 @@ func TestServertestReachesNoReleaseHost(t *testing.T) {
 		if !strings.Contains(out.Err.Error(), want) {
 			t.Errorf("the error does not say %q: %v", want, out.Err)
 		}
+	}
+}
+
+// TestReleaseOfferAcrossRestart: what a check found is in the database. A restarted server says it
+// again without asking anyone, and a server that has since been upgraded to it, or past it, offers
+// nothing (D-16).
+func TestReleaseOfferAcrossRestart(t *testing.T) {
+	r := newReleaseRig(t, "v0.3.0")
+	r.check(t)
+	found := r.state(t)
+	if found.Offer == nil || found.Offer.Version != "v0.4.0" {
+		t.Fatalf("the first check found no v0.4.0: %+v", found)
+	}
+	sent := len(r.registry.Requests())
+
+	r.Restart("")
+	if s := r.state(t); s.Offer == nil || s.Offer.Version != "v0.4.0" || s.LastCheckAt != found.LastCheckAt ||
+		s.LastOkAt != found.LastOkAt || s.LastErrorCode != "" || s.Checking {
+		t.Errorf("state after a restart: %+v, want it as before: %+v", s, found)
+	}
+	for _, version := range []string{"v0.4.0", "v0.4.1"} {
+		r.Restart(version)
+		if s := r.state(t); s.Running != version || s.Offer != nil || s.LastOkAt != found.LastOkAt {
+			t.Errorf("state as %s: %+v, want no offer", version, s)
+		}
+	}
+	// A build that does not check offers nothing either, whatever its database holds: this one sorts
+	// below v0.4.0.
+	r.Restart("v0.4.0-snapshot-ef9ac287")
+	if s := r.state(t); s.UnavailableReason != "not_release" || s.Offer != nil || s.LastCheckAt != "" || s.LastOkAt != "" {
+		t.Errorf("state of an edge build: %+v, want no offer and nothing of the last check", s)
+	}
+	if n := len(r.registry.Requests()); n != sent {
+		t.Errorf("%d requests were made after the restarts, want none", n-sent)
+	}
+}
+
+// TestReleaseCheckFailureKeepsTheOffer: a check that fails stores its time and why, and the offer
+// stays, over a restart too (D-16).
+func TestReleaseCheckFailureKeepsTheOffer(t *testing.T) {
+	start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, withOffer := range []bool{true, false} {
+		t.Run(fmt.Sprintf("offer stored: %v", withOffer), func(t *testing.T) {
+			clock := &setClock{}
+			clock.set(start)
+			r := newReleaseRig(t, "v0.3.0", func(o *server.ReleaseCheckOptions) { o.Clock = clock })
+			var lastOK, offer string
+			if withOffer {
+				r.check(t)
+				lastOK, offer = start.Format(time.RFC3339Nano), "v0.4.0"
+			}
+			versions := releaseVersions(t, r)
+			clock.set(start.Add(time.Hour))
+			r.registry.Fail(http.StatusInternalServerError)
+			if out := r.check(t); out.Code != "unexpected_answer" || out.Err == nil || out.Cancelled || out.Offer != "" {
+				t.Fatalf("round: %+v, want it failed", out)
+			}
+
+			want := func(when string) {
+				t.Helper()
+				s := r.state(t)
+				got := ""
+				if s.Offer != nil {
+					got = s.Offer.Version
+				}
+				if got != offer || s.LastCheckAt != start.Add(time.Hour).Format(time.RFC3339Nano) ||
+					s.LastOkAt != lastOK || s.LastErrorCode != "unexpected_answer" || s.Checking {
+					t.Errorf("state %s: %+v, want offer %q, checked an hour after %s, ok %q and unexpected_answer",
+						when, s, offer, start, lastOK)
+				}
+			}
+			want("after the failed check")
+			if now := releaseVersions(t, r); now != versions {
+				t.Errorf("the failed check changed release_versions from\n%s\nto\n%s", versions, now)
+			}
+			r.Restart("")
+			want("after a restart")
+		})
+	}
+}
+
+// releaseVersions is release_versions as text.
+func releaseVersions(t *testing.T, r *releaseRig) string {
+	t.Helper()
+	var out strings.Builder
+	dumpRows(t, r.Core().Store().Read, `SELECT * FROM release_versions ORDER BY version`, &out)
+	return out.String()
+}
+
+// TestReleaseCheckTurnedOffStoresNothing: a round that ends because the check is off, or because the
+// server stops, writes nothing: no check time, no error code, no version row (D-20).
+func TestReleaseCheckTurnedOffStoresNothing(t *testing.T) {
+	// The requests of one whole round, so that the last one of a round can be held.
+	whole := newReleaseRig(t, "v0.3.0")
+	whole.check(t)
+	round := len(whole.registry.Requests())
+
+	const (
+		turnedOff = iota
+		serverStops
+	)
+	for _, tc := range []struct {
+		name string
+		how  int
+		// stored says that an earlier round has stored an offer.
+		stored bool
+		// held is how many requests of the round pass before the one that is held.
+		held int
+	}{
+		{"turned off, empty database, first request", turnedOff, false, 0},
+		{"turned off, empty database, last request", turnedOff, false, round - 1},
+		{"turned off, offer stored, first request", turnedOff, true, 0},
+		{"turned off, offer stored, last request", turnedOff, true, round - 1},
+		{"server stops, empty database", serverStops, false, 0},
+		{"server stops, offer stored", serverStops, true, round - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var off atomic.Bool
+			clock := &setClock{}
+			start := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+			clock.set(start)
+			r := newReleaseRig(t, "v0.3.0", func(o *server.ReleaseCheckOptions) {
+				o.Clock = clock
+				o.Enabled = func() bool { return !off.Load() }
+			})
+			if tc.stored {
+				r.check(t)
+			}
+			before := r.releaseTables(t)
+			if stored := strings.Contains(before, "v0.4.0"); stored != tc.stored {
+				t.Fatalf("an offer is stored: %v, want %v:\n%s", stored, tc.stored, before)
+			}
+			clock.set(start.Add(time.Hour))
+
+			arrived, release := r.registry.Hold(tc.held)
+			defer release()
+			if code, body := r.Do(http.MethodPost, releaseCheckPath, nil); code != http.StatusAccepted {
+				t.Fatalf("POST %s: %d %s", releaseCheckPath, code, body)
+			}
+			testsupport.Await(t, "the held request", arrived)
+			if tc.how == serverStops {
+				// The held request ends with its context, and the round with it.
+				r.Restart("")
+			} else {
+				off.Store(true)
+				release()
+			}
+			if out := testsupport.Await(t, "the release check to end", r.rounds); !out.Cancelled || out.Code != "" || out.Offer != "" {
+				t.Fatalf("round: %+v, want it cancelled", out)
+			}
+			off.Store(false)
+			if after := r.releaseTables(t); after != before {
+				t.Errorf("the cancelled round wrote to the database: before\n%s\nafter\n%s", before, after)
+			}
+			if s := r.state(t); s.LastErrorCode != "" || s.Checking {
+				t.Errorf("state once the check is on again: %+v, want no error code", s)
+			}
+		})
+	}
+}
+
+// TestReleaseImagesAreTheOnesTheServerDeploys: a version is offered for the images an upgrade would
+// deploy, so the names the check looks for are the ones the server uses (D-11). The test is here so
+// that internal/release does not import the ingress code.
+func TestReleaseImagesAreTheOnesTheServerDeploys(t *testing.T) {
+	for _, c := range []struct{ component, checked, deployed string }{
+		{release.ComponentAgent, release.AgentRepository, agents.ImageRepository},
+		{release.ComponentIngress, release.IngressRepository, ingressdeploy.ImageRepository},
+		{release.ComponentKeepalived, release.KeepalivedRepository, ingressdeploy.KeepalivedRepository},
+	} {
+		if c.checked != c.deployed {
+			t.Errorf("the check looks for the %s image at %s, the server deploys %s", c.component, c.checked, c.deployed)
+		}
+	}
+	var looked []string
+	for _, image := range release.Images {
+		looked = append(looked, image.Repository)
+	}
+	want := []string{release.ServerRepository, agents.ImageRepository, ingressdeploy.ImageRepository, ingressdeploy.KeepalivedRepository}
+	if !slices.Equal(looked, want) {
+		t.Errorf("the check looks for %v, want the four %v", looked, want)
 	}
 }
