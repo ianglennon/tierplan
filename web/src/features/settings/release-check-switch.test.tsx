@@ -413,6 +413,28 @@ describe("saving the release check switch", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows that the check is off when a save went through and its answer was lost", async () => {
+    putAnswer = () => {
+      stateAnswer = answer(OFF);
+      return offline();
+    };
+    await open(ON);
+    const before = reads;
+    flipAndSave();
+    expect(await screen.findByText(OFF_SENTENCE)).toBeTruthy();
+    expect(reads).toBe(before + 1);
+    expect(stale()).toEqual(STALE);
+    // What the person was told and what they chose stay.
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Can't reach TierPlan. Check your connection and try again.",
+    );
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    // The draft is what is stored, so there is nothing left to save.
+    expect(under()).toEqual([HELPER]);
+    expect(document.activeElement).toBe(saveButton());
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
   it("says Saving… while the write is out, sends one request and keeps the focus", async () => {
     let release: (r: Response) => void = () => {};
     putAnswer = () => new Promise<Response>((resolve) => (release = resolve));

@@ -6,7 +6,7 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import {
   type ReleaseState,
-  releasesQuery,
+  readReleasesAgain,
   showReleaseState,
   updateReleaseSettings,
 } from "@/api/releases";
@@ -75,12 +75,12 @@ export function ReleaseCheckSwitch({
       // A variable now fixes the switch: the draft was never applied, so it goes, the state is
       // read again and the section redraws locked. Nothing is told as a failure.
       setDraft(undefined);
-      await client.invalidateQueries({ queryKey: releasesQuery.queryKey, exact: true });
-      return;
+    } else {
+      setFailure(
+        result.kind === "unreachable" ? "common.errors.unreachable" : "common.mutationFailed",
+      );
     }
-    setFailure(
-      result.kind === "unreachable" ? "common.errors.unreachable" : "common.mutationFailed",
-    );
+    await readReleasesAgain(client);
   }
 
   return (

@@ -1050,6 +1050,8 @@ describe("Skip this version and Undo", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith(said));
     await waitFor(() => expect(reads()).toBe(before + 1));
     await waitFor(() => expect(skipButton().getAttribute("aria-disabled")).toBeNull());
+    // It may have gone through after all, and the bell tells of the same release.
+    expect(stale()).toEqual(STALE);
   });
 
   it.each([
@@ -1063,5 +1065,7 @@ describe("Skip this version and Undo", () => {
     await waitFor(() => expect(toastError).toHaveBeenCalledWith(said));
     await waitFor(() => expect(reads()).toBe(before + 1));
     await waitFor(() => expect(undoButton().getAttribute("aria-disabled")).toBeNull());
+    // It may have gone through after all, and the bell tells of the same release.
+    expect(stale()).toEqual(STALE);
   });
 });

@@ -70,6 +70,15 @@ export async function showReleaseState(client: QueryClient, state: ReleaseState)
   void refreshReleaseNews(client);
 }
 
+// readReleasesAgain reads the state again after a write that did not go through, and what tells of a
+// release elsewhere with it: the state may be why, and the write may have gone through after all.
+export async function readReleasesAgain(client: QueryClient): Promise<void> {
+  await Promise.all([
+    client.invalidateQueries({ queryKey: releasesQuery.queryKey, exact: true }),
+    refreshReleaseNews(client),
+  ]);
+}
+
 // A write that did not happen, or of which no answer says whether it did.
 type Failure =
   // A server fault, or a refusal with no words of its own.

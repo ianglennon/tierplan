@@ -16,6 +16,7 @@ import {
   type CheckReleasesResult,
   checkReleases,
   type ReleaseState,
+  readReleasesAgain,
   refreshReleaseNews,
   releasesQuery,
   showReleaseState,
@@ -125,13 +126,6 @@ function ActionButton<Result>({
   );
 }
 
-// A write that did not go through: the state is read again, since it may be why, or may have gone
-// through after all.
-function useReadAgain() {
-  const client = useQueryClient();
-  return () => client.invalidateQueries({ queryKey: releasesQuery.queryKey, exact: true });
-}
-
 function CheckNow({
   checking,
   onPress,
@@ -144,7 +138,6 @@ function CheckNow({
 }) {
   const t = useT();
   const client = useQueryClient();
-  const readAgain = useReadAgain();
   const done = async (result: CheckReleasesResult) => {
     onAnswer(result);
     switch (result.kind) {
@@ -161,7 +154,7 @@ function CheckNow({
       default:
         toastError(t(`${KEY}.checkFailed`));
     }
-    await readAgain();
+    await readReleasesAgain(client);
   };
   return (
     <ActionButton
@@ -188,7 +181,6 @@ function failureToast(t: ReturnType<typeof useT>, kind: "error" | "off" | "unrea
 function Skip({ version, ...handover }: Handover & { version: string }) {
   const t = useT();
   const client = useQueryClient();
-  const readAgain = useReadAgain();
   return (
     <ActionButton
       {...handover}
@@ -204,7 +196,7 @@ function Skip({ version, ...handover }: Handover & { version: string }) {
         if (result.kind === "notOffered") {
           toastInfo(t(`${KEY}.notOfferedNow`, { version: asked }));
         } else failureToast(t, result.kind);
-        await readAgain();
+        await readReleasesAgain(client);
       }}
     />
   );
@@ -213,7 +205,6 @@ function Skip({ version, ...handover }: Handover & { version: string }) {
 function Undo({ version, ...handover }: Handover & { version: string }) {
   const t = useT();
   const client = useQueryClient();
-  const readAgain = useReadAgain();
   return (
     <ActionButton
       {...handover}
@@ -228,7 +219,7 @@ function Undo({ version, ...handover }: Handover & { version: string }) {
           return;
         }
         failureToast(t, result.kind);
-        await readAgain();
+        await readReleasesAgain(client);
       }}
     />
   );
