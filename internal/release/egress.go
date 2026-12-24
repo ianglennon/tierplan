@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 // The hosts the release check talks to (D-05). They are constants: no setting adds one.
@@ -24,8 +25,9 @@ const (
 // Hosts are the only hosts a Guard lets a request go to.
 var Hosts = [...]string{registryHost, blobHost, notesHost, trustRootHost}
 
-// The two ways a Guard refuses a request. They are two errors because they mean two things: a
-// request the check may never make, and no request at all for now.
+// The ways a Guard refuses a request. They are errors of their own because they mean different
+// things: a request the check may never make, no request at all for now, and none to one host for
+// a time.
 var (
 	// ErrRefused is a request that a Guard never passes on: one that is not an HTTPS GET or HEAD
 	// without a body to one of Hosts. The error names the host, and asking again changes nothing.
@@ -71,18 +73,21 @@ func newBase(userAgent string) *http.Transport {
 // server is what is written here (D-06, D-07): a GET or a HEAD without a body, over HTTPS, to one of
 // Hosts on port 443, carrying TierPlan's User-Agent and no header but those of sentHeaders, and
 // nothing while the check is off. A redirect comes through it like any other request, so one rule
-// covers every hop. Make it with NewGuard and use it with newClient.
+// covers every hop. After a 403 or a 429 it sends a host nothing until the time the answer named
+// (D-08). Make it with NewGuard, one for a server, and use it with newClient.
 type Guard struct {
 	base      http.RoundTripper
 	userAgent string
 	enabled   func() bool
 	off       atomic.Uint64
+	limited   atomic.Uint64
+	blocks    *backoff
 }
 
 // NewGuard guards base for TierPlan version. enabled says whether the check is on and is asked
-// before every request.
-func NewGuard(base http.RoundTripper, version string, enabled func() bool) *Guard {
-	return &Guard{base: base, userAgent: userAgentOf(version), enabled: enabled}
+// before every request. clock is what a block is timed by.
+func NewGuard(base http.RoundTripper, version string, enabled func() bool, clock Clock) *Guard {
+	return &Guard{base: base, userAgent: userAgentOf(version), enabled: enabled, blocks: newBackoff(clock)}
 }
 
 // newClient is the client of the check. It has no cookie jar.
@@ -103,6 +108,11 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 // made the request turned the refusal into.
 func (g *Guard) OffRefusals() uint64 { return g.off.Load() }
 
+// LimitAnswers is how many answers were a 429 so far. A caller that reads it before and after its
+// work knows of a limit that the library that made the request reports as something else: regclient
+// calls a 429 from the token endpoint unauthorized, as it does a 403.
+func (g *Guard) LimitAnswers() uint64 { return g.limited.Load() }
+
 // RoundTrip is http.RoundTripper's.
 func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	host, err := g.allow(req)
@@ -116,7 +126,19 @@ func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	// What is sent is the constant, however the caller or a redirect wrote it.
 	out.URL.Host, out.Host, out.Trailer = host, "", nil
 	out.Header = g.header(host, req.Header)
-	return g.base.RoundTrip(out)
+	res, err := g.base.RoundTrip(out)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode == http.StatusTooManyRequests {
+		g.limited.Add(1)
+	}
+	g.blocks.Note(host, res)
+	// regclient sleeps for as long as this header says before it gives up, also for a status it
+	// does not ask again for, and no option turns that off. The time is noted above; the status is
+	// handed on as it came.
+	res.Header.Del("Retry-After")
+	return res, nil
 }
 
 // header is what of h is sent to host. It is made anew from the list, so that whatever else a
@@ -153,6 +175,9 @@ func (g *Guard) allow(req *http.Request) (string, error) {
 		req.Method != "" && req.Method != http.MethodGet && req.Method != http.MethodHead,
 		req.Body != nil && req.Body != http.NoBody:
 		return "", fmt.Errorf("%w: %s %s://%s", ErrRefused, req.Method, u.Scheme, u.Host)
+	}
+	if g.blocks.Blocked(host) {
+		return "", fmt.Errorf("%w: %s until %s", ErrRateLimited, host, g.blocks.Until(host).UTC().Format(time.RFC3339))
 	}
 	return host, nil
 }

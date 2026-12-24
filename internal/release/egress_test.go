@@ -604,3 +604,24 @@ func TestEgressNoWaiting(t *testing.T) {
 		})
 	}
 }
+
+// TestEgressTokenLimitIsCounted is a 429 from the token endpoint, which regclient reports as
+// unauthorized, as it does a 403: the guard's count tells the two apart.
+func TestEgressTokenLimitIsCounted(t *testing.T) {
+	for status, limits := range map[int]uint64{http.StatusTooManyRequests: 1, http.StatusForbidden: 0} {
+		registry := releasetest.NewRegistry()
+		s, outcome := rounds(t, newTestClock(), roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/token" {
+				return answer(req, status, nil), nil
+			}
+			return registry.RoundTrip(req)
+		}))
+		s.round(testsupport.Context(t))
+		if !errors.Is(outcome.Err, errs.ErrHTTPUnauthorized) || errors.Is(outcome.Err, errs.ErrHTTPRateLimit) {
+			t.Errorf("%d for the token: the round failed with %v; regclient has changed what it says", status, outcome.Err)
+		}
+		if got := s.guard.LimitAnswers(); got != limits {
+			t.Errorf("%d for the token: %d limit answers, want %d", status, got, limits)
+		}
+	}
+}
