@@ -6,6 +6,7 @@ package release
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -155,17 +156,30 @@ func (s *Service) fetchNotes(ctx context.Context, releases []string) {
 			continue
 		}
 		s.log.Info("release check: the release notes were read", "version", version, "status", status)
-		var truncated int64
-		if notes.truncated {
-			truncated = 1
-		}
-		if err := s.store.Q.SaveReleaseNotes(ctx, sqlc.SaveReleaseNotesParams{
-			Version: version, Notes: notes.text, NotesTruncated: truncated, NotesFetchedAt: s.clock.Now().UnixNano(),
-		}); err != nil {
-			if ctx.Err() == nil {
+		if err := s.saveNotes(ctx, version, notes); err != nil {
+			if ctx.Err() == nil && !errors.Is(err, ErrOff) {
 				s.log.Warn("release check: the release notes were not stored", "version", version, "error", err)
 			}
 			return
 		}
 	}
+}
+
+// saveNotes stores the notes of version, unless the check was turned off meanwhile.
+func (s *Service) saveNotes(ctx context.Context, version string, notes releaseNotes) error {
+	tx, err := s.store.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var truncated int64
+	if notes.truncated {
+		truncated = 1
+	}
+	if err := s.store.Q.WithTx(tx).SaveReleaseNotes(ctx, sqlc.SaveReleaseNotesParams{
+		Version: version, Notes: notes.text, NotesTruncated: truncated, NotesFetchedAt: s.clock.Now().UnixNano(),
+	}); err != nil {
+		return err
+	}
+	return s.commitUnlessOff(tx)
 }

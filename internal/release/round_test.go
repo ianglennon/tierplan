@@ -544,6 +544,73 @@ func TestRoundTurnedOff(t *testing.T) {
 	}
 }
 
+// hookedClock is a testClock that calls hook when the time is asked for the n-th time.
+type hookedClock struct {
+	*testClock
+	n    int
+	hook func()
+}
+
+func (c *hookedClock) Now() time.Time {
+	c.n--
+	if c.n == 0 {
+		c.hook()
+	}
+	return c.testClock.Now()
+}
+
+// TestRoundTurnedOffAtTheCommit: the switch goes off while a round has the write connection and has not
+// committed, which is where the two meet, since the switch's own route holds that connection first. The
+// round asks for the time only there: first for what it found, then for the notes. Nothing of the open
+// transaction is stored, also when the check is on again before the commit (D-20).
+func TestRoundTurnedOffAtTheCommit(t *testing.T) {
+	off := func(r *roundRig) {
+		r.off = true
+		r.SwitchChanged(false)
+	}
+	for name, change := range map[string]func(*roundRig){
+		"off": off,
+		"off and on again": func(r *roundRig) {
+			off(r)
+			r.off = false
+			r.SwitchChanged(true)
+		},
+	} {
+		for _, fails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a check that fails %v", name, fails), func(t *testing.T) {
+				r := newRoundRig(t, "v0.4.0")
+				seedOffer(t, r.store, r.clock.Now().Add(-time.Hour))
+				before := tables(t, r.store)
+				if fails {
+					r.source.Before(func(string) error { return errors.New("something went wrong") })
+				}
+				r.Service.clock = &hookedClock{testClock: r.clock, n: 1, hook: func() { change(r) }}
+				if out := r.run(t); !out.Cancelled || out.Code != "" || out.Offer != "" || !errors.Is(out.Err, ErrOff) {
+					t.Fatalf("round: %+v, want it cancelled", out)
+				}
+				if after := tables(t, r.store); after != before {
+					t.Errorf("a round that was turned off wrote:\n%s", after)
+				}
+			})
+		}
+		t.Run(name+", at the notes", func(t *testing.T) {
+			r := newRoundRig(t, "v0.4.0")
+			r.notes.Notes("v0.4.0", http.StatusOK, "notes of v0.4.0")
+			r.Service.clock = &hookedClock{testClock: r.clock, n: 2, hook: func() { change(r) }}
+			// The offer was committed before.
+			if out := r.run(t); out.Cancelled || out.Err != nil || out.Offer != "v0.4.0" {
+				t.Fatalf("round: %+v, want the offer", out)
+			}
+			if len(r.notes.Requests()) != 1 {
+				t.Errorf("%d requests for notes, want 1", len(r.notes.Requests()))
+			}
+			if text, _, fetched := r.notesOf(t, "v0.4.0"); fetched || text != "" {
+				t.Errorf("the notes %q were stored after the check was turned off", text)
+			}
+		})
+	}
+}
+
 // TestRoundRealNegatives is D-33 over the real signatures of v0.4.0: one image not published, one
 // not signed and one tag that points at another image each give no offer.
 func TestRoundRealNegatives(t *testing.T) {

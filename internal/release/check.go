@@ -65,7 +65,7 @@ var errRoundTooLong = errors.New("the check took longer than its limit")
 // cancelled and not failed: it stores nothing (D-20). Off is told by the guard's count of what it
 // refused and not by the error, since regclient can answer with an error of its own (its retry limit)
 // after a refused request, and by asking once more, since the round may have had nothing left to
-// send. A round that ran out of time is failed, with timed_out. What a round came to is stored before
+// send. It is asked a last time at the commit (commitUnlessOff). A round that ran out of time is failed, with timed_out. What a round came to is stored before
 // it reads the release notes, so none of this takes back what it found: after the commit, only the
 // notes are cut off.
 func (s *Service) round(ctx context.Context) {
@@ -169,7 +169,7 @@ func (s *Service) record(ctx context.Context, found findings, code string, err e
 		s.log.Warn("release check: the check failed", "reason", code, "error", logText(err))
 	}
 	if storeErr := s.save(ctx, found, code); storeErr != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(storeErr, ErrOff) {
 			return Outcome{Cancelled: true, Err: storeErr}
 		}
 		s.log.Error("release check: the result was not stored", "error", storeErr)
@@ -228,6 +228,20 @@ func (s *Service) save(ctx context.Context, found findings, code string) error {
 		}); err != nil {
 			return fmt.Errorf("store the check: %w", err)
 		}
+	}
+	return s.commitUnlessOff(tx)
+}
+
+// commitUnlessOff commits what the round under way has written, or answers ErrOff when the check is off or
+// was turned off during the round, on again or not: the caller then rolls back. It decides under the lock
+// that SwitchChanged takes, so once that has returned nothing more of the round is stored, however long
+// the round waited for the one write connection, which the switch's own route holds first (D-20). That
+// lock is only ever taken after the connection and never before it: nothing that holds it asks for one.
+func (s *Service) commitUnlessOff(tx *sql.Tx) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped || !s.enabled() {
+		return ErrOff
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit: %w", err)
