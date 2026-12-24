@@ -42,7 +42,7 @@ const (
 	bulkNotUpdatable   = updates.BulkNotUpdatable
 	bulkTooManyJobs    = "too_many_jobs"
 	bulkNotRecorded    = "jobs_unavailable"
-	bulkReasonsDocText = "no_permission: the caller may not do this to that workload there (or may not see the environment). not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: nothing was started for that workload, because TierPlan could not record its job or, in an update run, ran out of time or was stopping before it got to its environment"
+	bulkReasonsDocText = "no_permission: the caller may not do this to that workload there (or may not see the environment), or, in an update run, their session or API token ended before it got there. not_selectable: it is not an update that is available now (skipped, ignored, rolled back, up to date, running, gone). offline: the environment could not be read. locked: another operation holds the environment. moved: the newest version changed since it was confirmed. not_updatable: it is a kind of workload this does not update, with code saying why. too_many_jobs: the caller, or the API token it uses, already has the most jobs running. jobs_unavailable: nothing was started for that workload, because TierPlan could not record its job or, in an update run, could not check the caller's credential, ran out of time or was stopping before it got to its environment"
 )
 
 // fleetRunTimeout is the longest a fleet update run takes to judge and start its environments, which it does on a context
@@ -565,7 +565,6 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 	if d.Stacks.Store != nil && d.Stacks.Locks != nil {
 		req.StackItem = bulkStackItem(d, p, env)
 	}
-	jobID, skipped, err := d.Applier.StartBulk(ctx, req)
 	takenItems := func() []FleetBulkItem {
 		list := make([]FleetBulkItem, 0, len(taken))
 		for _, it := range taken {
@@ -573,6 +572,26 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 		}
 		return list
 	}
+	// The run goes on without its client, so the credential is asked again before each start: one that was revoked or has
+	// expired since the run was accepted starts nothing more.
+	valid, err := httpx.StillAuthorizedErr(ctx)
+	switch {
+	case cut():
+		refuseCut(takenItems())
+		return res
+	case err != nil:
+		// The recheck has logged why.
+		for _, it := range takenItems() {
+			refuse(it, bulkNotRecorded, "")
+		}
+		return res
+	case !valid:
+		for _, it := range takenItems() {
+			refuse(it, bulkNoPermission, "")
+		}
+		return res
+	}
+	jobID, skipped, err := d.Applier.StartBulk(ctx, req)
 	switch {
 	// A hub that closed starts nothing. A start that was refused, or that skipped everything, after the run was cut off
 	// was judged on reads that were cut off with it.

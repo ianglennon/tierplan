@@ -196,6 +196,30 @@ func TestFleetRunEndsWhenTheServerStops(t *testing.T) {
 	}
 }
 
+// A token that is revoked while the run is under way starts nothing more: what had started stands, and the rest reads as
+// what the caller may not do.
+func TestFleetRunStopsWithItsCredential(t *testing.T) {
+	t.Parallel()
+	c := newCutFleet(t, 0, nil, func(c *cutFleet) bool {
+		var id string
+		if err := c.f.st.Read.QueryRowContext(context.Background(), "SELECT id FROM api_tokens").Scan(&id); err != nil {
+			t.Errorf("read the token: %v", err)
+		}
+		if err := c.f.access.AdminRevokeToken(context.Background(), tokenActor("admin"), id); err != nil {
+			t.Errorf("revoke the token: %v", err)
+		}
+		return true
+	})
+	c.session = c.token
+	rec, ans := c.run(t)
+	if len(ans.Jobs) != 1 || ans.jobOf(t, c.a) == "" {
+		t.Errorf("run = %s, want only the job that had started", rec.Body)
+	}
+	if got := ans.reasons()["service/web"]; got != "no_permission" {
+		t.Errorf("the environment after the revocation reads %q, want no_permission: %s", got, rec.Body)
+	}
+}
+
 // A job hub that closed starts nothing, and what it refused does not read offline.
 func TestFleetRunAfterTheHubClosed(t *testing.T) {
 	t.Parallel()
