@@ -49,6 +49,7 @@ type Registry struct {
 }
 
 type hold struct {
+	skip    int
 	arrived chan struct{}
 	release chan struct{}
 }
@@ -73,11 +74,11 @@ func (r *Registry) Fail(status int) {
 	r.status = status
 }
 
-// Hold makes the next request wait. arrived is closed when that request has come in, and it is
-// answered when release is called or its context ends. Later requests are not held. release may be
-// called more than once.
-func (r *Registry) Hold() (arrived <-chan struct{}, release func()) {
-	h := &hold{arrived: make(chan struct{}), release: make(chan struct{})}
+// Hold makes one request wait: the one that comes after the next skip requests, so 0 is the next.
+// arrived is closed when that request has come in, and it is answered when release is called or its
+// context ends. No other request is held. release may be called more than once.
+func (r *Registry) Hold(skip int) (arrived <-chan struct{}, release func()) {
+	h := &hold{skip: skip, arrived: make(chan struct{}), release: make(chan struct{})}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.held = h
@@ -142,7 +143,14 @@ func (r *Registry) RoundTrip(req *http.Request) (*http.Response, error) {
 	r.mu.Lock()
 	r.requests = append(r.requests, Request{Method: req.Method, Host: req.URL.Host, Path: req.URL.Path, Header: req.Header.Clone()})
 	held := r.held
-	r.held = nil
+	switch {
+	case held == nil:
+	case held.skip > 0:
+		held.skip--
+		held = nil
+	default:
+		r.held = nil
+	}
 	r.mu.Unlock()
 	if held != nil {
 		close(held.arrived)
