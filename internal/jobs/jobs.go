@@ -344,9 +344,11 @@ type entry struct {
 	cancelRequested bool
 	// cut are the items that reached an end other than done while the hub was stopping. They are rewritten only when the job
 	// ends, so a run never reads back a state it did not set.
-	cut    map[string]bool
-	nextID uint64
-	ring   []Event
+	cut map[string]bool
+	// cutShort is set by Reporter.CutShort while the hub was stopping: the run left work undone that no item shows.
+	cutShort bool
+	nextID   uint64
+	ring     []Event
 	// outRing holds the output events, apart from ring, so a job that writes many lines never
 	// pushes the item events a resuming reader needs out of the ring.
 	outRing []Event
@@ -524,6 +526,18 @@ func (r *Reporter) Scoped(scope, parent string) *Reporter {
 // JobID is the ID of the job the reporter reports on, known to the run as soon as it
 // starts.
 func (r *Reporter) JobID() string { return r.e.job.ID }
+
+// CutShort says that the run was cut off before it got to all of its work, for a run whose items do not show it: one
+// whose later stage decides on its items only when the earlier ones have ended. When the hub is stopping, the job then
+// ends interrupted, and its items keep how they ended. It says nothing when the hub is not stopping, so a person's
+// cancel reads as the items do. It must be called before the last item ends.
+func (r *Reporter) CutShort() {
+	r.h.mu.Lock()
+	defer r.h.mu.Unlock()
+	if r.h.stoppingLocked() {
+		r.e.cutShort = true
+	}
+}
 
 func newItem(spec ItemSpec) Item {
 	return Item{
@@ -788,7 +802,7 @@ func (h *Hub) finishIfAllLocked(e *entry) {
 // somebody cancelled before the stop began is not cut off by it. A job without items has nothing to say whether it got to its
 // end, so it is interrupted when the hub is stopping as it returns.
 func (h *Hub) endLocked(e *entry, state string) {
-	if !e.cancelRequested && (len(e.cut) > 0 || len(e.job.Items) == 0 && h.stoppingLocked()) {
+	if !e.cancelRequested && (e.cutShort || len(e.cut) > 0 || len(e.job.Items) == 0 && h.stoppingLocked()) {
 		for i := range e.job.Items {
 			it := &e.job.Items[i]
 			if !e.cut[it.ID] {

@@ -548,6 +548,10 @@ func (r *Runner) execute(ctx context.Context, req RunRequest, runID string, rele
 	}
 	run.reachedTheEnd = true
 	run.cut = ctx.Err() != nil
+	if run.cut {
+		// The items cannot show a network stage that never ran: every one of them may have ended done (D-05).
+		rep.CutShort()
+	}
 	finish()
 	free()
 	if tail != nil {
