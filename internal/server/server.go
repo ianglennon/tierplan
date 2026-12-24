@@ -1642,6 +1642,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			IngressRender: ingressRecon.Failures,
 			VulnDBStates:  vdb.mirror.Store.List,
 			ScanningInUse: vdbOpts.ScanningInUse,
+			ReleaseNotice: releases.Notice,
 			ListenPort:    listenPort(cfg.Listen),
 			// The password budget shared with the token routes (see pwLimiter).
 			Limiter: pwLimiter,
