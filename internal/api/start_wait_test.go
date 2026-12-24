@@ -341,8 +341,17 @@ func openStartWait(t *testing.T, query string) (f *envFix, e envBody, release fu
 	f.addEnvUser(t, "operator-1", e.ID, "operator")
 	tokenID, secret := mintModeToken(t, f.authFixture, "operator-1", "write")
 	ch = sendWait(t, f, bearerPull(secret, e, query))
-	waitHeld(t, f, 1)
+	waitForStartedJob(t, f)
 	return f, e, release, tokenID, ch
+}
+
+// waitForStartedJob blocks until the one waiting start holds its slot and has made its job. The slot is taken before the
+// handler runs, so the slot alone says nothing of the job.
+func waitForStartedJob(t *testing.T, f *envFix) {
+	t.Helper()
+	waitHeld(t, f, 1)
+	// testsupport: external, the handler starts the job on the server's own goroutine and signals nothing
+	testsupport.WaitFor(t, "the start's job", func() bool { return len(f.allJobs()) == 1 })
 }
 
 // assertOneRunningJob requires the one job of the hub to run still, and no wait slot to be held.
@@ -451,7 +460,8 @@ func TestStartWaitClientLeaving(t *testing.T) {
 	r := f.pullReq(e, "?wait=true&timeout=50")
 	r.ctx = ctx
 	ch := sendWait(t, f, r)
-	waitHeld(t, f, 1)
+	// Leaving before the job is made would cancel the start's own reads, and there would be no job to go on.
+	waitForStartedJob(t, f)
 	leave()
 	rec := testsupport.Await(t, "the start to return after the client left", ch)
 	if strings.Contains(rec.Body.String(), `"job`) {
