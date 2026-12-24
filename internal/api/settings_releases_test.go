@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -172,6 +173,39 @@ func TestReleaseSettings(t *testing.T) {
 		}
 		refusedCheck(t, f.checkReleases(t, cookie, csrf), "release_check_off")
 	})
+
+	// The row is off and the server has not read it yet: what is asked is judged by the row.
+	for _, asked := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the row was turned off behind the server, and %v is asked for", asked), func(t *testing.T) {
+			t.Parallel()
+			f := newAuthFixture(t, config.Config{})
+			cookie, csrf := f.signIn(t, "admin", false)
+			if err := f.st.Q.UpsertSetting(context.Background(), sqlc.UpsertSettingParams{Key: instance.SettingReleaseCheckEnabled, Value: "off"}); err != nil {
+				t.Fatal(err)
+			}
+			if !f.inst.ReleaseCheckEnabled() {
+				t.Fatal("the server knows of the row already")
+			}
+			rec := f.putReleaseSettings(t, cookie, csrf, fmt.Sprintf(`{"enabled":%v}`, asked))
+			var s releaseSettingsResp
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &s) != nil || s.Enabled != asked || s.StoredEnabled != asked {
+				t.Fatalf("PUT %v: %d %s, want it in force", asked, rec.Code, rec.Body)
+			}
+			if _, err := f.inst.Reload(context.Background(), f.st); err != nil {
+				t.Fatal(err)
+			}
+			if f.inst.ReleaseCheckEnabled() != asked {
+				t.Errorf("after the next poll the check is on: %v, want %v", f.inst.ReleaseCheckEnabled(), asked)
+			}
+			var want []map[string]string
+			if asked {
+				want = []map[string]string{{"release_check_from": "off", "release_check_to": "on"}}
+			}
+			if got := f.auditDetails(t, "settings.updated"); !slices.EqualFunc(got, want, maps.Equal) {
+				t.Errorf("audit details %v, want %v", got, want)
+			}
+		})
+	}
 
 	t.Run("permissions", func(t *testing.T) {
 		t.Parallel()

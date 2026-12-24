@@ -19,6 +19,7 @@ import (
 	neturl "net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -118,6 +119,11 @@ type Instance struct {
 	releaseCheckOff       atomic.Bool
 	releaseCheckStoredOff atomic.Bool
 	releaseCheckLocked    bool
+	// releaseCheckApplied counts the calls of ApplyReleaseCheck, so that Reload can tell that the row it
+	// read is older than the value in memory. releaseCheckMu keeps the count and the two flags in step
+	// for those who write them, and is never held while the database is asked.
+	releaseCheckMu      sync.Mutex
+	releaseCheckApplied uint64
 }
 
 // Load reads the stored settings. When TIERPLAN_PUBLIC_URL is set it wins over
@@ -167,7 +173,8 @@ func Load(ctx context.Context, s *store.Store, cfg config.Config) (*Instance, er
 // replaced either (D-11): Reload still refreshes what the store holds, which APITokensStored reports.
 // TIERPLAN_API_TOKEN_WRITES locks the write-tokens switch the same way (D-14), with
 // APITokenWritesStored reporting what the store holds, and TIERPLAN_RELEASE_CHECK the release check
-// switch (D-19), with ReleaseCheckStored.
+// switch (D-19), with ReleaseCheckStored. That one alone is left as it is when ApplyReleaseCheck was called
+// since Reload read it: it may have read the row before that change, and the next call reads it again.
 func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string, err error) {
 	name, err := read(ctx, s, SettingName)
 	if err != nil {
@@ -206,11 +213,13 @@ func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string
 		return nil, err
 	}
 	writesOff := strings.TrimSpace(writes) == "off"
+	i.releaseCheckMu.Lock()
+	applied := i.releaseCheckApplied
+	i.releaseCheckMu.Unlock()
 	releases, err := read(ctx, s, SettingReleaseCheckEnabled)
 	if err != nil {
 		return nil, err
 	}
-	releasesOff := strings.TrimSpace(releases) == "off"
 
 	if differs(&i.name, name) {
 		i.name.Store(&name)
@@ -246,9 +255,9 @@ func (i *Instance) Reload(ctx context.Context, s *store.Store) (changed []string
 		i.apiTokenWritesOff.Store(writesOff)
 		changed = append(changed, SettingAPITokenWritesEnabled)
 	}
-	i.releaseCheckStoredOff.Store(releasesOff)
-	if !i.releaseCheckLocked && i.releaseCheckOff.Load() != releasesOff {
-		i.releaseCheckOff.Store(releasesOff)
+	i.releaseCheckMu.Lock()
+	defer i.releaseCheckMu.Unlock()
+	if i.releaseCheckApplied == applied && i.putReleaseCheck(releaseCheckOn(releases)) {
 		changed = append(changed, SettingReleaseCheckEnabled)
 	}
 	return changed, nil
@@ -596,6 +605,20 @@ func (i *Instance) ReleaseCheckStored() bool { return !i.releaseCheckStoredOff.L
 // process.
 func (i *Instance) ReleaseCheckLocked() bool { return i.releaseCheckLocked }
 
+// releaseCheckOn is what a stored value of the release check switch means. No row reads as the empty one.
+func releaseCheckOn(value string) bool { return strings.TrimSpace(value) != "off" }
+
+// ReleaseCheckStoredTx is what the settings table holds for the release check switch as the caller's
+// write transaction sees it. ReleaseCheckStored can be behind that until the next Reload, when another
+// process changed the row.
+func (i *Instance) ReleaseCheckStoredTx(ctx context.Context, tx *sql.Tx, q *sqlc.Queries) (bool, error) {
+	v, err := q.WithTx(tx).GetSetting(ctx, SettingReleaseCheckEnabled)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("read setting %s: %w", SettingReleaseCheckEnabled, err)
+	}
+	return releaseCheckOn(v), nil
+}
+
 // SetReleaseCheck stores the release check switch inside the caller's write transaction. Like
 // SetAPITokenWritesTx it leaves the cache alone: the caller holds its settings lock across the
 // transaction and calls ApplyReleaseCheck right after the commit.
@@ -615,9 +638,21 @@ func (i *Instance) SetReleaseCheck(ctx context.Context, tx *sql.Tx, q *sqlc.Quer
 
 // ApplyReleaseCheck updates the cache after the transaction that stored the switch has committed.
 // While TIERPLAN_RELEASE_CHECK locks the switch only the stored value moves; the effective one stays.
+// A Reload under way does not put back what it read before.
 func (i *Instance) ApplyReleaseCheck(on bool) {
+	i.releaseCheckMu.Lock()
+	defer i.releaseCheckMu.Unlock()
+	i.releaseCheckApplied++
+	i.putReleaseCheck(on)
+}
+
+// putReleaseCheck puts the stored value in the cache and says whether the effective one moved. The caller
+// holds releaseCheckMu.
+func (i *Instance) putReleaseCheck(on bool) (moved bool) {
 	i.releaseCheckStoredOff.Store(!on)
-	if !i.releaseCheckLocked {
-		i.releaseCheckOff.Store(!on)
+	if i.releaseCheckLocked || i.releaseCheckOff.Load() == !on {
+		return false
 	}
+	i.releaseCheckOff.Store(!on)
+	return true
 }

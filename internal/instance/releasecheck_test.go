@@ -13,6 +13,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
 // storedReleaseCheck returns the settings row for the release check switch and whether one exists.
@@ -181,4 +182,54 @@ func TestReleaseCheck(t *testing.T) {
 			}
 		}
 	})
+}
+
+// afterRead calls then once the row of key has been read and before the caller has it.
+type afterRead struct {
+	sqlc.DBTX
+	key  string
+	then func()
+}
+
+func (a afterRead) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	row := a.DBTX.QueryRowContext(ctx, query, args...)
+	if len(args) == 1 && args[0] == a.key {
+		a.then()
+	}
+	return row
+}
+
+// TestReleaseCheckReloadCrossesAChange: a Reload that read the switch before a change was stored and
+// applied leaves the new value as it is, locked or not, and the next one reads the row again.
+func TestReleaseCheckReloadCrossesAChange(t *testing.T) {
+	for name, cfg := range map[string]config.Config{"not locked": {}, "locked on": {ReleaseCheck: boolPtr(true)}} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			server, other := watchDataDir(t)
+			inst := mustLoad(t, server, cfg)
+			crossed := false
+			polled := &store.Store{RQ: sqlc.New(afterRead{DBTX: server.Read, key: instance.SettingReleaseCheckEnabled, then: func() {
+				crossed = true
+				storeReleaseCheck(t, inst, server, false)
+			}})}
+			changed, err := inst.Reload(ctx, polled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !crossed || len(changed) != 0 {
+				t.Errorf("crossed %v, changed %v; want the change between the read and its use, and nothing reported", crossed, changed)
+			}
+			if inst.ReleaseCheckStored() || inst.ReleaseCheckEnabled() != inst.ReleaseCheckLocked() {
+				t.Errorf("enabled %v, stored %v after a change to off; the poll put the old value back", inst.ReleaseCheckEnabled(), inst.ReleaseCheckStored())
+			}
+
+			watchPut(t, other, instance.SettingReleaseCheckEnabled, "on")
+			if _, err := inst.Reload(ctx, server); err != nil {
+				t.Fatal(err)
+			}
+			if !inst.ReleaseCheckStored() || !inst.ReleaseCheckEnabled() {
+				t.Errorf("enabled %v, stored %v; the next poll has to follow the row again", inst.ReleaseCheckEnabled(), inst.ReleaseCheckStored())
+			}
+		})
+	}
 }

@@ -251,31 +251,39 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		if d.Instance.ReleaseCheckLocked() {
 			return nil, httpx.Problem(http.StatusConflict, problemReleaseCheckLocked, "Set by the "+config.EnvReleaseCheck+" environment variable.")
 		}
-		before := d.Instance.ReleaseCheckStored()
-		if in.Body.Enabled == before {
-			return current(ctx)
-		}
 		tx, err := d.Store.Write.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, fail("begin", err)
 		}
 		defer func() { _ = tx.Rollback() }() // a no-op once committed
-		if err := d.Instance.SetReleaseCheck(ctx, tx, d.Store.Q, in.Body.Enabled); err != nil {
-			return nil, fail("store the switch", err)
+		// What is stored decides whether this is a change, and not the value in memory, which is behind
+		// it until the next poll of the settings when another process changed the row.
+		before, err := d.Instance.ReleaseCheckStoredTx(ctx, tx, d.Store.Q)
+		if err != nil {
+			return nil, fail("read the switch", err)
 		}
-		if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
-			Actor: p.AuditActor(), Action: audit.ActionSettingsUpdated, TargetType: targetSettings, TargetID: targetSettings,
-			Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent,
-			Details: map[string]string{"release_check_from": onOff(before), "release_check_to": onOff(in.Body.Enabled)},
-		}); err != nil {
-			return nil, fail("audit the switch", err)
+		changed := in.Body.Enabled != before
+		if changed {
+			if err := d.Instance.SetReleaseCheck(ctx, tx, d.Store.Q, in.Body.Enabled); err != nil {
+				return nil, fail("store the switch", err)
+			}
+			if err := d.Audit.RecordTx(ctx, tx, audit.Entry{
+				Actor: p.AuditActor(), Action: audit.ActionSettingsUpdated, TargetType: targetSettings, TargetID: targetSettings,
+				Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: in.UserAgent,
+				Details: map[string]string{"release_check_from": onOff(before), "release_check_to": onOff(in.Body.Enabled)},
+			}); err != nil {
+				return nil, fail("audit the switch", err)
+			}
+			if err := tx.Commit(); err != nil {
+				return nil, fail("commit", err)
+			}
 		}
-		if err := tx.Commit(); err != nil {
-			return nil, fail("commit", err)
+		// The row has the asked value now, whoever wrote it. After the switch is in force: off ends the
+		// round under way, on starts one.
+		if changed || d.Instance.ReleaseCheckStored() != in.Body.Enabled {
+			d.Instance.ApplyReleaseCheck(in.Body.Enabled)
+			d.Releases.SwitchChanged(in.Body.Enabled)
 		}
-		d.Instance.ApplyReleaseCheck(in.Body.Enabled)
-		// After the switch is in force: off ends the round under way, on starts one.
-		d.Releases.SwitchChanged(in.Body.Enabled)
 		return current(ctx)
 	})
 
