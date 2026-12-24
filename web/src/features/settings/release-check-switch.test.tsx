@@ -136,8 +136,7 @@ const sectionElement = () => screen.getByRole("region", { name: "TierPlan update
 const heading = () => screen.getByRole("heading", { name: "TierPlan updates" });
 const toggle = () => screen.getByRole("switch", { name: LABEL });
 const isDisabled = (el: HTMLElement) => el.hasAttribute("disabled");
-const save = () =>
-  screen.queryByRole("button", { name: /^(Save release check setting|Saving…)$/ });
+const save = () => screen.queryByRole("button", { name: /^(Save release check setting|Saving…)$/ });
 const saveButton = () => screen.getByRole("button", { name: "Save release check setting" });
 const block = () => screen.getByRole("group", { name: LABEL });
 const under = () => Array.from(block().querySelectorAll("p"), (p) => p.textContent);
@@ -353,7 +352,11 @@ describe("saving the release check switch", () => {
     await open(ON);
     stateAnswer = answer({ ...ON, checking: true });
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
-    await screen.findByRole("button", { name: "Checking…" });
+    // The check's answer is on the page, not only its request out.
+    await waitFor(() =>
+      expect(queryClient.getQueryData(releasesQuery.queryKey)).toMatchObject({ checking: true }),
+    );
+    await act(() => settled(queryClient));
     expect(announced()).toBe("Checking for new releases…");
     putAnswer = () => {
       stateAnswer = answer(OFF);
@@ -386,11 +389,7 @@ describe("saving the release check switch", () => {
 
   it.each([
     ["the server fails", problem(500), "Something went wrong. Try again."],
-    [
-      "there is no answer",
-      offline,
-      "Can't reach TierPlan. Check your connection and try again.",
-    ],
+    ["there is no answer", offline, "Can't reach TierPlan. Check your connection and try again."],
   ])("keeps the draft under an alert when %s", async (_name, failed, said) => {
     putAnswer = failed;
     await open(ON);

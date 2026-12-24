@@ -112,3 +112,26 @@ export async function undoSkip(): Promise<UndoSkipResult> {
     return { kind: "unreachable" };
   }
 }
+
+export type UpdateReleaseSettingsResult =
+  | { kind: "ok"; state: ReleaseState }
+  // TIERPLAN_RELEASE_CHECK fixes the switch: every write is refused, the fixed value too.
+  | { kind: "locked" }
+  | Failure;
+
+// updateReleaseSettings turns the check for new TierPlan releases on or off, for the whole server.
+export async function updateReleaseSettings(
+  enabled: boolean,
+): Promise<UpdateReleaseSettingsResult> {
+  try {
+    const { data, error, response } = await api.PUT("/api/settings/releases", {
+      body: { enabled },
+    });
+    if (data) return { kind: "ok", state: data };
+    const { status, type } = readProblem(error, response);
+    if (status === 409 && type === "release_check_locked") return { kind: "locked" };
+    return { kind: "error" };
+  } catch {
+    return { kind: "unreachable" };
+  }
+}

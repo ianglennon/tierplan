@@ -24,10 +24,15 @@ import {
 } from "@/api/releases";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
 import { LoadFailed, linkClass } from "@/features/settings/about-shared";
+import {
+  ReleaseCheckSwitch,
+  ReleaseCheckSwitchLoading,
+} from "@/features/settings/release-check-switch";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -44,8 +49,9 @@ const ANCHOR = "tierplan-updates";
 // build's own source URL and a fixed path, never from anything the server sends.
 const UPGRADE_DOCS = `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md`;
 
-// The buttons of the action row that can go away under a person who has the focus on them.
-type Action = "check" | "skip" | "undo";
+// The buttons that can go away under a person who has the focus on them: those of the action row,
+// and the switch's Save.
+type Action = "check" | "skip" | "undo" | "save";
 
 // What an action button needs to hand its focus on: a button that leaves the page while it has the
 // focus says which it was.
@@ -343,6 +349,17 @@ function Answer({
           ) : null}
         </div>
       ) : null}
+      {status.switch ? (
+        <>
+          <Separator />
+          <ReleaseCheckSwitch
+            state={state}
+            onSaveLost={() => {
+              lost.current = "save";
+            }}
+          />
+        </>
+      ) : null}
     </>
   );
 }
@@ -371,19 +388,25 @@ function Body({
     );
   }
   return (
-    <div aria-busy="true" className="flex max-w-xl flex-col gap-2">
-      <span className="sr-only" role="status">
-        {t(`${KEY}.loading`)}
-      </span>
-      <Skeleton className="h-5 w-2/3" />
-      <Skeleton className="h-5 w-1/2" />
-    </div>
+    <>
+      <div aria-busy="true" className="flex max-w-xl flex-col gap-2">
+        <span className="sr-only" role="status">
+          {t(`${KEY}.loading`)}
+        </span>
+        <Skeleton className="h-5 w-2/3" />
+        <Skeleton className="h-5 w-1/2" />
+      </div>
+      <Separator />
+      <ReleaseCheckSwitchLoading />
+    </>
   );
 }
 
-// What a screen reader is told of a check the person started: once when it starts and once when it
-// ends. A check the server started by itself is silent. Whoever started it, the bell and the notes
-// are read again when it ends, since the offer can be there before they are complete.
+// What a screen reader is told of a check the person started with Check now: once when it starts and
+// once when it ends. A check the server started by itself is silent, the one that saving the switch
+// starts included, and so is one that turning the check off cut short: it did not finish. Whoever
+// started it, the bell and the notes are read again when it ends, since the offer can be there
+// before they are complete.
 function useCheckAnnouncements(state: ReleaseState | undefined) {
   const t = useT();
   const client = useQueryClient();
@@ -394,6 +417,10 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   const wasChecking = useRef(state?.checking);
 
   const finished = (now: ReleaseState) => {
+    if (!now.enabled) {
+      setAnnouncement("");
+      return;
+    }
     const { sentence, failed } = releaseStatus(now, canWrite);
     setAnnouncement(
       failed

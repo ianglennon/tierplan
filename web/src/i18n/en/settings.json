@@ -187,6 +187,18 @@
         "notOffered": {
           "incomplete": "TierPlan {{version}} is published, but not all of its images are there yet, so it isn't offered.",
           "unverified": "TierPlan {{version}} is published, but its signature couldn't be verified, so it isn't offered."
+        },
+        "switch": {
+          "label": "Check for new TierPlan releases",
+          "helper": "On by default. TierPlan asks GitHub and Sigstore about every 6 hours and sends only its name and version. They can see this server's IP address. When off, neither is contacted for this.",
+          "helperLink": "What the check contacts and sends",
+          "helperLinkAria": "What the check contacts and sends (opens in a new tab)",
+          "draftOn": "Saving turns the release check on.",
+          "draftOff": "Saving turns the release check off.",
+          "save": "Save release check setting",
+          "saving": "Saving…",
+          "onDone": "Release check turned on.",
+          "offDone": "Release check turned off."
         }
       },
       "vulnData": {
