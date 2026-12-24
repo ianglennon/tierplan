@@ -93,7 +93,7 @@ func RegisterReleaseSettings(r *httpx.Router, d SettingsDeps) {
 		Summary:       "Check for a newer TierPlan release now",
 		DefaultStatus: http.StatusAccepted,
 		Description: "Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. " +
-			"409 " + problemReleaseCheckUnavailable + " when this server does not check for releases. Needs settings.write; no API token holds it.",
+			"409 " + problemReleaseCheckUnavailable + " when this server does not check for releases, because of its build or because the check is off. Needs settings.write; no API token holds it.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsWrite, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*ReleaseStateOutput, error) {
 		if d.Releases == nil {

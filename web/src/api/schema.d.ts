@@ -6389,7 +6389,7 @@ export interface paths {
         put?: never;
         /**
          * Check for a newer TierPlan release now
-         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.
+         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. 409 release_check_unavailable when this server does not check for releases, because of its build or because the check is off. Needs settings.write; no API token holds it.
          */
         post: operations["checkReleases"];
         delete?: never;

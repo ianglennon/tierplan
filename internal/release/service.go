@@ -20,6 +20,10 @@ import (
 // requestTimeout bounds every request of the check, reading the answer included.
 const requestTimeout = 30 * time.Second
 
+// ErrUnavailable is what CheckNow answers when there is no check to make: the build does not check
+// for releases, or the check is off.
+var ErrUnavailable = errors.New("this server does not check for releases")
+
 // CodeUnexpectedAnswer is why a round failed when nothing more is known about it (D-23).
 const CodeUnexpectedAnswer = "unexpected_answer"
 
@@ -159,8 +163,12 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // CheckNow asks for a round, which Run makes. It returns at once; while a round is waiting or
-// running it asks for no other.
+// running it asks for no other. It asks for none and answers ErrUnavailable when this server does
+// not check.
 func (s *Service) CheckNow(context.Context) error {
+	if !s.enabled() {
+		return ErrUnavailable
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.checking {
@@ -187,19 +195,30 @@ func (s *Service) State(context.Context) (State, error) {
 }
 
 // round looks for a release once and records what it found.
+//
+// A round during which the check was off, or during which the server stopped, is cancelled and not
+// failed: it records nothing (D-20). Off is told by the guard's count of what it refused and not by
+// err, since regclient can answer with an error of its own (its retry limit) after a refused
+// request, and by asking once more, since the round may have had nothing left to send.
 func (s *Service) round(ctx context.Context) {
+	refused := s.guard.OffRefusals()
 	offer, err := s.find(ctx)
-	out := s.record(offer, err)
+	cancelled := s.guard.OffRefusals() != refused || !s.enabled() || ctx.Err() != nil
+	out := s.record(offer, err, cancelled)
 	if s.ended != nil {
 		s.ended(out)
 	}
 }
 
-// record keeps what a round found. A round that failed keeps the offer (D-16).
-func (s *Service) record(offer string, err error) Outcome {
+// record keeps what a round found. A round that failed keeps the offer (D-16), and a cancelled one
+// leaves everything as it was.
+func (s *Service) record(offer string, err error, cancelled bool) Outcome {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.checking = false
+	if cancelled {
+		return Outcome{Cancelled: true, Err: err}
+	}
 	now := s.clock.Now()
 	if err != nil {
 		s.log.Warn("release check: the check failed", "reason", CodeUnexpectedAnswer, "error", err)
