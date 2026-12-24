@@ -47,6 +47,9 @@ type findings struct {
 	// blocked is the highest version above the offer, or above the running one when there is none,
 	// that is not offered, and reason its status (D-24). Empty when there is none.
 	blocked, reason string
+	// releases are those above the running version up to offer, highest first: empty when there is
+	// no offer. A round records each, and reads their notes.
+	releases []string
 	// judged are the versions the round has a new verdict on.
 	judged []verdict
 	// tags are the tags of the server image, as the round read them.
@@ -62,12 +65,15 @@ var errRoundTooLong = errors.New("the check took longer than its limit")
 // cancelled and not failed: it stores nothing (D-20). Off is told by the guard's count of what it
 // refused and not by the error, since regclient can answer with an error of its own (its retry limit)
 // after a refused request, and by asking once more, since the round may have had nothing left to
-// send. A round that ran out of time is failed, with timed_out.
+// send. A round that ran out of time is failed, with timed_out. What a round came to is stored before
+// it reads the release notes, so none of this takes back what it found: after the commit, only the
+// notes are cut off.
 func (s *Service) round(ctx context.Context) {
 	// SwitchChanged ends this one. What the round found is stored under ctx.
 	roundCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	s.mu.Lock()
+	s.byPerson, s.askedPerson = s.askedPerson, false
 	s.asked, s.stop, s.stopped = false, stop, false
 	s.mu.Unlock()
 
@@ -94,12 +100,15 @@ func (s *Service) round(ctx context.Context) {
 }
 
 // checkOnce is the work of one round, under roundCtx, and the storing of what it came to, under ctx.
+// The round's limit spans the looking and the release notes, and not the storing between them.
 func (s *Service) checkOnce(ctx, roundCtx context.Context) Outcome {
 	refused, limited, failed := s.guard.OffRefusals(), s.guard.LimitAnswers(), s.guard.FailureAnswers()
-	found, late, err := s.findInTime(roundCtx)
+	timed, done := s.withRoundLimit(roundCtx)
+	defer done()
+	found, err := s.find(timed)
 	// An error that came of the limit says so by late alone: what was cut short can answer with its
 	// context's error, or with one of its own.
-	late = late && err != nil
+	late := err != nil && errors.Is(context.Cause(timed), errRoundTooLong)
 	cancelled := s.guard.OffRefusals() != refused || !s.enabled() || roundCtx.Err() != nil ||
 		(err != nil && !late && reasonOf(err) == "")
 	if cancelled {
@@ -108,12 +117,17 @@ func (s *Service) checkOnce(ctx, roundCtx context.Context) Outcome {
 	if late {
 		return s.record(ctx, found, CodeTimedOut, fmt.Errorf("%w: %w", errRoundTooLong, err))
 	}
-	return s.record(ctx, found, s.codeOf(err, limited, failed), err)
+	out := s.record(ctx, found, s.codeOf(err, limited, failed), err)
+	if !out.Cancelled && out.Err == nil {
+		// The offer is committed, so a slow GitHub can neither hold it back nor lose it (D-28).
+		s.fetchNotes(timed, found.releases)
+	}
+	return out
 }
 
-// findInTime is find, ended at roundLimit by the service's clock. late says that the limit was
-// reached.
-func (s *Service) findInTime(ctx context.Context) (found findings, late bool, err error) {
+// withRoundLimit is ctx, ended with errRoundTooLong at roundLimit by the service's clock. done ends
+// it too and waits for what watched the clock.
+func (s *Service) withRoundLimit(ctx context.Context) (limited context.Context, done func()) {
 	limited, end := context.WithCancelCause(ctx)
 	limit := s.clock.After(roundLimit)
 	watched := make(chan struct{})
@@ -125,11 +139,10 @@ func (s *Service) findInTime(ctx context.Context) (found findings, late bool, er
 		case <-limited.Done():
 		}
 	}()
-	found, err = s.find(limited)
-	late = errors.Is(context.Cause(limited), errRoundTooLong)
-	end(nil)
-	<-watched
-	return found, late, err
+	return limited, func() {
+		end(nil)
+		<-watched
+	}
 }
 
 // codeOf is reasonOf, put right where regclient reports an answer of the registry as something else:
@@ -198,6 +211,12 @@ func (s *Service) save(ctx context.Context, found findings, code string) error {
 				IngressDigest: v.digests[2], KeepalivedDigest: v.digests[3],
 			}); err != nil {
 				return fmt.Errorf("store the release %s: %w", v.version, err)
+			}
+		}
+		// After the verdicts, which a row that only says seen never replaces.
+		for _, version := range found.releases {
+			if err := q.RecordReleaseSeen(ctx, version); err != nil {
+				return fmt.Errorf("store the release %s: %w", version, err)
 			}
 		}
 		if err := s.withdraw(ctx, q, found.tags); err != nil {
@@ -269,6 +288,7 @@ func (s *Service) find(ctx context.Context) (findings, error) {
 			found.blocked, found.reason = version, v.status
 		}
 	}
+	found.releases = inBetween(tags, s.build.Version, found.offer)
 	return found, nil
 }
 

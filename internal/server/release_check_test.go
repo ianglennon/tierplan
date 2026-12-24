@@ -114,6 +114,18 @@ func (r *releaseRig) check(t *testing.T) release.Outcome {
 	return testsupport.Await(t, "the release check to end", r.rounds)
 }
 
+// beforeStored is how many of the requests so far a round waits for before it stores what it found:
+// all of them but those for release notes, which follow.
+func (r *releaseRig) beforeStored() int {
+	n := 0
+	for _, req := range r.registry.Requests() {
+		if req.Host != "api.github.com" {
+			n++
+		}
+	}
+	return n
+}
+
 // releaseTables is every column of every row of the two tables of the release check, as text, so that
 // two readings are equal only when nothing was written between them.
 func (r *releaseRig) releaseTables(t *testing.T) string {
@@ -239,6 +251,8 @@ func TestReleaseCheckEndToEnd(t *testing.T) {
 		// The trusted root is asked of sigstore's mirror; the registry has none, so the server takes
 		// the one the test gave it.
 		case req.Host == "tuf-repo-cdn.sigstore.dev":
+		// The notes of the release on offer, which GitHub does not know here.
+		case req.Host == "api.github.com" && req.Path == "/repos/ianglennon/tierplan/releases/tags/v0.4.0":
 		case req.Host == "ghcr.io" && req.Path == "/token":
 		case req.Host == "ghcr.io" && slices.ContainsFunc(repositories, func(name string) bool {
 			return strings.HasPrefix(req.Path, "/v2/"+name+"/")
@@ -504,7 +518,7 @@ func TestReleaseCheckTurnedOff(t *testing.T) {
 				o.Enabled = func() bool { return !off.Load() && !blink.CompareAndSwap(true, false) }
 			})
 			r.check(t)
-			first := len(r.registry.Requests())
+			first := r.beforeStored()
 			// A second one, which finds the digests stored: the round that is cut off below is one of
 			// those.
 			clock.add(time.Minute)
@@ -513,7 +527,7 @@ func TestReleaseCheckTurnedOff(t *testing.T) {
 			if before.Offer == nil || before.LastCheckAt == "" {
 				t.Fatalf("the first check found nothing: %+v", before)
 			}
-			round := len(r.registry.Requests()) - first
+			round := r.beforeStored() - first
 			clock.set(start.Add(time.Hour))
 
 			skip := 0
@@ -663,10 +677,10 @@ func TestReleaseCheckTurnedOffStoresNothing(t *testing.T) {
 	// and of one that finds the digests it has stored and verifies nothing.
 	whole, wholeClock := newSteppedReleaseRig(t)
 	whole.check(t)
-	round := len(whole.registry.Requests())
+	round := whole.beforeStored()
 	wholeClock.add(time.Minute)
 	whole.check(t)
-	repeat := len(whole.registry.Requests()) - round
+	repeat := whole.beforeStored() - round
 
 	const (
 		turnedOff = iota

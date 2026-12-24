@@ -219,7 +219,7 @@ func TestNotesNeverFailACheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRoundRig(t, "v0.3.1", "v0.4.0")
 			var log bytes.Buffer
-			r.Service.log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			r.log = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
 			r.notes.Notes("v0.3.1", http.StatusOK, marker+" of the one before")
 			r.notes.Notes("v0.4.0", http.StatusOK, marker)
 			var asked []string

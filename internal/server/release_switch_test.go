@@ -204,14 +204,14 @@ func TestReleaseSwitchOffContactsNothing(t *testing.T) {
 // TestReleaseSwitchOffDuringACheck: turning the check off through the route while a round is under
 // way lets no further request leave and stores nothing of the round (D-20).
 func TestReleaseSwitchOffDuringACheck(t *testing.T) {
-	// The requests of one whole round, so that the last one of a round can be held: of one that finds
-	// the digests stored, as the round below does.
+	// The requests of one round up to its storing, so that the last of them can be held: of a round
+	// that finds the digests stored, as the round below does.
 	whole, wholeClock := newSteppedReleaseRig(t)
 	whole.check(t)
-	first := len(whole.registry.Requests())
+	first := whole.beforeStored()
 	wholeClock.add(time.Minute)
 	whole.check(t)
-	round := len(whole.registry.Requests()) - first
+	round := whole.beforeStored() - first
 
 	for name, skip := range map[string]int{"at its first request": 0, "at its last request": round - 1} {
 		t.Run(name, func(t *testing.T) {

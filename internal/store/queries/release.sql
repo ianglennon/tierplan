@@ -29,6 +29,15 @@ ON CONFLICT (version) DO UPDATE SET
   status = excluded.status, server_digest = excluded.server_digest, agent_digest = excluded.agent_digest,
   ingress_digest = excluded.ingress_digest, keepalived_digest = excluded.keepalived_digest, verified_at = excluded.verified_at;
 
+-- name: RecordReleaseSeen :exec
+-- A release that exists and that no round has judged. A row that is there keeps what it says.
+INSERT INTO release_versions (version, status) VALUES (?, 'seen') ON CONFLICT (version) DO NOTHING;
+
+-- name: SaveReleaseNotes :exec
+-- The notes of a version there is a row of. What is said of the version and its digests are left as they are.
+UPDATE release_versions SET notes = sqlc.arg(notes), notes_truncated = sqlc.arg(notes_truncated), notes_fetched_at = sqlc.arg(notes_fetched_at)
+WHERE version = sqlc.arg(version);
+
 -- name: ListReleaseVersions :many
 -- Every version there is a row of, with its status. SQLite cannot order versions, so which of them are above a given one
 -- is for the caller to say.

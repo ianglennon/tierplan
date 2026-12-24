@@ -101,6 +101,16 @@ func (q *Queries) ListReleaseVersions(ctx context.Context) ([]ListReleaseVersion
 	return items, nil
 }
 
+const recordReleaseSeen = `-- name: RecordReleaseSeen :exec
+INSERT INTO release_versions (version, status) VALUES (?, 'seen') ON CONFLICT (version) DO NOTHING
+`
+
+// A release that exists and that no round has judged. A row that is there keeps what it says.
+func (q *Queries) RecordReleaseSeen(ctx context.Context, version string) error {
+	_, err := q.db.ExecContext(ctx, recordReleaseSeen, version)
+	return err
+}
+
 const saveReleaseCheck = `-- name: SaveReleaseCheck :exec
 INSERT INTO release_check_state (id, last_check_at, last_ok_at, last_error_code, offered_version, blocked_version, blocked_reason)
 VALUES (1, ?1, ?1, '', ?2, ?3, ?4)
@@ -141,6 +151,29 @@ type SaveReleaseCheckFailureParams struct {
 // A round that failed: its time and why. The offer and the last success stay as they were (D-16).
 func (q *Queries) SaveReleaseCheckFailure(ctx context.Context, arg SaveReleaseCheckFailureParams) error {
 	_, err := q.db.ExecContext(ctx, saveReleaseCheckFailure, arg.CheckedAt, arg.Code)
+	return err
+}
+
+const saveReleaseNotes = `-- name: SaveReleaseNotes :exec
+UPDATE release_versions SET notes = ?1, notes_truncated = ?2, notes_fetched_at = ?3
+WHERE version = ?4
+`
+
+type SaveReleaseNotesParams struct {
+	Notes          string
+	NotesTruncated int64
+	NotesFetchedAt int64
+	Version        string
+}
+
+// The notes of a version there is a row of. What is said of the version and its digests are left as they are.
+func (q *Queries) SaveReleaseNotes(ctx context.Context, arg SaveReleaseNotesParams) error {
+	_, err := q.db.ExecContext(ctx, saveReleaseNotes,
+		arg.Notes,
+		arg.NotesTruncated,
+		arg.NotesFetchedAt,
+		arg.Version,
+	)
 	return err
 }
 

@@ -100,8 +100,11 @@ type Service struct {
 	rounded chan struct{}
 
 	mu sync.Mutex
-	// asked says that a round was asked for and has not begun.
-	asked bool
+	// asked says that a round was asked for and has not begun, and askedPerson that Check now was
+	// among those who asked for it.
+	asked, askedPerson bool
+	// byPerson is askedPerson of the round under way, set too by a Check now that joins it.
+	byPerson bool
 	// stop ends the round under way; nil while there is none. stopped says that the switch has
 	// called it: that round stores nothing, so it is no longer one to join.
 	stop    context.CancelFunc
@@ -155,7 +158,8 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // CheckNow asks for a round, which Run makes, and returns at once. A round that is waiting or running
-// is joined. Otherwise one is started, at most one a minute for the whole install (D-03): a call
+// is joined, and reads the offered release's notes again as one that CheckNow started does, unless it
+// is past the point where it chose what to read. Otherwise one is started, at most one a minute for the whole install (D-03): a call
 // within a minute of the last start is refused, and wait is what is left of the minute. It asks for
 // none and answers ErrUnavailable when this build does not check, or ErrOff while the check is off.
 func (s *Service) CheckNow(context.Context) (result CheckResult, wait time.Duration, err error) {
@@ -165,7 +169,7 @@ func (s *Service) CheckNow(context.Context) (result CheckResult, wait time.Durat
 	if !s.enabled() {
 		return 0, 0, ErrOff
 	}
-	result, wait = s.ask()
+	result, wait = s.ask(true)
 	return result, wait, nil
 }
 
@@ -176,7 +180,7 @@ func (s *Service) CheckNow(context.Context) (result CheckResult, wait time.Durat
 func (s *Service) SwitchChanged(on bool) {
 	if on {
 		if s.enabled() {
-			s.ask()
+			s.ask(false)
 		}
 		return
 	}
@@ -189,11 +193,20 @@ func (s *Service) SwitchChanged(on bool) {
 }
 
 // ask joins the round that is waiting or running, or asks for one unless the last was started less
-// than a minute ago. The caller has seen to it that the check is on.
-func (s *Service) ask() (CheckResult, time.Duration) {
+// than a minute ago. person says that it is Check now that asks. The caller has seen to it that the
+// check is on.
+func (s *Service) ask(person bool) (CheckResult, time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.checkingLocked() {
+		// A round that waits comes after the one that may still be ending.
+		switch {
+		case !person:
+		case s.asked:
+			s.askedPerson = true
+		default:
+			s.byPerson = true
+		}
 		return CheckJoined, 0
 	}
 	now := s.clock.Now()
@@ -201,12 +214,19 @@ func (s *Service) ask() (CheckResult, time.Duration) {
 	if since := now.Sub(s.startedAt); since >= 0 && since < checkEvery {
 		return CheckRefused, checkEvery - since
 	}
-	s.asked, s.startedAt = true, now
+	s.asked, s.askedPerson, s.startedAt = true, person, now
 	select {
 	case s.wake <- struct{}{}:
 	default: // one is there already, and one round answers both
 	}
 	return CheckStarted, 0
+}
+
+// askedByPerson says whether Check now asked for the round under way, or has joined it.
+func (s *Service) askedByPerson() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.byPerson
 }
 
 // checking says whether a round is running or about to, one that the switch has ended left out.

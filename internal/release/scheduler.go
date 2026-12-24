@@ -71,7 +71,7 @@ func (s *Scheduler) look(ctx context.Context) time.Duration {
 	}
 	// Under the same one a minute as Check now, so that a round that ended without being stored or
 	// counted, a cancelled one, is not followed at once by the next.
-	if result, wait := c.ask(); result == CheckRefused {
+	if result, wait := c.ask(false); result == CheckRefused {
 		return wait
 	}
 	return idleRecheck
