@@ -1,0 +1,818 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { queryClient } from "@/api/query-client";
+import { InstallShape } from "@/features/settings/install-shape";
+import "@/i18n";
+
+// The manual steps of "How TierPlan was installed" on Settings > About (SELF-01; D-09 to D-14, D-37,
+// D-38, D-44, D-49, D-53). The words are the UI spec's, written out in full. The commands are made up
+// here: the page shows what the server sends and builds none.
+
+const SOCKET = "/var/run/docker.sock";
+const IMAGE = `ghcr.io/ianglennon/tierplan:0.5.0@sha256:${"0123456789abcdef".repeat(4)}`;
+
+type StepBody = { kind: string; command: string; network: string; files: string[] };
+const step = (kind: string, command: string, over: Partial<StepBody> = {}): StepBody => ({
+  kind,
+  command,
+  network: "",
+  files: [],
+  ...over,
+});
+
+const MANUAL = {
+  version: "v0.5.0",
+  skipped: false,
+  block: "update",
+  steps: [] as StepBody[],
+  oldName: "",
+  restartPolicy: "",
+  missingEnv: [] as string[],
+  missingOptions: [] as string[],
+  dataDir: "/data",
+  fileService: "",
+};
+const manual = (over: Partial<typeof MANUAL>) => ({ ...MANUAL, ...over });
+
+const reason = (code: string) => ({ code, node: "swarm-01", dir: "/data", path: "" });
+const capability = (...codes: string[]) => ({
+  verdict: codes.length === 0 ? "yes" : "no",
+  reasons: codes.map(reason),
+  partial: false,
+});
+
+const INSTALL = {
+  reason: "",
+  socketPath: SOCKET,
+  stack: "",
+  project: "",
+  service: "",
+  container: "tierplan",
+  node: null as { name: string; role: string } | null,
+  projectDir: "",
+  image: "ghcr.io/ianglennon/tierplan:0.4.0",
+  capability: capability(),
+  noCommand: "",
+};
+
+const BACKUP = "docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan";
+const TASK_BACKUP =
+  'docker exec -i "$(docker ps -q --filter label=com.docker.swarm.service.name=infra_tierplan)" tierplan backup --out - > tierplan-backup.tierplan';
+// Lines, two spaces in a value, quotes and a dollar sign: what a copy must keep as it is.
+const RUN = `docker run -d \\
+  --name tierplan \\
+  -e TIERPLAN_ENCRYPTION_KEY="\${SET_TIERPLAN_ENCRYPTION_KEY:?type the value of TIERPLAN_ENCRYPTION_KEY}" \\
+  --label 'note=two  spaces, $HOME and "quotes"' \\
+  ${IMAGE}`;
+
+const RUN_STEPS = [
+  step("backup", BACKUP),
+  step("pull", `docker pull ${IMAGE}`),
+  step("stop", "docker stop tierplan"),
+  step("restart_off", "docker update --restart=no tierplan"),
+  step("rename", "docker rename tierplan tierplan-v0.4.0"),
+  step("run", RUN),
+  step("connect", "docker network connect backend tierplan", { network: "backend" }),
+  step("connect", "docker network connect edge tierplan", { network: "edge" }),
+  step("logs", "docker logs --tail 100 tierplan"),
+];
+const DOCKER_RUN = {
+  ...INSTALL,
+  shape: "docker_run",
+  manual: manual({ steps: RUN_STEPS, oldName: "tierplan-v0.4.0", restartPolicy: "unless-stopped" }),
+};
+// The run step without the restart_off one, and with things the command lacks.
+const NO_POLICY = {
+  ...DOCKER_RUN,
+  manual: manual({
+    steps: RUN_STEPS.filter((s) => s.kind !== "restart_off"),
+    oldName: "tierplan-v0.4.0",
+    restartPolicy: "no",
+    missingEnv: ["TIERPLAN_ENCRYPTION_KEY", "HTTPS_PROXY"],
+    missingOptions: ["--memory", "--label com.example.note"],
+  }),
+};
+
+const composeSteps = (files: string[]) => [
+  step("backup", BACKUP),
+  step("edit_image", `image: ${IMAGE}`, { files }),
+  step("compose_pull", "docker compose -p ops pull tierplan"),
+  step("compose_up", "docker compose -p ops up -d tierplan"),
+  step("logs", "docker compose -p ops logs --tail 100 tierplan"),
+];
+const COMPOSE_FILE = "/srv/ops/compose.yaml";
+const COMPOSE = {
+  ...INSTALL,
+  shape: "compose",
+  project: "ops",
+  service: "tierplan",
+  container: "ops-tierplan-1",
+  projectDir: "/srv/ops",
+  manual: manual({ steps: composeSteps([COMPOSE_FILE]), fileService: "tierplan" }),
+};
+const COMPOSE_NO_FILE = {
+  ...COMPOSE,
+  manual: manual({ steps: composeSteps([]), fileService: "tierplan" }),
+};
+
+const MANAGER = { name: "swarm-01", role: "manager" };
+const STACK = {
+  ...INSTALL,
+  shape: "swarm_stack",
+  stack: "infra",
+  service: "infra_tierplan",
+  container: "infra_tierplan.1.abc",
+  node: MANAGER,
+  manual: manual({
+    fileService: "tierplan",
+    steps: [
+      step("backup", TASK_BACKUP),
+      step("edit_image", `image: ${IMAGE}`),
+      step("stack_deploy", "docker stack deploy -c STACK_FILE infra"),
+      step("logs", "docker service logs --tail 100 infra_tierplan"),
+    ],
+  }),
+};
+const SERVICE = {
+  ...INSTALL,
+  shape: "swarm_service",
+  service: "tierplan",
+  container: "tierplan.1.abc",
+  node: MANAGER,
+  manual: manual({
+    steps: [
+      step("backup", TASK_BACKUP),
+      step("service_update", `docker service update --update-order stop-first --image ${IMAGE} x`),
+      step("logs", "docker service logs --tail 100 tierplan"),
+    ],
+  }),
+};
+
+const FRESH_STEPS = [step("backup", BACKUP), step("new_install", IMAGE), step("restore", "")];
+const FRESH = {
+  ...DOCKER_RUN,
+  capability: capability("data_not_mounted"),
+  manual: manual({ block: "fresh_install", steps: FRESH_STEPS }),
+};
+const FRESH_RM = {
+  ...FRESH,
+  capability: capability("auto_remove", "data_tmpfs"),
+};
+const FRESH_STACK = { ...STACK, capability: capability("data_anonymous"), manual: FRESH.manual };
+
+const IMAGE_ONLY = manual({ block: "image_only", steps: [step("image_ref", IMAGE)] });
+const UNMANAGED = {
+  ...INSTALL,
+  shape: "unmanaged",
+  reason: "not_in_container",
+  container: "",
+  capability: capability("unmanaged"),
+  manual: IMAGE_ONLY,
+};
+const UNREADABLE = {
+  ...INSTALL,
+  shape: "unreadable",
+  reason: "engine_unreachable",
+  container: "",
+  capability: { verdict: "unknown", reasons: [], partial: true },
+  manual: IMAGE_ONLY,
+};
+// A known shape whose data volume could not be read: the image and nothing else.
+const RUN_UNREAD = {
+  ...DOCKER_RUN,
+  capability: { verdict: "unknown", reasons: [], partial: true },
+  manual: IMAGE_ONLY,
+};
+const SKIPPED = { ...DOCKER_RUN, manual: { ...DOCKER_RUN.manual, skipped: true } };
+const NEWER_STEP = {
+  ...COMPOSE,
+  manual: manual({
+    steps: [step("backup", BACKUP), step("warm_cache", "tierplan warm"), step("wait", "")],
+  }),
+};
+const without = (noCommand: string) => ({ ...DOCKER_RUN, manual: null, noCommand });
+
+const NO_COMMAND = [
+  ["up_to_date", "There's no manual command, because TierPlan is up to date."],
+  [
+    "none_offered",
+    "There's no manual command, because no newer release is offered. See TierPlan updates above.",
+  ],
+  [
+    "check_off",
+    "There's no manual command, because checking for new releases is off. Without it, TierPlan has no verified version to name.",
+  ],
+  ["not_release", "There's no manual command, because this build isn't a TierPlan release."],
+  [
+    "other_source",
+    "There's no manual command, because this build's source isn't the TierPlan repository.",
+  ],
+  [
+    "never_checked",
+    "There's no manual command yet, because TierPlan hasn't checked for new releases.",
+  ],
+  [
+    "never_succeeded",
+    "There's no manual command, because TierPlan hasn't been able to check for new releases.",
+  ],
+  [
+    "release_unreadable",
+    "TierPlan couldn't read the release information, so it can't name a version. Choose Check again under Update readiness.",
+  ],
+  ["a_code_from_a_newer_server", "There's no manual command."],
+] as const;
+
+const EVERY_BODY = [
+  DOCKER_RUN,
+  NO_POLICY,
+  COMPOSE,
+  COMPOSE_NO_FILE,
+  STACK,
+  SERVICE,
+  FRESH,
+  FRESH_RM,
+  FRESH_STACK,
+  UNMANAGED,
+  UNREADABLE,
+  RUN_UNREAD,
+  SKIPPED,
+  NEWER_STEP,
+  ...NO_COMMAND.map(([code]) => without(code)),
+];
+
+// The words of the steps.
+const PASSPHRASE =
+  "The command waits for a passphrase and shows no prompt. Type at least 16 characters and press Enter. What you type shows on screen. If TIERPLAN_BACKUP_PASSPHRASE_FILE is set, it reads that file instead.";
+const CHECK_BACKUP =
+  "Check that it ended without an error and that tierplan-backup.tierplan isn't empty. A backup doesn't hold the master key: also keep a copy of tierplan.key from /data, or your TIERPLAN_ENCRYPTION_KEY value if you set one.";
+const DOWNLOAD = "> Or download a backup in Settings > Backup";
+const RESTARTS = "TierPlan restarts, so this page is unavailable for a short time.";
+const CODE = "[code]";
+const backupOutline = (runOn?: string) => [
+  "Back up TierPlan",
+  ...(runOn ? [`Run this on ${runOn}.`] : []),
+  PASSPHRASE,
+  CODE,
+  CHECK_BACKUP,
+  DOWNLOAD,
+];
+const stopOutline = (run: number) => [
+  "Stop the old container",
+  `Finish step ${run} first. TierPlan is unavailable until the new container starts.`,
+  CODE,
+];
+const RENAME = ["Rename the old container", CODE, "Keep it. It is your way back."];
+const REBUILT =
+  "TierPlan rebuilt this command from what it could read. It may not match the one you first used.";
+const RUN_LOGS = [
+  "Check that it started",
+  CODE,
+  "Look for errors.",
+  "When the new version works, you can remove the old container with docker rm tierplan-v0.4.0. Don't add -v.",
+];
+const LOGS = ["Check that it started", CODE, "Look for errors."];
+const WARNING_FRESH = "Don't replace this container. A new one would start without your data.";
+const WARNING_RM = "Stopping it deletes it, so take the backup while it runs.";
+const FRESH_OUTLINE = (runOn?: string) => [
+  backupOutline(runOn),
+  [
+    "Start a new install from this image, with a named volume at /data",
+    CODE,
+    "To use the same port, stop this install first, but only after you have checked the backup file.",
+  ],
+  [
+    "Restore the backup",
+    "Open the new install and choose Restore from a backup during setup.",
+    "> Restoring a backup (opens in a new tab)",
+  ],
+];
+const IMAGE_ONLY_OUTLINE = [
+  [
+    "The image to move to",
+    CODE,
+    "Take a backup first, in Settings > Backup, and keep tierplan.key.",
+    "> How to upgrade TierPlan (opens in a new tab)",
+  ],
+];
+const INTRO_HOST = "Run these on the host where TierPlan runs.";
+const INTRO_FOLDER =
+  "Run these on the host where TierPlan runs, in the folder that holds your compose file.";
+const INTRO_SWARM =
+  "Run the backup on swarm-01, where TierPlan runs. Run the other commands on a manager.";
+const INTRO_FRESH = "Run the backup on the host where TierPlan runs.";
+const INTRO_IMAGE = "TierPlan can't write steps for this install. This is the image to move to.";
+const OLDER = "An older TierPlan won't start on a database that a newer one has changed.";
+
+let installAnswer: () => Response | Promise<Response>;
+
+beforeEach(() => {
+  installAnswer = () => Response.json(DOCKER_RUN);
+  queryClient.setDefaultOptions({ queries: { retry: false } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) => {
+      if (new URL(req.url).pathname === "/api/settings/install") return installAnswer();
+      return Response.json({}, { status: 404 });
+    }),
+  );
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  queryClient.clear();
+});
+
+// The section in a router, for its link to Settings > Backup.
+function renderSection() {
+  const root = createRootRoute({ component: InstallShape });
+  const backup = createRoute({
+    getParentRoute: () => root,
+    path: "/settings/backup",
+    component: () => null,
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([backup]),
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  );
+}
+
+// Draws the section for an answer and waits for its capability block.
+async function drawn(body: object) {
+  installAnswer = () => Response.json(body);
+  renderSection();
+  await screen.findByRole("heading", { name: "One-click update" });
+}
+
+const section = () => screen.getByRole("region", { name: "How TierPlan was installed" });
+const text = () => section().textContent ?? "";
+const follows = (a: Node, b: Node) =>
+  Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+const stepList = () => section().querySelector("ol") as HTMLOListElement;
+const stepItems = () => Array.from(stepList().children) as HTMLElement[];
+// What one step shows, from top to bottom: its sentences, its code block, a list of names and the
+// links that stand alone.
+const outline = (item: HTMLElement) =>
+  Array.from(item.querySelectorAll("p, pre, ul, a"))
+    .filter((el) => !el.parentElement?.closest("p, ul"))
+    .map((el) => {
+      if (el.tagName === "PRE") return CODE;
+      if (el.tagName === "UL")
+        return `- ${Array.from(el.children, (c) => c.textContent).join(" ")}`;
+      return el.tagName === "A" ? `> ${el.textContent}` : el.textContent;
+    });
+const outlines = () => stepItems().map(outline);
+const codes = () => Array.from(section().querySelectorAll("pre code"), (c) => c.textContent);
+const commandsOf = (body: { manual: typeof MANUAL }) =>
+  body.manual.steps.map((s) => s.command).filter((c) => c !== "");
+const buttons = () =>
+  within(section())
+    .queryAllByRole("button")
+    .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+const warning = () => {
+  const icon = section().querySelector("svg.lucide-triangle-alert");
+  if (!icon) return null;
+  expect(icon.getAttribute("aria-hidden")).toBe("true");
+  const box = icon.parentElement as HTMLElement;
+  // A box, not an alert: it is not announced on load.
+  expect(box.getAttribute("role")).toBeNull();
+  expect(box.className).toContain("border");
+  expect(follows(box, stepList())).toBe(true);
+  return Array.from(box.querySelectorAll("p"), (p) => p.textContent);
+};
+const goingBack = () => screen.queryByRole("heading", { name: "Going back" });
+const afterSteps = () => {
+  const block = goingBack()?.parentElement as HTMLElement;
+  expect(follows(stepList(), block)).toBe(true);
+  return Array.from(block.querySelectorAll("p, li"), (el) => el.textContent);
+};
+
+describe("How TierPlan was installed: the manual steps of each install", () => {
+  it.each([
+    {
+      name: "docker run",
+      body: DOCKER_RUN,
+      intro: INTRO_HOST,
+      warns: ["Check the command in step 6 before you run step 3."],
+      steps: [
+        backupOutline(),
+        ["Pull the new image", CODE],
+        stopOutline(6),
+        [
+          "Stop the old container from starting again",
+          CODE,
+          "Without this, Docker can start the old container again after a reboot, on the same data. Its restart policy was unless-stopped.",
+        ],
+        RENAME,
+        ["Start the new container", REBUILT, CODE],
+        ["Connect the network backend", CODE],
+        ["Connect the network edge", CODE],
+        RUN_LOGS,
+      ],
+      back: true,
+    },
+    {
+      name: "a compose project",
+      body: COMPOSE,
+      intro: INTRO_HOST,
+      warns: null,
+      steps: [
+        backupOutline(),
+        [
+          "Set this image in your compose file",
+          "Change only the image line of the tierplan service.",
+          "TierPlan was started from this file. The path may be on another machine or belong to another tool:",
+          COMPOSE_FILE,
+          CODE,
+        ],
+        ["Pull the new image", CODE],
+        ["Start the new version", RESTARTS, CODE],
+        LOGS,
+      ],
+      back: true,
+    },
+    {
+      name: "a compose project whose file is not known",
+      body: COMPOSE_NO_FILE,
+      intro: INTRO_FOLDER,
+      warns: null,
+      steps: [
+        backupOutline(),
+        [
+          "Set this image in your compose file",
+          "Change only the image line of the tierplan service.",
+          "TierPlan can't name the file this was started from.",
+          CODE,
+        ],
+        ["Pull the new image", CODE],
+        ["Start the new version", RESTARTS, CODE],
+        LOGS,
+      ],
+      back: true,
+    },
+    {
+      name: "a swarm stack",
+      body: STACK,
+      intro: INTRO_SWARM,
+      warns: null,
+      steps: [
+        backupOutline("swarm-01"),
+        [
+          "Set this image in your stack file",
+          "Change only the image line of the tierplan service.",
+          CODE,
+        ],
+        [
+          "Deploy the stack",
+          `Replace STACK_FILE with the path of your stack file. Keep the update order at stop-first, so two TierPlans never share the database. ${RESTARTS}`,
+          CODE,
+        ],
+        LOGS,
+      ],
+      back: true,
+    },
+    {
+      name: "a swarm service made by hand",
+      body: SERVICE,
+      intro: INTRO_SWARM,
+      warns: null,
+      steps: [backupOutline("swarm-01"), ["Update the service", RESTARTS, CODE], LOGS],
+      back: true,
+    },
+    {
+      name: "an install whose data would not carry over",
+      body: FRESH,
+      intro: INTRO_FRESH,
+      warns: [WARNING_FRESH],
+      steps: FRESH_OUTLINE(),
+      back: false,
+    },
+    {
+      name: "one that was started with --rm",
+      body: FRESH_RM,
+      intro: INTRO_FRESH,
+      warns: [WARNING_FRESH, WARNING_RM],
+      steps: FRESH_OUTLINE(),
+      back: false,
+    },
+    {
+      name: "a swarm service whose data would not carry over",
+      body: FRESH_STACK,
+      intro: INTRO_FRESH,
+      warns: [WARNING_FRESH],
+      steps: FRESH_OUTLINE("swarm-01"),
+      back: false,
+    },
+    {
+      name: "an unmanaged install",
+      body: UNMANAGED,
+      intro: INTRO_IMAGE,
+      warns: null,
+      steps: IMAGE_ONLY_OUTLINE,
+      back: false,
+    },
+    {
+      name: "an install that could not be read",
+      body: UNREADABLE,
+      intro: INTRO_IMAGE,
+      warns: null,
+      steps: IMAGE_ONLY_OUTLINE,
+      back: false,
+    },
+    {
+      name: "a docker run install whose data volume could not be read",
+      body: RUN_UNREAD,
+      intro: INTRO_IMAGE,
+      warns: null,
+      steps: IMAGE_ONLY_OUTLINE,
+      back: false,
+    },
+  ])("shows $name its own steps, in order", async ({ body, intro, warns, steps, back }) => {
+    await drawn(body);
+    const heading = screen.getByRole("heading", { name: "Update by hand to v0.5.0" });
+    expect(heading.tagName).toBe("H3");
+    const introLine = section().querySelector("[data-slot=manual-intro]") as HTMLElement;
+    expect(introLine.textContent).toBe(intro);
+    expect(follows(heading, introLine)).toBe(true);
+    expect(follows(introLine, stepList())).toBe(true);
+    expect(outlines()).toEqual(steps);
+    expect(warning()).toEqual(warns);
+    expect(goingBack() !== null).toBe(back);
+    // Each command is shown as the server wrote it, byte for byte.
+    expect(codes()).toEqual(commandsOf(body));
+    expect(text()).not.toContain("settings.");
+  });
+
+  it("stands after the capability block, behind a separator", async () => {
+    await drawn(DOCKER_RUN);
+    const line = section().querySelector('[data-slot="separator"]') as HTMLElement;
+    expect(follows(screen.getByRole("heading", { name: "One-click update" }), line)).toBe(true);
+    expect(follows(line, screen.getByRole("heading", { name: "Update by hand to v0.5.0" }))).toBe(
+      true,
+    );
+  });
+
+  it("computes the step numbers from the list, and names what the command lacks above it", async () => {
+    await drawn(NO_POLICY);
+    expect(warning()).toEqual([
+      "Finish the command in step 5 before you run step 3. TierPlan couldn't fill in all of it.",
+    ]);
+    expect(outlines()[2]).toEqual(stopOutline(5));
+    expect(outlines()[4]).toEqual([
+      "Start the new container",
+      "This is not a complete command.",
+      "TierPlan couldn't fill in:",
+      "Environment variables (values are never shown)",
+      "- TIERPLAN_ENCRYPTION_KEY HTTPS_PROXY",
+      "Other settings",
+      "- --memory --label com.example.note",
+      CODE,
+    ]);
+    expect(text()).not.toContain("rebuilt this command");
+    const env = screen.getByRole("list", {
+      name: "Environment variables (values are never shown)",
+    });
+    expect(env.className).toContain("flex-wrap");
+    for (const name of within(env).getAllByRole("listitem")) {
+      expect(name.className).toContain("break-all");
+      expect(name.className).toContain("font-mono");
+    }
+  });
+
+  it.each([
+    ["missingEnv", "Environment variables (values are never shown)", "Other settings"],
+    ["missingOptions", "Other settings", "Environment variables (values are never shown)"],
+  ])("draws only the list that has something in it: %s", async (field, drawnList, emptyList) => {
+    await drawn({ ...DOCKER_RUN, manual: { ...DOCKER_RUN.manual, [field]: ["SOMETHING"] } });
+    expect(screen.getByRole("list", { name: drawnList })).toBeTruthy();
+    expect(screen.queryByRole("list", { name: emptyList })).toBeNull();
+    expect(text()).not.toContain(emptyList);
+    expect(warning()?.[0]).toMatch(/^Finish the command in step 6 /);
+  });
+
+  const ANONYMOUS = "Your data is on an anonymous volume";
+
+  it("says for an anonymous volume that docker run mounts it by name", async () => {
+    await drawn({ ...DOCKER_RUN, capability: capability("data_anonymous") });
+    expect(outlines()[5]).toEqual([
+      "Start the new container",
+      REBUILT,
+      CODE,
+      `${ANONYMOUS}, which this command mounts by name. Don't remove the old container with -v.`,
+    ]);
+  });
+
+  it("says for an anonymous volume what compose must not do", async () => {
+    await drawn({ ...COMPOSE, capability: capability("data_anonymous") });
+    expect(outlines()[1]?.slice(-2)).toEqual([
+      CODE,
+      `${ANONYMOUS}. Don't run docker compose down or use --renew-anon-volumes, or the new container won't get the data.`,
+    ]);
+    expect(text().split(ANONYMOUS)).toHaveLength(2);
+  });
+
+  it("names no node where the server could not name one", async () => {
+    await drawn({ ...STACK, node: null });
+    expect(section().querySelector("[data-slot=manual-intro]")?.textContent).toBe(
+      "Run the backup on the host where TierPlan runs. Run the other commands on a manager.",
+    );
+    expect(outlines()[0]).toEqual(backupOutline());
+  });
+
+  it("draws a step it does not know with its command and no caption", async () => {
+    await drawn(NEWER_STEP);
+    expect(outlines()).toEqual([backupOutline(), [CODE]]);
+    expect(codes()).toEqual([BACKUP, "tierplan warm"]);
+    expect(buttons()).toContain("Copy the command of step 2");
+    expect(text()).not.toContain("warm_cache");
+  });
+
+  it("says that a skipped version's steps are here all the same", async () => {
+    await drawn(SKIPPED);
+    const line = screen.getByText("You skipped this version. The steps are here if you want it.");
+    expect(line.className).toContain("text-muted-foreground");
+    expect(follows(screen.getByRole("heading", { name: "Update by hand to v0.5.0" }), line)).toBe(
+      true,
+    );
+    expect(stepItems()).toHaveLength(9);
+  });
+
+  it.each(NO_COMMAND)("says why there is no command for %s", async (code, sentence) => {
+    await drawn(without(code));
+    expect(screen.getByText(sentence)).toBeTruthy();
+    expect(section().querySelector("ol, pre")).toBeNull();
+    expect(screen.queryByRole("heading", { name: /Update by hand/ })).toBeNull();
+    expect(section().querySelector('[data-slot="separator"]')).not.toBeNull();
+    expect(buttons()).toEqual([]);
+    expect(text()).not.toContain("settings.");
+  });
+});
+
+describe("How TierPlan was installed: going back", () => {
+  it("lists the five steps for docker run, with the commands as code and nothing to copy", async () => {
+    await drawn(DOCKER_RUN);
+    expect(goingBack()?.tagName).toBe("H4");
+    expect(afterSteps()).toEqual([
+      OLDER,
+      "Stop the new container and remove it: docker stop tierplan, then docker rm tierplan.",
+      "Restore the database snapshot. See Rolling back (opens in a new tab).",
+      "Rename the old container back: docker rename tierplan-v0.4.0 tierplan.",
+      "Put its restart policy back: docker update --restart=unless-stopped tierplan.",
+      "Start it: docker start tierplan.",
+    ]);
+    const block = goingBack()?.parentElement as HTMLElement;
+    expect(block.querySelector("ol")?.className).toContain("list-decimal");
+    expect(Array.from(block.querySelectorAll("code"), (c) => c.textContent)).toEqual([
+      "docker stop tierplan",
+      "docker rm tierplan",
+      "docker rename tierplan-v0.4.0 tierplan",
+      "docker update --restart=unless-stopped tierplan",
+      "docker start tierplan",
+    ]);
+    expect(block.querySelector("code")?.className).toContain("wrap-anywhere");
+    expect(block.querySelector("button, pre")).toBeNull();
+  });
+
+  it("leaves the restart policy out when there was none", async () => {
+    await drawn(NO_POLICY);
+    expect(afterSteps()).toHaveLength(5);
+    expect(text()).not.toContain("restart policy");
+  });
+
+  it.each([
+    [
+      "compose",
+      COMPOSE,
+      `${OLDER} Restore the database snapshot, then put the old image line back and run the same commands. See Rolling back (opens in a new tab).`,
+    ],
+    [
+      "a stack",
+      STACK,
+      `${OLDER} Restore the database snapshot, then put the old image line back and deploy again. See Rolling back (opens in a new tab).`,
+    ],
+    [
+      "a service made by hand",
+      SERVICE,
+      `${OLDER} Restore the database snapshot, then update the service back to the old image. See Rolling back (opens in a new tab).`,
+    ],
+  ])("says it in one paragraph for %s", async (_shape, body, sentence) => {
+    await drawn(body);
+    expect(afterSteps()).toEqual([sentence]);
+  });
+});
+
+describe("How TierPlan was installed: links, copy buttons and long content", () => {
+  const DOCS = "https://github.com/ianglennon/tierplan/blob/main/docs";
+
+  it.each([
+    ["Rolling back", DOCKER_RUN, `${DOCS}/upgrade.md#rolling-back`],
+    ["Restoring a backup", FRESH, `${DOCS}/backup.md#restoring`],
+    ["How to upgrade TierPlan", UNMANAGED, `${DOCS}/upgrade.md`],
+  ])("opens %s in a new tab", async (name, body, href) => {
+    await drawn(body);
+    const link = screen.getByRole("link", { name: `${name} (opens in a new tab)` });
+    expect(link.getAttribute("href")).toBe(href);
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+  });
+
+  it.each([
+    ["Or download a backup in Settings > Backup", DOCKER_RUN],
+    ["Settings > Backup", UNMANAGED],
+  ])("links %s to the backup settings of this install", async (name, body) => {
+    await drawn(body);
+    const link = screen.getByRole("link", { name });
+    expect(link.getAttribute("href")).toBe("/settings/backup");
+    expect(link.getAttribute("target")).toBeNull();
+  });
+
+  it.each([
+    [
+      "docker run",
+      DOCKER_RUN,
+      [
+        "the backup command",
+        "the pull command",
+        "the stop command",
+        "the restart policy command",
+        "the rename command",
+        "the new container command",
+        "the network command for backend",
+        "the network command for edge",
+        "the log command",
+      ],
+    ],
+    [
+      "compose",
+      COMPOSE,
+      [
+        "the backup command",
+        "the image line",
+        "the pull command",
+        "the up command",
+        "the log command",
+      ],
+    ],
+    [
+      "a stack",
+      STACK,
+      ["the backup command", "the image line", "the stack deploy command", "the log command"],
+    ],
+    ["a service", SERVICE, ["the backup command", "the service update command", "the log command"]],
+    ["a fresh install", FRESH, ["the backup command", "the image reference"]],
+    ["the image alone", UNMANAGED, ["the image reference"]],
+  ])("gives every copy button of %s a name of its own", async (_shape, body, labels) => {
+    await drawn(body);
+    expect(buttons()).toEqual(labels.map((label) => `Copy ${label}`));
+    expect(new Set(buttons()).size).toBe(labels.length);
+  });
+
+  it("wraps long names and paths, and lets every ancestor of a code block shrink", async () => {
+    const network = "n".repeat(255);
+    const file = `/srv/${"d".repeat(250)}/compose.yaml`;
+    const steps = [
+      ...composeSteps([file]),
+      step("connect", "docker network connect x y", { network }),
+    ];
+    await drawn({ ...COMPOSE, manual: manual({ steps }) });
+    expect(screen.getByText(file).className).toContain("break-all");
+    expect(screen.getByText(file).className).toContain("font-mono");
+    expect(screen.getByText(`Connect the network ${network}`).className).toContain("wrap-anywhere");
+    for (const item of [stepList(), ...stepItems()]) expect(item.className).toContain("min-w-0");
+    for (const pre of section().querySelectorAll("pre")) {
+      // From the block that CopyableCode draws up to the section: each flex column may shrink.
+      for (let el = pre.closest("section"); el && el !== section(); el = el.parentElement) {
+        if (/\bflex\b/.test(el.className)) expect(el.className).toContain("min-w-0");
+      }
+    }
+    expect(section().querySelector("[title], .truncate")).toBeNull();
+  });
+
+  it.each(EVERY_BODY.map((body, i) => [i, body] as const))(
+    "has nothing to press but Try again and the copy buttons (body %i, D-09)",
+    async (_i, body) => {
+      await drawn(body);
+      for (const name of buttons()) {
+        expect(name).toMatch(/^(Copy the .+|Try again: read how TierPlan was installed)$/);
+      }
+      expect(text()).not.toMatch(/\b(click|press) Update\b|Update now/i);
+    },
+  );
+});
