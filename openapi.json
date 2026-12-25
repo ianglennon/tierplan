@@ -20737,6 +20737,89 @@
         ],
         "type": "object"
       },
+      "SelfInstallBody": {
+        "additionalProperties": false,
+        "properties": {
+          "container": {
+            "description": "The name of the server's container, without a leading slash",
+            "type": "string"
+          },
+          "image": {
+            "description": "The image reference the container was started from, as it was asked for",
+            "type": "string"
+          },
+          "node": {
+            "description": "The swarm node the server runs on; null outside a swarm",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfInstallNodeBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "description": "The compose project; empty outside compose",
+            "type": "string"
+          },
+          "projectDir": {
+            "description": "The directory the compose project was started from, on the host it was started on; empty outside compose",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the shape is unmanaged (not_in_container, no_socket or container_unknown) or unreadable (engine_unreachable, socket_refused or read_failed); empty for every other shape",
+            "type": "string"
+          },
+          "service": {
+            "description": "The swarm or compose service; empty for a plain container",
+            "type": "string"
+          },
+          "shape": {
+            "description": "How TierPlan was installed: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable",
+            "type": "string"
+          },
+          "socketPath": {
+            "description": "The Docker socket the server is configured to read its own host through",
+            "type": "string"
+          },
+          "stack": {
+            "description": "The swarm stack; empty outside a stack",
+            "type": "string"
+          }
+        },
+        "required": [
+          "shape",
+          "reason",
+          "socketPath",
+          "stack",
+          "project",
+          "service",
+          "container",
+          "node",
+          "projectDir",
+          "image"
+        ],
+        "type": "object"
+      },
+      "SelfInstallNodeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The node's host name",
+            "type": "string"
+          },
+          "role": {
+            "description": "The node's role in the swarm: manager or worker",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "role"
+        ],
+        "type": "object"
+      },
       "ServiceAccountBody": {
         "additionalProperties": false,
         "properties": {
@@ -62271,6 +62354,51 @@
           }
         ],
         "summary": "Turn API tokens on or off",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/install": {
+      "get": {
+        "description": "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "operationId": "getInstall",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfInstallBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get how this TierPlan was installed",
         "tags": [
           "settings"
         ],

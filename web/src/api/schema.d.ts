@@ -6314,6 +6314,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get how this TierPlan was installed
+         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         */
+        get: operations["getInstall"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/janitor": {
         parameters: {
             query?: never;
@@ -15867,6 +15887,34 @@ export interface components {
             stack: string;
             /** @description The owner of the file */
             uid: string;
+        };
+        SelfInstallBody: {
+            /** @description The name of the server's container, without a leading slash */
+            container: string;
+            /** @description The image reference the container was started from, as it was asked for */
+            image: string;
+            /** @description The swarm node the server runs on; null outside a swarm */
+            node: components["schemas"]["SelfInstallNodeBody"] | null;
+            /** @description The compose project; empty outside compose */
+            project: string;
+            /** @description The directory the compose project was started from, on the host it was started on; empty outside compose */
+            projectDir: string;
+            /** @description Why the shape is unmanaged (not_in_container, no_socket or container_unknown) or unreadable (engine_unreachable, socket_refused or read_failed); empty for every other shape */
+            reason: string;
+            /** @description The swarm or compose service; empty for a plain container */
+            service: string;
+            /** @description How TierPlan was installed: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable */
+            shape: string;
+            /** @description The Docker socket the server is configured to read its own host through */
+            socketPath: string;
+            /** @description The swarm stack; empty outside a stack */
+            stack: string;
+        };
+        SelfInstallNodeBody: {
+            /** @description The node's host name */
+            name: string;
+            /** @description The node's role in the swarm: manager or worker */
+            role: string;
         };
         ServiceAccountBody: {
             /**
@@ -35990,6 +36038,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["APITokenSettingsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfInstallBody"];
                 };
             };
             /** @description Error */

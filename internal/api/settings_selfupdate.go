@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package api
+
+import (
+	"context"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/rbac"
+)
+
+// problemSelfUpdateUnavailable is the 409 of a server that has nothing to read its own install with.
+const problemSelfUpdateUnavailable = "self_update_unavailable"
+
+// SelfInstallNodeBody is the swarm node the server runs on.
+type SelfInstallNodeBody struct {
+	Name string `json:"name" doc:"The node's host name"`
+	Role string `json:"role" doc:"The node's role in the swarm: manager or worker"`
+}
+
+// SelfInstallBody is how this TierPlan was installed. A field that does not apply to the shape is empty. It has no
+// field for the value of an environment variable of the server's container (D-12).
+type SelfInstallBody struct {
+	Shape      string                        `json:"shape" doc:"How TierPlan was installed: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable"`
+	Reason     string                        `json:"reason" doc:"Why the shape is unmanaged (not_in_container, no_socket or container_unknown) or unreadable (engine_unreachable, socket_refused or read_failed); empty for every other shape"`
+	SocketPath string                        `json:"socketPath" doc:"The Docker socket the server is configured to read its own host through"`
+	Stack      string                        `json:"stack" doc:"The swarm stack; empty outside a stack"`
+	Project    string                        `json:"project" doc:"The compose project; empty outside compose"`
+	Service    string                        `json:"service" doc:"The swarm or compose service; empty for a plain container"`
+	Container  string                        `json:"container" doc:"The name of the server's container, without a leading slash"`
+	Node       Nullable[SelfInstallNodeBody] `json:"node" doc:"The swarm node the server runs on; null outside a swarm"`
+	ProjectDir string                        `json:"projectDir" doc:"The directory the compose project was started from, on the host it was started on; empty outside compose"`
+	Image      string                        `json:"image" doc:"The image reference the container was started from, as it was asked for"`
+}
+
+// SelfInstallOutput wraps SelfInstallBody for huma.
+type SelfInstallOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         SelfInstallBody
+}
+
+// RegisterSelfUpdateSettings registers GET /api/settings/install: how this TierPlan was installed (SELF-01). It needs
+// a global settings permission, which no token ever holds (D-28), and it reads only, so it writes no audit entry
+// (D-27). With no self-update service in the dependencies the route is there all the same, so that the document is
+// complete, and answers 409.
+func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "getInstall",
+		Method:      http.MethodGet,
+		Path:        "/api/settings/install",
+		Summary:     "Get how this TierPlan was installed",
+		Description: "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container. " +
+			"A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. " +
+			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*SelfInstallOutput, error) {
+		if d.SelfUpdate == nil {
+			return nil, httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
+		}
+		in := d.SelfUpdate.Install(ctx)
+		b := SelfInstallBody{
+			Shape: string(in.Shape), Reason: string(in.Reason), SocketPath: in.SocketPath,
+			Stack: in.Stack, Project: in.Project, Service: in.Service, Container: in.Container,
+			ProjectDir: in.ProjectDir, Image: in.Image,
+		}
+		if in.Node != nil {
+			b.Node = Some(SelfInstallNodeBody{Name: in.Node.Name, Role: in.Node.Role})
+		}
+		return &SelfInstallOutput{CacheControl: "no-store", Body: b}, nil
+	})
+}
