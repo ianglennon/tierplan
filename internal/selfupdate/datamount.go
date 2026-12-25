@@ -66,8 +66,8 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 		// The label says whether it is anonymous. The form of the name does not: a volume can be given 64 digits.
 		volume, _, err := client.VolumeDetail(ctx, m.Name)
 		if err != nil {
-			s.o.Log.Warn("whether the data volume is anonymous could not be read",
-				"step", "read the data volume", "volume", m.Name, "error", err)
+			s.warn("whether the data volume is anonymous could not be read", err,
+				"step", "read the data volume", "volume", m.Name)
 			return d
 		}
 		// A volume of the local driver can be in memory itself (tmpfs, ramfs), which is emptied when its last container

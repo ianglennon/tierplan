@@ -10,6 +10,7 @@ package selfupdate
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -72,6 +73,16 @@ func New(o Options) *Service {
 	return &Service{o: o}
 }
 
+// warn logs a read that failed, with its error. One that failed because the request was given up says nothing of the
+// host, so it is logged at Debug.
+func (s *Service) warn(msg string, err error, args ...any) {
+	level := slog.LevelWarn
+	if errors.Is(err, context.Canceled) {
+		level = slog.LevelDebug
+	}
+	s.o.Log.Log(context.Background(), level, msg, append(args, "error", err)...)
+}
+
 // Install says how TierPlan was installed, whether that install can be updated in one click and how to update it by
 // hand, read now and not from a cache (D-01). It returns no error: a read that failed is the shape Unreadable with its
 // reason, or a NoCommand, and is logged with the step that failed.
@@ -107,7 +118,7 @@ func (s *Service) addManual(ctx, engineCtx context.Context, in *Install) {
 	target, err := s.o.Target(releaseCtx)
 	switch {
 	case err != nil:
-		s.o.Log.Warn("there is no manual command: the release to move to could not be read", "error", err)
+		s.warn("there is no manual command: the release to move to could not be read", err)
 		in.NoCommand = NoCommandReleaseUnreadable
 	case target.None != "":
 		in.NoCommand = NoCommand(target.None)
@@ -133,13 +144,13 @@ func (s *Service) ownImage(ctx context.Context, ref string) dockerx.ImageConfig 
 	const step = "inspect the own image"
 	cli, err := s.dialSelf()
 	if err != nil {
-		s.o.Log.Warn("TierPlan's own image could not be read", "step", step, "error", err)
+		s.warn("TierPlan's own image could not be read", err, "step", step)
 		return dockerx.ImageConfig{}
 	}
 	defer func() { _ = cli.Close() }()
 	image, err := cli.SelfImage(ctx, ref)
 	if err != nil {
-		s.o.Log.Warn("TierPlan's own image could not be read", "step", step, "error", err)
+		s.warn("TierPlan's own image could not be read", err, "step", step)
 	}
 	return image.Config
 }

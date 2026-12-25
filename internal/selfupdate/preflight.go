@@ -199,7 +199,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 		if !target.Verified {
 			verified.State, verified.Reason = Failed, CheckNotVerified
 		}
-		pulled = s.checkPulled(engineCtx, cli, target, in.Node)
+		pulled = s.checkPulled(engineCtx, cli, target, in.Node, socket.Reason == CheckSocketMissing)
 	}
 
 	// Work is asked for last, so that what started while the engine was asked above is seen. The answer keeps the order
@@ -214,7 +214,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 
 // warnCheck logs the step that kept a check from passing, for the pages that send an admin to the log.
 func (s *Service) warnCheck(id CheckID, step string, err error) {
-	s.o.Log.Warn("a readiness check did not pass", "check", id, "step", step, "error", err)
+	s.warn("a readiness check did not pass", err, "check", id, "step", step)
 }
 
 // checkSocket asks whether this process may write to the socket and whether what answers on it lets a change through
@@ -314,7 +314,7 @@ func (s *Service) releaseTarget(ctx context.Context) (release.Target, error) {
 // checkPulled asks whether the engine holds the server image of target under exactly the verified digest (D-17.5). A
 // tag alone does not count. A release that is not verified has no verified digest, so it is not looked for: its stored
 // digest (Target.Pinned) proves nothing.
-func (s *Service) checkPulled(ctx context.Context, cli *dockerx.Client, target release.Target, node *Node) Check {
+func (s *Service) checkPulled(ctx context.Context, cli *dockerx.Client, target release.Target, node *Node, noSocket bool) Check {
 	c := Check{ID: PulledCheck, State: NotChecked}
 	ref := target.Pinned()
 	switch {
@@ -332,7 +332,10 @@ func (s *Service) checkPulled(ctx context.Context, cli *dockerx.Client, target r
 	image, err := cli.SelfImage(ctx, ref)
 	switch {
 	case err != nil && !dockerx.IsNotFound(err):
-		s.warnCheck(PulledCheck, "inspect the image of the release", err)
+		// A socket that is not there is the socket check's to say, which it does without a warning.
+		if !noSocket {
+			s.warnCheck(PulledCheck, "inspect the image of the release", err)
+		}
 		c.Reason = CheckEngineNoAnswer
 	case err == nil && slices.Contains(image.RepoDigests, ref):
 		c.State = Passed

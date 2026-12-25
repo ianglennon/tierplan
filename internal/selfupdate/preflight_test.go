@@ -656,3 +656,51 @@ func TestPreflightAsksForWorkLast(t *testing.T) {
 
 	wantChecks(t, got, checksWith(Check{ID: IdleCheck, State: Failed, Reason: CheckBusy, Busy: started}))
 }
+
+// A read that nobody waits for any more is no fault of the host, and an engine that is not there is said once, by the
+// socket check: neither writes a warning each time a page is left or opened.
+func TestNoWarningForAGivenUpRequestOrAMissingSocket(t *testing.T) {
+	// warnings reads the readiness and the install with a request that cancel ends, and returns what was logged at
+	// Warn and above.
+	warnings := func(t *testing.T, in *install, ctx context.Context, f facts) string {
+		t.Helper()
+		fake := engineWith(t, in.doc, in.engine)
+		logs := &bytes.Buffer{}
+		s := f.service(in, fake, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		s.Preflight(ctx)
+		s.Install(ctx)
+		return logs.String()
+	}
+	t.Run("given up before it starts", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		cancel()
+		f := allGood()
+		f.options = func(o *Options) {
+			o.Target = func(ctx context.Context) (release.Target, error) { return offeredRelease(), ctx.Err() }
+		}
+		if got := warnings(t, capableStack(t), ctx, f); got != "" {
+			t.Errorf("warnings:\n%s", got)
+		}
+	})
+	t.Run("given up while the release is read", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		defer cancel()
+		f := allGood()
+		f.options = func(o *Options) {
+			o.Target = func(context.Context) (release.Target, error) {
+				cancel()
+				return offeredRelease(), nil
+			}
+		}
+		if got := warnings(t, capableRun(t), ctx, f); got != "" {
+			t.Errorf("warnings:\n%s", got)
+		}
+	})
+	t.Run("no socket", func(t *testing.T) {
+		f := allGood()
+		f.options = func(o *Options) { o.SocketPath = "/nonexistent/docker.sock" }
+		if got := warnings(t, capableRun(t), testsupport.Context(t), f); got != "" {
+			t.Errorf("warnings:\n%s", got)
+		}
+	})
+}

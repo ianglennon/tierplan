@@ -233,7 +233,7 @@ func (s *Service) unmanaged(reason Reason) Install {
 
 // unreadable logs the step that failed and is the answer for it.
 func (s *Service) unreadable(reason Reason, step string, err error) Install {
-	s.o.Log.Warn("the install shape could not be read", "reason", reason, "step", step, "error", err)
+	s.warn("the install shape could not be read", err, "reason", reason, "step", step)
 	return Install{Shape: Unreadable, Reason: reason, SocketPath: s.o.SocketPath}
 }
 
@@ -275,7 +275,7 @@ func composeService(labels map[string]string) bool {
 func (s *Service) swarmNode(ctx context.Context, cli *dockerx.Client) *Node {
 	host, err := cli.SelfHost(ctx)
 	if err != nil {
-		s.o.Log.Warn("the swarm node could not be read", "error", err)
+		s.warn("the swarm node could not be read", err)
 		return nil
 	}
 	role := RoleUnknown

@@ -81,13 +81,13 @@ func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Instal
 	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data}
 	if in.Node != nil && in.Node.Role == RoleManager {
 		if service, _, err := cli.ServiceInspect(ctx, in.serviceID); err != nil {
-			s.o.Log.Warn("the swarm service could not be read", "step", "read the service", "error", err)
+			s.warn("the swarm service could not be read", err, "step", "read the service")
 		} else {
 			f.service = &service
 		}
 		nodes, err := cli.SwarmNodes(ctx)
 		if err != nil {
-			s.o.Log.Warn("the swarm nodes could not be read", "step", "list the nodes", "error", err)
+			s.warn("the swarm nodes could not be read", err, "step", "list the nodes")
 		}
 		f.nodes = nodes
 	}
