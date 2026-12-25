@@ -285,6 +285,36 @@ function Intro({ info, manual }: { info: InstallInfo; manual: Manual }) {
   return <p data-slot="manual-intro">{line()}</p>;
 }
 
+// What has to be done to a swarm service before the step that makes its new task: more replicas
+// would share one database, and a task that is not pinned can start where the data is not. The
+// commands stay as they are (D-11): a volume that every node reaches needs no constraint.
+const SWARM_WARNINGS: Record<string, string> = {
+  swarm_replicas: "replicas",
+  swarm_not_pinned: "notPinned",
+  swarm_worker: "worker",
+};
+
+// The sentences of the warning box, or none when the steps need no box.
+function useWarnings(info: InstallInfo, manual: Manual, steps: readonly Step[]) {
+  const t = useT();
+  const warn = (name: string, options?: Record<string, unknown>) =>
+    t(`${MANUAL}.warning.${name}`, options);
+  const has = (code: string) => info.capability.reasons.some((r) => r.code === code);
+  if (manual.block === "fresh_install") {
+    return [warn("fresh"), ...(has("auto_remove") ? [warn("autoRemove")] : [])];
+  }
+  const run = numberOf(steps, "run");
+  const stop = numberOf(steps, "stop");
+  if (run > 0 && stop > 0) return [warn(incomplete(manual) ? "missing" : "check", { run, stop })];
+  // Only a swarm shape has a step that makes a new task.
+  const step = numberOf(steps, "stack_deploy") || numberOf(steps, "service_update");
+  if (step === 0) return [];
+  return info.capability.reasons.flatMap((reason) => {
+    const name = SWARM_WARNINGS[reason.code];
+    return name ? [warn(name, { step, node: reason.node })] : [];
+  });
+}
+
 // The box before steps that can stop the server or lose data. It is no alert, so that it is not
 // announced on load. Only docker run has a run step to finish before its stop step (D-44).
 function Warning({
@@ -296,27 +326,18 @@ function Warning({
   manual: Manual;
   steps: readonly Step[];
 }) {
-  const t = useT();
-  const run = numberOf(steps, "run");
-  const stop = numberOf(steps, "stop");
-  const fresh = manual.block === "fresh_install";
-  if (!fresh && !(run > 0 && stop > 0)) return null;
-  const autoRemove = info.capability.reasons.some((r) => r.code === "auto_remove");
+  const lines = useWarnings(info, manual, steps);
+  if (lines.length === 0) return null;
   return (
     <div className="flex gap-2 rounded-md border p-4">
       <TriangleAlert
         aria-hidden="true"
         className="mt-0.5 size-4 shrink-0 text-status-warning-text"
       />
-      <div className="flex min-w-0 flex-col gap-1 font-semibold">
-        {fresh ? (
-          <>
-            <p>{t(`${MANUAL}.warning.fresh`)}</p>
-            {autoRemove ? <p>{t(`${MANUAL}.warning.autoRemove`)}</p> : null}
-          </>
-        ) : (
-          <p>{t(`${MANUAL}.warning.${incomplete(manual) ? "missing" : "check"}`, { run, stop })}</p>
-        )}
+      <div className="flex min-w-0 flex-col gap-1 font-semibold wrap-anywhere">
+        {lines.map((line) => (
+          <p key={line}>{line}</p>
+        ))}
       </div>
     </div>
   );

@@ -698,6 +698,44 @@ describe("How TierPlan was installed: the manual steps of each install", () => {
   });
 });
 
+// A new task of a service that is not pinned can start where the data is not (CR-C1). The command is
+// not changed (D-11): the box says what to do before the step that makes the new task.
+const pinBefore = (step: number, verb: "add" | "check that") =>
+  `Before you run step ${step}, ${verb === "add" ? "add a placement constraint that keeps" : "check that a placement constraint keeps"} the service on swarm-01, unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan on another node, with an empty volume.`;
+const oneReplica = (step: number) =>
+  `Before you run step ${step}, make it a replicated service with 1 replica. TierPlan's database allows one writer.`;
+
+describe("How TierPlan was installed: a swarm service that the update could move", () => {
+  it.each([
+    ["a stack that is not pinned", STACK, ["swarm_not_pinned"], [pinBefore(3, "add")]],
+    ["a service that is not pinned", SERVICE, ["swarm_not_pinned"], [pinBefore(2, "add")]],
+    ["a stack on a worker", STACK, ["swarm_worker"], [pinBefore(3, "check that")]],
+    ["a service on a worker", SERVICE, ["swarm_worker"], [pinBefore(2, "check that")]],
+    ["a stack without one replica", STACK, ["swarm_replicas"], [oneReplica(3)]],
+    [
+      "a service with both, in the server's order",
+      SERVICE,
+      ["swarm_replicas", "swarm_not_pinned"],
+      [oneReplica(2), pinBefore(2, "add")],
+    ],
+  ])("warns before the steps of %s", async (_name, body, reasons, lines) => {
+    await drawn({ ...body, capability: capability(...reasons) });
+    expect(warning()).toEqual(lines);
+    // The command is the server's, as it was.
+    expect(codes()).toEqual(commandsOf(body));
+  });
+
+  it("says only not to replace it where the data would not carry over", async () => {
+    await drawn({ ...FRESH_STACK, capability: capability("swarm_not_pinned", "data_anonymous") });
+    expect(warning()).toEqual([WARNING_FRESH]);
+  });
+
+  it("draws no box where no step makes a new task", async () => {
+    await drawn({ ...STACK, capability: capability("swarm_not_pinned"), manual: IMAGE_ONLY });
+    expect(warning()).toBeNull();
+  });
+});
+
 describe("How TierPlan was installed: going back", () => {
   it("lists the five steps for docker run, with the commands as code and nothing to copy", async () => {
     await drawn(DOCKER_RUN);

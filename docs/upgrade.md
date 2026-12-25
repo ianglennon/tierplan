@@ -258,7 +258,10 @@ The names are those of the stack file in [install-in-swarm.md](install-in-swarm.
    image: ghcr.io/ianglennon/tierplan:0.4
    ```
 
-3. Deploy the stack, on a manager, with the path of your stack file in place of `STACK_FILE`:
+3. Deploy the stack, on a manager, with the path of your stack file in place of `STACK_FILE`.
+   Before you run step 3, check that a placement constraint keeps the service on TierPlan's node,
+   unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan
+   on another node, with an empty volume.
 
    ```sh
    docker stack deploy -c STACK_FILE tierplan
@@ -295,7 +298,10 @@ For a service made with `docker service create`, here called `tierplan`. Use you
    master key, so also keep a copy of `tierplan.key` from the data directory, or the
    `TIERPLAN_ENCRYPTION_KEY` value if you set one.
 
-2. Update the service, on a manager. TierPlan is unavailable for a short time:
+2. Update the service, on a manager. TierPlan is unavailable for a short time.
+   Before you run step 2, check that a placement constraint keeps the service on TierPlan's node,
+   unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan
+   on another node, with an empty volume.
 
    ```sh
    docker service update --update-order stop-first --image ghcr.io/ianglennon/tierplan:0.4 tierplan

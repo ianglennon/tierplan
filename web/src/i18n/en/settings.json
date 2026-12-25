@@ -312,7 +312,10 @@
             "missing": "Finish the command in step {{run}} before you run step {{stop}}. TierPlan couldn't fill in all of it.",
             "check": "Check the command in step {{run}} before you run step {{stop}}.",
             "fresh": "Don't replace this container. A new one would start without your data.",
-            "autoRemove": "Stopping it deletes it, so take the backup while it runs."
+            "autoRemove": "Stopping it deletes it, so take the backup while it runs.",
+            "replicas": "Before you run step {{step}}, make it a replicated service with 1 replica. TierPlan's database allows one writer.",
+            "notPinned": "Before you run step {{step}}, add a placement constraint that keeps the service on {{node}}, unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan on another node, with an empty volume.",
+            "worker": "Before you run step {{step}}, check that a placement constraint keeps the service on {{node}}, unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan on another node, with an empty volume."
           }
         },
         "steps": {

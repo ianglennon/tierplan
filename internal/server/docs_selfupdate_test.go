@@ -595,3 +595,38 @@ func TestDocsInstallInSwarmIsPinned(t *testing.T) {
 		}
 	}
 }
+
+// docPinSentence is what each swarm section says before the step that makes a new task: the sentence of the warning box
+// of About, for a reader who does not have the page in front of them.
+const docPinSentence = "check that a placement constraint keeps the service on TierPlan's node, unless its volume is " +
+	"one that every node can reach. Without one, swarm can start the new TierPlan on another node, with an empty volume."
+
+// checkSaysToPin reports a swarm section that does not say, before its "Going back", to keep the service on its node.
+func checkSaysToPin(doc string) []string {
+	var bad []string
+	for _, section := range []string{upgradeStackSection, upgradeServiceSection} {
+		forward, _, _ := strings.Cut(guideSection(doc, section), goingBackHeading)
+		if !strings.Contains(docWords(forward), docPinSentence) {
+			bad = append(bad, fmt.Sprintf("section %q does not say to keep the service on its node", section))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeSaysToPin: an update of a service that is not pinned can start TierPlan on an empty volume, so both
+// swarm sections say what to check before it.
+func TestDocsUpgradeSaysToPin(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSaysToPin(doc) {
+		t.Error(p)
+	}
+	for _, section := range []string{upgradeStackSection, upgradeServiceSection} {
+		without := inSection(t, doc, section, func(sec string) string {
+			return strings.Replace(sec, "placement constraint", "label", 1)
+		})
+		if len(checkSaysToPin(without)) == 0 {
+			t.Errorf("known bad: section %q without the sentence was accepted", section)
+		}
+	}
+}
