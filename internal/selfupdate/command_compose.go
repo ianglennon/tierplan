@@ -17,8 +17,8 @@ const labelComposeEnvFile = "com.docker.compose.project.environment_file"
 const composeGuard = `"${COMPLETE_THIS_COMMAND:?add the --env-file options you use for this project, then delete this line}"`
 
 // composeSteps replaces the server's service of a compose project: the person changes its image line in their own file,
-// and compose pulls and recreates that service and leaves the rest of the project alone (D-11). The steps are written
-// all or not at all.
+// and compose pulls and recreates that service and leaves the rest of the project alone (D-11). Without --no-deps
+// compose would also start, and could recreate, what the service depends on. The steps are written all or not at all.
 func composeSteps(in Install, m Manual, image string) (Manual, error) {
 	name, nameOK := labelName(in.Container)
 	project, projectOK := labelName(in.Project)
@@ -64,7 +64,7 @@ func composeSteps(in Install, m Manual, image string) (Manual, error) {
 	m.Steps = []Step{
 		backupStep(name), edit,
 		newStep(StepComposePull, compose(changing, space, "pull")),
-		newStep(StepComposeUp, compose(changing, space, "up -d")),
+		newStep(StepComposeUp, compose(changing, space, "up -d --no-deps")),
 		newStep(StepLogs, compose(reading, " ", "logs --tail 100")),
 	}
 	return m, nil

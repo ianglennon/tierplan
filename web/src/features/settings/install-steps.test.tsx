@@ -112,7 +112,7 @@ const composeSteps = (files: string[]) => [
   step("backup", BACKUP),
   step("edit_image", `image: ${IMAGE}`, { files }),
   step("compose_pull", "docker compose -p ops pull tierplan"),
-  step("compose_up", "docker compose -p ops up -d tierplan"),
+  step("compose_up", "docker compose -p ops up -d --no-deps tierplan"),
   step("logs", "docker compose -p ops logs --tail 100 tierplan"),
 ];
 const COMPOSE_FILE = "/srv/ops/compose.yaml";

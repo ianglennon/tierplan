@@ -215,8 +215,11 @@ options it can read.
    unavailable for a short time:
 
    ```sh
-   docker compose up -d tierplan
+   docker compose up -d --no-deps tierplan
    ```
+
+   `--no-deps` touches TierPlan's service only: without it compose could also recreate a service that
+   TierPlan depends on.
 
 5. Check that it started, and look for errors:
 

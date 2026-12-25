@@ -151,7 +151,7 @@ const COMPOSE = install({
     step("backup", BACKUP),
     step("edit_image", `image: ${IMAGE}`, { files: [COMPOSE_FILE_PATH] }),
     step("compose_pull", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' pull tierplan`),
-    step("compose_up", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' up -d tierplan`),
+    step("compose_up", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' up -d --no-deps tierplan`),
     step("logs", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' logs tierplan`),
   ]),
 });
