@@ -30,7 +30,7 @@ const guardLine = `  "${COMPLETE_THIS_COMMAND:?add the missing options listed ab
 
 // envLine is the line of one variable the person set.
 func envLine(name string) string {
-	return "  -e " + name + `="${SET_` + name + `:?type the value of ` + name + `}" \`
+	return "  -e " + name + `="${SET_` + name + `?type the value of ` + name + `}" \`
 }
 
 // commandOf is a command with the given option lines, as the server writes it.
@@ -463,6 +463,23 @@ func TestRunCommandEnv(t *testing.T) {
 		noCanary(t, got)
 	})
 
+	// An entry without = removes a variable of the image (-e NAME with no value). Its whole text could be anything a
+	// person mistyped, a value among it, so it is in no answer and only the option is named.
+	t.Run("an entry without a value", func(t *testing.T) {
+		got := built(t, runDocument(t, config("Env", append(slices.Clone(own), "UNSET_ME", "PASSWORD:canary-51-slip"))),
+			image, recordedData())
+		if got.MissingEnv == nil || len(got.MissingEnv) != 0 || !slices.Equal(got.MissingOptions, []string{"--env"}) ||
+			len(lines(got.Command, "-e")) != 0 || !strings.Contains(got.Command, guardLine) {
+			t.Errorf("missing variables %q, options %q, command:\n%s", got.MissingEnv, got.MissingOptions, got.Command)
+		}
+		noCanary(t, got)
+		for _, text := range []string{"UNSET_ME", "PASSWORD"} {
+			if strings.Contains(got.Command, text) {
+				t.Errorf("the command holds the text of an entry without a value:\n%s", got.Command)
+			}
+		}
+	})
+
 	t.Run("only what the image sets", func(t *testing.T) {
 		got := built(t, runDocument(t, config("Env", own)), image, recordedData())
 		if got.MissingEnv == nil || len(got.MissingEnv) != 0 || len(lines(got.Command, "-e")) != 0 ||
@@ -541,9 +558,17 @@ func TestRunCommandGuard(t *testing.T) {
 				t.Fatalf("no guard line to delete:\n%s", incomplete.Command)
 			}
 			nothing("the guard line deleted and no variable given", unguarded)
-			nothing("the guard line deleted and one variable empty", unguarded, given[1], "SET_TIERPLAN_ENCRYPTION_KEY=")
+			nothing("the guard line deleted and one variable not given", unguarded, given[1])
 
-			calls, status := runScript(t, shell, unguarded, given...)
+			// A variable that is set and empty was given: the container can have had it so.
+			calls, status := runScript(t, shell, unguarded, given[1], "SET_TIERPLAN_ENCRYPTION_KEY=")
+			empty := [][]string{append(slices.Clone(head),
+				"-e", "TIERPLAN_ENCRYPTION_KEY=", "-e", "TIERPLAN_PUBLIC_URL="+url, targetImage)}
+			if status != 0 || !reflect.DeepEqual(calls, empty) {
+				t.Errorf("with an empty variable: status %d, docker got %q, want %q", status, calls, empty)
+			}
+
+			calls, status = runScript(t, shell, unguarded, given...)
 			want := [][]string{append(slices.Clone(head),
 				"-e", "TIERPLAN_ENCRYPTION_KEY="+key, "-e", "TIERPLAN_PUBLIC_URL="+url, targetImage)}
 			if status != 0 || !reflect.DeepEqual(calls, want) {

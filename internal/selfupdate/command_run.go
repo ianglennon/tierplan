@@ -36,12 +36,13 @@ type runStep struct {
 	Networks []string
 }
 
-// The guards. A POSIX shell that finds the variable of ${NAME:?message} unset or empty prints the message and does not
-// run the command the expansion is part of.
+// The guards. A POSIX shell that finds the variable of ${NAME:?message} unset or empty, or that of ${NAME?message}
+// unset, prints the message and does not run the command the expansion is part of.
 const (
 	runGuard = `"${COMPLETE_THIS_COMMAND:?add the missing options listed above, then delete this line}"`
-	// envOption takes a variable's name. The value is typed by the person and never read by the server (D-54).
-	envOption = `-e %[1]s="${SET_%[1]s:?type the value of %[1]s}"`
+	// envOption takes a variable's name. The value is typed by the person and never read by the server (D-54). It may
+	// be empty, as the container's can be: only a variable that was not given stops the shell.
+	envOption = `-e %[1]s="${SET_%[1]s?type the value of %[1]s}"`
 )
 
 // shellName is a name that a shell can have a variable of.
@@ -460,12 +461,18 @@ func (b *runBuilder) endpoint(doc container.InspectResponse, e *network.Endpoint
 func shortID(id string) string { return id[:min(len(id), 12)] }
 
 // env writes a guarded line for each variable that the image does not set with the same value, and returns their names,
-// sorted and never nil. A name that no shell can have a variable of is returned and not written.
+// sorted and never nil. A name that no shell can have a variable of is returned and not written. An entry without =,
+// which removes a variable of the image, has no name that is known to be one, so only its option is named.
 func (b *runBuilder) env(own, image []string) []string {
 	set := map[string]bool{}
 	for _, entry := range own {
-		if name, _, _ := strings.Cut(entry, "="); name != "" && !slices.Contains(image, entry) {
+		if slices.Contains(image, entry) {
+			continue
+		}
+		if name, _, found := strings.Cut(entry, "="); found && name != "" {
 			set[name] = true
+		} else {
+			b.miss("--env")
 		}
 	}
 	names := append([]string{}, slices.Sorted(maps.Keys(set))...)
