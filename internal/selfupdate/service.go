@@ -42,6 +42,12 @@ type Options struct {
 	Target func(context.Context) (release.Target, error)
 	// RunningVersion is the version of this server, with its v.
 	RunningVersion string
+	// DatabaseSize is the size of the database with its write-ahead log (store.Store.DiskSize), FreeBytes the space
+	// that is free on the volume of a folder (store.FreeBytes) and Busy the work that is in progress, as kinds and
+	// counts. Preflight asks them; a nil one makes its check one that could not be made.
+	DatabaseSize func() (int64, error)
+	FreeBytes    func(string) (uint64, error)
+	Busy         func(context.Context) ([]Busy, error)
 	// Timeout bounds the reads of the engine of one answer, however many; the release is read within as long again.
 	// Zero means DefaultTimeout.
 	Timeout time.Duration
