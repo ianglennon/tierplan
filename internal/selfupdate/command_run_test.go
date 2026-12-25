@@ -54,6 +54,7 @@ func recordedImageConfig() dockerx.ImageConfig {
 		ExposedPorts: []string{"7480/tcp"}, Volumes: []string{"/data"},
 		Healthcheck: &dockerx.HealthCheck{
 			Test: []string{"CMD", "/usr/local/bin/tierplan", "healthcheck"}, Interval: 30 * time.Second,
+			// wall-clock: a health check setting of an image, data that nothing waits for
 			Timeout: 5 * time.Second, StartPeriod: 20 * time.Second, StartInterval: time.Second, Retries: 3,
 		},
 	}
@@ -262,11 +263,22 @@ func TestRunCommand(t *testing.T) {
 		// A read-only mount of another container's volumes stays read-only, and --volumes-from is named.
 		got := built(t, runDocument(t,
 			host("Binds", []any{}), host("VolumesFrom", []any{"other"}),
-			func(doc object) { doc["Mounts"].([]any)[0].(object)["RW"] = false },
+			func(doc object) { doc["Mounts"] = []any{object{"Type": "volume", "Destination": "/data", "RW": false}} },
 		), recordedImageConfig(), recordedData())
 		if v := lines(got.Command, "-v"); !slices.Equal(v, []string{"-v tp51-rec-run-data:/data:ro"}) ||
 			!slices.Equal(got.MissingOptions, []string{"--volumes-from"}) {
 			t.Errorf("volumes %q, missing %q", v, got.MissingOptions)
+		}
+	})
+
+	// A data directory with a colon needs --mount, also for the volume that was not asked for by a mount.
+	t.Run("a data directory with a colon", func(t *testing.T) {
+		data := recordedData()
+		data.Destination = "/da:ta"
+		got := built(t, runDocument(t, host("Binds", []any{}), config("Volumes", object{})), recordedImageConfig(), data)
+		want := []string{"--mount type=volume,source=tp51-rec-run-data,target=/da:ta"}
+		if m := lines(got.Command, "--mount"); !slices.Equal(m, want) || len(got.MissingOptions) != 0 {
+			t.Errorf("mounts %q, missing %q, want %q", m, got.MissingOptions, want)
 		}
 	})
 

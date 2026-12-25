@@ -123,6 +123,7 @@ func TestSelfImage(t *testing.T) {
 			ExposedPorts: []string{"9000/udp", "7480/tcp"}, Volumes: []string{"/data", "/cache"},
 			Healthcheck: &container.HealthConfig{
 				Test: []string{"CMD", "/usr/local/bin/tierplan", "healthcheck"}, Interval: 30 * time.Second,
+				// wall-clock: a health check setting of an image, data that nothing waits for
 				Timeout: 5 * time.Second, StartPeriod: 20 * time.Second, StartInterval: time.Second, Retries: 3,
 			},
 		},
@@ -137,6 +138,7 @@ func TestSelfImage(t *testing.T) {
 			ExposedPorts: []string{"7480/tcp", "9000/udp"}, Volumes: []string{"/cache", "/data"},
 			Healthcheck: &dockerx.HealthCheck{
 				Test: []string{"CMD", "/usr/local/bin/tierplan", "healthcheck"}, Interval: 30 * time.Second,
+				// wall-clock: a health check setting of an image, data that nothing waits for
 				Timeout: 5 * time.Second, StartPeriod: 20 * time.Second, StartInterval: time.Second, Retries: 3,
 			},
 		},

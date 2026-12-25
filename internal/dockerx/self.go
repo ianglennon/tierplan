@@ -5,33 +5,37 @@ package dockerx
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
-// SelfInspect is the engine's inspect document of the container id names, which is the server's own. The document
-// holds the values of the container's environment variables, the master key among them, so only internal/selfupdate
-// calls this, and it never passes the document on or logs it.
+// SelfInspect is the engine's inspect document of the container id names, which is the server's own: read into this
+// build's types, and as the engine sent it, which also has the fields these types do not know. Both hold the values of
+// the container's environment variables, the master key among them, so only internal/selfupdate calls this, and it
+// never passes them on or logs them.
 func (c *Client) SelfInspect(ctx context.Context, id string) (container.InspectResponse, []byte, error) {
 	res, err := c.cur().ContainerInspect(ctx, id, client.ContainerInspectOptions{})
 	if err != nil {
 		return container.InspectResponse{}, nil, fmt.Errorf("inspect TierPlan's own container on %s: %w", c.t.Describe(), err)
 	}
-	return res.Container, nil, nil
+	return res.Container, res.Raw, nil
 }
 
-// SelfImage is an image as far as the server's own container is made from it.
+// SelfImage is an image as far as the server's own container is made from it, or could be.
 type SelfImage struct {
-	ID          string
+	ID string
+	// RepoDigests are the repo@sha256 names of the image, never nil.
 	RepoDigests []string
 	Config      ImageConfig
 }
 
-// ImageConfig is what an image gives every container made from it.
+// ImageConfig is what an image gives every container made from it. Env holds "NAME=value" strings, ExposedPorts
+// "number/protocol" ones and Volumes the folders of the VOLUME lines; the last two are sorted.
 type ImageConfig struct {
 	Env, Entrypoint, Cmd         []string
 	User, WorkingDir, StopSignal string
@@ -47,9 +51,28 @@ type HealthCheck struct {
 	Retries                                       int
 }
 
-// SelfImage reads the image ref names.
-func (c *Client) SelfImage(_ context.Context, _ string) (SelfImage, error) {
-	return SelfImage{}, errors.New("not implemented")
+// SelfImage reads the image ref names, an image ID or a reference with a tag or a digest, and nothing from a registry.
+// An image the engine does not have is an error IsNotFound reports.
+func (c *Client) SelfImage(ctx context.Context, ref string) (SelfImage, error) {
+	res, err := c.cur().ImageInspect(ctx, ref)
+	if err != nil {
+		return SelfImage{}, fmt.Errorf("inspect TierPlan's image on %s: %w", c.t.Describe(), err)
+	}
+	img := SelfImage{ID: res.ID, RepoDigests: append([]string{}, res.RepoDigests...)}
+	cfg := res.Config
+	if cfg == nil {
+		return img, nil
+	}
+	img.Config = ImageConfig{
+		Env: cfg.Env, Entrypoint: cfg.Entrypoint, Cmd: cfg.Cmd, User: cfg.User, WorkingDir: cfg.WorkingDir,
+		StopSignal: cfg.StopSignal, Labels: cfg.Labels,
+		ExposedPorts: slices.Sorted(maps.Keys(cfg.ExposedPorts)), Volumes: slices.Sorted(maps.Keys(cfg.Volumes)),
+	}
+	if cfg.Healthcheck != nil {
+		h := HealthCheck(*cfg.Healthcheck)
+		img.Config.Healthcheck = &h
+	}
+	return img, nil
 }
 
 // SelfHost is what /info says of the host the server runs on, as far as an install needs it.

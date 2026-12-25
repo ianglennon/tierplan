@@ -166,7 +166,7 @@ func (s *Service) read(ctx context.Context) Install {
 		return s.unreadable(ReadFailed, "inspect the own container", err)
 	}
 	defer func() { _ = cli.Close() }()
-	doc, _, err := cli.SelfInspect(ctx, s.o.SelfID)
+	doc, raw, err := cli.SelfInspect(ctx, s.o.SelfID)
 	if err != nil {
 		return s.inspectFailed(err)
 	}
@@ -180,7 +180,7 @@ func (s *Service) read(ctx context.Context) Install {
 	if err != nil {
 		return s.unreadable(ReadFailed, "recognise the shape", err)
 	}
-	in.SocketPath = s.o.SocketPath
+	in.SocketPath, in.raw = s.o.SocketPath, raw
 	if in.Shape == SwarmStack || in.Shape == SwarmService {
 		in.Node = s.swarmNode(ctx, cli)
 	}
