@@ -11,6 +11,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 )
 
 // problemSelfUpdateUnavailable is the 409 of a server that has nothing to read its own install with.
@@ -38,6 +39,29 @@ type InstallCapabilityBody struct {
 	Partial bool                `json:"partial" doc:"True when something could not be read, so that there may be more reasons"`
 }
 
+// ManualStepBody is one manual step. A field the kind does not use is empty.
+type ManualStepBody struct {
+	Kind    string   `json:"kind" doc:"backup, pull, stop, restart_off, rename, run, connect, logs, edit_image, compose_pull, compose_up, stack_deploy, service_update, new_install, restore or image_ref"`
+	Command string   `json:"command" doc:"What is copied: a command for a POSIX shell, already quoted, or a line for a file; empty for restore"`
+	Network string   `json:"network" doc:"The network that a connect step connects"`
+	Files   []string `json:"files" nullable:"false" doc:"The files an edit_image step was read from"`
+}
+
+// ManualBody is how to update this install by hand to the offered release. No step removes a container, and no field
+// holds the value of an environment variable (D-12).
+type ManualBody struct {
+	Version        string           `json:"version" doc:"The release the steps move to, with its v"`
+	Skipped        bool             `json:"skipped" doc:"True when an admin skipped this version"`
+	Block          string           `json:"block" doc:"update; fresh_install when a new container would not have the data, so that no step touches the old one; or image_only"`
+	Steps          []ManualStepBody `json:"steps" nullable:"false" doc:"The steps in the order in which they are run"`
+	OldName        string           `json:"oldName" doc:"What the docker run steps rename the old container to"`
+	RestartPolicy  string           `json:"restartPolicy" doc:"The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only"`
+	MissingEnv     []string         `json:"missingEnv" nullable:"false" doc:"The names of the environment variables that the run step needs a value for"`
+	MissingOptions []string         `json:"missingOptions" nullable:"false" doc:"Everything else that the run step does not write"`
+	DataDir        string           `json:"dataDir" doc:"The configured data directory"`
+	FileService    string           `json:"fileService" doc:"The service's name in the compose or stack file; empty when no step edits one"`
+}
+
 // SelfInstallBody is how this TierPlan was installed. A field that does not apply to the shape is empty. It has no
 // field for the value of an environment variable of the server's container (D-12).
 type SelfInstallBody struct {
@@ -52,6 +76,8 @@ type SelfInstallBody struct {
 	ProjectDir string                        `json:"projectDir" doc:"The directory the compose project was started from, on the host it was started on; empty outside compose"`
 	Image      string                        `json:"image" doc:"The image reference the container was started from, as it was asked for"`
 	Capability InstallCapabilityBody         `json:"capability" doc:"Whether this install can be updated in one click; it is about the install, not about this moment"`
+	Manual     Nullable[ManualBody]          `json:"manual" doc:"How to update this install by hand; null while there is no release to name"`
+	NoCommand  string                        `json:"noCommand" doc:"Why manual is null: up_to_date, none_offered, check_off, not_release, other_source, never_checked, never_succeeded or release_unreadable; empty when manual is there"`
 }
 
 // SelfInstallOutput wraps SelfInstallBody for huma.
@@ -71,7 +97,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Path:        "/api/settings/install",
 		Summary:     "Get how this TierPlan was installed",
 		Description: "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, " +
-			"and whether such an install can be updated in one click or every reason why not. " +
+			"whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. " +
 			"A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
@@ -83,7 +109,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		b := SelfInstallBody{
 			Shape: string(in.Shape), Reason: string(in.Reason), SocketPath: in.SocketPath,
 			Stack: in.Stack, Project: in.Project, Service: in.Service, Container: in.Container,
-			ProjectDir: in.ProjectDir, Image: in.Image,
+			ProjectDir: in.ProjectDir, Image: in.Image, NoCommand: string(in.NoCommand),
 			Capability: InstallCapabilityBody{
 				Verdict: string(in.Capability.Verdict), Reasons: []InstallReasonBody{}, Partial: in.Capability.Partial,
 			},
@@ -94,6 +120,21 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		if in.Node != nil {
 			b.Node = Some(SelfInstallNodeBody{Name: in.Node.Name, Role: in.Node.Role})
 		}
+		if in.Manual != nil {
+			b.Manual = Some(manualBody(*in.Manual))
+		}
 		return &SelfInstallOutput{CacheControl: "no-store", Body: b}, nil
 	})
+}
+
+func manualBody(m selfupdate.Manual) ManualBody {
+	b := ManualBody{
+		Version: m.Version, Skipped: m.Skipped, Block: string(m.Block), Steps: []ManualStepBody{},
+		OldName: m.OldName, RestartPolicy: m.RestartPolicy, MissingEnv: m.MissingEnv, MissingOptions: m.MissingOptions,
+		DataDir: m.DataDir, FileService: m.FileService,
+	}
+	for _, s := range m.Steps {
+		b.Steps = append(b.Steps, ManualStepBody{Kind: string(s.Kind), Command: s.Command, Network: s.Network, Files: s.Files})
+	}
+	return b
 }

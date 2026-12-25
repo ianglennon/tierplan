@@ -99,6 +99,11 @@ type Install struct {
 	doc *container.InspectResponse
 	// raw is the same document as the engine sent it, with the fields this build does not know. It is as secret.
 	raw []byte
+	// data is what the data directory is mounted from.
+	data dataMount
+	// image is what the container's own image gives it, read when a command is written from it. Its variables are the
+	// image's, and it is not exported either.
+	image dockerx.ImageConfig
 }
 
 // String is the shape and, when there is one, the reason. It keeps a caller that prints an Install from printing the
@@ -188,6 +193,7 @@ func (s *Service) read(ctx context.Context) Install {
 	if in.Shape == SwarmStack || in.Shape == SwarmService {
 		in.Node = s.swarmNode(ctx, cli)
 	}
+	in.data = s.dataMountOf(ctx, cli, *in.doc, s.o.DataDir)
 	in.Capability = s.capability(ctx, cli, in)
 	return in
 }

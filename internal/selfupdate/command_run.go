@@ -156,15 +156,24 @@ func runCommand(document []byte, image dockerx.ImageConfig, data dataMount, ref 
 	return step, nil
 }
 
+// noRestart is the restart policy of a container that has none.
+const noRestart = string(container.RestartPolicyDisabled)
+
+// restartValue is a restart policy as docker takes it, noRestart for one that was never set.
+func restartValue(p container.RestartPolicy) string {
+	switch {
+	case p.Name == "":
+		return noRestart
+	case p.Name == container.RestartPolicyOnFailure && p.MaximumRetryCount > 0:
+		return string(p.Name) + ":" + strconv.Itoa(p.MaximumRetryCount)
+	}
+	return string(p.Name)
+}
+
 func (b *runBuilder) restart(p container.RestartPolicy) {
-	value := string(p.Name)
-	if value == "" || p.Name == container.RestartPolicyDisabled {
-		return
+	if value := restartValue(p); value != noRestart {
+		b.option("--restart", "--restart", value)
 	}
-	if p.Name == container.RestartPolicyOnFailure && p.MaximumRetryCount > 0 {
-		value += ":" + strconv.Itoa(p.MaximumRetryCount)
-	}
-	b.option("--restart", "--restart", value)
 }
 
 // ports writes what was asked for, from the host config: the network settings hold what the engine chose.

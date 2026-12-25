@@ -6323,7 +6323,7 @@ export interface paths {
         };
         /**
          * Get how this TierPlan was installed
-         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, and whether such an install can be updated in one click or every reason why not. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
          */
         get: operations["getInstall"];
         put?: never;
@@ -13821,6 +13821,38 @@ export interface components {
             /** @description The token from the part of the link after #token= */
             token: string;
         };
+        ManualBody: {
+            /** @description update; fresh_install when a new container would not have the data, so that no step touches the old one; or image_only */
+            block: string;
+            /** @description The configured data directory */
+            dataDir: string;
+            /** @description The service's name in the compose or stack file; empty when no step edits one */
+            fileService: string;
+            /** @description The names of the environment variables that the run step needs a value for */
+            missingEnv: string[];
+            /** @description Everything else that the run step does not write */
+            missingOptions: string[];
+            /** @description What the docker run steps rename the old container to */
+            oldName: string;
+            /** @description The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only */
+            restartPolicy: string;
+            /** @description True when an admin skipped this version */
+            skipped: boolean;
+            /** @description The steps in the order in which they are run */
+            steps: components["schemas"]["ManualStepBody"][];
+            /** @description The release the steps move to, with its v */
+            version: string;
+        };
+        ManualStepBody: {
+            /** @description What is copied: a command for a POSIX shell, already quoted, or a line for a file; empty for restore */
+            command: string;
+            /** @description The files an edit_image step was read from */
+            files: string[];
+            /** @description backup, pull, stop, restart_off, rename, run, connect, logs, edit_image, compose_pull, compose_up, stack_deploy, service_update, new_install, restore or image_ref */
+            kind: string;
+            /** @description The network that a connect step connects */
+            network: string;
+        };
         MapOverlapBody: {
             /** @description The other network's name */
             name: string;
@@ -15913,6 +15945,10 @@ export interface components {
             container: string;
             /** @description The image reference the container was started from, as it was asked for */
             image: string;
+            /** @description How to update this install by hand; null while there is no release to name */
+            manual: components["schemas"]["ManualBody"] | null;
+            /** @description Why manual is null: up_to_date, none_offered, check_off, not_release, other_source, never_checked, never_succeeded or release_unreadable; empty when manual is there */
+            noCommand: string;
             /** @description The swarm node the server runs on; null outside a swarm */
             node: components["schemas"]["SelfInstallNodeBody"] | null;
             /** @description The compose project; empty outside compose */

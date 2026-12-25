@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/release"
 )
 
@@ -41,7 +42,8 @@ type Options struct {
 	Target func(context.Context) (release.Target, error)
 	// RunningVersion is the version of this server, with its v.
 	RunningVersion string
-	// Timeout bounds one whole answer. Zero means DefaultTimeout.
+	// Timeout bounds the reads of the engine of one answer, however many; the release is read within as long again.
+	// Zero means DefaultTimeout.
 	Timeout time.Duration
 	// Log receives the reads that failed. Nil means slog.Default().
 	Log *slog.Logger
@@ -63,16 +65,68 @@ func New(o Options) *Service {
 	return &Service{o: o}
 }
 
-// Install says how TierPlan was installed and whether that install can be updated in one click, read now and not from a cache (D-01). It returns no error: a read that
-// failed is the shape Unreadable with its reason, and is logged with the step that failed.
+// Install says how TierPlan was installed, whether that install can be updated in one click and how to update it by
+// hand, read now and not from a cache (D-01). It returns no error: a read that failed is the shape Unreadable with its
+// reason, or a NoCommand, and is logged with the step that failed.
 func (s *Service) Install(ctx context.Context) Install {
-	ctx, cancel := context.WithTimeout(ctx, s.o.Timeout)
+	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
-	in := s.read(ctx)
+	in := s.read(engineCtx)
 	// A known shape has its capability from read, which holds the engine's client. Without a shape there is nothing
 	// more to read.
 	if in.doc == nil {
 		in.Capability = capabilityOf(in, capabilityFacts{})
 	}
+	s.addManual(ctx, engineCtx, &in)
 	return in
+}
+
+// addManual sets Manual or NoCommand, one of the two. The release is read after the shape, within a time of its own,
+// so that an engine that used all of the first does not hide it, and nothing that fails here changes the shape or the
+// capability (D-26).
+func (s *Service) addManual(ctx, engineCtx context.Context, in *Install) {
+	if s.o.Target == nil {
+		in.NoCommand = NoCommandReleaseUnreadable
+		return
+	}
+	releaseCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
+	defer cancel()
+	target, err := s.o.Target(releaseCtx)
+	switch {
+	case err != nil:
+		s.o.Log.Warn("there is no manual command: the release to move to could not be read", "error", err)
+		in.NoCommand = NoCommandReleaseUnreadable
+	case target.None != "":
+		in.NoCommand = NoCommand(target.None)
+	case target.Image() == "":
+		s.o.Log.Warn("there is no manual command: the offered release is not verified", "version", target.Version)
+		in.NoCommand = NoCommandReleaseUnreadable
+	default:
+		if in.Shape == DockerRun && !losesData(*in) {
+			in.image = s.ownImage(engineCtx, in.doc.Image)
+		}
+		m, err := manualFor(*in, target, s.o.RunningVersion)
+		if err != nil {
+			s.o.Log.Warn("the manual steps could not be written, only the image is named", "error", err)
+		}
+		m.DataDir = s.o.DataDir
+		in.Manual = &m
+	}
+}
+
+// ownImage is what the image ref, which the server's container is made from, gives a container. One that cannot be read
+// is the zero value, with which the docker run command names everything that could have come from the image.
+func (s *Service) ownImage(ctx context.Context, ref string) dockerx.ImageConfig {
+	const step = "inspect the own image"
+	cli, err := s.dialSelf()
+	if err != nil {
+		s.o.Log.Warn("TierPlan's own image could not be read", "step", step, "error", err)
+		return dockerx.ImageConfig{}
+	}
+	defer func() { _ = cli.Close() }()
+	image, err := cli.SelfImage(ctx, ref)
+	if err != nil {
+		s.o.Log.Warn("TierPlan's own image could not be read", "step", step, "error", err)
+	}
+	return image.Config
 }

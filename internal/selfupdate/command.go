@@ -4,6 +4,9 @@
 package selfupdate
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/ianglennon/tierplan/internal/release"
 )
 
@@ -78,7 +81,111 @@ type Manual struct {
 	DataDir, FileService string
 }
 
-// manualFor writes the steps of an install.
-func manualFor(Install, release.Target, string) (Manual, error) {
-	return Manual{}, nil
+// manualFor writes the steps that move in to the image of target, which must have one. It chooses the block first and
+// the steps second. The error says why an install that has steps of its own gets the image alone.
+func manualFor(in Install, target release.Target, running string) (Manual, error) {
+	image := target.Image()
+	m := Manual{
+		Version: target.Version, Skipped: target.Skipped, Block: BlockImageOnly,
+		Steps: []Step{newStep(StepImageRef, image)}, MissingEnv: []string{}, MissingOptions: []string{},
+	}
+	// Before any shape is looked at, so that a shape that is added later cannot miss it.
+	if losesData(in) {
+		return freshInstall(in, m, image)
+	}
+	// An update of a swarm service makes a new container, which gets an anonymous volume of its own. While it is not
+	// known whether the volume is one, no step is safe.
+	swarmShape := in.Shape == SwarmStack || in.Shape == SwarmService
+	if swarmShape && in.data.Kind == mountVolume && !in.data.AnonymousKnown {
+		return m, nil
+	}
+	switch in.Shape {
+	case DockerRun:
+		return dockerRunSteps(in, m, image, running)
+	case SwarmStack, SwarmService, Compose, Unmanaged, Unreadable:
+		// No steps of their own are written for these.
+	}
+	return m, nil
+}
+
+// losesData reports whether a new container would not have the data of the server's one, by the reasons of its
+// capability (D-37). An anonymous volume is lost on a swarm only: docker run can mount it by its name.
+func losesData(in Install) bool {
+	swarmShape := in.Shape == SwarmStack || in.Shape == SwarmService
+	return slices.ContainsFunc(in.Capability.Reasons, func(r CapabilityReason) bool {
+		if r.Code == CodeDataAnonymous {
+			return swarmShape
+		}
+		return r.Code == CodeDataNotMounted || r.Code == CodeDataTmpfs || r.Code == CodeAutoRemove
+	})
+}
+
+var errUnwritable = errors.New("the name of the container or the image cannot be written into a command")
+
+// newStep is a step of one command, with no files.
+func newStep(kind StepKind, command string) Step {
+	return Step{Kind: kind, Command: command, Files: []string{}}
+}
+
+// standalone is a container's name as an argument that stands alone in a command.
+func standalone(name string) (string, bool) {
+	if name == "" {
+		return "", false
+	}
+	return positional(name)
+}
+
+// backupStep writes the backup of the container name, already quoted, to a file where the command is run. The
+// passphrase is typed or read from a file in the container, and is never part of the command.
+func backupStep(name string) Step {
+	return newStep(StepBackup, "docker exec -i "+name+" tierplan backup --out - > tierplan-backup.tierplan")
+}
+
+// freshInstall saves the data and restores it into a new install: nothing here touches the server's container.
+func freshInstall(in Install, m Manual, image string) (Manual, error) {
+	name, ok := standalone(in.Container)
+	if !ok {
+		return m, errUnwritable
+	}
+	m.Block = BlockFreshInstall
+	m.Steps = []Step{backupStep(name), newStep(StepNewInstall, image), newStep(StepRestore, "")}
+	return m, nil
+}
+
+// dockerRunSteps replaces a container that docker run made. The old one is stopped, kept from starting again and
+// renamed, never removed, so that each step can be undone (D-11, D-38). Its new name has the version it runs, so that
+// a second update does not collide with it (D-53). The steps are written all or not at all.
+func dockerRunSteps(in Install, m Manual, image, running string) (Manual, error) {
+	oldName := in.Container + "-" + running
+	name, nameOK := standalone(in.Container)
+	old, oldOK := standalone(oldName)
+	ref, refOK := positional(image)
+	if !nameOK || !oldOK || !refOK {
+		return m, errUnwritable
+	}
+	run, err := runCommand(in.raw, in.image, in.data, image)
+	if err != nil {
+		return m, err
+	}
+	// runCommand has refused a document without a host configuration.
+	policy := restartValue(in.doc.HostConfig.RestartPolicy)
+
+	steps := []Step{backupStep(name), newStep(StepPull, "docker pull "+ref), newStep(StepStop, "docker stop "+name)}
+	if policy != noRestart {
+		steps = append(steps, newStep(StepRestartOff, "docker update --restart="+noRestart+" "+name))
+	}
+	steps = append(steps, newStep(StepRename, "docker rename "+name+" "+old), newStep(StepRun, run.Command))
+	for _, network := range run.Networks {
+		// runCommand returns only networks that can be written this way.
+		quoted, _ := positional(network)
+		step := newStep(StepConnect, "docker network connect "+quoted+" "+name)
+		step.Network = network
+		steps = append(steps, step)
+	}
+	steps = append(steps, newStep(StepLogs, "docker logs --tail 100 "+name))
+
+	m.Block, m.Steps = BlockUpdate, steps
+	m.OldName, m.RestartPolicy = oldName, policy
+	m.MissingEnv, m.MissingOptions = run.MissingEnv, run.MissingOptions
+	return m, nil
 }

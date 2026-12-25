@@ -149,8 +149,8 @@ func TestShape(t *testing.T) {
 			want.SocketPath = fake.SocketPath()
 			plain := got
 			plain.doc, plain.raw, plain.serviceID, plain.configFiles = nil, nil, "", ""
-			// TestCapability is about the verdict.
-			plain.Capability = Capability{}
+			// TestCapability is about the verdict and TestNoCommand about the steps.
+			plain.Capability, plain.NoCommand, plain.data = Capability{}, "", dataMount{}
 			if !reflect.DeepEqual(plain, want) {
 				t.Errorf("Install = %#v (node %#v), want %#v (node %#v)", plain, plain.Node, want, want.Node)
 			}
