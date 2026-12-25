@@ -151,8 +151,8 @@ func TestInstallCapability(t *testing.T) {
 			Inspect: dockertest.FakeInspect{Document: &container.InspectResponse{
 				ID: installSelfID, Name: "/ops-tierplan-1",
 				Config: &container.Config{
-					Image:  installImage,
-					Env:    []string{"TIERPLAN_ENCRYPTION_KEY=" + installCanary},
+					Image: installImage,
+					Env:   []string{"TIERPLAN_ENCRYPTION_KEY=" + installCanary},
 					Labels: map[string]string{
 						"com.docker.compose.project": "ops", "com.docker.compose.service": "tierplan",
 						"com.docker.compose.container-number": "1",

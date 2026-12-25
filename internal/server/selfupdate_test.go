@@ -5,14 +5,17 @@ package server_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 
@@ -325,5 +328,78 @@ func TestReadinessEndToEnd(t *testing.T) {
 	no := read().Checks[1]
 	if no.State != "failed" || no.Reason != "not_enough_space" || no.Free != 1 || no.Needed <= 1 || no.Dir != r.DataDir {
 		t.Errorf("space on a full volume = %+v, want failed not_enough_space with 1 free and %s", no, r.DataDir)
+	}
+}
+
+// An update restarts the server, so a change of several steps that holds no lock and is no job is work in progress
+// while it runs (D-19): a rotation held in its service update fails the idle check, and passes it once it is done.
+func TestReadinessCountsARotation(t *testing.T) {
+	rec := recordedRun(t)
+	options := rec.options()
+	r := startReleaseRig(t, options)
+	var env struct {
+		ID string `json:"id"`
+	}
+	code, body := r.Do(http.MethodPost, "/api/environments", map[string]any{"kind": "local"})
+	if code != http.StatusCreated || json.Unmarshal(body, &env) != nil {
+		t.Fatalf("add the local environment: %d %s", code, body)
+	}
+
+	// The host becomes a swarm after it was added: the local environment is not offered on one that is.
+	config := rec.config
+	config.SwarmState, config.SwarmControl = "active", true
+	config.NodeRows = []dockertest.FakeNode{{ID: "node-1", Hostname: "node-1", Role: "manager", Leader: true, EngineVersion: "29.1.0", OS: "linux"}}
+	config.Secrets = []dockertest.FakeSecret{{ID: "sec-db", Name: "dbpw"}}
+	config.ServiceRows = []dockertest.FakeService{{
+		ID: "svc-worker", Name: "worker", Mode: "replicated", Running: 1, Desired: 1, Version: 3, Image: "worker:1",
+		Secrets: []dockertest.FakeServiceObject{{ID: "sec-db", Name: "dbpw", File: "/run/secrets/dbpw", UID: "0", GID: "0", Mode: 0o444}},
+	}}
+	held, release := make(chan struct{}), make(chan struct{})
+	config.OnWrite = func(write string) {
+		if strings.HasPrefix(write, "POST /services/svc-worker/update") {
+			close(held)
+			<-release
+		}
+	}
+	rec.fake.Reconfigure(config)
+	r.Restart("")
+	r.WaitOnline(env.ID, 30*time.Second)
+
+	idle := func() string {
+		t.Helper()
+		code, body := r.Do(http.MethodGet, "/api/settings/update-readiness", nil)
+		var got readinessSummary
+		if code != http.StatusOK || json.Unmarshal(body, &got) != nil || len(got.Checks) != 5 {
+			t.Fatalf("update-readiness: %d %s", code, body)
+		}
+		return got.states()[2]
+	}
+
+	answer := make(chan string, 1)
+	go func() {
+		defer close(answer)
+		code, body := r.Do(http.MethodPost, "/api/env/"+env.ID+"/secrets/sec-db/rotate", map[string]any{"data": "bmV3"})
+		answer <- fmt.Sprintf("%d %s", code, body)
+	}()
+	var letGo sync.Once
+	finish := func() { letGo.Do(func() { close(release) }) }
+	defer finish()
+	select {
+	case <-held:
+	case got := <-answer:
+		t.Fatalf("the rotate ended before its service update: %s", got)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the rotate did not reach its service update")
+	}
+
+	if got := idle(); got != "idle failed busy" {
+		t.Errorf("while the rotation runs: %q, want idle failed busy", got)
+	}
+	finish()
+	if got := <-answer; !strings.HasPrefix(got, "200 ") {
+		t.Fatalf("rotate: %s", got)
+	}
+	if got := idle(); got != "idle passed" {
+		t.Errorf("after the rotation: %q, want idle passed", got)
 	}
 }

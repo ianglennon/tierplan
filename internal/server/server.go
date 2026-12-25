@@ -1283,6 +1283,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// which looks at each stack of a monitored environment on a timer, on the Docker events that name it and when an
 	// operation on it ends, and never while an operation holds the lock (D-22).
 	stackLocks, driftStore := stackops.NewLocks(), stackops.NewDriftStore()
+	// The changes of several steps that take no lock and run as no job, counted for the readiness of an update (D-19).
+	inflight := &stackops.Inflight{}
 	// The orphan check asks the stacks which networks they declare external and whether one holds an operation, so a
 	// network a stack uses or is deploying is never listed (NET-04). It opens the stacks with the vault, as every
 	// other reader of a stack does.
@@ -1668,12 +1670,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Networks:         api.NetworksDeps{Aggregator: aggregator, Clusters: clusters, AddressSpaces: addressSpaces, Audit: aud, SelfContainerID: selfID, Log: log},
 		AddressSpace:     addressSpaceDeps,
 		Janitor:          janitorDeps,
-		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Log: log},
+		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Inflight: inflight, Log: log},
 		Updates:          api.UpdatesDeps{Updates: updateService, Checker: checker, Store: st, Audit: aud, Policies: updatePolicies, Scheduler: updateSched, Applier: updateApplier, Stacks: stacksDeps, Log: log},
 		RestartLoop:      api.RestartLoopDeps{Store: st, Clusters: clusters, Aggregator: aggregator, Audit: aud, Log: log},
-		Secrets:          api.SecretsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Configs:          api.ConfigsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Log: log},
+		Secrets:          api.SecretsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Configs:          api.ConfigsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Inflight: inflight, Log: log},
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
@@ -1703,7 +1705,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			Changed: vulnScanSvc.changed,
 		}),
 		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
-			return busyNow(jobHub, stackLocks, updater, restart, info.Path, log)
+			return busyNow(jobHub, stackLocks, inflight, updater, restart, info.Path, log)
 		}, log), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },

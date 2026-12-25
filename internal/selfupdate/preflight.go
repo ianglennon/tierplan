@@ -157,9 +157,9 @@ func (p Preflight) Ready() bool {
 // match any container.
 //
 // An update must call Preflight again right before it starts, and not act on an answer a page was given (D-15). A
-// passed answer is true for the moment it was read and for no later one. The idle check does not count writes that live
-// only as long as their request, such as starting or removing a container: no registry holds them, so whoever starts an
-// update has to let them finish.
+// passed answer is true for the moment it was read and for no later one. The idle check does not count a change that is
+// one request to an engine, such as starting or removing a container, nor a write that lives only as long as its own
+// request: no registry holds them, so whoever starts an update has to let them finish.
 func (s *Service) Preflight(ctx context.Context) Preflight {
 	// One time limit holds every read of the engine of this answer.
 	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)

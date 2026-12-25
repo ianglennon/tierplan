@@ -327,6 +327,8 @@ type authFixture struct {
 	liveAgents api.AgentSessions
 	// nodeVIP, when set, is the virtual IP hook of the node routes.
 	nodeVIP api.VIPHandoffs
+	// inflight counts the changes of several steps that hold no lock.
+	inflight *stackops.Inflight
 	// clusters is the cluster reader of a swarm fixture; nil elsewhere.
 	clusters *envs.Clusters
 	// hostRouteFile is the route file mounted into TierPlan's own container, as the subnet check
@@ -423,7 +425,7 @@ func (c fixtureClock) After(d time.Duration) <-chan time.Time { return make(chan
 
 func newAuthFixture(t *testing.T, cfg config.Config) *authFixture {
 	t.Helper()
-	f := &authFixture{st: storetest.New(t), clk: &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, logs: &syncBuffer{}, unknown: agents.NewUnknownAgents()}
+	f := &authFixture{inflight: &stackops.Inflight{}, st: storetest.New(t), clk: &fakeClock{t: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, logs: &syncBuffer{}, unknown: agents.NewUnknownAgents()}
 	// The fixture lets go of its router when the test ends. Go's testing package keeps a
 	// finished parallel test, with the closures its cleanups leave behind, until the whole
 	// binary ends, and those closures reach this fixture: the broker, the tunnel hub and the
@@ -703,7 +705,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterServices(r, api.ServicesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Resolver: registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			AddressSpaces: addressSpaces, Audit: f.aud, Checker: checker, Store: f.st, AllocationWait: atOnceWait(), Updates: updateSvc,
-			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Log: log,
+			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Inflight: f.inflight, Log: log,
 		})
 		// Schedules are read in UTC so that a test's expected time does not depend on the zone of the machine.
 		var applier *updates.Applier
@@ -724,11 +726,11 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		}
 		api.RegisterRestartLoop(r, api.RestartLoopDeps{Store: f.st, Clusters: f.clusters, Aggregator: f.agg, Audit: f.aud, Log: log})
 		rotateResolver := registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now))
-		api.RegisterSecrets(r, api.SecretsDeps{Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
-		api.RegisterConfigs(r, api.ConfigsDeps{Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
+		api.RegisterSecrets(r, api.SecretsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
+		api.RegisterConfigs(r, api.ConfigsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
 		api.RegisterNodes(r, api.NodesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, Agents: agentSvc, Live: f.liveAgents,
-			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Log: log,
+			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Inflight: f.inflight, Log: log,
 		})
 		api.RegisterVolumes(r, api.VolumesDeps{Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, SizesTimeout: f.volumeSizesTimeout, Log: log})
 		// A server always wires the scan service's set, so the fixture does too: an empty one unless a test

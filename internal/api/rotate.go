@@ -418,6 +418,8 @@ func rotateObject(ctx context.Context, d ServicesDeps, k rotateKind, p *rbac.Pri
 		return RotateBody{}, ingressOwnedError()
 	}
 	caller := swarmops.Caller{Principal: p, Reveal: redact.CanReveal(ctx, d.Checker, p, envID)}
+	// It holds no lock and is no job, so it is counted for as long as it runs (D-19).
+	defer d.Inflight.Begin()()
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), rotateTimeout)
 	defer cancel()
 	sd := applyDeps(writeCtx, d, p, envID, userAgent)

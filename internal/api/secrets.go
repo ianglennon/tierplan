@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -63,6 +64,8 @@ var secretNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,62}[A-Za-z0
 
 // SecretsDeps are the dependencies of the swarm secret routes.
 type SecretsDeps struct {
+	// Inflight counts a rotate while it runs. Nil counts nothing.
+	Inflight *stackops.Inflight
 	// Aggregator reaches the manager a write goes to: WriteOnManager.
 	Aggregator *envs.Aggregator
 	// Clusters is the cluster reader the lists and the in-use check are served from.
@@ -80,7 +83,7 @@ type SecretsDeps struct {
 
 // services is the part of the dependencies the shared swarm problem mapping and a rotate read.
 func (d SecretsDeps) services() ServicesDeps {
-	return ServicesDeps{Aggregator: d.Aggregator, Clusters: d.Clusters, Resolver: d.Resolver, Audit: d.Audit, Checker: d.Checker, Store: d.Store, Log: d.Log}
+	return ServicesDeps{Aggregator: d.Aggregator, Clusters: d.Clusters, Resolver: d.Resolver, Audit: d.Audit, Checker: d.Checker, Store: d.Store, Log: d.Log, Inflight: d.Inflight}
 }
 
 // SecretItem is one swarm secret as the list shows it. There is no value: the swarm never
