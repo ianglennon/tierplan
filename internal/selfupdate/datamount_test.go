@@ -35,6 +35,7 @@ func TestDataMount(t *testing.T) {
 		{Name: "anon-value", Labels: map[string]string{anonKey: "true"}},
 		{Name: "cluster-data"},
 		{Name: "in-memory", Driver: "local", Options: map[string]string{"type": "tmpfs", "device": "tmpfs"}},
+		{Name: "in-ramfs", Driver: "local", Options: map[string]string{"type": "ramfs", "device": "ramfs"}},
 		{Name: "on-a-share", Driver: "local", Options: map[string]string{"type": "nfs", "device": ":/srv/tierplan"}},
 	}
 	// volume is what is known of a volume that was read.
@@ -58,6 +59,8 @@ func TestDataMount(t *testing.T) {
 			documentWith(nil, container.MountPoint{Type: mount.TypeCluster, Name: "cluster-data", Source: rootPath + "cluster-data/_data", Destination: "/data"}),
 			volume("cluster-data", "/data", false)},
 		{inMemory, "/data", documentWith(nil, volumeAt("in-memory", "/data")),
+			dataMount{Kind: mountTmpfs, Destination: "/data"}},
+		{"a local volume that is a ramfs", "/data", documentWith(nil, volumeAt("in-ramfs", "/data")),
 			dataMount{Kind: mountTmpfs, Destination: "/data"}},
 		{"a local volume on a share", "/data", documentWith(nil, volumeAt("on-a-share", "/data")),
 			volume("on-a-share", "/data", false)},
@@ -101,7 +104,7 @@ func TestDataMount(t *testing.T) {
 			}
 			// Only a volume is asked about.
 			asked := slices.ContainsFunc(fake.RequestLines(), func(l string) bool { return strings.HasPrefix(l, "GET /volumes/") })
-			volumeRead := tc.want.Kind == mountVolume || tc.name == inMemory
+			volumeRead := tc.want.Kind == mountVolume || tc.name == inMemory || tc.name == "a local volume that is a ramfs"
 			if asked != volumeRead {
 				t.Errorf("requests %q, want a volume read: %t", fake.RequestLines(), volumeRead)
 			}

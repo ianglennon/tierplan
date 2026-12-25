@@ -70,8 +70,9 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 				"step", "read the data volume", "volume", m.Name, "error", err)
 			return d
 		}
-		// A volume of the local driver can be a tmpfs itself, which is emptied when its last container stops.
-		if volume.Driver == dockerx.DriverLocal && volume.Options["type"] == "tmpfs" {
+		// A volume of the local driver can be in memory itself (tmpfs, ramfs), which is emptied when its last container
+		// stops.
+		if t := volume.Options["type"]; volume.Driver == dockerx.DriverLocal && (t == "tmpfs" || t == "ramfs") {
 			return dataMount{Kind: mountTmpfs, Destination: m.Destination}
 		}
 		_, d.Anonymous = volume.Labels[labelAnonymousVolume]
