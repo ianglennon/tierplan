@@ -181,7 +181,6 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	ownCtx, cancelOwn := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancelOwn()
 	space := s.checkSpace()
-	idle := s.checkIdle(ownCtx)
 
 	verified := Check{ID: VerifiedCheck, State: Passed}
 	pulled := Check{ID: PulledCheck}
@@ -202,6 +201,12 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 		}
 		pulled = s.checkPulled(engineCtx, cli, target, in.Node)
 	}
+
+	// Work is asked for last, so that what started while the engine was asked above is seen. The answer keeps the order
+	// of CheckIDs.
+	idleCtx, cancelIdle := context.WithTimeout(ctx, s.o.Timeout)
+	defer cancelIdle()
+	idle := s.checkIdle(idleCtx)
 
 	p.Checks = []Check{socket, space, idle, verified, pulled}
 	return p

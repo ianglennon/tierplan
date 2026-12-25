@@ -634,3 +634,25 @@ func TestPreflightAtOnce(t *testing.T) {
 	// testsupport: external, the goroutines of the HTTP client and of the fake end on their own and signal nothing
 	testsupport.WaitFor(t, "the goroutines of the readings to end", func() bool { return runtime.NumGoroutine() <= before })
 }
+
+// The idle check is made last, so that work which starts while the engine is asked about the image is seen. The answer
+// still lists the checks in their own order (D-16, D-19).
+func TestPreflightAsksForWorkLast(t *testing.T) {
+	in := capableStack(t)
+	fake := engineWith(t, in.doc, in.engine)
+	image := "/images/ghcr.io/ianglennon/tierplan@" + offeredRelease().Digest + "/json"
+	started := []Busy{{Kind: BusyJob, Count: 1}}
+	f := allGood()
+	f.options = func(o *Options) {
+		o.Busy = func(context.Context) ([]Busy, error) {
+			if asked(fake, image) == 0 {
+				return nil, nil
+			}
+			return started, nil
+		}
+	}
+
+	got := f.service(in, fake, slog.New(slog.DiscardHandler)).Preflight(testsupport.Context(t))
+
+	wantChecks(t, got, checksWith(Check{ID: IdleCheck, State: Failed, Reason: CheckBusy, Busy: started}))
+}
