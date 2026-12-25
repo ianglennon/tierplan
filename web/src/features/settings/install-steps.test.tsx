@@ -729,25 +729,32 @@ describe("How TierPlan was installed: going back", () => {
     expect(text()).not.toContain("restart policy");
   });
 
+  // TierPlan is stopped before the snapshot is copied over its database (docs/upgrade.md, Rolling back).
   it.each([
     [
       "compose",
       COMPOSE,
-      `${OLDER} Restore the database snapshot, then put the old image line back and run the same commands. See Rolling back (opens in a new tab).`,
+      `${OLDER} Stop TierPlan with docker stop ops-tierplan-1, restore the database snapshot, then put the old image line back and run the same commands. See Rolling back (opens in a new tab).`,
+      ["docker stop ops-tierplan-1"],
     ],
     [
       "a stack",
       STACK,
-      `${OLDER} Restore the database snapshot, then put the old image line back and deploy again. See Rolling back (opens in a new tab).`,
+      `${OLDER} Scale the service to 0 on a manager with docker service scale infra_tierplan=0, restore the database snapshot, then put the old image line back and deploy again. See Rolling back (opens in a new tab).`,
+      ["docker service scale infra_tierplan=0"],
     ],
     [
       "a service made by hand",
       SERVICE,
-      `${OLDER} Restore the database snapshot, then update the service back to the old image. See Rolling back (opens in a new tab).`,
+      `${OLDER} Scale the service to 0 on a manager with docker service scale tierplan=0, restore the database snapshot, update the service back to the old image, then scale it to 1 with docker service scale tierplan=1. See Rolling back (opens in a new tab).`,
+      ["docker service scale tierplan=0", "docker service scale tierplan=1"],
     ],
-  ])("says it in one paragraph for %s", async (_shape, body, sentence) => {
+  ])("says it in one paragraph for %s", async (_shape, body, sentence, commands) => {
     await drawn(body);
     expect(afterSteps()).toEqual([sentence]);
+    const block = goingBack()?.parentElement as HTMLElement;
+    expect(Array.from(block.querySelectorAll("code"), (c) => c.textContent)).toEqual(commands);
+    expect(block.querySelector("button, pre")).toBeNull();
   });
 });
 
