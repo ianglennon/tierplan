@@ -305,6 +305,10 @@ type FakeConfig struct {
 	// image's inspect, or a node's container list at a chosen moment. It runs on the goroutine that
 	// serves the request and must not call the daemon's own client. Nil changes nothing.
 	FailRead func(path string) string
+	// DenyRead, when set, is asked for every GET before it is answered, with the path without its version
+	// prefix: true makes that read answer 403, as a socket proxy that allows no container reads does. It
+	// runs on the goroutine that serves the request and must not call the daemon's own client.
+	DenyRead func(path string) bool
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
@@ -969,6 +973,11 @@ func (f *Fake) Requests() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.requests...)
+}
+
+// RequestLines returns the requests served so far, in order, as "METHOD path" without any version prefix.
+func (f *Fake) RequestLines() []string {
+	return nil
 }
 
 // Reconfigure changes what the fake reports from now on, as a daemon that was

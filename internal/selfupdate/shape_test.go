@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -334,5 +336,204 @@ func TestShapeAtOnce(t *testing.T) {
 	// The cancelled read asked for its ping and nothing after it.
 	if n := asked(fake, "/json"); n != reads {
 		t.Errorf("%d inspects were asked, want %d: one for each read that was not cancelled", n, reads)
+	}
+}
+
+// socketIn is a unix socket path in a directory of its own, short enough for any TMPDIR, and a listener on it.
+func socketIn(t *testing.T) (string, *net.UnixListener) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "tpsu")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "d.sock")
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, ln
+}
+
+// engineThat is a socket whose engine does with each connection what handle says: it never answers one that handle
+// keeps open.
+func engineThat(t *testing.T, handle func(net.Conn)) string {
+	t.Helper()
+	path, ln := socketIn(t)
+	var (
+		mu    sync.Mutex
+		conns []net.Conn
+		done  = make(chan struct{})
+	)
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+			handle(c)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range conns {
+			_ = c.Close()
+		}
+	})
+	return path
+}
+
+// asRoot skips a test of a permission that root is not held to.
+func asRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root is refused by no file mode")
+	}
+}
+
+// Without a shape there is exactly one reason. Unmanaged says something about the install and needs no engine that
+// misbehaves; an engine that is silent, broken or refuses the read is unreadable and never unmanaged (D-03, D-46).
+// Another container is never shown as TierPlan's own (D-40).
+func TestShapeReasons(t *testing.T) {
+	doc := recorded(t, "docker-run.json")
+	const dataDir = "/data"
+	// ownData is a mountinfo of a server whose data directory is on the volume of that name.
+	ownData := func(volume string) string {
+		return ownRootFS + ownLine("/var/lib/docker/volumes/"+volume+"/_data", dataDir, "ext4")
+	}
+	// on is the options of a server in a container whose socket leads to an engine that knows its container.
+	on := func(t *testing.T, cfg dockertest.FakeConfig, fake **dockertest.Fake) Options {
+		t.Helper()
+		*fake = engineWith(t, doc, cfg)
+		return Options{SocketPath: (*fake).SocketPath(), SelfID: doc.ID, InContainer: true, DataDir: dataDir}
+	}
+	plain := func(change func(*Options)) func(*testing.T, **dockertest.Fake) Options {
+		return func(t *testing.T, fake **dockertest.Fake) Options {
+			t.Helper()
+			o := on(t, manager(), fake)
+			change(&o)
+			return o
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		options func(t *testing.T, fake **dockertest.Fake) Options
+		shape   Shape
+		reason  Reason
+		// asked is true when the engine is asked anything at all.
+		asked bool
+		// logged is the level of the line the outcome is logged with, empty when there is none.
+		logged string
+	}{
+		{"not in a container", plain(func(o *Options) { o.InContainer, o.SelfID = false, "" }),
+			Unmanaged, NotInContainer, false, "DEBUG"},
+		{"a container ID alone says it is a container", plain(func(o *Options) { o.InContainer = false }),
+			DockerRun, "", true, ""},
+		{"no socket file", plain(func(o *Options) { o.SocketPath += ".missing" }),
+			Unmanaged, NoSocket, false, "DEBUG"},
+		{"no socket file and no ID", plain(func(o *Options) { o.SocketPath, o.SelfID = o.SocketPath+".missing", "" }),
+			Unmanaged, NoSocket, false, "DEBUG"},
+		{"no socket configured", plain(func(o *Options) { o.SocketPath = "" }),
+			Unmanaged, NoSocket, false, "DEBUG"},
+		{"a file that is no socket", plain(func(o *Options) { o.SocketPath = filepath.Join("testdata", "docker-run.json") }),
+			Unmanaged, NoSocket, false, "DEBUG"},
+		{"in a container of which no ID is found", plain(func(o *Options) { o.SelfID = "" }),
+			Unmanaged, ContainerUnknown, false, "DEBUG"},
+		{"the engine does not know the container", plain(func(o *Options) { o.SelfID = strings.Repeat("0f", 32) }),
+			Unmanaged, ContainerUnknown, true, "DEBUG"},
+		{"the data mount of this process", plain(func(o *Options) { o.MountInfo = ownData("tp51-rec-run-data") }),
+			DockerRun, "", true, ""},
+		{"the document of another container", plain(func(o *Options) { o.MountInfo = ownData("tierplan-data") }),
+			Unmanaged, ContainerUnknown, true, "INFO"},
+
+		{"a socket this user may not open", func(t *testing.T, fake **dockertest.Fake) Options {
+			asRoot(t)
+			o := on(t, manager(), fake)
+			if err := os.Chmod(o.SocketPath, 0); err != nil {
+				t.Fatal(err)
+			}
+			return o
+		}, Unreadable, SocketRefused, false, "WARN"},
+		{"a socket in a folder this user may not enter", func(t *testing.T, fake **dockertest.Fake) Options {
+			asRoot(t)
+			o := on(t, manager(), fake)
+			dir := filepath.Dir(o.SocketPath)
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) //nolint:gosec // G302: the test's own directory, so that it can be removed
+			return o
+		}, Unreadable, SocketRefused, false, "WARN"},
+		{"a proxy that allows no container reads", func(t *testing.T, fake **dockertest.Fake) Options {
+			cfg := manager()
+			cfg.DenyRead = func(path string) bool { return strings.HasPrefix(path, "/containers/") }
+			return on(t, cfg, fake)
+		}, Unreadable, SocketRefused, true, "WARN"},
+		{"a stopped engine whose socket file is still there", plain(func(o *Options) {
+			path, ln := socketIn(t)
+			ln.SetUnlinkOnClose(false)
+			if err := ln.Close(); err != nil {
+				t.Fatal(err)
+			}
+			o.SocketPath = path
+		}), Unreadable, EngineUnreachable, false, "WARN"},
+		{"an engine that accepts and never answers", plain(func(o *Options) {
+			o.SocketPath, o.Timeout = engineThat(t, func(net.Conn) {}), 100*time.Millisecond
+		}), Unreadable, EngineUnreachable, false, "WARN"},
+		{"an engine that hangs up", plain(func(o *Options) {
+			o.SocketPath = engineThat(t, func(c net.Conn) { _ = c.Close() })
+		}), Unreadable, EngineUnreachable, false, "WARN"},
+		{"an engine that fails", func(t *testing.T, fake **dockertest.Fake) Options {
+			cfg := manager()
+			cfg.FailRead = func(path string) string {
+				if strings.HasPrefix(path, "/containers/") {
+					return "the daemon is unwell"
+				}
+				return ""
+			}
+			return on(t, cfg, fake)
+		}, Unreadable, ReadFailed, true, "WARN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fake *dockertest.Fake
+			o := tc.options(t, &fake)
+			logs := &bytes.Buffer{}
+			o.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			if o.Timeout == 0 {
+				o.Timeout = time.Minute
+			}
+
+			got := New(o).Install(testsupport.Context(t))
+
+			if got.Shape != tc.shape || got.Reason != tc.reason || got.SocketPath != o.SocketPath {
+				t.Errorf("Install = %s on %q, want %s (%s) on %q; log: %s",
+					got, got.SocketPath, tc.shape, tc.reason, o.SocketPath, logs)
+			}
+			if tc.reason != "" && (got.Container != "" || got.Image != "" || got.Node != nil || got.doc != nil) {
+				t.Errorf("an install without a shape names a container: %#v", got.Container)
+			}
+			if asked := fake != nil && len(fake.Requests()) > 0; asked != tc.asked {
+				t.Errorf("the engine was asked: %t, want %t", asked, tc.asked)
+			}
+			if tc.logged == "" {
+				if logs.Len() != 0 {
+					t.Errorf("logged %s, want nothing", logs)
+				}
+			} else if !strings.Contains(logs.String(), `"level":"`+tc.logged+`"`) ||
+				tc.logged != "WARN" && strings.Contains(logs.String(), `"level":"WARN"`) {
+				t.Errorf("logged %s, want a line at %s and no warning for an unmanaged one", logs, tc.logged)
+			}
+			if strings.Contains(logs.String(), canary) {
+				t.Errorf("a value of a variable is in the log: %s", logs)
+			}
+		})
 	}
 }
