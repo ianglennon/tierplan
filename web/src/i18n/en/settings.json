@@ -261,6 +261,40 @@
           "engine_unreachable": "The Docker engine didn't answer.",
           "socket_refused": "Access to the Docker socket was refused. Check that TierPlan's user can use the socket, and that a socket proxy allows reading containers.",
           "other": "The read didn't finish. The server log has the error."
+        },
+        "capability": {
+          "heading": "One-click update",
+          "yes": "This install supports one-click updates.",
+          "no": "This install doesn't support one-click updates.",
+          "unknown": "TierPlan can't tell whether this install supports one-click updates.",
+          "notRead": "Part of the install couldn't be read.",
+          "partial": "Part of the install couldn't be read, so there may be more reasons.",
+          "worker": "A worker can't read the service, so there may be other reasons about the service.",
+          "byHand": "You can still update it by hand.",
+          "why": {
+            "unmanaged": "TierPlan can't find its own container to replace.",
+            "swarm_worker": "TierPlan runs on {{node}}, a swarm worker. Only a manager can update a service.",
+            "swarm_replicas": "The service doesn't run exactly one replica. TierPlan's database allows one writer.",
+            "swarm_not_pinned": "The service isn't pinned to the node that holds its data. Swarm could start it on another node with an empty volume.",
+            "auto_remove": "The container was started with --rm, so stopping it deletes it. There would be no way back.",
+            "data_not_mounted": "The data directory {{dir}} isn't on a volume or a bind mount. A new container would start empty.",
+            "data_tmpfs": "The data directory {{dir}} is on tmpfs, which is memory. A new container would start empty.",
+            "data_anonymous": "The data directory {{dir}} is on an anonymous volume, which is easy to lose.",
+            "other": "TierPlan found a reason it has no words for ({{code}})."
+          }
+        },
+        "reasonFix": {
+          "not_in_container": "Run TierPlan from its container image.",
+          "no_socket": "Mount the Docker socket at {{path}}, or set DOCKER_HOST to where it is.",
+          "container_unknown": "Run TierPlan as a Docker container, with the socket of the engine that runs it.",
+          "swarm_worker": "To move it, take a backup and restore it into a service pinned to a manager.",
+          "swarm_replicas": "Run it as a replicated service with 1 replica.",
+          "swarm_not_pinned": "Add a placement constraint that names this node alone, such as node.hostname == {{node}}.",
+          "auto_remove": "Take a backup, then start TierPlan again without --rm, with {{dir}} on a named volume.",
+          "data_not_mounted": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
+          "data_tmpfs": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
+          "data_anonymous": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
+          "other": "See the upgrade guide."
         }
       },
       "vulnData": {

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
+import { InstallCapability } from "@/features/settings/install-capability";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -134,8 +135,10 @@ function TryAgain({ reading, press, lost }: Retry) {
   );
 }
 
-// The answer, drawn: the shape in words, then why there is none, or its facts. Only a shape that
-// could not be read can be tried again: the others are what the server found.
+// The answer, drawn: the shape in words, then why there is none, or its facts, and whether one click
+// is possible. A shape that could not be read can be tried again: the others are what the server
+// found. A section has one Try again, so a verdict that can't tell brings its own only where the shape
+// was read.
 function Answer({ info, retry }: { info: InstallInfo; retry: Retry }) {
   const t = useT();
   const shape = shapeOf(info);
@@ -155,6 +158,12 @@ function Answer({ info, retry }: { info: InstallInfo; retry: Retry }) {
         </div>
       ) : null}
       {isKnown(shape) ? <Facts info={info} shape={shape} /> : null}
+      <InstallCapability
+        capability={info.capability}
+        unmanaged={info.reason}
+        socketPath={info.socketPath}
+        retry={shape === "unreadable" ? null : <TryAgain {...retry} />}
+      />
     </>
   );
 }
