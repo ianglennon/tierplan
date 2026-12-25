@@ -387,6 +387,10 @@ func (b *runBuilder) networks(doc container.InspectResponse) []string {
 	switch {
 	case mode == "" || mode.IsDefault() || mode == network.NetworkBridge:
 		first = network.NetworkBridge
+		// The command attaches it by itself, also to a container that was disconnected from it since.
+		if _, on := attached[network.NetworkBridge]; !on && len(attached) > 0 {
+			b.miss("--network")
+		}
 	case mode.IsHost() || mode.IsNone() || mode.IsContainer():
 		b.option("--network", "--network", first)
 	default:
@@ -584,6 +588,11 @@ func (b *runBuilder) nameHost(sent map[string]json.RawMessage, hc *container.Hos
 			// --security-opt systempaths=unconfined leaves.
 			if value == "[]" {
 				b.miss("--security-opt")
+			}
+		case "MemorySwappiness":
+			// 0 is a setting of its own here, unlike in the fields that are empty with it.
+			if value != "null" && value != plainHost[field] {
+				b.miss(hostOptions[field])
 			}
 		case "Init":
 			// false is set too: --init=false.

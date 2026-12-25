@@ -684,6 +684,18 @@ func TestRunCommandMissing(t *testing.T) {
 		{"a network that is no longer attached", func(doc object) {
 			host("NetworkMode", "canary-51-gone")(doc)
 		}, []string{"--network"}, []string{"canary-51"}},
+		// The command attaches the default bridge again, which the container was taken off.
+		{"a default network that was disconnected", func(doc object) {
+			host("NetworkMode", "bridge")(doc)
+			at(doc, "NetworkSettings")["Networks"] = object{"back": object{"NetworkID": "k"}}
+		}, []string{"--network"}, nil},
+		{"the default network and another", func(doc object) {
+			host("NetworkMode", "bridge")(doc)
+			at(doc, "NetworkSettings")["Networks"] = object{"back": object{"NetworkID": "k"}, "bridge": object{"NetworkID": "b"}}
+		}, []string{}, nil},
+		// 0 keeps anonymous memory from being swapped (cgroup v1): it is no default.
+		{"--memory-swappiness", host("MemorySwappiness", 0), []string{"--memory-swappiness"}, nil},
+		{"a memory swappiness that was never set", host("MemorySwappiness", nil), []string{}, nil},
 		{"a bind mount with propagation", host("Binds", []any{"tp51-rec-run-data:/data", "/srv/x:/x:rslave"}),
 			[]string{"--mount bind-propagation"}, []string{"rslave"}},
 		{"a mount with propagation", host("Mounts", []any{object{
