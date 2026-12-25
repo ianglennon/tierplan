@@ -55,7 +55,12 @@ func New(o Options) *Service {
 func (s *Service) Install(ctx context.Context) Install {
 	ctx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
-	doc, err := s.inspectSelf(ctx)
+	cli, err := s.dialSelf()
+	if err != nil {
+		return s.unreadable("inspect the own container", err)
+	}
+	defer func() { _ = cli.Close() }()
+	doc, err := cli.SelfInspect(ctx, s.o.SelfID)
 	if err != nil {
 		return s.unreadable("inspect the own container", err)
 	}
@@ -64,6 +69,9 @@ func (s *Service) Install(ctx context.Context) Install {
 		return s.unreadable("recognise the shape", err)
 	}
 	in.SocketPath = s.o.SocketPath
+	if in.Shape == SwarmStack || in.Shape == SwarmService {
+		in.Node = s.swarmNode(ctx, cli)
+	}
 	return in
 }
 

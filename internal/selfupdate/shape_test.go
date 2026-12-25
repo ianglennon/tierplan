@@ -35,7 +35,7 @@ var recordings = []string{"docker-run.json", "compose.json", "swarm-service.json
 // recorded is the inspect document of testdata/name.
 func recorded(t *testing.T, name string) container.InspectResponse {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("testdata", name))
+	b, err := os.ReadFile(filepath.Join("testdata", name)) //nolint:gosec // G304: a recording of this package, by a name the tests choose
 	if err != nil {
 		t.Fatal(err)
 	}
