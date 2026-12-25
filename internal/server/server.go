@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -1701,7 +1702,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, log), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
+			return busyNow(jobHub, stackLocks, updater, restart, info.Path, log)
+		}, log), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,

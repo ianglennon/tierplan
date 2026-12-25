@@ -18721,6 +18721,144 @@
         ],
         "type": "object"
       },
+      "ReadinessBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "description": "Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree",
+            "type": "string"
+          },
+          "checks": {
+            "description": "All five checks, the passed ones too, in the order socket, space, idle, verified, pulled",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessCheckBody"
+            },
+            "type": "array"
+          },
+          "noTarget": {
+            "description": "Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable",
+            "type": "string"
+          },
+          "target": {
+            "description": "The release the checks are about; null when there is none to move to or it could not be read",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadinessTargetBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "capability",
+          "target",
+          "noTarget",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "ReadinessBusyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "How many of the kind are in progress, at least 1; a pending restore is one",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ],
+        "type": "object"
+      },
+      "ReadinessCheckBody": {
+        "additionalProperties": false,
+        "properties": {
+          "busy": {
+            "description": "What is in progress, for busy; empty otherwise",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessBusyBody"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "The docker pull command of the verified release, for not_pulled",
+            "type": "string"
+          },
+          "dir": {
+            "description": "The data directory, for not_enough_space",
+            "type": "string"
+          },
+          "free": {
+            "description": "Bytes that are free on the volume of the data directory, for not_enough_space",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "socket, space, idle, verified or pulled",
+            "type": "string"
+          },
+          "needed": {
+            "description": "Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space",
+            "format": "int64",
+            "type": "integer"
+          },
+          "node": {
+            "description": "The swarm node on which the image has to be pulled, for not_pulled in a swarm",
+            "type": "string"
+          },
+          "path": {
+            "description": "Where the Docker socket was looked for, for socket_missing",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command",
+            "type": "string"
+          },
+          "state": {
+            "description": "passed, failed, or unknown when the check could not be made, which is never passed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "reason",
+          "free",
+          "needed",
+          "dir",
+          "path",
+          "node",
+          "command",
+          "busy"
+        ],
+        "type": "object"
+      },
+      "ReadinessTargetBody": {
+        "additionalProperties": false,
+        "properties": {
+          "skipped": {
+            "description": "True when an admin skipped this version",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "The release to move to, with its v",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "skipped"
+        ],
+        "type": "object"
+      },
       "ReassignBody": {
         "additionalProperties": false,
         "properties": {
@@ -63420,6 +63558,51 @@
           }
         ],
         "summary": "Change the instance-wide update check defaults",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/update-readiness": {
+      "get": {
+        "description": "Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "operationId": "getUpdateReadiness",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get whether an update of TierPlan could start",
         "tags": [
           "settings"
         ],

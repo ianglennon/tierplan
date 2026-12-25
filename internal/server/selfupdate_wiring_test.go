@@ -300,6 +300,11 @@ func (a readinessAnswer) check(t *testing.T, id string) readinessCheck {
 	return readinessCheck{}
 }
 
+// noSchedules keeps the scheduled janitor runs and update checks from starting a job at the hour a test runs at.
+func noSchedules() []Option {
+	return []Option{WithoutJanitorScheduler(), WithoutUpdateScheduler()}
+}
+
 // readReadiness asks for the readiness with the session and returns it with the body it came in.
 func readReadiness(t *testing.T, ts *httptest.Server, cookie *http.Cookie) (readinessAnswer, string) {
 	t.Helper()
@@ -422,7 +427,7 @@ func TestReadinessBusy(t *testing.T) {
 		"TIERPLAN_DATA_DIR": t.TempDir() + "/data", "DOCKER_HOST": "unix://" + fake.SocketPath(),
 		"TIERPLAN_PUBLIC_URL": "https://" + ts.Listener.Addr().String(),
 	})
-	srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler))
+	srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler), noSchedules()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +527,7 @@ func warnings(log, step string) int {
 func TestReadinessLogs(t *testing.T) {
 	logs := &lockedBuffer{}
 	srv, ts, cookie := installServer(t, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-		WithFreeBytes(func(string) (uint64, error) { return 0, errors.New("the volume cannot be asked") }))
+		append(noSchedules(), WithFreeBytes(func(string) (uint64, error) { return 0, errors.New("the volume cannot be asked") }))...)
 	if err := os.WriteFile(filepath.Join(srv.DataDir().Path, backup.PendingMarker), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +556,7 @@ func TestInstallAndReadinessFailApart(t *testing.T) {
 		prev := buildinfo.Version
 		buildinfo.Version = "v0.3.0" // a release server, which reads the release tables to name a version
 		t.Cleanup(func() { buildinfo.Version = prev })
-		srv, ts, cookie := installServer(t, slog.New(slog.DiscardHandler))
+		srv, ts, cookie := installServer(t, slog.New(slog.DiscardHandler), noSchedules()...)
 		if _, err := srv.Store().Write.ExecContext(t.Context(), `ALTER TABLE release_check_state RENAME TO release_check_gone`); err != nil {
 			t.Fatal(err)
 		}
@@ -582,10 +587,17 @@ func TestInstallAndReadinessFailApart(t *testing.T) {
 	})
 
 	t.Run("there is no engine", func(t *testing.T) {
+		// A socket path has a short limit, which a folder named after this test is over.
+		dir, err := os.MkdirTemp("", "tp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		cfg := testConfig(t, map[string]string{
-			"TIERPLAN_DATA_DIR": t.TempDir() + "/data", "DOCKER_HOST": "unix://" + t.TempDir() + "/none.sock",
+			"TIERPLAN_DATA_DIR": t.TempDir() + "/data", "DOCKER_HOST": "unix://" + dir + "/none.sock",
 		})
-		srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler), WithSelfContainerID(installSelfID))
+		srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler),
+			append(noSchedules(), WithSelfContainerID(installSelfID))...)
 		if err != nil {
 			t.Fatal(err)
 		}

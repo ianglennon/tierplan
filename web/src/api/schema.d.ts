@@ -6558,6 +6558,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/update-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get whether an update of TierPlan could start
+         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         */
+        get: operations["getUpdateReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/vulns/db": {
         parameters: {
             query?: never;
@@ -15066,6 +15086,59 @@ export interface components {
         PutHTTPSHSTSInputBody: {
             /** @description True to send Strict-Transport-Security over a certificate that verifies for the public host; false to stop and tell browsers to forget it */
             enabled: boolean;
+        };
+        ReadinessBody: {
+            /** @description Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree */
+            capability: string;
+            /** @description All five checks, the passed ones too, in the order socket, space, idle, verified, pulled */
+            checks: components["schemas"]["ReadinessCheckBody"][];
+            /** @description Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable */
+            noTarget: string;
+            /** @description The release the checks are about; null when there is none to move to or it could not be read */
+            target: components["schemas"]["ReadinessTargetBody"] | null;
+        };
+        ReadinessBusyBody: {
+            /**
+             * Format: int64
+             * @description How many of the kind are in progress, at least 1; a pending restore is one
+             */
+            count: number;
+            /** @description job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock */
+            kind: string;
+        };
+        ReadinessCheckBody: {
+            /** @description What is in progress, for busy; empty otherwise */
+            busy: components["schemas"]["ReadinessBusyBody"][];
+            /** @description The docker pull command of the verified release, for not_pulled */
+            command: string;
+            /** @description The data directory, for not_enough_space */
+            dir: string;
+            /**
+             * Format: int64
+             * @description Bytes that are free on the volume of the data directory, for not_enough_space
+             */
+            free: number;
+            /** @description socket, space, idle, verified or pulled */
+            id: string;
+            /**
+             * Format: int64
+             * @description Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space
+             */
+            needed: number;
+            /** @description The swarm node on which the image has to be pulled, for not_pulled in a swarm */
+            node: string;
+            /** @description Where the Docker socket was looked for, for socket_missing */
+            path: string;
+            /** @description Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command */
+            reason: string;
+            /** @description passed, failed, or unknown when the check could not be made, which is never passed */
+            state: string;
+        };
+        ReadinessTargetBody: {
+            /** @description True when an admin skipped this version */
+            skipped: boolean;
+            /** @description The release to move to, with its v */
+            version: string;
         };
         ReassignBody: {
             /** @description The automation's kind, as the owned list gives it */
@@ -36650,6 +36723,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCheckDefaultsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getUpdateReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessBody"];
                 };
             };
             /** @description Error */
