@@ -27,7 +27,8 @@ const (
 	statusUnverified = "unverified"
 )
 
-// maxCandidates is how many versions a round tries at most, from the highest down (D-10).
+// maxCandidates is how many versions a round tries at most, from the highest down (D-10). The one that is
+// on offer already is tried beyond them.
 const maxCandidates = 3
 
 // verdict is what a round found out about one version, with the digest of each of Images as far as
@@ -268,7 +269,7 @@ func (s *Service) withdraw(ctx context.Context, q *sqlc.Queries, tags []string) 
 }
 
 // find tries the releases above the running version, highest first and at most maxCandidates of them,
-// until one verifies (D-10). An error says that it could not tell: nothing it saw on the way is then a
+// until one verifies (D-10), and then the one that is on offer already. An error says that it could not tell: nothing it saw on the way is then a
 // verdict, and a lower version is not tried in place of one that could not be judged.
 func (s *Service) find(ctx context.Context) (findings, error) {
 	var found findings
@@ -285,7 +286,11 @@ func (s *Service) find(ctx context.Context) (findings, error) {
 	found.tags = tags
 	// Read on first need, and once.
 	trust := sync.OnceValues(func() (root.TrustedMaterial, error) { return s.trust.Load(ctx) })
-	for _, version := range Candidates(tags, s.build.Version, maxCandidates) {
+	tries, err := s.tries(ctx, tags)
+	if err != nil {
+		return found, err
+	}
+	for _, version := range tries {
 		v, err := s.judge(ctx, source, trust, version)
 		if err != nil {
 			return found, err
@@ -303,6 +308,21 @@ func (s *Service) find(ctx context.Context) (findings, error) {
 	}
 	found.releases = inBetween(tags, s.build.Version, found.offer)
 	return found, nil
+}
+
+// tries are the versions a round judges, in this order: the highest maxCandidates of tags, and the one on
+// offer when it is among tags below them. Without it, whoever can write to the server package alone could
+// push that many tags of versions that do not exist and have a verified release taken off offer.
+func (s *Service) tries(ctx context.Context, tags []string) ([]string, error) {
+	out := Candidates(tags, s.build.Version, maxCandidates)
+	row, err := s.store.RQ.GetReleaseCheckState(ctx)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("read the stored offer: %w", err)
+	}
+	if offer := row.OfferedVersion; !slices.Contains(out, offer) && slices.Contains(Candidates(tags, s.build.Version, 0), offer) {
+		out = append(out, offer)
+	}
+	return out, nil
 }
 
 // judge says of version whether its four images are there and signed as that release. An error says

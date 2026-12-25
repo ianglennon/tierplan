@@ -279,6 +279,44 @@ func TestRoundChoosesTheVersion(t *testing.T) {
 	}
 }
 
+// TestRoundKeepsTheOfferBelowTheCap is a round that finds as many versions above the offered one as it
+// tries, none of them a release: the offer stays while it is published and verifies (T-50-46).
+func TestRoundKeepsTheOfferBelowTheCap(t *testing.T) {
+	above := []string{"v97.0.0", "v98.0.0", "v99.0.0"}
+	setup := func(t *testing.T) *roundRig {
+		r := newRoundRig(t, append([]string{"v0.4.0", "v0.5.0"}, above...)...)
+		for _, version := range above {
+			r.source.Omit(AgentRepository, version)
+		}
+		if err := r.store.Q.SaveReleaseCheck(testsupport.Context(t), sqlc.SaveReleaseCheckParams{
+			CheckedAt: r.clock.Now().Add(-time.Hour).UnixNano(), OfferedVersion: "v0.4.0",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tc := range []struct {
+		name, offer string
+		change      func(*roundRig)
+	}{
+		{name: "it still verifies", offer: "v0.4.0", change: func(*roundRig) {}},
+		{name: "it no longer verifies", change: func(r *roundRig) { r.verifier.Refuse("v0.4.0") }},
+		{name: "it is installed", change: func(r *roundRig) { r.build.Version = "v0.4.0" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setup(t)
+			tc.change(r)
+			if out := r.run(t); out.Err != nil || out.Code != "" || out.Offer != tc.offer {
+				t.Fatalf("round: %+v, want the offer %q", out, tc.offer)
+			}
+			row := checkState(t, r.store)
+			if row.OfferedVersion != tc.offer || row.BlockedVersion != "v99.0.0" || row.BlockedReason != statusIncomplete {
+				t.Errorf("stored: %+v, want the offer %q and v99.0.0 blocked as incomplete", row, tc.offer)
+			}
+		})
+	}
+}
+
 // fault is one way a request can fail on the way, and the reason a round that met it has to give.
 type fault struct {
 	name string

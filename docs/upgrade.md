@@ -214,8 +214,8 @@ other host, a redirect to one included.
 | `tuf-repo-cdn.sigstore.dev` | Sigstore's current trusted root, which signatures are judged against | When a signature has to be verified |
 
 The notes of the offered release are asked for again at every check, so what is added to them after
-it came out arrives by itself. Those of the versions between yours and it are asked for once. When
-they cannot be read, TierPlan keeps the text it has.
+it came out arrives by itself. Those of the versions between yours and it are read once. When
+notes cannot be read, TierPlan keeps the text it has and asks again at the next check.
 
 ### What is sent
 
@@ -256,7 +256,8 @@ A newer version is offered only when all of this holds:
 
 There is no way to have a release offered that does not pass. When the newest one does not, the
 next lower one that is still newer than yours can be offered, and **Settings > About** says which
-version was left out and why. A check tries three versions at most.
+version was left out and why. A check tries the three highest versions, and
+the one it already offers.
 
 An instance admin can choose **Skip this version**. No lower version is then offered in its place,
 the notice returns for a higher one, and the skip is removed once TierPlan runs the skipped
