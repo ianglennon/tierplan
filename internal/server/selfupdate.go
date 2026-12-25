@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"sync/atomic"
 
 	"github.com/ianglennon/tierplan/internal/acme"
 	"github.com/ianglennon/tierplan/internal/agents"
@@ -43,15 +44,15 @@ func WithFreeBytes(f func(string) (uint64, error)) Option {
 //   - A held operation lock is operation_lock, and an agent update or removal that is not answered is agent_update.
 //   - A change of several steps that takes no lock and is no job counts as operation_lock too: a rotation, a service
 //     created or changed with its objects, and a drain that moves the virtual IP first (inflight).
-//   - A running restore job, a requested restart and a restore marker are one restore, not three. A marker that cannot
-//     be read is still a pending restore.
+//   - A restore being applied, a running restore job, a requested restart and a restore marker are one restore, not
+//     four. A marker that cannot be read is still a pending restore.
 //
 // Not counted, because they only read or are not work of their own: update checks, the release check, statistics, drift
 // checks, open shells and logs, and the periodic vulnerability scans (D-47; a scan that a person started is a job). A
 // run across environments is counted by the jobs it starts. A change that is one request to an engine, such as a scale,
 // a restart of a container or the removal of a secret, is not counted either: the engine sees it through.
-func busyNow(jobHub *jobs.Hub, locks *stackops.Locks, inflight *stackops.Inflight, updater *agents.Updater, restart *restarter, dataDir string, log *slog.Logger) []selfupdate.Busy {
-	running, orders, restoring := 0, 0, restart.pending()
+func busyNow(jobHub *jobs.Hub, locks *stackops.Locks, inflight *stackops.Inflight, updater *agents.Updater, restart *restarter, applying *atomic.Bool, dataDir string, log *slog.Logger) []selfupdate.Busy {
+	running, orders, restoring := 0, 0, applying.Load() || restart.pending()
 	for _, j := range jobHub.List(func(j jobs.Job) bool { return !j.Finished() }) {
 		switch j.Kind {
 		case api.RestoreJobKind:

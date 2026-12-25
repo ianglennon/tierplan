@@ -1285,6 +1285,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	stackLocks, driftStore := stackops.NewLocks(), stackops.NewDriftStore()
 	// The changes of several steps that take no lock and run as no job, counted for the readiness of an update (D-19).
 	inflight := &stackops.Inflight{}
+	// Set by the restore routes while a restore is being applied, before it has a job or has asked for the restart.
+	var restoreApplying atomic.Bool
 	// The orphan check asks the stacks which networks they declare external and whether one holds an operation, so a
 	// network a stack uses or is deploying is never listed (NET-04). It opens the stacks with the vault, as every
 	// other reader of a stack does.
@@ -1705,7 +1707,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			Changed: vulnScanSvc.changed,
 		}),
 		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
-			return busyNow(jobHub, stackLocks, inflight, updater, restart, info.Path, log)
+			return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
 		}, log), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
@@ -1715,7 +1717,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Backup: api.BackupDeps{Store: st, Vault: vlt, Audit: aud, Instance: inst, DataDir: info.Path, Dir: backupDir, Scheduler: backups, AppVersion: buildinfo.Get().Version, MaxUploadBytes: cfg.BackupMaxUpload, Log: log},
 		Restore: api.RestoreDeps{
 			Uploads: backup.NewUploads(info.Path, cfg.BackupMaxUpload), Vault: vlt, Audit: aud, Instance: inst,
-			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log, Jobs: jobHub,
+			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log, Jobs: jobHub, Applying: &restoreApplying,
 			// Five tries at once, then one every 12 seconds, per signed-in user.
 			Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
 			Restart: func(swap func(context.Context) error) bool { return restart.request(RestartRequest{Swap: swap}) },
