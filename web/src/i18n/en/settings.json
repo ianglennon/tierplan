@@ -446,6 +446,121 @@
           "other": "There's no manual command."
         }
       },
+      "readiness": {
+        "summary": {
+          "noTarget": "There's nothing to update to.",
+          "failed_one": "Not ready. 1 check failed.",
+          "failed_other": "Not ready. {{count}} checks failed.",
+          "unknown_one": "Not ready. 1 check couldn't be made.",
+          "unknown_other": "Not ready. {{count}} checks couldn't be made.",
+          "both": "Not ready. {{failed}} failed, {{unknown}} couldn't be checked.",
+          "notCapable": "Every check passed, but this install doesn't support one-click updates.",
+          "capabilityUnknown": "Every check passed, but TierPlan can't tell whether this install supports one-click updates.",
+          "ready": "Ready to update to {{version}}."
+        },
+        "note": {
+          "otherChecks": "Other checks would also block an update.",
+          "skipped": "You skipped this version.",
+          "seeInstall": "See How TierPlan was installed."
+        },
+        "checks": {
+          "socket": {
+            "passed": "TierPlan can write to the Docker socket.",
+            "failed": {
+              "socket_denied": "TierPlan isn't allowed to write to the Docker socket.",
+              "changes_refused": "The Docker socket refuses changes.",
+              "socket_missing": "There's no Docker socket at {{path}}.",
+              "other": "The Docker socket check failed."
+            },
+            "fix": {
+              "socket_denied": "Give TierPlan's user the socket's group, for example with TIERPLAN_DOCKER_GID, and restart TierPlan.",
+              "changes_refused": "A socket proxy is blocking write requests. Allow them in the proxy, or mount the engine's own socket.",
+              "socket_missing": "Mount the Docker socket, or set DOCKER_HOST to where it is."
+            },
+            "unknown": "TierPlan couldn't check the Docker socket.",
+            "unknownFix": "The engine didn't answer as expected. Check that Docker is running, then choose Check again."
+          },
+          "space": {
+            "passed": "There's enough free space for a snapshot.",
+            "failed": {
+              "not_enough_space": "There isn't enough free space for a snapshot.",
+              "other": "The free space check failed."
+            },
+            "fix": {
+              "not_enough_space": "{{free}} is free on the volume that holds {{dir}}, and {{needed}} is needed: three times the database. Free up space there, or make the volume larger."
+            },
+            "unknown": "TierPlan couldn't measure the free space.",
+            "unknownFix": "Choose Check again. If it keeps failing, see the server log."
+          },
+          "idle": {
+            "passed": "Nothing is in progress that an update would interrupt.",
+            "failed": "Something is in progress.",
+            "busy": {
+              "job_one": "1 running job",
+              "job_other": "{{count}} running jobs",
+              "operation_lock_one": "1 change to a stack or environment",
+              "operation_lock_other": "{{count}} changes to stacks or environments",
+              "restore": "A restore",
+              "acme_order_one": "1 certificate order",
+              "acme_order_other": "{{count}} certificate orders",
+              "agent_update_one": "1 agent update",
+              "agent_update_other": "{{count}} agent updates",
+              "other_one": "1 other task",
+              "other_other": "{{count}} other tasks"
+            },
+            "both": "One task can be counted in both.",
+            "wait": "Wait for it to finish, then choose Check again.",
+            "unknown": "TierPlan couldn't check for work in progress.",
+            "unknownFix": "Choose Check again. If it keeps failing, see the server log."
+          },
+          "verified": {
+            "passed": "TierPlan {{version}} is verified.",
+            "failed": {
+              "not_verified": "TierPlan {{version}} isn't verified.",
+              "other": "The release verification check failed."
+            },
+            "fix": {
+              "not_verified": "Choose Check now under TierPlan updates, then Check again."
+            },
+            "otherFix": "Choose Check again. If it keeps failing, see the server log.",
+            "unknown": {
+              "no_release": "There's no release to verify.",
+              "release_unreadable": "TierPlan couldn't check the release."
+            },
+            "unknownFix": {
+              "no_release": "There's no release to update to.",
+              "release_unreadable": "TierPlan couldn't read the release information. Choose Check again."
+            }
+          },
+          "pulled": {
+            "passed": "The TierPlan {{version}} image is on this host.",
+            "failed": {
+              "not_pulled": "The TierPlan {{version}} image isn't on this host yet.",
+              "other": "The image check failed."
+            },
+            "fix": {
+              "not_pulled": "TierPlan doesn't download it. Run this on the host where TierPlan runs, then choose Check again.",
+              "not_pulled_node": "TierPlan doesn't download it. Run this on {{node}}, then choose Check again."
+            },
+            "unknown": {
+              "no_release": "There's no release to download.",
+              "not_verified": "TierPlan {{version}} isn't verified, so its image wasn't looked for.",
+              "other": "TierPlan couldn't check for the image on this host."
+            },
+            "unknownFix": {
+              "no_release": "There's no release to update to.",
+              "not_verified": "Choose Check now under TierPlan updates, then Check again.",
+              "other": "Choose Check again. If it keeps failing, see the server log."
+            },
+            "copyLabel": "the download command"
+          },
+          "extra": {
+            "failed": "Another check failed.",
+            "unknown": "Another check couldn't be made.",
+            "fix": "Reload this page, then choose Check again."
+          }
+        }
+      },
       "vulnData": {
         "heading": "Vulnerability data",
         "description": "TierPlan's vulnerability database is built and published by Aqua Security for Trivy. TierPlan mirrors it unmodified. These are the sources it is built from and the notices their licences ask for.",

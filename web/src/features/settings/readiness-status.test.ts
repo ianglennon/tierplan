@@ -45,7 +45,11 @@ function answer(
   };
 }
 
-const failed = (reason: string, over: Partial<Check> = {}) => ({ state: "failed", reason, ...over });
+const failed = (reason: string, over: Partial<Check> = {}) => ({
+  state: "failed",
+  reason,
+  ...over,
+});
 const unknown = (reason: string) => ({ state: "unknown", reason });
 
 // The words a line says.
@@ -117,11 +121,7 @@ describe("update readiness: the summary", () => {
   });
 
   it.each([
-    [
-      "one failed",
-      { socket: failed("socket_denied") },
-      "Not ready. 1 check failed.",
-    ],
+    ["one failed", { socket: failed("socket_denied") }, "Not ready. 1 check failed."],
     [
       "two failed",
       { socket: failed("socket_denied"), idle: failed("busy") },
@@ -282,7 +282,8 @@ describe("update readiness: the order of the checks", () => {
 });
 
 const CHECK_LOG = "Choose Check again. If it keeps failing, see the server log.";
-const ENGINE = "The engine didn't answer as expected. Check that Docker is running, then choose Check again.";
+const ENGINE =
+  "The engine didn't answer as expected. Check that Docker is running, then choose Check again.";
 const CHECK_NOW = "Choose Check now under TierPlan updates, then Check again.";
 const NOTHING_RELEASED = "There's no release to update to.";
 const RUN_HOST =
@@ -337,7 +338,14 @@ describe("update readiness: the five checks in words", () => {
       ["Mount the Docker socket, or set DOCKER_HOST to where it is."],
     ],
     ["socket", "failed", "a_new_code", {}, "The Docker socket check failed.", [ENGINE]],
-    ["socket", "unknown", "engine_no_answer", {}, "TierPlan couldn't check the Docker socket.", [ENGINE]],
+    [
+      "socket",
+      "unknown",
+      "engine_no_answer",
+      {},
+      "TierPlan couldn't check the Docker socket.",
+      [ENGINE],
+    ],
     ["socket", "unknown", "a_new_code", {}, "TierPlan couldn't check the Docker socket.", [ENGINE]],
     [
       "space",
@@ -350,8 +358,22 @@ describe("update readiness: the five checks in words", () => {
       ],
     ],
     ["space", "failed", "a_new_code", {}, "The free space check failed.", [CHECK_LOG]],
-    ["space", "unknown", "unreadable", {}, "TierPlan couldn't measure the free space.", [CHECK_LOG]],
-    ["space", "unknown", "a_new_code", {}, "TierPlan couldn't measure the free space.", [CHECK_LOG]],
+    [
+      "space",
+      "unknown",
+      "unreadable",
+      {},
+      "TierPlan couldn't measure the free space.",
+      [CHECK_LOG],
+    ],
+    [
+      "space",
+      "unknown",
+      "a_new_code",
+      {},
+      "TierPlan couldn't measure the free space.",
+      [CHECK_LOG],
+    ],
     [
       "idle",
       "failed",
@@ -360,8 +382,22 @@ describe("update readiness: the five checks in words", () => {
       "Something is in progress.",
       ["Wait for it to finish, then choose Check again."],
     ],
-    ["idle", "unknown", "unreadable", {}, "TierPlan couldn't check for work in progress.", [CHECK_LOG]],
-    ["idle", "unknown", "a_new_code", {}, "TierPlan couldn't check for work in progress.", [CHECK_LOG]],
+    [
+      "idle",
+      "unknown",
+      "unreadable",
+      {},
+      "TierPlan couldn't check for work in progress.",
+      [CHECK_LOG],
+    ],
+    [
+      "idle",
+      "unknown",
+      "a_new_code",
+      {},
+      "TierPlan couldn't check for work in progress.",
+      [CHECK_LOG],
+    ],
     ["verified", "failed", "not_verified", {}, "TierPlan v0.5.0 isn't verified.", [CHECK_NOW]],
     ["verified", "failed", "a_new_code", {}, "The release verification check failed.", [CHECK_LOG]],
     ["verified", "unknown", "no_release", {}, "There's no release to verify.", [NOTHING_RELEASED]],
