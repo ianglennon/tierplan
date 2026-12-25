@@ -555,7 +555,7 @@ func TestMigrateAsksForTwiceTheDiskSize(t *testing.T) {
 	if err != nil || size == 0 {
 		t.Fatalf("DiskSize() = %d, %v", size, err)
 	}
-	need := uint64(size) * 2
+	need := uint64(size) * 2 //nolint:gosec // a file size is never negative
 	migrate := func(free uint64) error {
 		_, err := store.Migrate(ctx, s, store.MigrateOptions{
 			AppVersion: "v2", DataDir: dir, Migrations: plus(t, 1),
