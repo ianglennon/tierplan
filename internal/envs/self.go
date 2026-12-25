@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -59,22 +60,28 @@ type SelfProcess struct {
 	InContainer bool
 }
 
-// readSelfProcess is ReadSelfProcess with the files and the environment it reads handed in.
-func readSelfProcess(mountinfoPath string, markers []string, hostname string, getenv func(string) string) SelfProcess {
-	return SelfProcess{}
+// ReadSelfProcess reads /proc/self/mountinfo once, the hostname, the marker files of a container runtime and the
+// environment. It must run before the privilege drop (A9): after the user change some /proc/self entries stop being
+// readable.
+func ReadSelfProcess() SelfProcess {
+	host, _ := os.Hostname()
+	// Docker writes the first marker and Podman the second.
+	return readSelfProcess("/proc/self/mountinfo", []string{"/.dockerenv", "/run/.containerenv"}, host, os.Getenv)
 }
 
-// ReadSelfContainerID reads /proc/self/mountinfo and the hostname and applies
-// DetectSelfContainerID. It returns empty when TierPlan does not run in a
-// container, or the files cannot be read. It must run before the privilege
-// drop (A9): mountinfo is world-readable, but the call is kept next to the
-// other start-up probes.
-func ReadSelfContainerID() string {
-	host, _ := os.Hostname()
-	f, err := os.Open("/proc/self/mountinfo")
-	if err != nil {
-		return DetectSelfContainerID(strings.NewReader(""), host)
+// readSelfProcess is ReadSelfProcess with the files and the environment it reads handed in.
+func readSelfProcess(mountinfoPath string, markers []string, hostname string, getenv func(string) string) SelfProcess {
+	var p SelfProcess
+	// A mountinfo that cannot be read leaves the text empty; the hostname can still give the ID.
+	if b, err := os.ReadFile(mountinfoPath); err == nil { //nolint:gosec // G304: ReadSelfProcess passes a fixed /proc path; only a test passes another
+		p.MountInfo = string(b)
 	}
-	defer func() { _ = f.Close() }()
-	return DetectSelfContainerID(f, host)
+	p.ContainerID = DetectSelfContainerID(strings.NewReader(p.MountInfo), hostname)
+	// containerd under Kubernetes writes neither marker file, so the variable Kubernetes sets in every pod stands in.
+	p.InContainer = p.ContainerID != "" || getenv("KUBERNETES_SERVICE_HOST") != "" ||
+		slices.ContainsFunc(markers, func(m string) bool {
+			_, err := os.Stat(m)
+			return err == nil
+		})
+	return p
 }

@@ -10,14 +10,19 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 )
 
-// WithSelfProcess supplies what the process knows of itself.
+// WithSelfProcess supplies what the process knows of itself: the container ID that WithSelfContainerID sets alone, and
+// the mounts and the sign of a container that the reader of the install shape needs (D-40, D-46). The command line
+// reads it before the privilege drop (RESEARCH A9) and passes it in, so Build never probes /proc itself.
 func WithSelfProcess(p envs.SelfProcess) Option {
-	return func(*buildOptions) {}
+	return func(o *buildOptions) { o.self = p }
 }
 
-// buildSelfUpdate makes the reader of TierPlan's own install, on the server's socket and on the container ID that
+// buildSelfUpdate makes the reader of TierPlan's own install, on the server's socket and on what WithSelfProcess or
 // WithSelfContainerID gave. It makes no request: each read is made when it is asked for. It is built for every
 // server, a development build and one with the release check off included (D-26).
-func buildSelfUpdate(socketPath, selfID, dataDir string, log *slog.Logger) *selfupdate.Service {
-	return selfupdate.New(selfupdate.Options{SocketPath: socketPath, SelfID: selfID, DataDir: dataDir, Log: log})
+func buildSelfUpdate(socketPath string, self envs.SelfProcess, dataDir string, log *slog.Logger) *selfupdate.Service {
+	return selfupdate.New(selfupdate.Options{
+		SocketPath: socketPath, SelfID: self.ContainerID, MountInfo: self.MountInfo, InContainer: self.InContainer,
+		DataDir: dataDir, Log: log,
+	})
 }

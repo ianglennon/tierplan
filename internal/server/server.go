@@ -389,7 +389,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 type Option func(*buildOptions)
 
 type buildOptions struct {
-	selfContainerID string
+	self            envs.SelfProcess
 	refusalClock    func() time.Time
 	tokenClock      func() time.Time
 	addressClock    func() time.Time
@@ -524,12 +524,11 @@ func WithoutUpdateScheduler() Option {
 	return func(o *buildOptions) { o.noUpdateSched = true }
 }
 
-// WithSelfContainerID supplies the ID of the container TierPlan runs in. The
-// command line reads it from /proc/self/mountinfo before the privilege drop
-// (RESEARCH A9, D-27) and passes it in, so Build never probes /proc itself.
-// Without it nothing is badged "this instance".
+// WithSelfContainerID supplies the ID of the container TierPlan runs in, and
+// nothing else of the process (D-27). The command line passes the ID with the
+// rest, by WithSelfProcess. Without either nothing is badged "this instance".
 func WithSelfContainerID(id string) Option {
-	return func(o *buildOptions) { o.selfContainerID = id }
+	return func(o *buildOptions) { o.self.ContainerID = id }
 }
 
 // checkActiveKey refuses to start on a master key other than the one the
@@ -1033,9 +1032,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The environment registry and its health monitors. Nothing is added here:
 	// the local host becomes an environment only when an admin asks (D-19).
 	// TierPlan's own container was identified before the privilege drop and is
-	// handed in with WithSelfContainerID (RESEARCH A9).
+	// handed in with WithSelfProcess (RESEARCH A9).
 	monitor := envs.NewMonitor(log, nil, nil)
-	selfID := bo.selfContainerID
+	selfID := bo.self.ContainerID
 	selfNamespace := readSelfNamespace(ctx, socketPath, selfID, log)
 	envSvc := envs.NewService(st, aud, monitor, cfg.DockerHost, selfID, nil)
 	// The dashboard counts and the four lists read one snapshot of Docker, cached
@@ -1700,7 +1699,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, selfID, info.Path, log), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, log), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
