@@ -15,6 +15,7 @@ import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { janitorDefaults } from "@/test-janitor";
 import { makeMe } from "@/test-me";
+import { settled } from "@/test-settle";
 import { updateCheckDefaults } from "@/test-update-checks";
 
 // Settings > General and About (plan 26, D-03, D-04, D-60, D-61, PLAT-05).
@@ -1095,6 +1096,17 @@ describe("About tab", () => {
     renderAt("/settings/about");
     expect(await screen.findByText("Couldn't load the release check.")).toBeTruthy();
     expect(await within(await installed()).findByText(RUN_SENTENCE)).toBeTruthy();
+  });
+
+  it("reads the install again when the release on offer changes on the page (D-49)", async () => {
+    renderAt("/settings/about");
+    expect(await within(await installed()).findByText(RUN_SENTENCE)).toBeTruthy();
+    await act(() => settled(queryClient));
+    const installReads = () => calls.filter((c) => c.path === "/api/settings/install").length;
+    expect(installReads()).toBe(1);
+    releasesAnswer = () => Response.json({ ...NOT_A_RELEASE, offer: { version: "v0.5.0" } });
+    await act(() => queryClient.refetchQueries({ queryKey: ["settings", "releases"] }));
+    await waitFor(() => expect(installReads()).toBe(2));
   });
 
   // Arriving at #tierplan-updates, as the bell's link does: the section comes into view and its

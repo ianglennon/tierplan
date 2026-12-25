@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { QueryClientProvider } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   createMemoryHistory,
   createRootRoute,
@@ -9,12 +9,15 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { queryClient } from "@/api/query-client";
+import { IDLE_POLL_MS, releasesQuery } from "@/api/releases";
 import { InstallShape } from "@/features/settings/install-shape";
+import { useSelfUpdateRefresh } from "@/features/settings/use-self-update-refresh";
 import "@/i18n";
+import { settled, waitUnderFakeClock } from "@/test-settle";
 
 // The manual steps of "How TierPlan was installed" on Settings > About (SELF-01; D-09 to D-14, D-37,
 // D-38, D-44, D-49, D-53). The words are the UI spec's, written out in full. The commands are made up
@@ -315,15 +318,45 @@ const INTRO_FRESH = "Run the backup on the host where TierPlan runs.";
 const INTRO_IMAGE = "TierPlan can't write steps for this install. This is the image to move to.";
 const OLDER = "An older TierPlan won't start on a database that a newer one has changed.";
 
+// What the section above the install one reads: the release on offer.
+const CHECKED_AT = "2026-12-20T10:00:00Z";
+const RELEASES = {
+  enabled: true,
+  storedEnabled: true,
+  locked: false,
+  running: "v0.4.0",
+  unavailableReason: "",
+  offer: { version: "v0.5.0" } as { version: string } | null,
+  skip: null as { version: string; userName: string; at: string } | null,
+  blocked: null,
+  lastErrorCode: "",
+  lastCheckAt: CHECKED_AT,
+  lastOkAt: CHECKED_AT,
+  checking: false,
+};
+const SKIP = { version: "v0.5.0", userName: "Ada", at: CHECKED_AT };
+
 let installAnswer: () => Response | Promise<Response>;
+let releases: typeof RELEASES;
+let reads: { install: number; releases: number };
 
 beforeEach(() => {
   installAnswer = () => Response.json(DOCKER_RUN);
+  releases = RELEASES;
+  reads = { install: 0, releases: 0 };
   queryClient.setDefaultOptions({ queries: { retry: false } });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
-      if (new URL(req.url).pathname === "/api/settings/install") return installAnswer();
+      const path = new URL(req.url).pathname;
+      if (path === "/api/settings/install") {
+        reads.install += 1;
+        return installAnswer();
+      }
+      if (path === "/api/settings/releases") {
+        reads.releases += 1;
+        return Response.json(releases);
+      }
       return Response.json({}, { status: 404 });
     }),
   );
@@ -336,8 +369,8 @@ afterEach(() => {
 });
 
 // The section in a router, for its link to Settings > Backup.
-function renderSection() {
-  const root = createRootRoute({ component: InstallShape });
+function renderSection(component: () => React.ReactNode = InstallShape) {
+  const root = createRootRoute({ component });
   const backup = createRoute({
     getParentRoute: () => root,
     path: "/settings/backup",
@@ -347,7 +380,7 @@ function renderSection() {
     routeTree: root.addChildren([backup]),
     history: createMemoryHistory({ initialEntries: ["/"] }),
   });
-  render(
+  return render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
@@ -819,4 +852,198 @@ describe("How TierPlan was installed: links, copy buttons and long content", () 
       expect(text()).not.toMatch(/\b(click|press) Update\b|Update now/i);
     },
   );
+});
+
+// The section as About has it: under one that reads the release on offer, with the hook of the tab.
+function Page() {
+  useSelfUpdateRefresh();
+  useQuery(releasesQuery);
+  return <InstallShape />;
+}
+
+// Draws the page and waits until both reads have answered.
+async function opened(body: object = DOCKER_RUN) {
+  installAnswer = () => Response.json(body);
+  renderSection(Page);
+  await screen.findByRole("heading", { name: "One-click update" });
+  await act(() => settled(queryClient));
+}
+
+// The release on offer becomes what a check, a skip, an undo or the switch left behind.
+async function told(over: Partial<typeof RELEASES>) {
+  releases = { ...releases, ...over };
+  await act(() => queryClient.refetchQueries({ queryKey: releasesQuery.queryKey }));
+  await act(() => settled(queryClient));
+}
+
+// An answer the test gives when it chooses to.
+function held() {
+  let give: (response: Response) => void = () => {};
+  const promise = new Promise<Response>((resolve) => {
+    give = resolve;
+  });
+  return { answer: () => promise, give: (response: Response) => act(async () => give(response)) };
+}
+
+const heading = () => screen.getByRole("heading", { name: "How TierPlan was installed" });
+const announced = () => section().querySelector('[role="status"][aria-live="polite"]')?.textContent;
+const copyButton = (label: string) => screen.getByRole("button", { name: `Copy ${label}` });
+const failing = () => Response.json({}, { status: 500 });
+const LOAD_FAILED = "Couldn't load how TierPlan was installed.";
+
+describe("How TierPlan was installed: a release that changes on the page (D-49)", () => {
+  it("reads the install once for the first release answer", async () => {
+    await opened();
+    expect(reads).toEqual({ install: 1, releases: 1 });
+  });
+
+  it.each([
+    ["the switch is turned off", { enabled: false, offer: null }],
+    ["only the switch changes", { enabled: false }],
+    ["a check finds a newer release", { offer: { version: "v0.6.0" } }],
+    ["the offer goes away", { offer: null }],
+    ["the version is skipped", { skip: SKIP }],
+  ])("reads the install once again when %s", async (_what, over) => {
+    await opened();
+    installAnswer = () => Response.json(without("none_offered"));
+    await told(over);
+    await screen.findByText(NO_COMMAND[1][1]);
+    expect(reads.install).toBe(2);
+  });
+
+  it("reads it once again when the skip is undone", async () => {
+    releases = { ...RELEASES, skip: SKIP };
+    await opened(SKIPPED);
+    await told({ skip: null });
+    expect(reads.install).toBe(2);
+  });
+
+  it("does not read it again when only the check time changes", async () => {
+    await opened();
+    const later = "2026-12-20T16:00:00Z";
+    await told({ lastCheckAt: later, lastOkAt: later, checking: true });
+    expect(reads.releases).toBe(2);
+    expect(reads.install).toBe(1);
+  });
+
+  it("asks again when the offer changes while the first read is still out", async () => {
+    const first = held();
+    installAnswer = first.answer;
+    renderSection(Page);
+    await waitFor(() => expect(reads).toEqual({ install: 1, releases: 1 }));
+    await waitFor(() => expect(queryClient.getQueryData(releasesQuery.queryKey)).toBeTruthy());
+    installAnswer = () => Response.json(without("up_to_date"));
+    releases = { ...releases, offer: null };
+    await act(() => queryClient.refetchQueries({ queryKey: releasesQuery.queryKey }));
+    await screen.findByText(NO_COMMAND[0][1]);
+    // The answer of the first read comes late and changes nothing.
+    await first.give(Response.json(DOCKER_RUN));
+    await act(() => settled(queryClient));
+    expect(reads.install).toBe(2);
+    expect(section().querySelector("pre")).toBeNull();
+  });
+
+  it("keeps the old steps while the read is out, and replaces all of it when that fails", async () => {
+    await opened();
+    const next = held();
+    installAnswer = next.answer;
+    releases = { ...releases, offer: { version: "v0.6.0" } };
+    await act(() => queryClient.refetchQueries({ queryKey: releasesQuery.queryKey }));
+    await waitFor(() => expect(reads.install).toBe(2));
+    expect(stepItems()).toHaveLength(9);
+    expect(announced()).toBe("");
+
+    await next.give(failing());
+    await screen.findByText(LOAD_FAILED);
+    expect(section().querySelector("pre, ol, dl")).toBeNull();
+    expect(text()).not.toContain("One-click update");
+    expect(text()).not.toContain("TierPlan runs");
+    expect(announced()).toBe("");
+  });
+
+  it("leaves the focus on a copy button whose step is still there", async () => {
+    await opened();
+    const button = copyButton("the pull command");
+    button.focus();
+    installAnswer = () => Response.json(SKIPPED);
+    await told({ skip: SKIP });
+    await screen.findByText("You skipped this version. The steps are here if you want it.");
+    expect(document.activeElement).toBe(button);
+    expect(announced()).toBe("");
+  });
+
+  it.each([
+    ["a copy button whose step is gone", () => copyButton("the restart policy command"), NO_POLICY],
+    ["a code block that is gone", () => section().querySelector("pre") as HTMLElement, UNMANAGED],
+    ["a link that is gone", () => screen.getByRole("link", { name: /^Rolling back/ }), FRESH],
+    ["a copy button when there is no command", () => copyButton("the pull command"), without("x")],
+  ])("hands the focus of %s to the heading", async (_what, find, next) => {
+    await opened();
+    const element = find();
+    element.focus();
+    expect(document.activeElement).toBe(element);
+    installAnswer = () => Response.json(next);
+    await told({ offer: { version: "v0.6.0" } });
+    await waitFor(() => expect(element.isConnected).toBe(false));
+    expect(document.activeElement).toBe(heading());
+    expect(announced()).toBe("");
+  });
+
+  it("hands it to the heading when the read fails and takes the content away", async () => {
+    await opened();
+    copyButton("the pull command").focus();
+    installAnswer = failing;
+    await told({ offer: { version: "v0.6.0" } });
+    await screen.findByText(LOAD_FAILED);
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it("keeps track of the focus while the window is elsewhere", async () => {
+    await opened();
+    const button = copyButton("the restart policy command");
+    button.focus();
+    // What a browser sends when the window loses the focus: the element stays the active one.
+    fireEvent.focusOut(button);
+    installAnswer = () => Response.json(NO_POLICY);
+    await told({ offer: { version: "v0.6.0" } });
+    await waitFor(() => expect(button.isConnected).toBe(false));
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it("takes no focus from a person who had moved away", async () => {
+    await opened();
+    const button = copyButton("the restart policy command");
+    button.focus();
+    button.blur();
+    installAnswer = () => Response.json(NO_POLICY);
+    await told({ offer: { version: "v0.6.0" } });
+    await waitFor(() => expect(button.isConnected).toBe(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not read the install on a window focus, a reconnect or with time", async () => {
+    vi.useFakeTimers();
+    try {
+      renderSection(Page);
+      await waitUnderFakeClock(() => screen.getByRole("heading", { name: "One-click update" }));
+      await act(async () => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+        window.dispatchEvent(new Event("visibilitychange"));
+        window.dispatchEvent(new Event("focus"));
+        onlineManager.setOnline(false);
+        onlineManager.setOnline(true);
+      });
+      for (let minute = 0; minute < 10; minute += 1) {
+        await act(() => vi.advanceTimersByTimeAsync(IDLE_POLL_MS));
+      }
+      // The release check was read all the while, and told nothing new.
+      expect(reads.releases).toBeGreaterThan(5);
+      expect(reads.install).toBe(1);
+    } finally {
+      focusManager.setFocused(undefined);
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
 });
