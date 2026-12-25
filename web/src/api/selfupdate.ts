@@ -11,6 +11,7 @@ import type { components } from "@/api/schema";
 export const SELF_UPDATE_KEY = ["settings", "self-update"] as const;
 
 export type InstallInfo = components["schemas"]["SelfInstallBody"];
+export type ReadinessInfo = components["schemas"]["ReadinessBody"];
 
 // How this TierPlan was installed. The server reads it from its own container at each request. It is
 // asked for when About is opened and when a person asks again: never on a timer, a window focus or a
