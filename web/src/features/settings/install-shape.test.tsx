@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { focusManager, onlineManager, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { queryClient } from "@/api/query-client";
+import { SELF_UPDATE_KEY } from "@/api/selfupdate";
 import { InstallShape } from "@/features/settings/install-shape";
 import "@/i18n";
+import { settled } from "@/test-settle";
 
-// The section "How TierPlan was installed" of Settings > About (SELF-01; D-02, D-03, D-26, D-30).
+// The section "How TierPlan was installed" of Settings > About (SELF-01; D-02, D-03, D-25, D-26, D-30).
 // The sentences are the UI spec's, written out in full.
 
 const SOCKET = "/var/run/docker.sock";
@@ -268,5 +270,221 @@ describe("How TierPlan was installed: loading and long content", () => {
     expect(facts()[0]).toEqual(["Project", project]);
     expect(facts()[2]).toEqual(["Project folder", "<script>alert(2)</script>"]);
     expect(section().querySelector("img, script")).toBeNull();
+  });
+});
+
+const LOAD_FAILED = "Couldn't load how TierPlan was installed.";
+const RETRY = "Try again: read how TierPlan was installed";
+const ANNOUNCE_READING = "Reading the install details…";
+const ANNOUNCE_READ = `Install details read. ${RUN_SENTENCE}`;
+const UNREADABLE = { ...NOTHING, shape: "unreadable", reason: "engine_unreachable" };
+
+const failing = () =>
+  Response.json(
+    { status: 500 },
+    { status: 500, headers: { "Content-Type": "application/problem+json" } },
+  );
+// An answer the test gives when it chooses to.
+function held() {
+  let give: (response: Response) => void = () => {};
+  const promise = new Promise<Response>((resolve) => {
+    give = resolve;
+  });
+  return { answer: () => promise, give: (response: Response) => act(async () => give(response)) };
+}
+
+const reads = () => calls.filter((c) => c.path === "/api/settings/install").length;
+const heading = () => screen.getByRole("heading", { name: "How TierPlan was installed" });
+const announced = () => section().querySelector('[role="status"][aria-live="polite"]')?.textContent;
+const retryButton = () => screen.getByRole("button", { name: RETRY });
+// A read that nobody asked for with a press, as the one after a release change will be.
+const readAgain = () => act(() => queryClient.invalidateQueries({ queryKey: SELF_UPDATE_KEY }));
+
+async function failed() {
+  installAnswer = failing;
+  renderSection();
+  await screen.findByText(LOAD_FAILED);
+}
+
+// Presses the button that has the focus and waits for it to say that it is reading.
+async function pressRetry() {
+  const button = retryButton();
+  button.focus();
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await waitFor(() => expect(button.textContent).toBe("Reading…"));
+  return button;
+}
+
+describe("How TierPlan was installed: a read that fails", () => {
+  it("shows an alert with Try again in place of the content", async () => {
+    await failed();
+    expect(within(section()).getByRole("alert").textContent).toContain(LOAD_FAILED);
+    expect(retryButton().textContent).toBe("Try again");
+    expect(retryButton().className).toContain("h-11");
+    expect(retryButton().className).toContain("md:h-8");
+    expect(heading()).toBeTruthy();
+    expect(section().textContent).toContain(
+      "Read from TierPlan's own container. Nothing on the host is changed.",
+    );
+    expect(section().querySelector("dl")).toBeNull();
+    // Nothing is announced and no focus is moved on a load: the alert announces itself.
+    expect(announced()).toBe("");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("reads once on Try again, keeps the focus while it does, and then hands it to the heading", async () => {
+    await failed();
+    const next = held();
+    installAnswer = next.answer;
+    const button = await pressRetry();
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(false);
+    expect(button.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(document.activeElement).toBe(button);
+    expect(announced()).toBe(ANNOUNCE_READING);
+    await waitFor(() => expect(reads()).toBe(2));
+    fireEvent.click(button);
+
+    await next.give(Response.json(DOCKER_RUN));
+    await screen.findByText(RUN_SENTENCE);
+    await act(() => settled(queryClient));
+    expect(reads()).toBe(2);
+    expect(within(section()).queryByRole("button")).toBeNull();
+    expect(within(section()).queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(heading());
+    await waitFor(() => expect(announced()).toBe(ANNOUNCE_READ));
+  });
+
+  it("keeps the alert and the focus when the read fails again, and clears the announcement", async () => {
+    await failed();
+    const next = held();
+    installAnswer = next.answer;
+    const button = await pressRetry();
+    await next.give(failing());
+    await waitFor(() => expect(button.textContent).toBe("Try again"));
+    expect(screen.getByText(LOAD_FAILED)).toBeTruthy();
+    expect(button.getAttribute("aria-disabled")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    await waitFor(() => expect(announced()).toBe(""));
+  });
+
+  it("leaves the focus where the person put it while the read was out", async () => {
+    await failed();
+    const next = held();
+    installAnswer = next.answer;
+    await pressRetry();
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    elsewhere.focus();
+    await next.give(Response.json(DOCKER_RUN));
+    await screen.findByText(RUN_SENTENCE);
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("takes a shape away when a later read of it fails, without announcing anything", async () => {
+    await drawn(DOCKER_RUN, RUN_SENTENCE);
+    installAnswer = failing;
+    await readAgain();
+    await screen.findByText(LOAD_FAILED);
+    expect(screen.queryByText(RUN_SENTENCE)).toBeNull();
+    expect(section().querySelector("dl")).toBeNull();
+    expect(announced()).toBe("");
+
+    // And Try again brings it back.
+    installAnswer = answer(DOCKER_RUN);
+    await pressRetry();
+    await screen.findByText(RUN_SENTENCE);
+    expect(screen.queryByText(LOAD_FAILED)).toBeNull();
+    expect(document.activeElement).toBe(heading());
+  });
+});
+
+describe("How TierPlan was installed: Try again where the shape could not be read", () => {
+  it("is under the reason, and hands the focus to the heading once the install is read", async () => {
+    await drawn(UNREADABLE, UNREADABLE_SENTENCE);
+    expect(within(section()).queryByRole("alert")).toBeNull();
+    const next = held();
+    installAnswer = next.answer;
+    const button = await pressRetry();
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(button);
+    // The old content stays while the read is out.
+    expect(screen.getByText(UNREADABLE_SENTENCE)).toBeTruthy();
+    await next.give(Response.json(DOCKER_RUN));
+    await screen.findByText(RUN_SENTENCE);
+    expect(within(section()).queryByRole("button")).toBeNull();
+    expect(document.activeElement).toBe(heading());
+    await waitFor(() => expect(announced()).toBe(ANNOUNCE_READ));
+  });
+
+  it("announces the same answer again, and keeps the focus on the button", async () => {
+    await drawn(UNREADABLE, UNREADABLE_SENTENCE);
+    const next = held();
+    installAnswer = next.answer;
+    const button = await pressRetry();
+    await next.give(Response.json(UNREADABLE));
+    await waitFor(() => expect(announced()).toBe(`Install details read. ${UNREADABLE_SENTENCE}`));
+    expect(button.textContent).toBe("Try again");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("gives way to the alert when the read fails, with the focus on the heading", async () => {
+    await drawn(UNREADABLE, UNREADABLE_SENTENCE);
+    installAnswer = failing;
+    await pressRetry();
+    await screen.findByText(LOAD_FAILED);
+    expect(screen.queryByText(UNREADABLE_SENTENCE)).toBeNull();
+    expect(document.activeElement).toBe(heading());
+    await waitFor(() => expect(announced()).toBe(""));
+  });
+
+  it("reads everything the server says about its own update, the readiness too", async () => {
+    const readiness = vi.fn(async () => "ready");
+    function Readiness() {
+      useQuery({ queryKey: [...SELF_UPDATE_KEY, "readiness"], queryFn: readiness });
+      return null;
+    }
+    installAnswer = answer(UNREADABLE);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <InstallShape />
+        <Readiness />
+      </QueryClientProvider>,
+    );
+    await screen.findByText(UNREADABLE_SENTENCE);
+    await act(() => settled(queryClient));
+    expect(readiness).toHaveBeenCalledTimes(1);
+    fireEvent.click(retryButton());
+    await waitFor(() => expect(readiness).toHaveBeenCalledTimes(2));
+    await act(() => settled(queryClient));
+    expect(reads()).toBe(2);
+  });
+});
+
+describe("How TierPlan was installed: when it is read", () => {
+  it("announces nothing and moves no focus on a load or on a read nobody pressed for", async () => {
+    await drawn(DOCKER_RUN, RUN_SENTENCE);
+    expect(announced()).toBe("");
+    installAnswer = answer(COMPOSE);
+    await readAgain();
+    await screen.findByText(COMPOSE_SENTENCE);
+    expect(announced()).toBe("");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("does not read again on a window focus or a reconnect", async () => {
+    await drawn(DOCKER_RUN, RUN_SENTENCE);
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+      window.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("focus"));
+      onlineManager.setOnline(false);
+      onlineManager.setOnline(true);
+    });
+    await act(() => settled(queryClient));
+    expect(reads()).toBe(1);
+    focusManager.setFocused(undefined);
   });
 });

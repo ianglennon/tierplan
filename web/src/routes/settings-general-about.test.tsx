@@ -96,6 +96,20 @@ let settings: SettingsState;
 let patchAnswer: (body: Record<string, unknown>) => Response | Promise<Response>;
 let noticesAnswer: () => Response;
 let releasesAnswer: () => Response;
+let installAnswer: () => Response;
+// An install as the server reads it, so that the section of About has a shape to show.
+const DOCKER_RUN = {
+  shape: "docker_run",
+  reason: "",
+  socketPath: "/var/run/docker.sock",
+  stack: "",
+  project: "",
+  service: "",
+  container: "tierplan",
+  node: null,
+  projectDir: "",
+  image: "ghcr.io/ianglennon/tierplan:0.5.0",
+};
 // A build that is not a release, so the TierPlan updates section draws no button.
 const NOT_A_RELEASE = {
   enabled: false,
@@ -127,6 +141,7 @@ beforeEach(() => {
   patchAnswer = applyPatch;
   noticesAnswer = () => Response.json(NOTICES);
   releasesAnswer = () => Response.json(NOT_A_RELEASE);
+  installAnswer = () => Response.json(DOCKER_RUN);
   bellItems = null;
   setCsrfToken(null);
   vi.stubGlobal(
@@ -175,6 +190,8 @@ beforeEach(() => {
         return Response.json({ enabled: true, storedEnabled: true, locked: false });
       // The TierPlan updates section of About (plan 50-17): unanswered, its own alert joins the page.
       if (path === "/api/settings/releases") return releasesAnswer();
+      // The same for How TierPlan was installed (plan 51-02).
+      if (path === "/api/settings/install") return installAnswer();
       if (path === "/api/warnings" && bellItems) return Response.json({ items: bellItems });
       if (path === "/api/version") {
         return Response.json({
@@ -935,6 +952,9 @@ describe("General tab: ingress hostnames", () => {
 });
 
 describe("About tab", () => {
+  const follows = (a: Node, b: Node) =>
+    Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
   it("shows the version, the commit linked to its source tree, the licence and the source link", async () => {
     renderAt("/settings/about");
     expect(await screen.findByText("v0.1.0 (0123456)")).toBeTruthy();
@@ -967,8 +987,6 @@ describe("About tab", () => {
     // Document order: Build, then the credits, then the third-party notices.
     const notices = await screen.findByRole("region", { name: "Third-party notices list" });
     const build = await screen.findByText("v0.1.0 (0123456)");
-    const follows = (a: Node, b: Node) =>
-      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(build, region)).toBe(true);
     expect(follows(region, notices)).toBe(true);
 
@@ -1027,14 +1045,53 @@ describe("About tab", () => {
     const updates = await screen.findByRole("region", { name: "TierPlan updates" });
     const build = await screen.findByText("v0.1.0 (0123456)");
     const credits = await screen.findByRole("region", { name: "Vulnerability data" });
-    const follows = (a: Node, b: Node) =>
-      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(build, updates)).toBe(true);
     expect(follows(updates, credits)).toBe(true);
     expect(
       await within(updates).findByText("This build doesn't check for new releases."),
     ).toBeTruthy();
     expect(within(updates).queryByRole("button")).toBeNull();
+  });
+
+  const installed = () => screen.findByRole("region", { name: "How TierPlan was installed" });
+  const RUN_SENTENCE = "TierPlan runs as a single container (docker run).";
+
+  it.each([
+    ["an instance admin", ADMIN],
+    ["a reader", READER],
+  ])(
+    "puts How TierPlan was installed between TierPlan updates and the vulnerability data for %s (D-24)",
+    async (_who, who) => {
+      me = who;
+      renderAt("/settings/about");
+      const install = await installed();
+      const updates = await screen.findByRole("region", { name: "TierPlan updates" });
+      const credits = await screen.findByRole("region", { name: "Vulnerability data" });
+      expect(updates.nextElementSibling).toBe(install);
+      expect(follows(install, credits)).toBe(true);
+      expect(await within(install).findByText(RUN_SENTENCE)).toBeTruthy();
+    },
+  );
+
+  it("keeps TierPlan updates and the build list when the install cannot be read (D-26)", async () => {
+    installAnswer = () => Response.json({}, { status: 500 });
+    renderAt("/settings/about");
+    const install = await installed();
+    expect(
+      await within(install).findByText("Couldn't load how TierPlan was installed."),
+    ).toBeTruthy();
+    expect(await screen.findByText("v0.1.0 (0123456)")).toBeTruthy();
+    const updates = screen.getByRole("region", { name: "TierPlan updates" });
+    expect(
+      await within(updates).findByText("This build doesn't check for new releases."),
+    ).toBeTruthy();
+  });
+
+  it("shows how TierPlan was installed when the release check cannot be read (D-26)", async () => {
+    releasesAnswer = () => Response.json({}, { status: 500 });
+    renderAt("/settings/about");
+    expect(await screen.findByText("Couldn't load the release check.")).toBeTruthy();
+    expect(await within(await installed()).findByText(RUN_SENTENCE)).toBeTruthy();
   });
 
   // Arriving at #tierplan-updates, as the bell's link does: the section comes into view and its
