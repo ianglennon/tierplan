@@ -583,6 +583,9 @@ describe("Check now", () => {
     stateAnswer = answer(body);
     await advance(2000);
     await waitUnderFakeClock(() => expect(checkButton()?.textContent).toBe("Check now"));
+    // The button can be drawn before the effect that announces the end and reads the news again has
+    // run. act runs what is left of the render, and so what is asserted next is not a race.
+    await advance(0);
   };
 
   it("asks for a check and reads the state every 2 seconds until it is over", async () => {
@@ -619,7 +622,9 @@ describe("Check now", () => {
     expect(reads()).toBe(before + 1);
     expect(button.getAttribute("aria-disabled")).toBeNull();
     expect(document.activeElement).toBe(button);
-    expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available.");
+    await waitUnderFakeClock(() =>
+      expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available."),
+    );
     expect(stale()).toEqual(STALE);
 
     // The check is over: the state is not read every 2 seconds any more.
@@ -670,7 +675,9 @@ describe("Check now", () => {
     fakeClock();
     await press();
     await finish({ ...UP_TO_DATE, lastOkAt: OK_AT, lastErrorCode: "registry_refused" });
-    expect(announced()).toBe("Check failed. ghcr.io refused the request.");
+    await waitUnderFakeClock(() =>
+      expect(announced()).toBe("Check failed. ghcr.io refused the request."),
+    );
     expect(toastError).not.toHaveBeenCalled();
     expect(toastInfo).not.toHaveBeenCalled();
     expect(sectionElement().querySelector('[role="alert"]')).toBeNull();
@@ -696,7 +703,9 @@ describe("Check now", () => {
     fakeClock();
     await press();
     await finish(found);
-    expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available.");
+    await waitUnderFakeClock(() =>
+      expect(announced()).toBe("Check finished. TierPlan v0.4.0 is available."),
+    );
   });
 
   it.each([
@@ -712,7 +721,7 @@ describe("Check now", () => {
     expect(announced()).toBe("Checking for new releases…");
     // As after a restart of the server: nothing runs, and nothing was stored.
     await finish(body);
-    expect(announced()).toBe("");
+    await waitUnderFakeClock(() => expect(announced()).toBe(""));
   });
 
   it("shows a check the server started by itself, and announces nothing", async () => {
