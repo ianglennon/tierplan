@@ -11,11 +11,14 @@ import { InstallShape } from "@/features/settings/install-shape";
 import "@/i18n";
 import { settled } from "@/test-settle";
 
-// The section "How TierPlan was installed" of Settings > About (SELF-01; D-02, D-03, D-25, D-26, D-30).
+// The section "How TierPlan was installed" of Settings > About (SELF-01; D-02, D-03, D-07, D-08, D-25,
+// D-26, D-30, D-50).
 // The sentences are the UI spec's, written out in full.
 
 const SOCKET = "/var/run/docker.sock";
 const IMAGE = "ghcr.io/ianglennon/tierplan:0.5.0";
+// An install that can be updated in one click.
+const CAPABLE = { verdict: "yes", reasons: [], partial: false };
 // A plain body of its own, so that a field added to the route changes nothing here.
 const NOTHING = {
   reason: "",
@@ -27,6 +30,9 @@ const NOTHING = {
   node: null,
   projectDir: "",
   image: "",
+  capability: CAPABLE,
+  manual: null,
+  noCommand: "up_to_date",
 };
 const MANAGER = { name: "swarm-01", role: "manager" };
 // Each known shape comes with more than its rows show, so that a row too many is seen.
@@ -96,13 +102,17 @@ async function drawn(body: object, sentence: string) {
 }
 
 const section = () => screen.getByRole("region", { name: "How TierPlan was installed" });
+const follows = (a: Node, b: Node) =>
+  Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 const facts = () =>
   Array.from(section().querySelectorAll("dt"), (dt) => [
     dt.textContent,
     dt.nextElementSibling?.textContent,
   ]);
-// Every paragraph under the description: the shape sentence and, without a shape, its reason.
-const lines = () => Array.from(section().querySelectorAll("p"), (p) => p.textContent).slice(1);
+// The paragraphs of the block under the description: the shape sentence and, without a shape, its
+// reason.
+const lines = () =>
+  Array.from(section().children[1]?.querySelectorAll("p") ?? [], (p) => p.textContent);
 
 const STACK_SENTENCE = "TierPlan runs as a swarm service from a stack.";
 const SERVICE_SENTENCE = "TierPlan runs as a swarm service that isn't part of a stack.";
@@ -486,5 +496,211 @@ describe("How TierPlan was installed: when it is read", () => {
     await act(() => settled(queryClient));
     expect(reads()).toBe(1);
     focusManager.setFocused(undefined);
+  });
+});
+
+const YES = "This install supports one-click updates.";
+const NO = "This install doesn't support one-click updates.";
+const UNKNOWN = "TierPlan can't tell whether this install supports one-click updates.";
+const NOT_READ = "Part of the install couldn't be read.";
+const MAY_BE_MORE = "Part of the install couldn't be read, so there may be more reasons.";
+const WORKER = "A worker can't read the service, so there may be other reasons about the service.";
+const BY_HAND = "You can still update it by hand.";
+
+const reason = (code: string, over: { node?: string; dir?: string; path?: string } = {}) => ({
+  code,
+  node: "",
+  dir: "",
+  path: "",
+  ...over,
+});
+const refused = (reasons: ReturnType<typeof reason>[], partial = false) => ({
+  verdict: "no",
+  reasons,
+  partial,
+});
+const UNKNOWN_VERDICT = { verdict: "unknown", reasons: [], partial: true };
+
+const items = () =>
+  within(section())
+    .queryAllByRole("listitem")
+    .map((li) => Array.from(li.querySelectorAll("p"), (p) => p.textContent));
+const text = () => section().textContent ?? "";
+
+// The words of every reason: the eight codes of the server, unmanaged once for each of its three
+// reasons. A node, a folder or the socket is named where the sentence says it.
+const NO_CONTAINER = "TierPlan can't find its own container to replace.";
+const RESTORE = "Take a backup, then restore it into an install with a named volume at /data.";
+const CAPABILITY_REASONS = [
+  {
+    code: "unmanaged",
+    body: { shape: "unmanaged", reason: "not_in_container" },
+    why: NO_CONTAINER,
+    fix: "Run TierPlan from its container image.",
+  },
+  {
+    code: "unmanaged",
+    body: { shape: "unmanaged", reason: "no_socket" },
+    extra: { path: SOCKET },
+    why: NO_CONTAINER,
+    fix: `Mount the Docker socket at ${SOCKET}, or set DOCKER_HOST to where it is.`,
+  },
+  {
+    code: "unmanaged",
+    body: { shape: "unmanaged", reason: "container_unknown" },
+    why: NO_CONTAINER,
+    fix: "Run TierPlan as a Docker container, with the socket of the engine that runs it.",
+  },
+  {
+    code: "swarm_worker",
+    extra: { node: "swarm-02" },
+    why: "TierPlan runs on swarm-02, a swarm worker. Only a manager can update a service.",
+    fix: "To move it, take a backup and restore it into a service pinned to a manager.",
+  },
+  {
+    code: "swarm_replicas",
+    why: "The service doesn't run exactly one replica. TierPlan's database allows one writer.",
+    fix: "Run it as a replicated service with 1 replica.",
+  },
+  {
+    code: "swarm_not_pinned",
+    extra: { node: "swarm-01" },
+    why: "The service isn't pinned to the node that holds its data. Swarm could start it on another node with an empty volume.",
+    fix: "Add a placement constraint that names this node alone, such as node.hostname == swarm-01.",
+  },
+  {
+    code: "auto_remove",
+    extra: { dir: "/data" },
+    why: "The container was started with --rm, so stopping it deletes it. There would be no way back.",
+    fix: "Take a backup, then start TierPlan again without --rm, with /data on a named volume.",
+  },
+  {
+    code: "data_not_mounted",
+    extra: { dir: "/data" },
+    why: "The data directory /data isn't on a volume or a bind mount. A new container would start empty.",
+    fix: RESTORE,
+  },
+  {
+    code: "data_tmpfs",
+    extra: { dir: "/data" },
+    why: "The data directory /data is on tmpfs, which is memory. A new container would start empty.",
+    fix: RESTORE,
+  },
+  {
+    code: "data_anonymous",
+    extra: { dir: "/data" },
+    why: "The data directory /data is on an anonymous volume, which is easy to lose.",
+    fix: RESTORE,
+  },
+];
+
+describe("How TierPlan was installed: one-click update", () => {
+  it("says that an install supports it, with no list and nothing under it", async () => {
+    await drawn(DOCKER_RUN, RUN_SENTENCE);
+    expect(screen.getByRole("heading", { name: "One-click update" }).tagName).toBe("H3");
+    expect(screen.getByText(YES).className).toContain("font-semibold");
+    expect(within(section()).queryByRole("list")).toBeNull();
+    expect(text()).not.toContain(BY_HAND);
+    expect(text()).not.toContain("couldn't be read");
+    expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  it.each(CAPABILITY_REASONS)(
+    "says why and what to do for $code $body.reason",
+    async ({ code, body, extra, why, fix }) => {
+      const shape = body ? { ...NOTHING, ...body } : STACK;
+      await drawn({ ...shape, capability: refused([reason(code, extra)]) }, NO);
+      expect(items()).toEqual([[why, fix]]);
+      const [, muted] = Array.from(within(section()).getByRole("listitem").querySelectorAll("p"));
+      expect(muted?.className).toContain("text-muted-foreground");
+    },
+  );
+
+  it("has words for each of the eight codes of the server", () => {
+    expect(new Set(CAPABILITY_REASONS.map((c) => c.code))).toEqual(
+      new Set([
+        "unmanaged",
+        "swarm_worker",
+        "swarm_replicas",
+        "swarm_not_pinned",
+        "auto_remove",
+        "data_not_mounted",
+        "data_tmpfs",
+        "data_anonymous",
+      ]),
+    );
+  });
+
+  it("lists every reason in the server's order, then says that it can be updated by hand", async () => {
+    const reasons = [
+      reason("swarm_not_pinned", { node: "swarm-01" }),
+      reason("swarm_replicas"),
+      reason("data_tmpfs", { dir: "/data" }),
+    ];
+    await drawn({ ...STACK, capability: refused(reasons) }, NO);
+    expect(items().map(([why]) => why?.slice(0, 26))).toEqual([
+      "The service isn't pinned t",
+      "The service doesn't run ex",
+      "The data directory /data i",
+    ]);
+    const list = within(section()).getByRole("list");
+    expect(follows(list, screen.getByText(BY_HAND))).toBe(true);
+    expect(text()).not.toContain("couldn't be read");
+    expect(text()).not.toContain(WORKER);
+    // A refusal is text: no alert, no icon, and nothing to press (D-09).
+    expect(within(section()).queryByRole("alert")).toBeNull();
+    expect(list.querySelector("svg")).toBeNull();
+    expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  it("says that there may be more reasons when part of the install could not be read", async () => {
+    await drawn({ ...STACK, capability: refused([reason("swarm_replicas")], true) }, NO);
+    expect(screen.getByText(MAY_BE_MORE)).toBeTruthy();
+    expect(screen.getByText(BY_HAND)).toBeTruthy();
+    expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  it("says on a worker that there may be other reasons about the service (D-50)", async () => {
+    const capability = refused([reason("swarm_worker", { node: "swarm-02" })]);
+    await drawn({ ...STACK, capability }, NO);
+    expect(screen.getByText(WORKER)).toBeTruthy();
+  });
+
+  it("can't tell when nothing speaks against it but not everything was read", async () => {
+    await drawn({ ...STACK, capability: UNKNOWN_VERDICT }, UNKNOWN);
+    expect(screen.getByText(NOT_READ)).toBeTruthy();
+    expect(within(section()).queryByRole("list")).toBeNull();
+    expect(text()).not.toContain(BY_HAND);
+    const next = held();
+    installAnswer = next.answer;
+    const button = await pressRetry();
+    expect(document.activeElement).toBe(button);
+    await next.give(Response.json(STACK));
+    await screen.findByText(YES);
+    expect(within(section()).queryByRole("button")).toBeNull();
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it("can't tell for a verdict it has no words for", async () => {
+    await drawn({ ...STACK, capability: { ...CAPABLE, verdict: "later" } }, UNKNOWN);
+    expect(text()).not.toContain("later");
+  });
+
+  it("offers one Try again in a section whose shape could not be read", async () => {
+    await drawn({ ...UNREADABLE, capability: UNKNOWN_VERDICT }, UNKNOWN);
+    expect(screen.getByText(NOT_READ)).toBeTruthy();
+    expect(within(section()).getAllByRole("button")).toHaveLength(1);
+    expect(retryButton()).toBeTruthy();
+  });
+
+  it.each([
+    ["a code from a newer server", "a_new_code", STACK],
+    ["unmanaged for a reason it does not know", "unmanaged", { ...NOTHING, shape: "unmanaged" }],
+  ])("gives the general reason for %s", async (_what, code, body) => {
+    await drawn({ ...body, capability: refused([reason(code)]) }, NO);
+    expect(items()).toEqual([
+      [`TierPlan found a reason it has no words for (${code}).`, "See the upgrade guide."],
+    ]);
+    expect(text()).not.toContain("settings.");
   });
 });

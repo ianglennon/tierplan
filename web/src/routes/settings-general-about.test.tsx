@@ -109,6 +109,9 @@ const DOCKER_RUN = {
   node: null,
   projectDir: "",
   image: "ghcr.io/ianglennon/tierplan:0.5.0",
+  capability: { verdict: "yes", reasons: [], partial: false },
+  manual: null,
+  noCommand: "up_to_date",
 };
 // A build that is not a release, so the TierPlan updates section draws no button.
 const NOT_A_RELEASE = {
