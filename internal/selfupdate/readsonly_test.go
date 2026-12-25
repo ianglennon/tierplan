@@ -5,6 +5,7 @@ package selfupdate
 
 import (
 	"log/slog"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -33,6 +34,10 @@ func allowedReads(in *install) map[string]string {
 		"the image of the offer":  "GET /images/ghcr.io/ianglennon/tierplan@" + offeredRelease().Digest + "/json",
 		"the swarm nodes":         "GET /nodes",
 		"the probe of the socket": probeLine,
+	}
+	// Only for an install whose data mounts the names do not settle (D-40).
+	if in.asks {
+		list["the file in the data directory"] = "HEAD /containers/" + in.doc.ID + "/archive"
 	}
 	for _, m := range in.doc.Mounts {
 		if m.Destination == configuredDataDir {
@@ -70,15 +75,30 @@ func times(lines []string, line string) int {
 // readers of a whole server would add requests of their own.
 func TestReadsOnly(t *testing.T) {
 	needed, used := map[string]bool{}, map[string]bool{}
-	for _, name := range recordings {
+	// Every recorded install, and one more whose data mounts only the engine can tell apart.
+	const unsettled = "a bind mount that the names do not settle"
+	for _, name := range append(slices.Clone(recordings), unsettled) {
 		t.Run(name, func(t *testing.T) {
-			in := goodInstall(t, name)
+			var in *install
+			f := allGood()
+			var files map[string]dockertest.FakeFile
+			if name != unsettled {
+				in = goodInstall(t, name)
+			} else {
+				in = goodInstall(t, "docker-run.json")
+				in.asks = true
+				dir, _, same := ownData(t)
+				withoutDataMount(in)
+				in.doc.Mounts = append(in.doc.Mounts, bindAt("/opt/appdata/tierplan", dir))
+				files = map[string]dockertest.FakeFile{filepath.Join(dir, "tierplan.db"): same}
+				f.options = func(o *Options) { o.DataDir, o.MountInfo = dir, ownLine("/mnt/disk1/tp", dir, "ext4") }
+			}
 			withImage(in)
 			withPulled(in)
 			// A container beside TierPlan's, which no reading may look at or touch.
 			in.engine.Containers = []dockertest.FakeContainer{{ID: "bystander", Names: []string{"/bystander"}, State: "running"}}
-			fake := engineWith(t, in.doc, in.engine)
-			s := allGood().service(in, fake, slog.New(slog.DiscardHandler))
+			fake := engineWithFiles(t, in.doc, in.engine, files)
+			s := f.service(in, fake, slog.New(slog.DiscardHandler))
 
 			if got := s.Install(testsupport.Context(t)); got.Manual == nil {
 				t.Fatalf("there is no manual, so not all that Install reads was read: %s", got.NoCommand)
@@ -130,15 +150,15 @@ func TestReadsOnly(t *testing.T) {
 			t.Errorf("no install needed %q: take it off the list", what)
 		}
 	}
-	for _, what := range []string{"the data volume", "the swarm service"} {
+	for _, what := range []string{"the data volume", "the swarm service", "the file in the data directory"} {
 		if !needed[what] {
-			t.Errorf("no recorded install has %q", what)
+			t.Errorf("no install has %q", what)
 		}
 	}
 
 	t.Run("what is not on the list is seen", func(t *testing.T) {
 		in := goodInstall(t, "docker-run.json")
-		bad := []string{"POST /containers/" + in.doc.ID + "/stop", "GET /containers/OTHER/json"}
+		bad := []string{"POST /containers/" + in.doc.ID + "/stop", "GET /containers/OTHER/json", "HEAD /containers/" + in.doc.ID + "/archive"}
 		if got := unlisted(append([]string{probeLine, "GET /info"}, bad...), allowedReads(in)); !slices.Equal(got, bad) {
 			t.Errorf("unlisted = %q, want %q", got, bad)
 		}

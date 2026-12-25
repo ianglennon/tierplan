@@ -64,6 +64,12 @@ type FakeInspect struct {
 	// state and the container's own labels, which the FakeContainer carries, are put into it when it
 	// leaves them empty, so one fake container can stand for a whole stack.
 	Document *container.InspectResponse
+	// Files are the files whose stat the container answers, by their path (fake_archive.go). ArchiveStatus, when set,
+	// is the status every such question gets instead, as a socket proxy refuses it. OnArchiveStat, when set, runs
+	// before each answer.
+	Files         map[string]FakeFile
+	ArchiveStatus int
+	OnArchiveStat func()
 }
 
 // serveInspect answers GET /containers/{id}/json with the restart policy, the

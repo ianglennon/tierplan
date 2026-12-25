@@ -51,9 +51,15 @@ func recorded(t *testing.T, name string) container.InspectResponse {
 // engineWith is a fake engine whose first container answers its inspect with doc, followed by those of cfg.
 func engineWith(t *testing.T, doc container.InspectResponse, cfg dockertest.FakeConfig) *dockertest.Fake {
 	t.Helper()
+	return engineWithFiles(t, doc, cfg, nil)
+}
+
+// engineWithFiles is engineWith for a container that has files.
+func engineWithFiles(t *testing.T, doc container.InspectResponse, cfg dockertest.FakeConfig, files map[string]dockertest.FakeFile) *dockertest.Fake {
+	t.Helper()
 	cfg.Containers = append([]dockertest.FakeContainer{{
 		ID: doc.ID, Names: []string{doc.Name}, Image: doc.Config.Image, State: "running",
-		Inspect: dockertest.FakeInspect{Document: &doc},
+		Inspect: dockertest.FakeInspect{Document: &doc, Files: files},
 	}}, cfg.Containers...)
 	return dockertest.NewFake(t, cfg)
 }

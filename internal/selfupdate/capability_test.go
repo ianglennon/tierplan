@@ -31,6 +31,8 @@ type install struct {
 	engine dockertest.FakeConfig
 	// selfID and socketSuffix change what the server knows of itself.
 	selfID, socketSuffix string
+	// asks is that the names of the data mounts do not settle which container the engine answered with.
+	asks bool
 }
 
 // goodInstall is the recorded install of testdata/name in its good form: the engine has its volumes, and for a swarm

@@ -47,7 +47,8 @@ func documentWith(tmpfs []string, mounts ...container.MountPoint) container.Insp
 }
 
 // The container the engine answered with is the server's own only when its data mount is the one the server sees
-// (D-40). Where the two cannot be compared, the engine is trusted.
+// (D-40). This is what the names of the two mounts say, which is the answer when they settle it and when the engine
+// cannot be asked (TestOwnContainerAskedForItsDatabase).
 func TestOwnDataMount(t *testing.T) {
 	const volumes = "/var/lib/docker/volumes/"
 	for _, tc := range []struct {
@@ -121,12 +122,12 @@ func TestOwnDataMount(t *testing.T) {
 			documentWith(nil, volumeAt("other-data", "/data")), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			same, own, theirs := ownDataMount(tc.mountinfo, tc.dataDir, tc.document, dataMount{})
-			if same != tc.same {
-				t.Errorf("ownDataMount = %t (own %q, container %q), want %t", same, own, theirs, tc.same)
+			got := ownDataMount(tc.mountinfo, tc.dataDir, tc.document, dataMount{})
+			if got.same != tc.same {
+				t.Errorf("ownDataMount = %+v, want same %t", got, tc.same)
 			}
-			if !same && (own == "" || theirs == "") {
-				t.Errorf("a difference names own %q and container %q, want both, for the log", own, theirs)
+			if !got.same && (got.own == "" || got.theirs == "") {
+				t.Errorf("a difference names own %q and container %q, want both, for the log", got.own, got.theirs)
 			}
 		})
 	}
@@ -145,10 +146,10 @@ func TestOwnDataMount(t *testing.T) {
 			t.Fatal(err)
 		}
 		mountinfo := ownRootFS + ownLine(volumes+"tp-data/_data", target, "ext4")
-		if same, _, _ := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("tp-data", target)), dataMount{}); !same {
+		if same := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("tp-data", target)), dataMount{}).same; !same {
 			t.Error("the same volume is not found through the link")
 		}
-		if same, _, _ := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("other-data", target)), dataMount{}); same {
+		if same := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("other-data", target)), dataMount{}).same; same {
 			t.Error("another volume is taken for the own one: the link was not followed")
 		}
 	})

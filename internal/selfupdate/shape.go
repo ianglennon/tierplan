@@ -181,9 +181,15 @@ func (s *Service) read(ctx context.Context) Install {
 	}
 	// The engine may have answered with another container, whose network the server shares (D-40).
 	data := s.dataMountOf(ctx, cli, doc, s.o.DataDir)
-	if same, own, theirs := ownDataMount(s.o.MountInfo, s.o.DataDir, doc, data); !same {
+	match := ownDataMount(s.o.MountInfo, s.o.DataDir, doc, data)
+	if match.open {
+		if same, answered := s.sameOwnFile(ctx, cli); answered {
+			match.same = same
+		}
+	}
+	if !match.same {
 		s.o.Log.Info("the container the engine knows by TierPlan's ID does not hold the data directory as this process does",
-			"data_dir", s.o.DataDir, "own_mount", own, "container_mount", theirs)
+			"data_dir", s.o.DataDir, "own_mount", match.own, "container_mount", match.theirs)
 		return Install{Shape: Unmanaged, Reason: ContainerUnknown, SocketPath: s.o.SocketPath}
 	}
 	in, err := shapeOf(doc)
