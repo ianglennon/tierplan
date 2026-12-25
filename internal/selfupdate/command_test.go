@@ -298,6 +298,8 @@ func TestManualKeepsTheData(t *testing.T) {
 		{"an anonymous volume of a service", "swarm-service.json", anonymousData},
 		{"an anonymous volume on a worker", "swarm-worker.json", anonymousData},
 		{"a compose project on tmpfs", "compose.json", onTmpfs},
+		{"a compose project with --rm", "compose.json", removedOnExit},
+		{"a compose project without a mount", "compose.json", withoutDataMount},
 		{"a stack without a mount", "swarm-stack.json", withoutDataMount},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,6 +340,17 @@ func TestManualKeepsTheData(t *testing.T) {
 		m := manualOf(t, in.withRelease(t, answering(offeredRelease(), nil)))
 		if m.Block != BlockUpdate || !slices.Contains(lines(commandFor(m, StepRun), "-v"), "-v tp51-rec-run-data:/data") {
 			t.Errorf("block %q, run step:\n%s", m.Block, commandFor(m, StepRun))
+		}
+	})
+
+	// compose gives the new container the anonymous volume of the old one.
+	t.Run("an anonymous volume of a compose project", func(t *testing.T) {
+		in := goodInstall(t, "compose.json")
+		anonymousData(in)
+		m := manualOf(t, in.withRelease(t, answering(offeredRelease(), nil)))
+		want := []StepKind{"backup", "edit_image", "compose_pull", "compose_up", "logs"}
+		if m.Block != BlockUpdate || !slices.Equal(kinds(m), want) {
+			t.Errorf("block %q with %q, want %q with %q", m.Block, kinds(m), BlockUpdate, want)
 		}
 	})
 
