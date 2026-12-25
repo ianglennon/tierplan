@@ -38,10 +38,10 @@ const (
 	tmOverviewSection = "API tokens and service accounts at a glance"
 
 	// tmLastRisk is the highest number the page must reach. A later phase adds its own and the test follows.
-	tmLastRisk = 113
+	tmLastRisk = 116
 )
 
-// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45, 48, 49 and 50 wrote (D-33). Text under a heading
+// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45, 48, 49, 50 and 51 wrote (D-33). Text under a heading
 // may be corrected when a later phase makes it stale; the heading and the number stay, so a link, an audit note or a
 // review comment that says "risk 94" keeps meaning the same thing.
 var tmPinnedHeadings = map[int]string{
@@ -67,6 +67,9 @@ var tmPinnedHeadings = map[int]string{
 	111: "**A server that cannot reach ghcr.io, or is given an old tag list, does not learn of a release (accepted).**",
 	112: "**The built-in trusted root ages on an install that never reaches Sigstore's mirror (accepted; D-14).**",
 	113: "**A cosign signature names a digest, not a repository or a component (accepted; T-50-39).**",
+	114: "**The socket check shows that a filtering proxy refuses a stop, not that it allows what an update needs (accepted; D-41).**",
+	115: "**The manual command is only as complete as what Docker reports (accepted; D-12, D-44).**",
+	116: "**An instance admin's browser is shown host paths, the path of the Docker socket and the names of environment variables (accepted; D-12, D-28).**",
 }
 
 // tmCorrected are the corrections that Phase 44 made necessary, kept under their old numbers (D-33): since
@@ -170,8 +173,8 @@ func hasItem(items []tmRisk, n int, letter string) bool {
 }
 
 // TestDocsThreatModelRisks: the numbered items of "Residual risks" are one sequence from 1 with no gap and no
-// repeat (68a after 68 the one exception), risks 92 to 113 keep the headings written here, and the last number is
-// 113 or more. Each way of breaking it is tried on a copy of the page and must be seen.
+// repeat (68a after 68 the one exception), risks 92 to 116 keep the headings written here, and the last number is
+// 116 or more. Each way of breaking it is tried on a copy of the page and must be seen.
 func TestDocsThreatModelRisks(t *testing.T) {
 	t.Parallel()
 	doc := docText(t, threatModelDoc)
@@ -219,6 +222,7 @@ func TestDocsThreatModelRisks(t *testing.T) {
 		"the last risk cut":   {replace(lineOf(tmLastRisk)+"\n", ""), "the last risk is"},
 		"a heading of 101":    {replace("**A copied data volume, a VM snapshot", "**A copied data volume or a VM snapshot"), "the heading of risk 101 changed"},
 		"a heading of 113":    {replace("**A cosign signature names a digest, not a repository", "**A cosign signature names a digest, not a registry"), "the heading of risk 113 changed"},
+		"a heading of 116":    {replace("**An instance admin's browser is shown host paths", "**An admin's browser is shown host paths"), "the heading of risk 116 changed"},
 		"94 not corrected":    {replace("an instance admin can revoke any single token of another person", "the owner can revoke it"), "risk 94 no longer says"},
 		"99 not corrected":    {replace("or an instance admin must revoke them", "or an admin must delete the user"), "risk 99 no longer says"},
 		"no residual section": {strings.Replace(doc, "## "+tmRisksSection, "## Other risks", 1), "has no \"Residual risks\" section"},
