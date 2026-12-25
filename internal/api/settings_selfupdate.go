@@ -19,7 +19,23 @@ const problemSelfUpdateUnavailable = "self_update_unavailable"
 // SelfInstallNodeBody is the swarm node the server runs on.
 type SelfInstallNodeBody struct {
 	Name string `json:"name" doc:"The node's host name"`
-	Role string `json:"role" doc:"The node's role in the swarm: manager or worker"`
+	Role string `json:"role" doc:"The node's role in the swarm: manager or worker, or unknown when the node is not an active member"`
+}
+
+// InstallReasonBody is one reason why the install cannot be updated in one click, as a code with the values its
+// sentence needs. A value the code does not use is empty.
+type InstallReasonBody struct {
+	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous"`
+	Node string `json:"node" doc:"The swarm node's host name, for swarm_worker and swarm_not_pinned"`
+	Dir  string `json:"dir" doc:"The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous"`
+	Path string `json:"path" doc:"The Docker socket, for unmanaged when there is no socket"`
+}
+
+// InstallCapabilityBody is whether the install can be updated in one click, and why not.
+type InstallCapabilityBody struct {
+	Verdict string              `json:"verdict" doc:"yes, no, or unknown when no reason against it is known but not everything could be read"`
+	Reasons []InstallReasonBody `json:"reasons" nullable:"false" doc:"Every reason that applies, in a fixed order; empty unless the verdict is no"`
+	Partial bool                `json:"partial" doc:"True when something could not be read, so that there may be more reasons"`
 }
 
 // SelfInstallBody is how this TierPlan was installed. A field that does not apply to the shape is empty. It has no
@@ -35,6 +51,7 @@ type SelfInstallBody struct {
 	Node       Nullable[SelfInstallNodeBody] `json:"node" doc:"The swarm node the server runs on; null outside a swarm"`
 	ProjectDir string                        `json:"projectDir" doc:"The directory the compose project was started from, on the host it was started on; empty outside compose"`
 	Image      string                        `json:"image" doc:"The image reference the container was started from, as it was asked for"`
+	Capability InstallCapabilityBody         `json:"capability" doc:"Whether this install can be updated in one click; it is about the install, not about this moment"`
 }
 
 // SelfInstallOutput wraps SelfInstallBody for huma.
@@ -53,7 +70,8 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Method:      http.MethodGet,
 		Path:        "/api/settings/install",
 		Summary:     "Get how this TierPlan was installed",
-		Description: "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container. " +
+		Description: "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, " +
+			"and whether such an install can be updated in one click or every reason why not. " +
 			"A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
@@ -66,6 +84,12 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 			Shape: string(in.Shape), Reason: string(in.Reason), SocketPath: in.SocketPath,
 			Stack: in.Stack, Project: in.Project, Service: in.Service, Container: in.Container,
 			ProjectDir: in.ProjectDir, Image: in.Image,
+			Capability: InstallCapabilityBody{
+				Verdict: string(in.Capability.Verdict), Reasons: []InstallReasonBody{}, Partial: in.Capability.Partial,
+			},
+		}
+		for _, r := range in.Capability.Reasons {
+			b.Capability.Reasons = append(b.Capability.Reasons, InstallReasonBody{Code: string(r.Code), Node: r.Node, Dir: r.Dir, Path: r.Path})
 		}
 		if in.Node != nil {
 			b.Node = Some(SelfInstallNodeBody{Name: in.Node.Name, Role: in.Node.Role})

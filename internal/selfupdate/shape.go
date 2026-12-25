@@ -182,6 +182,7 @@ func (s *Service) read(ctx context.Context) Install {
 	if in.Shape == SwarmStack || in.Shape == SwarmService {
 		in.Node = s.swarmNode(ctx, cli)
 	}
+	in.Capability = s.capability(ctx, cli, in)
 	return in
 }
 

@@ -6323,7 +6323,7 @@ export interface paths {
         };
         /**
          * Get how this TierPlan was installed
-         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, and whether such an install can be updated in one click or every reason why not. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
          */
         get: operations["getInstall"];
         put?: never;
@@ -12815,11 +12815,29 @@ export interface components {
              */
             trust: "pin" | "public" | "unverified";
         };
+        InstallCapabilityBody: {
+            /** @description True when something could not be read, so that there may be more reasons */
+            partial: boolean;
+            /** @description Every reason that applies, in a fixed order; empty unless the verdict is no */
+            reasons: components["schemas"]["InstallReasonBody"][];
+            /** @description yes, no, or unknown when no reason against it is known but not everything could be read */
+            verdict: string;
+        };
         InstallCleanupBody: {
             /** @description One line that removes the agent container and its volume */
             standalone: string;
             /** @description Commands that remove the service and the secret on a manager, and the agent volume on every node */
             swarm: string;
+        };
+        InstallReasonBody: {
+            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
+            code: string;
+            /** @description The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous */
+            dir: string;
+            /** @description The swarm node's host name, for swarm_worker and swarm_not_pinned */
+            node: string;
+            /** @description The Docker socket, for unmanaged when there is no socket */
+            path: string;
         };
         InstallStandaloneBody: {
             /** @description One line that starts the agent on a single Docker host. Starts with a space so a shell set to ignore space-led commands keeps it out of its history */
@@ -15889,6 +15907,8 @@ export interface components {
             uid: string;
         };
         SelfInstallBody: {
+            /** @description Whether this install can be updated in one click; it is about the install, not about this moment */
+            capability: components["schemas"]["InstallCapabilityBody"];
             /** @description The name of the server's container, without a leading slash */
             container: string;
             /** @description The image reference the container was started from, as it was asked for */
@@ -15913,7 +15933,7 @@ export interface components {
         SelfInstallNodeBody: {
             /** @description The node's host name */
             name: string;
-            /** @description The node's role in the swarm: manager or worker */
+            /** @description The node's role in the swarm: manager or worker, or unknown when the node is not an active member */
             role: string;
         };
         ServiceAccountBody: {

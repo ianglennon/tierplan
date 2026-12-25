@@ -50,10 +50,16 @@ func New(o Options) *Service {
 	return &Service{o: o}
 }
 
-// Install says how TierPlan was installed, read now and not from a cache (D-01). It returns no error: a read that
+// Install says how TierPlan was installed and whether that install can be updated in one click, read now and not from a cache (D-01). It returns no error: a read that
 // failed is the shape Unreadable with its reason, and is logged with the step that failed.
 func (s *Service) Install(ctx context.Context) Install {
 	ctx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
-	return s.read(ctx)
+	in := s.read(ctx)
+	// A known shape has its capability from read, which holds the engine's client. Without a shape there is nothing
+	// more to read.
+	if in.doc == nil {
+		in.Capability = capabilityOf(in, capabilityFacts{})
+	}
+	return in
 }

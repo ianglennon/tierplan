@@ -18,7 +18,8 @@ const labelAnonymousVolume = "com.docker.volume.anonymous"
 // mountKind is what kind of thing a data directory is mounted from.
 type mountKind string
 
-// The kinds of a data mount. With mountNone the data is in the container's own layer and goes with it.
+// The kinds of a data mount. With mountNone the data is in the container's own layer and goes with it. A volume that
+// is in memory is mountTmpfs.
 const (
 	mountNone   mountKind = "none"
 	mountVolume mountKind = "volume"
@@ -62,6 +63,10 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 			s.o.Log.Warn("whether the data volume is anonymous could not be read",
 				"step", "read the data volume", "volume", m.Name, "error", err)
 			return d
+		}
+		// A volume of the local driver can be a tmpfs itself, which is emptied when its last container stops.
+		if volume.Driver == dockerx.DriverLocal && volume.Options["type"] == "tmpfs" {
+			return dataMount{Kind: mountTmpfs, Destination: m.Destination}
 		}
 		_, d.Anonymous = volume.Labels[labelAnonymousVolume]
 		d.AnonymousKnown = true

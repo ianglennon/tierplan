@@ -13231,6 +13231,32 @@
         ],
         "type": "object"
       },
+      "InstallCapabilityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "partial": {
+            "description": "True when something could not be read, so that there may be more reasons",
+            "type": "boolean"
+          },
+          "reasons": {
+            "description": "Every reason that applies, in a fixed order; empty unless the verdict is no",
+            "items": {
+              "$ref": "#/components/schemas/InstallReasonBody"
+            },
+            "type": "array"
+          },
+          "verdict": {
+            "description": "yes, no, or unknown when no reason against it is known but not everything could be read",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "reasons",
+          "partial"
+        ],
+        "type": "object"
+      },
       "InstallCleanupBody": {
         "additionalProperties": false,
         "properties": {
@@ -13246,6 +13272,34 @@
         "required": [
           "swarm",
           "standalone"
+        ],
+        "type": "object"
+      },
+      "InstallReasonBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous",
+            "type": "string"
+          },
+          "dir": {
+            "description": "The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous",
+            "type": "string"
+          },
+          "node": {
+            "description": "The swarm node's host name, for swarm_worker and swarm_not_pinned",
+            "type": "string"
+          },
+          "path": {
+            "description": "The Docker socket, for unmanaged when there is no socket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "node",
+          "dir",
+          "path"
         ],
         "type": "object"
       },
@@ -20740,6 +20794,10 @@
       "SelfInstallBody": {
         "additionalProperties": false,
         "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/InstallCapabilityBody",
+            "description": "Whether this install can be updated in one click; it is about the install, not about this moment"
+          },
           "container": {
             "description": "The name of the server's container, without a leading slash",
             "type": "string"
@@ -20798,7 +20856,8 @@
           "container",
           "node",
           "projectDir",
-          "image"
+          "image",
+          "capability"
         ],
         "type": "object"
       },
@@ -20810,7 +20869,7 @@
             "type": "string"
           },
           "role": {
-            "description": "The node's role in the swarm: manager or worker",
+            "description": "The node's role in the swarm: manager or worker, or unknown when the node is not an active member",
             "type": "string"
           }
         },
@@ -62362,7 +62421,7 @@
     },
     "/api/settings/install": {
       "get": {
-        "description": "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "description": "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, and whether such an install can be updated in one click or every reason why not. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
         "operationId": "getInstall",
         "responses": {
           "200": {
