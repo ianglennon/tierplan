@@ -27,3 +27,18 @@ export const installQuery = queryOptions({
   refetchOnReconnect: false,
   gcTime: 0,
 });
+
+// Whether an update of this TierPlan could start at this moment. The server makes the checks at each
+// request. It is read as the install is: when About is opened, when a person asks again and when the
+// release on offer changes on the page (D-25, D-49).
+export const readinessQuery = queryOptions({
+  queryKey: [...SELF_UPDATE_KEY, "readiness"],
+  queryFn: async () => {
+    const { data } = await api.GET("/api/settings/update-readiness");
+    if (!data) throw new Error("GET /api/settings/update-readiness failed");
+    return data;
+  },
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  gcTime: 0,
+});

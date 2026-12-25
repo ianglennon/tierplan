@@ -98,6 +98,7 @@ let patchAnswer: (body: Record<string, unknown>) => Response | Promise<Response>
 let noticesAnswer: () => Response;
 let releasesAnswer: () => Response;
 let installAnswer: () => Response;
+let readinessAnswer: () => Response;
 // An install as the server reads it, so that the section of About has a shape to show.
 const DOCKER_RUN = {
   shape: "docker_run",
@@ -113,6 +114,24 @@ const DOCKER_RUN = {
   capability: { verdict: "yes", reasons: [], partial: false },
   manual: null,
   noCommand: "up_to_date",
+};
+// A readiness answer in which every check passed.
+const READY = {
+  capability: "yes",
+  target: { version: "v0.5.0", skipped: false },
+  noTarget: "",
+  checks: ["socket", "space", "idle", "verified", "pulled"].map((id) => ({
+    id,
+    state: "passed",
+    reason: "",
+    free: 0,
+    needed: 0,
+    dir: "",
+    path: "",
+    node: "",
+    command: "",
+    busy: [],
+  })),
 };
 // A build that is not a release, so the TierPlan updates section draws no button.
 const NOT_A_RELEASE = {
@@ -146,6 +165,7 @@ beforeEach(() => {
   noticesAnswer = () => Response.json(NOTICES);
   releasesAnswer = () => Response.json(NOT_A_RELEASE);
   installAnswer = () => Response.json(DOCKER_RUN);
+  readinessAnswer = () => Response.json(READY);
   bellItems = null;
   setCsrfToken(null);
   vi.stubGlobal(
@@ -196,6 +216,8 @@ beforeEach(() => {
       if (path === "/api/settings/releases") return releasesAnswer();
       // The same for How TierPlan was installed (plan 51-02).
       if (path === "/api/settings/install") return installAnswer();
+      // And for Update readiness (plan 51-10).
+      if (path === "/api/settings/update-readiness") return readinessAnswer();
       if (path === "/api/warnings" && bellItems) return Response.json({ items: bellItems });
       if (path === "/api/version") {
         return Response.json({
@@ -1107,6 +1129,94 @@ describe("About tab", () => {
     releasesAnswer = () => Response.json({ ...NOT_A_RELEASE, offer: { version: "v0.5.0" } });
     await act(() => queryClient.refetchQueries({ queryKey: ["settings", "releases"] }));
     await waitFor(() => expect(installReads()).toBe(2));
+  });
+
+  const readiness = () => screen.findByRole("region", { name: "Update readiness" });
+  const READY_SENTENCE = "Ready to update to v0.5.0.";
+
+  it.each([
+    ["an instance admin", ADMIN],
+    ["a reader", READER],
+  ])(
+    "puts Update readiness directly after How TierPlan was installed for %s",
+    async (_who, who) => {
+      me = who;
+      renderAt("/settings/about");
+      const section = await readiness();
+      const install = await installed();
+      const credits = await screen.findByRole("region", { name: "Vulnerability data" });
+      expect(install.nextElementSibling).toBe(section);
+      expect(follows(section, credits)).toBe(true);
+      expect(await within(section).findByText(READY_SENTENCE)).toBeTruthy();
+      // A reader can check again too.
+      expect(
+        within(section).getByRole("button", { name: "Check again: update readiness" }),
+      ).toBeTruthy();
+    },
+  );
+
+  it("keeps the release news and the install when readiness cannot be read (D-26)", async () => {
+    readinessAnswer = () => Response.json({}, { status: 500 });
+    renderAt("/settings/about");
+    expect(
+      await within(await readiness()).findByText(
+        "Couldn't load the readiness checks. Choose Check again.",
+      ),
+    ).toBeTruthy();
+    expect(await within(await installed()).findByText(RUN_SENTENCE)).toBeTruthy();
+    const updates = screen.getByRole("region", { name: "TierPlan updates" });
+    expect(
+      await within(updates).findByText("This build doesn't check for new releases."),
+    ).toBeTruthy();
+  });
+
+  it("shows readiness when the install cannot be read (D-26)", async () => {
+    installAnswer = () => Response.json({}, { status: 500 });
+    renderAt("/settings/about");
+    expect(await within(await readiness()).findByText(READY_SENTENCE)).toBeTruthy();
+  });
+
+  it("gives every copy button on About a name of its own", async () => {
+    const pull = `docker pull ghcr.io/ianglennon/tierplan:0.5.0@sha256:${"0123456789abcdef".repeat(4)}`;
+    const step = (kind: string, command: string) => ({ kind, command, network: "", files: [] });
+    installAnswer = () =>
+      Response.json({
+        ...DOCKER_RUN,
+        noCommand: "",
+        manual: {
+          version: "v0.5.0",
+          skipped: false,
+          block: "update",
+          steps: [
+            step("backup", "docker exec -i tierplan tierplan backup --out - > b.tierplan"),
+            step("pull", pull),
+            step("stop", "docker stop tierplan"),
+            step("run", "docker run -d tierplan"),
+            step("logs", "docker logs tierplan"),
+          ],
+          oldName: "tierplan-v0.4.0",
+          restartPolicy: "no",
+          missingEnv: [],
+          missingOptions: [],
+          dataDir: "/data",
+          fileService: "",
+        },
+      });
+    readinessAnswer = () =>
+      Response.json({
+        ...READY,
+        checks: READY.checks.map((c) =>
+          c.id === "pulled" ? { ...c, state: "failed", reason: "not_pulled", command: pull } : c,
+        ),
+      });
+    renderAt("/settings/about");
+    expect(await screen.findByRole("button", { name: "Copy the download command" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Copy the pull command" })).toBeTruthy();
+    const names = screen
+      .getAllByRole("button", { name: /^Copy / })
+      .map((b) => b.getAttribute("aria-label"));
+    expect(names).toHaveLength(6);
+    expect(new Set(names).size).toBe(names.length);
   });
 
   // Arriving at #tierplan-updates, as the bell's link does: the section comes into view and its
