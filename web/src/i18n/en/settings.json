@@ -221,6 +221,40 @@
           "allReleasesAria": "All releases on GitHub (opens in a new tab)"
         }
       },
+      "install": {
+        "heading": "How TierPlan was installed",
+        "description": "Read from TierPlan's own container. Nothing on the host is changed.",
+        "loading": "Loading the install details…",
+        "facts": {
+          "stack": "Stack",
+          "project": "Project",
+          "service": "Service",
+          "container": "Container",
+          "node": "Node",
+          "projectDir": "Project folder",
+          "image": "Image"
+        },
+        "node": {
+          "manager": "{{node}} (manager)",
+          "worker": "{{node}} (worker)"
+        },
+        "shape": {
+          "swarm_stack": "TierPlan runs as a swarm service from a stack.",
+          "swarm_service": "TierPlan runs as a swarm service that isn't part of a stack.",
+          "compose": "TierPlan runs in a Docker Compose project.",
+          "docker_run": "TierPlan runs as a single container (docker run).",
+          "unmanaged": "This TierPlan install is unmanaged.",
+          "unreadable": "TierPlan couldn't read how it was installed."
+        },
+        "reason": {
+          "not_in_container": "TierPlan isn't running in a container.",
+          "no_socket": "There's no Docker socket at {{path}}, so TierPlan can't find its own container.",
+          "container_unknown": "The Docker engine at {{path}} doesn't know TierPlan's container. This happens when the socket belongs to another engine, when TierPlan shares another container's network, or under Kubernetes or Podman.",
+          "engine_unreachable": "The Docker engine didn't answer.",
+          "socket_refused": "Access to the Docker socket was refused. Check that TierPlan's user can use the socket, and that a socket proxy allows reading containers.",
+          "other": "The read didn't finish. The server log has the error."
+        }
+      },
       "vulnData": {
         "heading": "Vulnerability data",
         "description": "TierPlan's vulnerability database is built and published by Aqua Security for Trivy. TierPlan mirrors it unmodified. These are the sources it is built from and the notices their licences ask for.",
