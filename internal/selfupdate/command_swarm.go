@@ -3,12 +3,62 @@
 
 package selfupdate
 
-// stackSteps updates the server's service through the file of its stack.
-func stackSteps(_ Install, m Manual, _ string) (Manual, error) {
+import "strings"
+
+// stackFile stands for the path of the stack file, which no label says. Pasted as it is, the deploy finds no such file
+// and changes nothing.
+const stackFile = "STACK_FILE"
+
+// stackSteps updates the server's service through the file of its stack: the person changes its image line there and
+// deploys the stack again, on a manager (D-11). That the old task stops before the new one starts is set in that file,
+// so the page asks for it. Nothing pulls on the manager: the node that runs the task pulls the pinned image by itself.
+// The steps are written all or not at all.
+func stackSteps(in Install, m Manual, image string) (Manual, error) {
+	stack, stackOK := labelName(in.Stack)
+	service, serviceOK := labelName(in.Service)
+	if !stackOK || !serviceOK {
+		return m, errUnwritable
+	}
+	m.Block, m.FileService = BlockUpdate, in.Service
+	// The file names the service without the stack's name, which docker stack deploy puts before it.
+	if short, ok := strings.CutPrefix(in.Service, in.Stack+"_"); ok && short != "" {
+		m.FileService = short
+	}
+	m.Steps = []Step{
+		taskBackupStep(in.Service),
+		newStep(StepEditImage, "image: "+image),
+		newStep(StepStackDeploy, "docker stack deploy -c "+stackFile+" "+stack),
+		serviceLogsStep(service),
+	}
 	return m, nil
 }
 
-// serviceSteps updates a swarm service that was made by hand.
-func serviceSteps(_ Install, m Manual, _ string) (Manual, error) {
+// serviceSteps updates a swarm service that was made by hand, on a manager (D-11). The old task stops before the new
+// one starts, whatever the service is set to: with start-first two servers would run on one database (D-53). The steps
+// are written all or not at all.
+func serviceSteps(in Install, m Manual, image string) (Manual, error) {
+	service, serviceOK := labelName(in.Service)
+	ref, refOK := positional(image)
+	if !serviceOK || !refOK {
+		return m, errUnwritable
+	}
+	m.Block = BlockUpdate
+	m.Steps = []Step{
+		taskBackupStep(in.Service),
+		newStep(StepServiceUpdate, "docker service update --update-order stop-first --image "+ref+" "+service),
+		serviceLogsStep(service),
+	}
 	return m, nil
+}
+
+// taskBackupStep is the backup of a swarm service, run on the node of TierPlan. A task's container gets a new name with
+// every update, so the command asks for the one that is running. service is a name that labelName accepts.
+func taskBackupStep(service string) Step {
+	filter, _ := quote("label=" + labelSwarmServiceName + "=" + service)
+	return backupStep(`"$(docker ps -q --filter ` + filter + ` --filter status=running)"`)
+}
+
+// serviceLogsStep reads the logs of the service, already quoted, on a manager.
+func serviceLogsStep(service string) Step {
+	return newStep(StepLogs, "docker service logs --tail 100 "+service)
 }
