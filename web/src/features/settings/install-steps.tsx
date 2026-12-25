@@ -334,13 +334,19 @@ function Command({ name, values }: { name: string; values: Record<string, string
 }
 
 // How to get back to the old version, for the steps that replace the server (D-38). A new container
-// keeps the name, and the old one was renamed.
+// keeps the name, and the old one was renamed. TierPlan is stopped first, so that the database is not
+// replaced under a running server; a swarm service by scaling it, or swarm starts a new task.
 function GoingBack({ info, manual }: { info: InstallInfo; manual: Manual }) {
   const t = useT();
   const dockerRun = info.shape === "docker_run";
   if (manual.block !== "update" || !(dockerRun || BACK_SHAPES.includes(info.shape))) return null;
   const rolling = <DocsLink path={ROLLING_BACK} name={`${BACK}.rolling`} className={linkClass} />;
-  const values = { name: info.container, oldName: manual.oldName, policy: manual.restartPolicy };
+  const values = {
+    name: info.container,
+    oldName: manual.oldName,
+    policy: manual.restartPolicy,
+    service: info.service,
+  };
   const command = (name: string) => <Command name={name} values={values} />;
   const policy = manual.restartPolicy !== "" && manual.restartPolicy !== "no";
   return (
@@ -362,7 +368,14 @@ function GoingBack({ info, manual }: { info: InstallInfo; manual: Manual }) {
           </ol>
         </>
       ) : (
-        <p>{rich(t, `${BACK}.${info.shape}`, { link: rolling })}</p>
+        <p>
+          {rich(t, `${BACK}.${info.shape}`, {
+            link: rolling,
+            stop: command("stop"),
+            down: command("down"),
+            up: command("up"),
+          })}
+        </p>
       )}
     </div>
   );
