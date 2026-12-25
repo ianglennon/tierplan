@@ -6,6 +6,8 @@ package selfupdate
 import (
 	"errors"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/ianglennon/tierplan/internal/release"
 )
@@ -122,7 +124,7 @@ func losesData(in Install) bool {
 	})
 }
 
-var errUnwritable = errors.New("the name of the container or the image cannot be written into a command")
+var errUnwritable = errors.New("a name of the install or the image cannot be written into a command")
 
 // newStep is a step of one command, with no files.
 func newStep(kind StepKind, command string) Step {
@@ -135,6 +137,15 @@ func standalone(name string) (string, bool) {
 		return "", false
 	}
 	return positional(name)
+}
+
+// labelName is standalone for a name that a label or the container gives. No container, project, stack or service has
+// a name with a control character, and quote would write a newline through.
+func labelName(name string) (string, bool) {
+	if strings.ContainsFunc(name, unicode.IsControl) {
+		return "", false
+	}
+	return standalone(name)
 }
 
 // backupStep writes the backup of the container name, already quoted, to a file where the command is run. The

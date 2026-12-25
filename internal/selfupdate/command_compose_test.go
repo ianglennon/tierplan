@@ -222,7 +222,7 @@ func TestManualComposeEnvFile(t *testing.T) {
 			m := composeManual(t, environment(tc.value))
 			for _, kind := range []StepKind{StepComposePull, StepComposeUp} {
 				command := commandFor(m, kind)
-				if !slices.Contains(lines(command, `"$`), strings.TrimSuffix(guard, ` \`)) || strings.Contains(command, ".env") {
+				if !strings.Contains(command, "\n  "+guard+"\n") || strings.Contains(command, ".env") {
 					t.Fatalf("the %s step:\n%s", kind, command)
 				}
 				for _, shell := range shells(t) {
