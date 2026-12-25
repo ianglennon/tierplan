@@ -409,6 +409,8 @@ type buildOptions struct {
 	// keeps its scheduler from running (WithoutReleaseScheduler).
 	releaseCheck   ReleaseCheckOptions
 	noReleaseSched bool
+	// freeBytes replaces the free-space reader of the update readiness (WithFreeBytes); nil asks the volume.
+	freeBytes func(string) (uint64, error)
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }

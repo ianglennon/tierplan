@@ -116,6 +116,9 @@ type Options struct {
 	// Self is what the server knows of itself (server.WithSelfProcess), so a test can start it in any container it
 	// describes. Nil is a server that knows of no container of its own. It is kept across Restart.
 	Self *envs.SelfProcess
+	// FreeBytes says how much is free on the volume of a folder when the readiness of an update is asked
+	// (server.WithFreeBytes), for a test that needs a full volume. Nil asks the volume. It is kept across Restart.
+	FreeBytes func(string) (uint64, error)
 }
 
 // Server is a running TierPlan with an admin signed in.
@@ -192,6 +195,9 @@ func Start(t testing.TB, o Options) *Server {
 	}
 	if o.Self != nil {
 		s.opts = append(s.opts, server.WithSelfProcess(*o.Self))
+	}
+	if o.FreeBytes != nil {
+		s.opts = append(s.opts, server.WithFreeBytes(o.FreeBytes))
 	}
 	s.opts = append(s.opts, server.WithReleaseCheck(s.releaseOptions(o.Release)))
 	if !o.JanitorSchedule {

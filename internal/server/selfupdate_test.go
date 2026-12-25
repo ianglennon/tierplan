@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
@@ -20,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/server/servertest"
+	"github.com/ianglennon/tierplan/internal/store"
 )
 
 // installAnswer is what these tests read of GET /api/settings/install.
@@ -120,10 +122,17 @@ type manualAnswer struct {
 	NoCommand string `json:"noCommand"`
 }
 
-// The one path of the manual steps: a release build in a plain container has none before it has checked, and then those
-// of the release it found, with the digest it verified. A skip leaves them as they are (D-10). No value of a variable
-// of the container is in any answer.
-func TestInstallManualEndToEnd(t *testing.T) {
+// recordedInstall is the recorded docker run of a server, on a fake engine: its container, its data volume and the
+// image it was made from.
+type recordedInstall struct {
+	fake   *dockertest.Fake
+	config dockertest.FakeConfig
+	doc    container.InspectResponse
+}
+
+// recordedRun is the recorded docker run, with its data volume where the server of the test has its data.
+func recordedRun(t *testing.T) *recordedInstall {
+	t.Helper()
 	recording, err := os.ReadFile(filepath.Join("..", "selfupdate", "testdata", "docker-run.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +157,7 @@ func TestInstallManualEndToEnd(t *testing.T) {
 	for i := range doc.HostConfig.Binds {
 		doc.HostConfig.Binds[i] = strings.Replace(doc.HostConfig.Binds[i], ":/data", ":"+tmp, 1)
 	}
-	fake := dockertest.NewFake(t, dockertest.FakeConfig{
+	config := dockertest.FakeConfig{
 		Hostname: "node-1", Version: "29.1.0",
 		Volumes: []dockertest.FakeVolume{{Name: "tp51-rec-run-data", Driver: "local"}},
 		Images:  []dockertest.FakeImage{{ID: doc.Image, Volumes: []string{"/data"}}},
@@ -156,11 +165,24 @@ func TestInstallManualEndToEnd(t *testing.T) {
 			ID: doc.ID, Names: []string{doc.Name}, Image: doc.Config.Image, State: "running",
 			Inspect: dockertest.FakeInspect{Document: &doc},
 		}},
-	})
-	r := startReleaseRig(t, servertest.Options{
-		Host: "127.0.0.1", Version: "v0.3.0", Env: map[string]string{"DOCKER_HOST": "unix://" + fake.SocketPath()},
-		Self: &envs.SelfProcess{ContainerID: doc.ID, InContainer: true},
-	})
+	}
+	return &recordedInstall{fake: dockertest.NewFake(t, config), config: config, doc: doc}
+}
+
+// options is a v0.3.0 server that runs in the recorded container.
+func (r *recordedInstall) options() servertest.Options {
+	return servertest.Options{
+		Host: "127.0.0.1", Version: "v0.3.0", Env: map[string]string{"DOCKER_HOST": "unix://" + r.fake.SocketPath()},
+		Self: &envs.SelfProcess{ContainerID: r.doc.ID, InContainer: true},
+	}
+}
+
+// The one path of the manual steps: a release build in a plain container has none before it has checked, and then those
+// of the release it found, with the digest it verified. A skip leaves them as they are (D-10). No value of a variable
+// of the container is in any answer.
+func TestInstallManualEndToEnd(t *testing.T) {
+	rec := recordedRun(t)
+	r := startReleaseRig(t, rec.options())
 	read := func() manualAnswer {
 		t.Helper()
 		code, body := r.Do(http.MethodGet, "/api/settings/install", nil)
@@ -205,5 +227,103 @@ func TestInstallManualEndToEnd(t *testing.T) {
 	skipped := read()
 	if skipped.Manual == nil || !skipped.Manual.Skipped || !reflect.DeepEqual(skipped.Manual.Steps, offered.Manual.Steps) {
 		t.Errorf("after the skip: %+v, want the same steps, skipped", skipped.Manual)
+	}
+}
+
+// readinessSummary is what this test reads of GET /api/settings/update-readiness.
+type readinessSummary struct {
+	Capability string `json:"capability"`
+	Target     *struct {
+		Version string `json:"version"`
+		Skipped bool   `json:"skipped"`
+	} `json:"target"`
+	NoTarget string `json:"noTarget"`
+	Checks   []struct {
+		ID      string `json:"id"`
+		State   string `json:"state"`
+		Reason  string `json:"reason"`
+		Free    int64  `json:"free"`
+		Needed  int64  `json:"needed"`
+		Dir     string `json:"dir"`
+		Node    string `json:"node"`
+		Command string `json:"command"`
+	} `json:"checks"`
+}
+
+// states are the checks of the answer as "id state reason", in the order in which they are listed.
+func (a readinessSummary) states() []string {
+	var out []string
+	for _, c := range a.Checks {
+		out = append(out, strings.TrimSpace(c.ID+" "+c.State+" "+c.Reason))
+	}
+	return out
+}
+
+// The one path of the readiness: a release build in a plain container is told, by the real server, that the image of
+// the release it found is not there yet, with the command that pulls the digest it verified, and that all five checks
+// pass once the engine holds it. A volume without room fails one check.
+func TestReadinessEndToEnd(t *testing.T) {
+	rec := recordedRun(t)
+	var full atomic.Bool
+	options := rec.options()
+	options.FreeBytes = func(dir string) (uint64, error) {
+		if full.Load() {
+			return 1, nil
+		}
+		return store.FreeBytes(dir)
+	}
+	r := startReleaseRig(t, options)
+	read := func() readinessSummary {
+		t.Helper()
+		const path = "/api/settings/update-readiness"
+		code, body := r.Do(http.MethodGet, path, nil)
+		var got readinessSummary
+		if code != http.StatusOK || json.Unmarshal(body, &got) != nil {
+			t.Fatalf("GET %s: %d %s", path, code, body)
+		}
+		if strings.Contains(string(body), "canary") {
+			t.Errorf("the answer holds the value of a variable of the container: %s", body)
+		}
+		return got
+	}
+
+	before := read()
+	want := []string{"socket passed", "space passed", "idle passed", "verified unknown no_release", "pulled unknown no_release"}
+	if got := before.states(); before.Target != nil || before.NoTarget != "never_checked" || !slices.Equal(got, want) {
+		t.Errorf("before a check: target %+v, noTarget %q, checks %q, want %q", before.Target, before.NoTarget, got, want)
+	}
+
+	if out := r.check(t); out.Err != nil || out.Offer != "v0.4.0" {
+		t.Fatalf("round: %+v", out)
+	}
+	offered := read()
+	want = []string{"socket passed", "space passed", "idle passed", "verified passed", "pulled failed not_pulled"}
+	if got := offered.states(); !slices.Equal(got, want) {
+		t.Fatalf("after the check: checks %q, want %q", got, want)
+	}
+	if offered.Capability != "yes" || offered.Target == nil || offered.Target.Version != "v0.4.0" || offered.Target.Skipped || offered.NoTarget != "" {
+		t.Errorf("after the check: capability %q, target %+v, noTarget %q, want yes and v0.4.0", offered.Capability, offered.Target, offered.NoTarget)
+	}
+	digest := releasetest.Refs()[release.ServerRepository]["0.4.0"]
+	pull := "docker pull " + release.ServerRepository + ":0.4.0@" + digest
+	if c := offered.Checks[4]; c.Command != pull || c.Node != "" {
+		t.Errorf("pulled: command %q on node %q, want %q", c.Command, c.Node, pull)
+	}
+
+	// What docker pull of that reference leaves on the engine.
+	rec.config.Images = append(rec.config.Images, dockertest.FakeImage{
+		ID: "sha256:" + strings.Repeat("b", 64), RepoDigests: []string{release.ServerRepository + "@" + digest},
+	})
+	rec.fake.Reconfigure(rec.config)
+	want = []string{"socket passed", "space passed", "idle passed", "verified passed", "pulled passed"}
+	if got := read().states(); !slices.Equal(got, want) {
+		t.Errorf("after the pull: checks %q, want %q", got, want)
+	}
+
+	full.Store(true)
+	r.Restart("")
+	no := read().Checks[1]
+	if no.State != "failed" || no.Reason != "not_enough_space" || no.Free != 1 || no.Needed <= 1 || no.Dir != r.DataDir {
+		t.Errorf("space on a full volume = %+v, want failed not_enough_space with 1 free and %s", no, r.DataDir)
 	}
 }
