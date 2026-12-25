@@ -3,6 +3,7 @@
 
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type FocusEvent,
   Fragment,
   type ReactNode,
   type RefObject,
@@ -101,29 +102,18 @@ function Facts({ info, shape }: { info: InstallInfo; shape: KnownShape }) {
   );
 }
 
-// What the Try again button of the section needs from it. A button that leaves the page while it has
-// the focus says so, and the section puts the focus on its heading.
+// What the Try again button of the section needs from it.
 interface Retry {
   reading: boolean;
   press: () => void;
-  lost: RefObject<boolean>;
 }
 
 // It keeps the focus while a read is out: aria-disabled, not disabled. That is why the alert below is
 // not the one the other sections of About share. While it reads, its name is the words on it.
-function TryAgain({ reading, press, lost }: Retry) {
+function TryAgain({ reading, press }: Retry) {
   const t = useT();
-  const button = useRef<HTMLButtonElement>(null);
-  // Run while the button is still in the document, so that it can tell whether it had the focus.
-  useLayoutEffect(() => {
-    const node = button.current;
-    return () => {
-      if (document.activeElement === node) lost.current = true;
-    };
-  }, [lost]);
   return (
     <Button
-      ref={button}
       type="button"
       variant="outline"
       className="h-11 md:h-8"
@@ -239,6 +229,32 @@ function useTryAgain(install: UseQueryResult<InstallInfo>) {
   return { announcement, press };
 }
 
+// Keeps the focus from falling to the page when a new answer takes away the element of the section
+// that has it: a copy button, a code block, a link or Try again. The heading gets it then. The section
+// hands the two handlers its focus events.
+function useFocusKeeper(heading: RefObject<HTMLHeadingElement | null>) {
+  // The element of the section that has the focus, while it has it.
+  const held = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const node = held.current;
+    if (!node || node.isConnected) return;
+    held.current = null;
+    // Not from a person who has put the focus somewhere else in the meantime.
+    const at = document.activeElement;
+    if (at === null || at === document.body) heading.current?.focus();
+  });
+  return {
+    onFocus: (event: FocusEvent) => {
+      held.current = event.target;
+    },
+    // A window that loses the focus leaves the element the active one, and it is kept. React sends
+    // no blur for an element that it removes itself.
+    onBlur: (event: FocusEvent) => {
+      if (document.activeElement !== event.target) held.current = null;
+    },
+  };
+}
+
 // The "How TierPlan was installed" section of Settings > About (SELF-01, D-24). It is read from the
 // server's own container and changes nothing. The heading and the description depend on no request,
 // and its read is its own: a failure of it or of the release check hides nothing of the other (D-26).
@@ -246,19 +262,14 @@ export function InstallShape() {
   const t = useT();
   const install = useQuery(installQuery);
   const heading = useRef<HTMLHeadingElement>(null);
-  const lost = useRef(false);
   const { announcement, press } = useTryAgain(install);
-  // A button that left with the focus hands it to the heading, so that it is never lost to the page.
-  useLayoutEffect(() => {
-    if (!lost.current) return;
-    lost.current = false;
-    heading.current?.focus();
-  });
+  const focusKeeper = useFocusKeeper(heading);
   return (
     <section
       id="install"
       aria-labelledby="install-heading"
       className="flex min-w-0 scroll-mt-4 flex-col gap-4 text-sm"
+      {...focusKeeper}
     >
       <div className="flex flex-col gap-1">
         <h2
@@ -271,7 +282,7 @@ export function InstallShape() {
         </h2>
         <p className="text-xs text-muted-foreground">{t(`${KEY}.description`)}</p>
       </div>
-      <Body install={install} retry={{ reading: install.isFetching, press, lost }} />
+      <Body install={install} retry={{ reading: install.isFetching, press }} />
       <span role="status" aria-live="polite" className="sr-only">
         {announcement}
       </span>

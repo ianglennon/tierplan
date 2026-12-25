@@ -19,6 +19,7 @@ import { fetchVersion } from "@/components/version-footer";
 import { LoadFailed, linkClass } from "@/features/settings/about-shared";
 import { InstallShape } from "@/features/settings/install-shape";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
+import { useSelfUpdateRefresh } from "@/features/settings/use-self-update-refresh";
 import { CREDITS, creditsDocsUrl, NVD_NOTICE } from "@/features/vulns/credits";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -261,6 +262,8 @@ function VulnerabilityData() {
 function AboutTab() {
   const t = useT();
   useDocumentTitle(t("settings.about.tabTitle"));
+  // How TierPlan was installed follows the release the section above it offers (D-49).
+  useSelfUpdateRefresh();
   const allowed = usePermission("settings.read");
   if (!allowed) return <NoPermission />;
   return (
