@@ -85,6 +85,10 @@ type Install struct {
 	Image string
 	// Capability says whether this install can be updated in one click, or why not.
 	Capability Capability
+	// Manual is how to update this install by hand. While no release can be named it is nil and NoCommand says why:
+	// one of the two is set, never both (D-10).
+	Manual    *Manual
+	NoCommand NoCommand
 
 	// serviceID is the ID of the swarm service, to read it by.
 	serviceID string

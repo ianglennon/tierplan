@@ -11,7 +11,16 @@ import (
 	"context"
 	"log/slog"
 	"time"
+
+	"github.com/ianglennon/tierplan/internal/release"
 )
+
+// NoCommand says why there is no command: a release.NoTarget, or NoCommandReleaseUnreadable.
+type NoCommand string
+
+// NoCommandReleaseUnreadable is that the release information could not be read, or that the offered release is not
+// verified, so that no version and no digest can be named (D-10).
+const NoCommandReleaseUnreadable NoCommand = "release_unreadable"
 
 // DefaultTimeout bounds one whole answer, however many reads it takes.
 const DefaultTimeout = 5 * time.Second
@@ -28,6 +37,10 @@ type Options struct {
 	InContainer bool
 	// DataDir is the data directory.
 	DataDir string
+	// Target says which release there is to move to (release.Service.Target). Nil means that none can be named.
+	Target func(context.Context) (release.Target, error)
+	// RunningVersion is the version of this server, with its v.
+	RunningVersion string
 	// Timeout bounds one whole answer. Zero means DefaultTimeout.
 	Timeout time.Duration
 	// Log receives the reads that failed. Nil means slog.Default().
