@@ -107,7 +107,7 @@ var docStepForms = map[selfupdate.StepKind]*regexp.Regexp{
 	selfupdate.StepLogs:          regexp.MustCompile(`^docker (compose (.+ )?logs|service logs|logs) `),
 	selfupdate.StepEditImage:     regexp.MustCompile(`^image: \S`),
 	selfupdate.StepComposePull:   regexp.MustCompile(`^docker compose (.+ )?pull `),
-	selfupdate.StepComposeUp:     regexp.MustCompile(`^docker compose (.+ )?up -d `),
+	selfupdate.StepComposeUp:     regexp.MustCompile(`^docker compose (.+ )?up -d --no-deps `),
 	selfupdate.StepStackDeploy:   regexp.MustCompile(`^docker stack deploy `),
 	selfupdate.StepServiceUpdate: regexp.MustCompile(`^docker service update --update-order stop-first --image \S+ \S`),
 }

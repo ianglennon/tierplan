@@ -75,7 +75,7 @@ func composeCalls(t *testing.T, m Manual) [][]string {
 // calledAs are the three calls of compose with the options before the verb.
 func calledAs(service string, options ...string) [][]string {
 	var out [][]string
-	for _, verb := range [][]string{{"pull"}, {"up", "-d"}, {"logs", "--tail", "100"}} {
+	for _, verb := range [][]string{{"pull"}, {"up", "-d", "--no-deps"}, {"logs", "--tail", "100"}} {
 		call := append([]string{"compose"}, options...)
 		out = append(out, append(append(call, verb...), service))
 	}
@@ -92,7 +92,7 @@ func TestManualCompose(t *testing.T) {
 			{Kind: StepBackup, Command: "docker exec -i " + composeContainer + " tierplan backup --out - > tierplan-backup.tierplan"},
 			{Kind: StepEditImage, Command: "image: " + targetImage},
 			{Kind: StepComposePull, Command: compose + " pull tierplan"},
-			{Kind: StepComposeUp, Command: compose + " up -d tierplan"},
+			{Kind: StepComposeUp, Command: compose + " up -d --no-deps tierplan"},
 			{Kind: StepLogs, Command: compose + " logs --tail 100 tierplan"},
 		}
 		for i := range want {
