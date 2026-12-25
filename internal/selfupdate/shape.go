@@ -93,6 +93,8 @@ type Install struct {
 	// doc is the container's inspect document, for what else is read from it. It holds the values of the environment
 	// variables, so it is not exported, and nothing prints or logs it.
 	doc *container.InspectResponse
+	// raw is the same document as the engine sent it, with the fields this build does not know. It is as secret.
+	raw []byte
 }
 
 // String is the shape and, when there is one, the reason. It keeps a caller that prints an Install from printing the
@@ -164,7 +166,7 @@ func (s *Service) read(ctx context.Context) Install {
 		return s.unreadable(ReadFailed, "inspect the own container", err)
 	}
 	defer func() { _ = cli.Close() }()
-	doc, err := cli.SelfInspect(ctx, s.o.SelfID)
+	doc, _, err := cli.SelfInspect(ctx, s.o.SelfID)
 	if err != nil {
 		return s.inspectFailed(err)
 	}

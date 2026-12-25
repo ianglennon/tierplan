@@ -610,6 +610,10 @@ type FakeImage struct {
 	// ExposedPorts are its EXPOSE lines ("80/tcp" each).
 	User, WorkingDir, StopSignal string
 	ExposedPorts                 []string
+	// Volumes are the image config's VOLUME lines, a folder each, and Healthcheck its HEALTHCHECK, carried in Config
+	// when set.
+	Volumes     []string
+	Healthcheck *container.HealthConfig
 	// History is the layers /images/{name}/history answers, newest first. Empty gives one
 	// layer.
 	History []FakeLayer

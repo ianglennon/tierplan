@@ -148,7 +148,7 @@ func TestShape(t *testing.T) {
 			want := tc.want
 			want.SocketPath = fake.SocketPath()
 			plain := got
-			plain.doc, plain.serviceID, plain.configFiles = nil, "", ""
+			plain.doc, plain.raw, plain.serviceID, plain.configFiles = nil, nil, "", ""
 			// TestCapability is about the verdict.
 			plain.Capability = Capability{}
 			if !reflect.DeepEqual(plain, want) {
@@ -170,6 +170,10 @@ func TestShape(t *testing.T) {
 			if got.doc == nil || got.doc.Config == nil ||
 				!slices.Contains(got.doc.Config.Env, "TIERPLAN_ENCRYPTION_KEY="+canary+"-key") {
 				t.Fatal("the install does not keep the inspect document it was read from")
+			}
+			// The engine's own text too, which the manual command is read from.
+			if !bytes.Contains(got.raw, []byte(`"HostConfig"`)) {
+				t.Error("the install does not keep the engine's answer")
 			}
 			printed := fmt.Sprintf("%v %+v %+v", got, got, &got)
 			log.Debug("the install", "install", got, "pointer", &got)
