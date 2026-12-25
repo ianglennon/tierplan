@@ -149,6 +149,8 @@ func TestShape(t *testing.T) {
 			want.SocketPath = fake.SocketPath()
 			plain := got
 			plain.doc, plain.serviceID, plain.configFiles = nil, "", ""
+			// TestCapability is about the verdict.
+			plain.Capability = Capability{}
 			if !reflect.DeepEqual(plain, want) {
 				t.Errorf("Install = %#v (node %#v), want %#v (node %#v)", plain, plain.Node, want, want.Node)
 			}
@@ -411,6 +413,7 @@ func TestShapeReasons(t *testing.T) {
 	// on is the options of a server in a container whose socket leads to an engine that knows its container.
 	on := func(t *testing.T, cfg dockertest.FakeConfig, fake **dockertest.Fake) Options {
 		t.Helper()
+		cfg.Volumes = []dockertest.FakeVolume{{Name: "tp51-rec-run-data"}}
 		*fake = engineWith(t, doc, cfg)
 		return Options{SocketPath: (*fake).SocketPath(), SelfID: doc.ID, InContainer: true, DataDir: dataDir}
 	}

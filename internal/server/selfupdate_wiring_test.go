@@ -11,11 +11,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -112,6 +115,67 @@ func TestInstallEndToEnd(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), installCanary) {
 		t.Error("the log holds the value of a variable of the container")
+	}
+}
+
+// The same answer says whether the install can be updated in one click, read for a compose project: here it can, and
+// still no value of a variable of the container is in the answer or the log.
+func TestInstallCapability(t *testing.T) {
+	// The fake engine says where the data volume is mounted, so the test names the data directory itself.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(dir, "data")
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{
+		Hostname: "node-1", Version: "29.1.0",
+		Volumes: []dockertest.FakeVolume{{Name: "ops_tierplan-data"}},
+		Containers: []dockertest.FakeContainer{{
+			ID: installSelfID, Names: []string{"/ops-tierplan-1"}, Image: installImage, State: "running",
+			Inspect: dockertest.FakeInspect{Document: &container.InspectResponse{
+				ID: installSelfID, Name: "/ops-tierplan-1",
+				Config: &container.Config{
+					Image:  installImage,
+					Env:    []string{"TIERPLAN_ENCRYPTION_KEY=" + installCanary},
+					Labels: map[string]string{"com.docker.compose.project": "ops", "com.docker.compose.service": "tierplan"},
+				},
+				HostConfig: &container.HostConfig{},
+				Mounts:     []container.MountPoint{{Type: mount.TypeVolume, Name: "ops_tierplan-data", Destination: dataDir, RW: true}},
+			}},
+		}},
+	})
+	logs := &lockedBuffer{}
+	cfg := testConfig(t, map[string]string{"TIERPLAN_DATA_DIR": dataDir, "DOCKER_HOST": "unix://" + fake.SocketPath()})
+	srv, err := Build(context.Background(), cfg, slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		WithSelfContainerID(installSelfID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewTLSServer(srv.Handler())
+	t.Cleanup(func() {
+		ts.Close()
+		_ = srv.Close()
+	})
+	cookie, _ := signInAdmin(t, srv, ts)
+
+	code, _, body := installGet(t, ts, installPath, cookie, "")
+	var got struct {
+		Shape      string `json:"shape"`
+		Capability struct {
+			Verdict string     `json:"verdict"`
+			Reasons []struct{} `json:"reasons"`
+			Partial bool       `json:"partial"`
+		} `json:"capability"`
+	}
+	if err := json.Unmarshal(body, &got); code != http.StatusOK || err != nil {
+		t.Fatalf("GET %s: %d %v %s", installPath, code, err, body)
+	}
+	if got.Shape != "compose" || got.Capability.Verdict != "yes" || got.Capability.Reasons == nil ||
+		len(got.Capability.Reasons) != 0 || got.Capability.Partial {
+		t.Errorf("GET %s = %s, want a compose install that can be updated, with an empty list of reasons", installPath, body)
+	}
+	if strings.Contains(string(body), installCanary) || strings.Contains(logs.String(), installCanary) {
+		t.Error("the value of a variable of the container is in the answer or the log")
 	}
 }
 

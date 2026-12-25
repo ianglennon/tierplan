@@ -83,6 +83,8 @@ type Install struct {
 	// Image is the image reference the container was started from, as it was asked for (D-30). A swarm service that
 	// was given a tag adds the digest it resolved it to by itself, so it is not always what a person typed.
 	Image string
+	// Capability says whether this install can be updated in one click, or why not.
+	Capability Capability
 
 	// serviceID is the ID of the swarm service, to read it by.
 	serviceID string

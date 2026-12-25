@@ -25,6 +25,8 @@ func TestDataMount(t *testing.T) {
 		digits   = "7f9c2ba4e88f827d616045507605853ed73b8093f6efbc88eb1a6eacfa66ef26"
 		anonKey  = "com.docker.volume.anonymous"
 		rootPath = "/var/lib/docker/volumes/"
+		// A volume that is in memory is read as any volume, and is a tmpfs all the same.
+		inMemory = "a local volume that is a tmpfs"
 	)
 	volumes := []dockertest.FakeVolume{
 		{Name: "tp-data", Labels: map[string]string{"com.docker.compose.project": "tp"}},
@@ -32,6 +34,8 @@ func TestDataMount(t *testing.T) {
 		{Name: "anon-empty", Labels: map[string]string{anonKey: ""}},
 		{Name: "anon-value", Labels: map[string]string{anonKey: "true"}},
 		{Name: "cluster-data"},
+		{Name: "in-memory", Driver: "local", Options: map[string]string{"type": "tmpfs", "device": "tmpfs"}},
+		{Name: "on-a-share", Driver: "local", Options: map[string]string{"type": "nfs", "device": ":/srv/tierplan"}},
 	}
 	// volume is what is known of a volume that was read.
 	volume := func(name, destination string, anonymous bool) dataMount {
@@ -53,6 +57,10 @@ func TestDataMount(t *testing.T) {
 		{"a cluster volume", "/data",
 			documentWith(nil, container.MountPoint{Type: mount.TypeCluster, Name: "cluster-data", Source: rootPath + "cluster-data/_data", Destination: "/data"}),
 			volume("cluster-data", "/data", false)},
+		{inMemory, "/data", documentWith(nil, volumeAt("in-memory", "/data")),
+			dataMount{Kind: mountTmpfs, Destination: "/data"}},
+		{"a local volume on a share", "/data", documentWith(nil, volumeAt("on-a-share", "/data")),
+			volume("on-a-share", "/data", false)},
 		{"a bind mount", "/data", documentWith(nil, bindAt("/srv/tierplan", "/data")),
 			dataMount{Kind: mountBind, Source: "/srv/tierplan", Destination: "/data"}},
 		{"a volume above the data directory", "/data/tierplan",
@@ -93,8 +101,9 @@ func TestDataMount(t *testing.T) {
 			}
 			// Only a volume is asked about.
 			asked := slices.ContainsFunc(fake.RequestLines(), func(l string) bool { return strings.HasPrefix(l, "GET /volumes/") })
-			if asked != (tc.want.Kind == mountVolume) {
-				t.Errorf("requests %q, want a volume read: %t", fake.RequestLines(), tc.want.Kind == mountVolume)
+			volumeRead := tc.want.Kind == mountVolume || tc.name == inMemory
+			if asked != volumeRead {
+				t.Errorf("requests %q, want a volume read: %t", fake.RequestLines(), volumeRead)
 			}
 		})
 	}
