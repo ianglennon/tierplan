@@ -447,6 +447,23 @@
         }
       },
       "readiness": {
+        "heading": "Update readiness",
+        "description": "What would stop an update right now. An update runs these checks again before it starts.",
+        "loading": "Loading the readiness checks…",
+        "loadFailed": "Couldn't load the readiness checks. Choose Check again.",
+        "again": "Check again",
+        "againAria": "Check again: update readiness",
+        "checking": "Checking…",
+        "checked": "Checked {{time}}",
+        "announce": {
+          "checking": "Checking readiness…",
+          "checked": "Readiness checked. {{summary}}"
+        },
+        "prefix": {
+          "failed": "Failed:",
+          "unknown": "Not checked:",
+          "passed": "Passed:"
+        },
         "summary": {
           "noTarget": "There's nothing to update to.",
           "failed_one": "Not ready. 1 check failed.",

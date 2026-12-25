@@ -2,16 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  type FocusEvent,
-  Fragment,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 
 import { type InstallInfo, installQuery, SELF_UPDATE_KEY } from "@/api/selfupdate";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -22,6 +13,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
 import { InstallCapability } from "@/features/settings/install-capability";
 import { InstallSteps } from "@/features/settings/install-steps";
+import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -227,32 +219,6 @@ function useTryAgain(install: UseQueryResult<InstallInfo>) {
     });
   };
   return { announcement, press };
-}
-
-// Keeps the focus from falling to the page when a new answer takes away the element of the section
-// that has it: a copy button, a code block, a link or Try again. The heading gets it then. The section
-// hands the two handlers its focus events.
-function useFocusKeeper(heading: RefObject<HTMLHeadingElement | null>) {
-  // The element of the section that has the focus, while it has it.
-  const held = useRef<Element | null>(null);
-  useLayoutEffect(() => {
-    const node = held.current;
-    if (!node || node.isConnected) return;
-    held.current = null;
-    // Not from a person who has put the focus somewhere else in the meantime.
-    const at = document.activeElement;
-    if (at === null || at === document.body) heading.current?.focus();
-  });
-  return {
-    onFocus: (event: FocusEvent) => {
-      held.current = event.target;
-    },
-    // A window that loses the focus leaves the element the active one, and it is kept. React sends
-    // no blur for an element that it removes itself.
-    onBlur: (event: FocusEvent) => {
-      if (document.activeElement !== event.target) held.current = null;
-    },
-  };
 }
 
 // The "How TierPlan was installed" section of Settings > About (SELF-01, D-24). It is read from the

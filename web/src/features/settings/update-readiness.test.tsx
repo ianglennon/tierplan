@@ -152,7 +152,7 @@ const READY_SENTENCE = "Ready to update to v0.5.0.";
 async function opened(body: ReadinessInfo = READY) {
   readinessAnswer = () => Response.json(body);
   renderPage();
-  await screen.findByText(/^Checked /);
+  await screen.findByText(/^Checked/);
   await act(() => settled(queryClient));
 }
 
@@ -212,7 +212,7 @@ describe("Update readiness: an answer", () => {
   it("shows the summary, the time and every check, passed ones quiet", async () => {
     await opened();
     expect(screen.getByText(READY_SENTENCE).className).toContain("font-semibold");
-    expect(screen.getByText(/^Checked /).textContent).toBe("Checked just now");
+    expect(screen.getByText(/^Checked/).textContent).toBe("Checked just now");
     expect(button().getAttribute("aria-label")).toBe("Check again: update readiness");
     expect(button().textContent).toBe("Check again");
     expect(button().getAttribute("aria-disabled")).toBeNull();
@@ -427,6 +427,22 @@ describe("Update readiness: when it is read", () => {
     expect(reads("update-readiness")).toBe(2);
     expect(announced()).toBe("");
     expect(document.activeElement).toBe(document.body);
+  });
+
+  it("leaves no old announcement behind when it reads again on its own", async () => {
+    await opened();
+    await press();
+    await waitFor(() => expect(announced()).toBe(`Readiness checked. ${READY_SENTENCE}`));
+    await act(() => settled(queryClient));
+    // The answer is held back, as one from a server is for a moment.
+    const next = held();
+    readinessAnswer = next.answer;
+    releases = { ...releases, offer: { version: "v0.6.0" } };
+    await act(() => queryClient.refetchQueries({ queryKey: releasesQuery.queryKey }));
+    await waitFor(() => expect(announced()).toBe(""));
+    await next.give(Response.json(withChecks(NOT_PULLED)));
+    await screen.findByText("Not ready. 1 check failed.");
+    expect(announced()).toBe("");
   });
 
   it("reads nothing on a window focus, a reconnect or with time", async () => {
