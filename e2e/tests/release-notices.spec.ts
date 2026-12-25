@@ -14,17 +14,20 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { Locator, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
 import { AUTH_STATE, at } from "./env";
-import { expect, test } from "./helpers";
+import {
+  expect,
+  expectNoSidewaysScroll,
+  expectTouchTarget,
+  expectWhole,
+  PHONE,
+  sidewaysScrollers,
+  test,
+} from "./helpers";
 
-const WIDTH = 375;
-const HEIGHT = 812;
-// A button or link a finger can hit.
-const TOUCH = 44;
-
-test.use({ storageState: AUTH_STATE, viewport: { width: 375, height: HEIGHT } });
+test.use({ storageState: AUTH_STATE, viewport: PHONE });
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const NOTES = readFileSync(
@@ -84,51 +87,6 @@ async function answerBell(page: Page, alone: boolean): Promise<void> {
       await route.fulfill({ response, json: { ...body, items: [] } });
     });
   }
-}
-
-async function expectNoSidewaysScroll(page: Page, what: string): Promise<void> {
-  const { scroll, inner } = await page.evaluate(() => ({
-    scroll: document.scrollingElement?.scrollWidth ?? 0,
-    inner: window.innerWidth,
-  }));
-  expect(inner, `${what}: the viewport`).toBe(WIDTH);
-  expect(scroll, `${what}: the page scrolls sideways`).toBeLessThanOrEqual(inner);
-}
-
-// expectWhole asserts that an element is on the screen from side to side and hides nothing of
-// its own text.
-async function expectWhole(target: Locator, what: string): Promise<void> {
-  await target.scrollIntoViewIfNeeded();
-  await expect(target, what).toBeVisible();
-  const box = await target.boundingBox();
-  expect(box?.x ?? -1, `${what}: starts inside the screen`).toBeGreaterThanOrEqual(0);
-  expect((box?.x ?? 0) + (box?.width ?? 0), `${what}: ends inside the screen`).toBeLessThanOrEqual(
-    WIDTH,
-  );
-  const hidden = await target.evaluate((el) =>
-    el.clientWidth > 0 ? el.scrollWidth - el.clientWidth : 0,
-  );
-  expect(hidden, `${what}: is cut off`).toBeLessThanOrEqual(0);
-}
-
-async function expectTouchTarget(target: Locator, what: string): Promise<void> {
-  await expectWhole(target, what);
-  const box = await target.boundingBox();
-  expect(box?.height ?? 0, `${what} is ${box?.height}px high`).toBeGreaterThanOrEqual(TOUCH);
-}
-
-// The names of whatever scrolls sideways inside an element.
-async function sidewaysScrollers(scope: Locator): Promise<string[]> {
-  return scope.evaluate((root) =>
-    [root, ...root.querySelectorAll<HTMLElement>("*")]
-      .filter((el) => {
-        const { overflowX } = getComputedStyle(el);
-        return (
-          (overflowX === "auto" || overflowX === "scroll") && el.scrollWidth > el.clientWidth + 1
-        );
-      })
-      .map((el) => el.getAttribute("aria-label") ?? `${el.tagName} ${el.className}`),
-  );
 }
 
 const section = (page: Page) => page.locator("#tierplan-updates");
@@ -200,7 +158,7 @@ test("an offered release with the real notes fits a 375px screen", async ({ page
   expect(scrolled.room, "the widest table is wider than its wrapper").toBeGreaterThan(0);
   expect(scrolled.by, "the widest table scrolls").toBeGreaterThan(0);
   const box = await widest.boundingBox();
-  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(WIDTH);
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(PHONE.width);
   // Nothing but tables and code blocks scrolls sideways: not the region around them either.
   const others = (await sidewaysScrollers(updates)).filter(
     (name) => name !== "Table in the release notes" && name !== "Code",

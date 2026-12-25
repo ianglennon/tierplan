@@ -36,6 +36,8 @@ const chromium = {
 // made under names it also uses.
 // The release-notices project follows the version: it needs the admin only and changes nothing on
 // the server, since it gives the browser the answers of the release routes itself.
+// The install-readiness project follows it for the same reason: it needs the admin only and changes
+// nothing on the server.
 // The registries project needs only the admin: it stores one throwaway
 // credential and deletes it, so it sits anywhere after the setup.
 // The agent project adds a second environment and revokes it, so the specs before
@@ -65,6 +67,7 @@ const order = [
   "audit",
   "version",
   "release-notices",
+  "install-readiness",
   "settings",
   "agent",
   "access",
