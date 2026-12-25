@@ -509,6 +509,9 @@ func (u *Updater) State(agentID string) UpdateState {
 	return UpdateState{State: UpdateIdle}
 }
 
+// Pending is not written yet.
+func (u *Updater) Pending() int { return 0 }
+
 // ----- starting updates -----
 
 // newUpdateID is a random request id, which the agent echoes in its answer.

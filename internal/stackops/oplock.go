@@ -119,3 +119,6 @@ func (l *Locks) Held(envID string) (Holder, bool) {
 	cur, ok := l.held[envID]
 	return cur.holder, ok
 }
+
+// Count is not written yet.
+func (l *Locks) Count() int { return 0 }

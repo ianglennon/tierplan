@@ -111,3 +111,24 @@ func TestOnlyOneOfManyConcurrentTryAcquiresWins(t *testing.T) {
 		t.Errorf("%d operations took the lock, want exactly 1", got)
 	}
 }
+
+func TestLocksCount(t *testing.T) {
+	t.Parallel()
+	l := stackops.NewLocks()
+	count := func(when string, want int) {
+		t.Helper()
+		if got := l.Count(); got != want {
+			t.Errorf("Count() %s = %d, want %d", when, got, want)
+		}
+	}
+	count("of no locks", 0)
+	release, _, _ := l.TryAcquire("env-1", holder("web"))
+	l.TryAcquire("env-2", holder("web"))
+	count("with two environments locked", 2)
+	l.TryAcquire("env-1", holder("api"))
+	count("after a second try on a locked environment", 2)
+	release()
+	count("after a release", 1)
+	release()
+	count("after the same release again", 1)
+}

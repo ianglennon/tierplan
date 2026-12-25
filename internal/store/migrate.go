@@ -322,6 +322,12 @@ func pruneSnapshots(dir string) error {
 	return errors.Join(errs...)
 }
 
+// DiskSize is not written yet.
+func (s *Store) DiskSize() (int64, error) { return 0, nil }
+
+// FreeBytes is not written yet.
+func FreeBytes(string) (uint64, error) { return 0, nil }
+
 // freeBytes is the space available to an unprivileged process at path.
 func freeBytes(path string) (uint64, error) {
 	var st syscall.Statfs_t
