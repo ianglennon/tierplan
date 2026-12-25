@@ -7,9 +7,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
+	"os"
 	"strings"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/swarm"
 
@@ -123,6 +127,88 @@ func (s *Service) dialSelf() (*dockerx.Client, error) {
 		return nil, fmt.Errorf("ask the local engine: %w", err)
 	}
 	return cli, nil
+}
+
+// read is Install within its time limit. It asks its questions in an order in which only what says something about the
+// install answers Unmanaged; what an engine does or fails to do is Unreadable (D-03).
+func (s *Service) read(ctx context.Context) Install {
+	// An ID says that this is a container, whether or not anything else does.
+	if !s.o.InContainer && s.o.SelfID == "" {
+		return s.unmanaged(NotInContainer)
+	}
+	// A folder that may not be entered hides whether there is a socket: that is a refusal, not an absence.
+	switch fi, err := os.Stat(s.o.SocketPath); {
+	case errors.Is(err, fs.ErrPermission):
+		return s.unreadable(SocketRefused, "look for the socket", err)
+	case err != nil || fi.Mode()&os.ModeSocket == 0:
+		return s.unmanaged(NoSocket)
+	}
+	// Podman and Kubernetes leave no ID to find (D-46).
+	if s.o.SelfID == "" {
+		return s.unmanaged(ContainerUnknown)
+	}
+	// Whether this user may open the socket is asked of a dial of its own: the client's error for it wraps no
+	// os.ErrPermission.
+	conn, err := engine.LocalSocketTransport{Path: s.o.SocketPath}.DialContext(ctx, "", "")
+	switch {
+	case errors.Is(err, os.ErrPermission):
+		return s.unreadable(SocketRefused, "open the socket", err)
+	case err != nil:
+		return s.unreadable(EngineUnreachable, "open the socket", err)
+	}
+	_ = conn.Close()
+	cli, err := s.dialSelf()
+	if err != nil {
+		return s.unreadable(ReadFailed, "inspect the own container", err)
+	}
+	defer func() { _ = cli.Close() }()
+	doc, err := cli.SelfInspect(ctx, s.o.SelfID)
+	if err != nil {
+		return s.inspectFailed(err)
+	}
+	// The engine may have answered with another container, whose network the server shares (D-40).
+	if same, own, theirs := ownDataMount(s.o.MountInfo, s.o.DataDir, doc); !same {
+		s.o.Log.Info("the container the engine knows by TierPlan's ID does not hold the data directory as this process does",
+			"data_dir", s.o.DataDir, "own_mount", own, "container_mount", theirs)
+		return Install{Shape: Unmanaged, Reason: ContainerUnknown, SocketPath: s.o.SocketPath}
+	}
+	in, err := shapeOf(doc)
+	if err != nil {
+		return s.unreadable(ReadFailed, "recognise the shape", err)
+	}
+	in.SocketPath = s.o.SocketPath
+	if in.Shape == SwarmStack || in.Shape == SwarmService {
+		in.Node = s.swarmNode(ctx, cli)
+	}
+	return in
+}
+
+// inspectFailed is the answer for an inspect of the own container that the engine did not answer with a document.
+func (s *Service) inspectFailed(err error) Install {
+	const step = "inspect the own container"
+	switch {
+	case dockerx.IsNotFound(err):
+		return s.unmanaged(ContainerUnknown)
+	case cerrdefs.IsPermissionDenied(err):
+		return s.unreadable(SocketRefused, step, err)
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, io.ErrUnexpectedEOF), dockerx.IsConnectionFailed(err):
+		return s.unreadable(EngineUnreachable, step, err)
+	default:
+		return s.unreadable(ReadFailed, step, err)
+	}
+}
+
+// unmanaged is the answer for an install that TierPlan knows it cannot update through this engine. It is no fault of
+// the server's: a development server must not warn each time the About page opens.
+func (s *Service) unmanaged(reason Reason) Install {
+	s.o.Log.Debug("the install is not one this engine manages", "reason", reason, "socket", s.o.SocketPath)
+	return Install{Shape: Unmanaged, Reason: reason, SocketPath: s.o.SocketPath}
+}
+
+// unreadable logs the step that failed and is the answer for it.
+func (s *Service) unreadable(reason Reason, step string, err error) Install {
+	s.o.Log.Warn("the install shape could not be read", "reason", reason, "step", step, "error", err)
+	return Install{Shape: Unreadable, Reason: reason, SocketPath: s.o.SocketPath}
 }
 
 // shapeOf maps the inspect of the server's container to its install, by its labels (D-02). A swarm service comes first:

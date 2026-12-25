@@ -695,7 +695,9 @@ type Fake struct {
 	mu       sync.Mutex
 	cfg      FakeConfig
 	requests []string
-	srv      *httptest.Server // nil while the daemon is stopped
+	// lines are the same requests with their method, as RequestLines gives them.
+	lines []string
+	srv   *httptest.Server // nil while the daemon is stopped
 	// states is the state a write left each container in, by container ID, and
 	// writes is every write served, in order (fake_writes.go).
 	states map[string]fakeState
@@ -977,7 +979,9 @@ func (f *Fake) Requests() []string {
 
 // RequestLines returns the requests served so far, in order, as "METHOD path" without any version prefix.
 func (f *Fake) RequestLines() []string {
-	return nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.lines)
 }
 
 // Reconfigure changes what the fake reports from now on, as a daemon that was
@@ -1018,8 +1022,13 @@ func (f *Fake) config() FakeConfig {
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	cfg := f.config()
+	line := r.Method + " " + r.URL.Path
+	if m := versionPrefix.FindStringSubmatch(r.URL.Path); m != nil {
+		line = r.Method + " " + m[3]
+	}
 	f.mu.Lock()
 	f.requests = append(f.requests, r.URL.Path)
+	f.lines = append(f.lines, line)
 	f.mu.Unlock()
 	f.await.notify()
 	defer f.await.notify()
@@ -1086,6 +1095,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"message": msg})
 			return
 		}
+	}
+
+	if cfg.DenyRead != nil && r.Method == http.MethodGet && cfg.DenyRead(p) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "the socket proxy does not allow GET " + p})
+		return
 	}
 
 	// A write is answered by the first handler that claims it (fake_writes.go and

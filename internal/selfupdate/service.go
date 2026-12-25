@@ -55,28 +55,5 @@ func New(o Options) *Service {
 func (s *Service) Install(ctx context.Context) Install {
 	ctx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
-	cli, err := s.dialSelf()
-	if err != nil {
-		return s.unreadable("inspect the own container", err)
-	}
-	defer func() { _ = cli.Close() }()
-	doc, err := cli.SelfInspect(ctx, s.o.SelfID)
-	if err != nil {
-		return s.unreadable("inspect the own container", err)
-	}
-	in, err := shapeOf(doc)
-	if err != nil {
-		return s.unreadable("recognise the shape", err)
-	}
-	in.SocketPath = s.o.SocketPath
-	if in.Shape == SwarmStack || in.Shape == SwarmService {
-		in.Node = s.swarmNode(ctx, cli)
-	}
-	return in
-}
-
-// unreadable logs the step that failed and is the answer for it.
-func (s *Service) unreadable(step string, err error) Install {
-	s.o.Log.Warn("the install shape could not be read", "step", step, "error", err)
-	return Install{Shape: Unreadable, Reason: ReadFailed, SocketPath: s.o.SocketPath}
+	return s.read(ctx)
 }
