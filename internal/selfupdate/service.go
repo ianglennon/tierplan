@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 // Package selfupdate reads what TierPlan knows of its own install, for the About page and for the update of the
-// server itself. It has two rules. It changes nothing on a host: it only reads. And it returns codes and values,
-// never sentences, which the caller words (D-08), and never the value of an environment variable (D-12). It knows
-// nothing of HTTP, because an update calls it too (D-15).
+// server itself. It has two rules. It changes nothing on a host: it only reads, and the one other request it sends is
+// a probe that cannot match any container (Preflight). And it returns codes and values, never sentences, which the
+// caller words (D-08), and never the value of an environment variable (D-12). It knows nothing of HTTP, because an
+// update calls it too (D-15).
 package selfupdate
 
 import (
@@ -77,13 +78,19 @@ func New(o Options) *Service {
 func (s *Service) Install(ctx context.Context) Install {
 	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
-	in := s.read(engineCtx)
+	in := s.identify(engineCtx)
+	s.addManual(ctx, engineCtx, &in)
+	return in
+}
+
+// identify is the shape of the install with its capability, which Install and Preflight both answer with.
+func (s *Service) identify(ctx context.Context) Install {
+	in := s.read(ctx)
 	// A known shape has its capability from read, which holds the engine's client. Without a shape there is nothing
 	// more to read.
 	if in.doc == nil {
 		in.Capability = capabilityOf(in, capabilityFacts{})
 	}
-	s.addManual(ctx, engineCtx, &in)
 	return in
 }
 

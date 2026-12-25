@@ -5,26 +5,42 @@ package selfupdate
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"slices"
 
+	cerrdefs "github.com/containerd/errdefs"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/release"
 )
 
-// UpdateSpaceFactor is not set yet.
-const UpdateSpaceFactor = 0
+// UpdateSpaceFactor is the multiple of the database, with its write-ahead log, that must be free before an update
+// (D-18). One is for the snapshot that the update writes itself. Two are for the new server, whose store.Migrate asks
+// for them (store.FreeSpaceFactor) and refuses to start without them, when the old server has already stopped.
+const UpdateSpaceFactor = 3
 
-// probeName is not set yet.
-const probeName = ""
+// probeName is the container the socket check asks the engine to stop. It cannot exist: a container name cannot start
+// with a dot, and an ID has only hexadecimal digits. So the request cannot change anything, and the answer still says
+// whether a request that changes something is let through (D-41).
+const probeName = ".tierplan-readiness-probe"
 
 // CheckID names one readiness check.
 type CheckID string
 
 // The checks (D-17).
 const (
-	SocketCheck   CheckID = "socket"
-	SpaceCheck    CheckID = "space"
-	IdleCheck     CheckID = "idle"
+	// SocketCheck is that the server may write to the Docker socket and the engine answers.
+	SocketCheck CheckID = "socket"
+	// SpaceCheck is that there is room for a snapshot of the database and for the new server's migration.
+	SpaceCheck CheckID = "space"
+	// IdleCheck is that no work is in progress that an update would interrupt.
+	IdleCheck CheckID = "idle"
+	// VerifiedCheck is that a release is offered and stored as verified.
 	VerifiedCheck CheckID = "verified"
-	PulledCheck   CheckID = "pulled"
+	// PulledCheck is that the engine holds the server image under exactly the verified digest.
+	PulledCheck CheckID = "pulled"
 )
 
 // CheckIDs are all the checks, in the order in which they are made and listed.
@@ -33,7 +49,7 @@ var CheckIDs = []CheckID{SocketCheck, SpaceCheck, IdleCheck, VerifiedCheck, Pull
 // State is how a check came out.
 type State string
 
-// The states (D-16).
+// The states (D-16). NotChecked is that the check could not be made, which is never Passed.
 const (
 	Passed     State = "passed"
 	Failed     State = "failed"
@@ -43,19 +59,25 @@ const (
 // CheckReason says why a check did not pass.
 type CheckReason string
 
-// The reasons, a closed list.
+// The reasons, a closed list. The caller words them.
 const (
-	CheckSocketDenied      CheckReason = "socket_denied"
-	CheckChangesRefused    CheckReason = "changes_refused"
-	CheckSocketMissing     CheckReason = "socket_missing"
-	CheckNotEnoughSpace    CheckReason = "not_enough_space"
-	CheckBusy              CheckReason = "busy"
-	CheckNotVerified       CheckReason = "not_verified"
+	// CheckSocketDenied is that this user may not open the socket, CheckChangesRefused that what answers on it refuses
+	// a request that changes something, as a socket proxy does, and CheckSocketMissing that there is no socket.
+	CheckSocketDenied   CheckReason = "socket_denied"
+	CheckChangesRefused CheckReason = "changes_refused"
+	CheckSocketMissing  CheckReason = "socket_missing"
+	CheckNotEnoughSpace CheckReason = "not_enough_space"
+	CheckBusy           CheckReason = "busy"
+	CheckNotVerified    CheckReason = "not_verified"
+	// CheckNoRelease is that there is no release to move to, and CheckReleaseUnreadable that whether there is one could
+	// not be read.
 	CheckNoRelease         CheckReason = "no_release"
 	CheckReleaseUnreadable CheckReason = "release_unreadable"
 	CheckNotPulled         CheckReason = "not_pulled"
-	CheckEngineNoAnswer    CheckReason = "engine_no_answer"
-	CheckUnreadable        CheckReason = "unreadable"
+	// CheckEngineNoAnswer is that the engine did not answer as expected, and CheckUnreadable that something of the
+	// server's own could not be read. The log says more.
+	CheckEngineNoAnswer CheckReason = "engine_no_answer"
+	CheckUnreadable     CheckReason = "unreadable"
 )
 
 // BusyKind is a kind of work in progress.
@@ -70,43 +92,253 @@ const (
 	BusyAgentUpdate   BusyKind = "agent_update"
 )
 
-// Busy is how much of one kind of work is in progress. It has no field for a name (D-20).
+// Busy is how much of one kind of work is in progress. It has no field for the name of an environment, a stack or a
+// person, and gets none: who may read this may not be allowed to see them (D-20).
 type Busy struct {
 	Kind  BusyKind
 	Count int
 }
 
-// Check is the outcome of one check.
+// Check is the outcome of one check. A value that its reason does not use is empty.
 type Check struct {
-	ID     CheckID
-	State  State
+	ID    CheckID
+	State State
+	// Reason is empty for a check that passed.
 	Reason CheckReason
-	Free   uint64
-	Needed uint64
-	Dir    string
-	Path   string
-	Node   string
-	// Command is the docker pull command.
-	Command string
-	Busy    []Busy
+	// Free and Needed are bytes, and Dir the data directory, of a volume without enough space.
+	Free, Needed uint64
+	Dir          string
+	// Path is where a missing socket was looked for.
+	Path string
+	// Node is the swarm node on which an image that is not pulled has to be pulled, and Command the docker pull
+	// command. There is a command for a verified release only.
+	Node, Command string
+	// Busy is what is in progress.
+	Busy []Busy
 }
 
 // OfferedRelease is the release the checks are about.
 type OfferedRelease struct {
 	Version string
+	// Skipped says that an admin passed the version over. It stays the release to move to.
 	Skipped bool
 }
 
-// Preflight is what would stop an update.
+// Preflight is what would stop an update at the moment it was read.
 type Preflight struct {
+	// Capability is whether this install can be updated in one click at all, so that Ready cannot disagree with a
+	// refusal (D-52).
 	Capability Capability
-	Target     *OfferedRelease
-	NoTarget   release.NoTarget
-	Checks     []Check
+	// Target is the release there is to move to, nil when there is none or it could not be read. NoTarget says why
+	// there is none, and is empty when it could not be read.
+	Target   *OfferedRelease
+	NoTarget release.NoTarget
+	// Checks has every check of CheckIDs, in that order, passes included (D-16).
+	Checks []Check
 }
 
-// Ready is not decided yet.
-func (p Preflight) Ready() bool { return false }
+// Ready reports whether an update could start. It is the one place that decides (D-16): all five checks passed, there
+// is a release to move to and the install is known to be capable.
+func (p Preflight) Ready() bool {
+	if p.Target == nil || p.Capability.Verdict != Yes || len(p.Checks) != len(CheckIDs) {
+		return false
+	}
+	for i, c := range p.Checks {
+		if c.ID != CheckIDs[i] || c.State != Passed {
+			return false
+		}
+	}
+	return true
+}
 
-// Preflight makes no check yet.
-func (s *Service) Preflight(context.Context) Preflight { return Preflight{} }
+// Preflight answers whether an update could start now, and if not, everything that stands in the way (D-15). Every
+// check is made whatever the others say. It returns no error: what could not be read is a check that is not passed.
+// It changes nothing on a host: the one request it sends that is no read is the probe of the socket check, which cannot
+// match any container.
+//
+// An update must call Preflight again right before it starts, and not act on an answer a page was given (D-15). A
+// passed answer is true for the moment it was read and for no later one. The idle check does not count writes that live
+// only as long as their request, such as starting or removing a container: no registry holds them, so whoever starts an
+// update has to let them finish.
+func (s *Service) Preflight(ctx context.Context) Preflight {
+	// One time limit holds every read of the engine of this answer.
+	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
+	defer cancel()
+	in := s.identify(engineCtx)
+	p := Preflight{Capability: in.Capability}
+
+	// The client makes no request until it is used.
+	cli, err := dockerx.New(engine.LocalSocketTransport{Path: s.o.SocketPath})
+	if err != nil {
+		s.o.Log.Warn("the local engine cannot be asked", "step", "make the client", "error", err)
+		cli = nil
+	} else {
+		defer func() { _ = cli.Close() }()
+	}
+	socket := s.checkSocket(engineCtx, cli)
+
+	// The server's own reads have a time of their own, so that an engine that used all of the first does not hide them.
+	ownCtx, cancelOwn := context.WithTimeout(ctx, s.o.Timeout)
+	defer cancelOwn()
+	space := s.checkSpace()
+	idle := s.checkIdle(ownCtx)
+
+	verified := Check{ID: VerifiedCheck, State: Passed}
+	pulled := Check{ID: PulledCheck}
+	target, err := s.releaseTarget(ownCtx)
+	switch {
+	case err != nil:
+		s.warnCheck(VerifiedCheck, "read the release to move to", err)
+		verified.State, verified.Reason = NotChecked, CheckReleaseUnreadable
+		pulled.State, pulled.Reason = NotChecked, CheckReleaseUnreadable
+	case target.None != "":
+		p.NoTarget = target.None
+		verified.State, verified.Reason = NotChecked, CheckNoRelease
+		pulled.State, pulled.Reason = NotChecked, CheckNoRelease
+	default:
+		p.Target = &OfferedRelease{Version: target.Version, Skipped: target.Skipped}
+		if !target.Verified {
+			verified.State, verified.Reason = Failed, CheckNotVerified
+		}
+		pulled = s.checkPulled(engineCtx, cli, target, in.Node)
+	}
+
+	p.Checks = []Check{socket, space, idle, verified, pulled}
+	return p
+}
+
+// warnCheck logs the step that kept a check from passing, for the pages that send an admin to the log.
+func (s *Service) warnCheck(id CheckID, step string, err error) {
+	s.o.Log.Warn("a readiness check did not pass", "check", id, "step", step, "error", err)
+}
+
+// checkSocket asks whether this process may write to the socket and whether what answers on it lets a change through
+// (D-17, D-41). The mount's read-only flag is not looked at, since it does not stop writes to a socket.
+func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
+	c := Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}
+	missing := Check{ID: SocketCheck, State: Failed, Reason: CheckSocketMissing, Path: s.o.SocketPath}
+	if s.o.SocketPath == "" {
+		return missing
+	}
+	// Whether this user may open the socket is asked of a dial of its own: the client's error for it wraps no
+	// os.ErrPermission.
+	conn, err := engine.LocalSocketTransport{Path: s.o.SocketPath}.DialContext(ctx, "", "")
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		s.o.Log.Debug("there is no Docker socket", "socket", s.o.SocketPath)
+		return missing
+	case errors.Is(err, fs.ErrPermission):
+		s.warnCheck(SocketCheck, "open the socket", err)
+		c.State, c.Reason = Failed, CheckSocketDenied
+		return c
+	case err != nil:
+		s.warnCheck(SocketCheck, "open the socket", err)
+		return c
+	}
+	_ = conn.Close()
+	if cli == nil {
+		return c
+	}
+
+	const step = "probe the socket with a stop of a container that cannot exist"
+	switch err := cli.ContainerAction(ctx, probeName, dockerx.VerbStop, dockerx.ActionOptions{}); {
+	case dockerx.IsNotFound(err):
+		return Check{ID: SocketCheck, State: Passed}
+	case cerrdefs.IsPermissionDenied(err):
+		s.warnCheck(SocketCheck, step, err)
+		c.State, c.Reason = Failed, CheckChangesRefused
+	case err != nil:
+		s.warnCheck(SocketCheck, step, err)
+	default:
+		// Whatever answers says that it stopped a container that cannot exist, so it is not to be believed.
+		s.warnCheck(SocketCheck, step, errors.New("the answer was a success"))
+	}
+	return c
+}
+
+// checkSpace asks whether the volume of the data directory has UpdateSpaceFactor times the database free (D-18).
+// TIERPLAN_SKIP_PRE_MIGRATE_BACKUP changes nothing here: the snapshot of an update does not depend on it (D-23).
+func (s *Service) checkSpace() Check {
+	unreadable := func(step string, err error) Check {
+		s.warnCheck(SpaceCheck, step, err)
+		return Check{ID: SpaceCheck, State: NotChecked, Reason: CheckUnreadable}
+	}
+	if s.o.DatabaseSize == nil || s.o.FreeBytes == nil {
+		return unreadable("measure the space", errors.New("this server has nothing to measure it with"))
+	}
+	// A size that comes with an error is a part of the whole, so it is not used.
+	size, err := s.o.DatabaseSize()
+	if err != nil {
+		return unreadable("size the database", err)
+	}
+	free, err := s.o.FreeBytes(s.o.DataDir)
+	if err != nil {
+		return unreadable("measure the free space", err)
+	}
+	needed := uint64(max(size, 0)) * UpdateSpaceFactor
+	if free < needed {
+		return Check{ID: SpaceCheck, State: Failed, Reason: CheckNotEnoughSpace, Free: free, Needed: needed, Dir: s.o.DataDir}
+	}
+	return Check{ID: SpaceCheck, State: Passed}
+}
+
+// checkIdle asks what work is in progress (D-19).
+func (s *Service) checkIdle(ctx context.Context) Check {
+	busy, err := []Busy(nil), errors.New("this server has nothing that tells of work in progress")
+	if s.o.Busy != nil {
+		busy, err = s.o.Busy(ctx)
+	}
+	switch {
+	case err != nil:
+		s.warnCheck(IdleCheck, "ask for the work in progress", err)
+		return Check{ID: IdleCheck, State: NotChecked, Reason: CheckUnreadable}
+	case len(busy) > 0:
+		return Check{ID: IdleCheck, State: Failed, Reason: CheckBusy, Busy: slices.Clone(busy)}
+	}
+	return Check{ID: IdleCheck, State: Passed}
+}
+
+// releaseTarget is the release to move to, as Options.Target says.
+func (s *Service) releaseTarget(ctx context.Context) (release.Target, error) {
+	if s.o.Target == nil {
+		return release.Target{}, errors.New("this server has nothing that tells of releases")
+	}
+	return s.o.Target(ctx)
+}
+
+// checkPulled asks whether the engine holds the server image of target under exactly the verified digest (D-17.5). A
+// tag alone does not count. A release that is not verified has no verified digest, so it is not looked for: its stored
+// digest (Target.Pinned) proves nothing.
+func (s *Service) checkPulled(ctx context.Context, cli *dockerx.Client, target release.Target, node *Node) Check {
+	c := Check{ID: PulledCheck, State: NotChecked}
+	ref := target.Pinned()
+	switch {
+	case !target.Verified:
+		c.Reason = CheckNotVerified
+		return c
+	case ref == "":
+		s.warnCheck(PulledCheck, "name the image", errors.New("no digest is stored for the offered release"))
+		c.Reason = CheckUnreadable
+		return c
+	case cli == nil || s.o.SocketPath == "":
+		c.Reason = CheckEngineNoAnswer
+		return c
+	}
+	image, err := cli.SelfImage(ctx, ref)
+	switch {
+	case err != nil && !dockerx.IsNotFound(err):
+		s.warnCheck(PulledCheck, "inspect the image of the release", err)
+		c.Reason = CheckEngineNoAnswer
+	case err == nil && slices.Contains(image.RepoDigests, ref):
+		c.State = Passed
+	default:
+		c.State, c.Reason = Failed, CheckNotPulled
+		if node != nil {
+			c.Node = node.Name
+		}
+		if pinned := target.Image(); pinned != "" {
+			c.Command = "docker pull " + pinned
+		}
+	}
+	return c
+}

@@ -631,5 +631,6 @@ func TestPreflightAtOnce(t *testing.T) {
 			t.Errorf("two readings differ: %+v and %+v", got, want)
 		}
 	}
+	// testsupport: external, the goroutines of the HTTP client and of the fake end on their own and signal nothing
 	testsupport.WaitFor(t, "the goroutines of the readings to end", func() bool { return runtime.NumGoroutine() <= before })
 }
