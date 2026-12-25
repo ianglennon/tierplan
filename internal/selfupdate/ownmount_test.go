@@ -121,7 +121,7 @@ func TestOwnDataMount(t *testing.T) {
 			documentWith(nil, volumeAt("other-data", "/data")), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			same, own, theirs := ownDataMount(tc.mountinfo, tc.dataDir, tc.document)
+			same, own, theirs := ownDataMount(tc.mountinfo, tc.dataDir, tc.document, dataMount{})
 			if same != tc.same {
 				t.Errorf("ownDataMount = %t (own %q, container %q), want %t", same, own, theirs, tc.same)
 			}
@@ -145,10 +145,10 @@ func TestOwnDataMount(t *testing.T) {
 			t.Fatal(err)
 		}
 		mountinfo := ownRootFS + ownLine(volumes+"tp-data/_data", target, "ext4")
-		if same, _, _ := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("tp-data", target))); !same {
+		if same, _, _ := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("tp-data", target)), dataMount{}); !same {
 			t.Error("the same volume is not found through the link")
 		}
-		if same, _, _ := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("other-data", target))); same {
+		if same, _, _ := ownDataMount(mountinfo, link, documentWith(nil, volumeAt("other-data", target)), dataMount{}); same {
 			t.Error("another volume is taken for the own one: the link was not followed")
 		}
 	})

@@ -180,7 +180,8 @@ func (s *Service) read(ctx context.Context) Install {
 		return s.inspectFailed(err)
 	}
 	// The engine may have answered with another container, whose network the server shares (D-40).
-	if same, own, theirs := ownDataMount(s.o.MountInfo, s.o.DataDir, doc); !same {
+	data := s.dataMountOf(ctx, cli, doc, s.o.DataDir)
+	if same, own, theirs := ownDataMount(s.o.MountInfo, s.o.DataDir, doc, data); !same {
 		s.o.Log.Info("the container the engine knows by TierPlan's ID does not hold the data directory as this process does",
 			"data_dir", s.o.DataDir, "own_mount", own, "container_mount", theirs)
 		return Install{Shape: Unmanaged, Reason: ContainerUnknown, SocketPath: s.o.SocketPath}
@@ -193,7 +194,7 @@ func (s *Service) read(ctx context.Context) Install {
 	if in.Shape == SwarmStack || in.Shape == SwarmService {
 		in.Node = s.swarmNode(ctx, cli)
 	}
-	in.data = s.dataMountOf(ctx, cli, *in.doc, s.o.DataDir)
+	in.data = data
 	in.Capability = s.capability(ctx, cli, in)
 	return in
 }

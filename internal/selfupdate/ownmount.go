@@ -84,11 +84,11 @@ func ownMounts(mountinfo string) map[string]ownMount {
 // ownDataMount says whether the inspected container can be this process, by what each of them has mounted over the data
 // directory (D-40). With --network container:X the files the own ID is read from are those of X, so the engine answers
 // with X, and an admin must not be given commands that stop it. own and theirs name the two mounts, for the log, when
-// they differ.
+// they differ. data is what dataMountOf says of doc's data mount.
 //
 // Without a mountinfo or a data directory there is nothing to compare, and neither is there when no side has a data
 // mount: the capability then says that the data is on none.
-func ownDataMount(mountinfo, dataDir string, doc container.InspectResponse) (same bool, own, theirs string) {
+func ownDataMount(mountinfo, dataDir string, doc container.InspectResponse, data dataMount) (same bool, own, theirs string) {
 	if mountinfo == "" || dataDir == "" {
 		return true, "", ""
 	}
@@ -101,7 +101,7 @@ func ownDataMount(mountinfo, dataDir string, doc container.InspectResponse) (sam
 	// The own mount is looked for where the document has its own, and not at the deepest point: a bind mount carries the
 	// host's mounts below it into the container, and the document does not list them.
 	mine, found := at[their.Destination]
-	if theyHave && found && sameMount(mine, their) {
+	if theyHave && found && sameMount(mine, their, data) {
 		return true, "", ""
 	}
 	own, theirs = "no data mount", "no data mount"
@@ -125,9 +125,15 @@ func ownDataMount(mountinfo, dataDir string, doc container.InspectResponse) (sam
 var volumeRoot = regexp.MustCompile(`/volumes/([^/]+)/_data$`)
 
 // sameMount says whether an own mount can be the one the document has at the same place.
-func sameMount(own ownMount, their container.MountPoint) bool {
+func sameMount(own ownMount, their container.MountPoint, data dataMount) bool {
 	switch their.Type {
 	case mount.TypeVolume:
+		// A plain volume is the folder <name>/_data, wherever the engine keeps its volumes. A root inside it is a
+		// subpath of it.
+		if data.Plain {
+			folder := "/" + their.Name + "/_data"
+			return strings.HasSuffix(own.root, folder) || strings.Contains(own.root, folder+"/")
+		}
 		// A volume with a file system of its own (NFS, CIFS, a bound folder) has a root of another form, which says
 		// nothing of its name: it cannot be compared, and the engine is trusted.
 		m := volumeRoot.FindStringSubmatch(own.root)

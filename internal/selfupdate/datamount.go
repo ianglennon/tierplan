@@ -35,6 +35,9 @@ type dataMount struct {
 	Name, Source, Destination string
 	// Anonymous and AnonymousKnown are set for a volume only. Not known means that the volume could not be read.
 	Anonymous, AnonymousKnown bool
+	// Plain is that a volume is of the local driver and has no options, so that it is a folder <name>/_data. It is false
+	// for a volume that could not be read.
+	Plain bool
 }
 
 // dataMountOf says what the data directory dataDir is mounted from, by the inspect document of the server's container:
@@ -70,6 +73,7 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 		}
 		_, d.Anonymous = volume.Labels[labelAnonymousVolume]
 		d.AnonymousKnown = true
+		d.Plain = volume.Driver == dockerx.DriverLocal && len(volume.Options) == 0
 	default:
 		return none
 	}
