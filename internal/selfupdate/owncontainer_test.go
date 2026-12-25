@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -225,4 +227,33 @@ func TestOwnContainerAskedForItsDatabase(t *testing.T) {
 			})
 		}
 	})
+}
+
+// Install learns from the server's own mount that its data is a folder inside the volume, and writes no line that would
+// mount the whole volume.
+func TestOwnDataInsideVolume(t *testing.T) {
+	dir, file, same := ownData(t)
+	doc := documentWith(nil, volumeAt("tp-data", dir))
+	doc.ID, doc.Name, doc.Config = "0123456789ab", "/tierplan", &container.Config{Image: recordedImage}
+	doc.HostConfig.VolumesFrom = []string{"other"}
+	fake := engineWithFiles(t, doc, dockertest.FakeConfig{
+		Volumes: []dockertest.FakeVolume{{Name: "tp-data", Driver: dockerx.DriverLocal}},
+	}, map[string]dockertest.FakeFile{file: same})
+	s := reader(fake, doc, slog.New(slog.DiscardHandler))
+	s.o.MountInfo, s.o.DataDir = ownLine("/var/lib/docker/volumes/tp-data/_data/inner", dir, "ext4"), dir
+	s.o.Target, s.o.RunningVersion = answering(offeredRelease(), nil), runningVersion
+
+	in := s.Install(testsupport.Context(t))
+
+	if in.Shape != DockerRun || in.Manual == nil {
+		t.Fatalf("Install = %v with a manual: %t", in, in.Manual != nil)
+	}
+	for _, step := range in.Manual.Steps {
+		if step.Kind == StepRun && strings.Contains(step.Command, "tp-data") {
+			t.Errorf("the command mounts the whole volume:\n%s", step.Command)
+		}
+	}
+	if !slices.Contains(in.Manual.MissingOptions, "--mount volume-subpath") {
+		t.Errorf("missing options = %q, want the subpath named", in.Manual.MissingOptions)
+	}
 }

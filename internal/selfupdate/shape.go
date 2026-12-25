@@ -201,6 +201,7 @@ func (s *Service) read(ctx context.Context) Install {
 		in.Node = s.swarmNode(ctx, cli)
 	}
 	in.data = data
+	in.data.Inside = match.inside
 	in.Capability = s.capability(ctx, cli, in)
 	return in
 }

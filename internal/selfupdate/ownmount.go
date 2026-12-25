@@ -88,6 +88,8 @@ type ownMatch struct {
 	// open is that the names do not settle it, so that the engine is asked for a file of the data directory
 	// (sameOwnFile). same is then the answer when the engine cannot say.
 	open bool
+	// inside is that the own mount is a folder inside the plain volume of the document, not the volume itself.
+	inside bool
 	// own and theirs name the two mounts, for the log. They are empty when the names settle that it is the same.
 	own, theirs string
 }
@@ -118,6 +120,7 @@ func ownDataMount(mountinfo, dataDir string, doc container.InspectResponse, data
 			return ownMatch{same: true}
 		}
 		match.same, match.open = same, !settled
+		match.inside = same && data.Plain && !settled
 	}
 	if !found {
 		mine, found = at[covering]

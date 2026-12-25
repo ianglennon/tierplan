@@ -38,6 +38,9 @@ type dataMount struct {
 	// Plain is that a volume is of the local driver and has no options, so that it is a folder <name>/_data. It is false
 	// for a volume that could not be read.
 	Plain bool
+	// Inside is that the server's own mount shows a folder inside the plain volume, not the volume itself. read sets it,
+	// from the mount table.
+	Inside bool
 }
 
 // dataMountOf says what the data directory dataDir is mounted from, by the inspect document of the server's container:

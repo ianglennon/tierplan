@@ -271,6 +271,55 @@ func TestRunCommand(t *testing.T) {
 		}
 	})
 
+	// -v cannot carry a subpath: without one it would mount the whole volume, so no line is written for it.
+	t.Run("a subpath of a volume", func(t *testing.T) {
+		part := func(source, target string) object {
+			return object{"Type": "volume", "Source": source, "Target": target, "VolumeOptions": object{"Subpath": "inner"}}
+		}
+		got := built(t, runDocument(t,
+			host("Binds", []any{"/var/run/docker.sock:/var/run/docker.sock"}),
+			host("Mounts", []any{part("tp51-rec-run-data", "/data"), part("certs", "/certs")}),
+			config("Volumes", object{"/data": object{}, "/certs": object{}}),
+		), recordedImageConfig(), recordedData())
+		if v := lines(got.Command, "-v"); !slices.Equal(v, []string{"-v /var/run/docker.sock:/var/run/docker.sock"}) ||
+			len(lines(got.Command, "--mount")) != 0 || !slices.Equal(got.MissingOptions, []string{"--mount volume-subpath"}) ||
+			!strings.Contains(got.Command, guardLine) {
+			t.Errorf("missing %q, command:\n%s", got.MissingOptions, got.Command)
+		}
+	})
+
+	// A container that got the data with --volumes-from has no mount in what was asked for, and the line is written from
+	// what it has: a folder of the host as much as a volume. A subpath that came that way is in no document, and is
+	// known by the mount alone.
+	t.Run("data from another container", func(t *testing.T) {
+		from := func(rw bool) func(object) {
+			return func(doc object) {
+				host("Binds", []any{})(doc)
+				host("VolumesFrom", []any{"other"})(doc)
+				doc["Mounts"] = []any{object{"Type": "bind", "Source": "/srv/tp", "Destination": "/data", "RW": rw}}
+			}
+		}
+		bind := dataMount{Kind: mountBind, Source: "/srv/tp", Destination: "/data"}
+		for _, tc := range []struct {
+			rw   bool
+			want string
+		}{{true, "-v /srv/tp:/data"}, {false, "-v /srv/tp:/data:ro"}} {
+			got := built(t, runDocument(t, from(tc.rw)), recordedImageConfig(), bind)
+			if v := lines(got.Command, "-v"); !slices.Equal(v, []string{tc.want}) ||
+				!slices.Equal(got.MissingOptions, []string{"--volumes-from"}) {
+				t.Errorf("read and write %t: volumes %q, missing %q, want %q", tc.rw, v, got.MissingOptions, tc.want)
+			}
+		}
+
+		inside := recordedData()
+		inside.Inside = true
+		got := built(t, runDocument(t, host("Binds", []any{}), host("VolumesFrom", []any{"other"})), recordedImageConfig(), inside)
+		if v := lines(got.Command, "-v"); len(v) != 0 ||
+			!slices.Equal(got.MissingOptions, []string{"--mount volume-subpath", "--volumes-from"}) {
+			t.Errorf("a subpath from another container: volumes %q, missing %q", v, got.MissingOptions)
+		}
+	})
+
 	// A data directory with a colon needs --mount, also for the volume that was not asked for by a mount.
 	t.Run("a data directory with a colon", func(t *testing.T) {
 		data := recordedData()

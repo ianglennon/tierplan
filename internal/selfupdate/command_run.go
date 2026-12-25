@@ -210,10 +210,13 @@ type runMount struct {
 	label string
 }
 
-// mounts writes the volumes and bind mounts that were asked for, and the data volume by its name also when the engine
-// chose that name, so that the new container has the data (D-37).
+// mounts writes the volumes and bind mounts that were asked for, and the data mount also when it was not asked for by
+// one of them, a volume by its name even when the engine chose that name, so that the new container has the data
+// (D-37). A mount of a part of a volume gets no line, because -v would mount the whole volume.
 func (b *runBuilder) mounts(doc container.InspectResponse, image dockerx.ImageConfig, data dataMount) {
 	mounts := b.binds(doc.HostConfig.Binds)
+	// The folders for which no line is written on purpose, so that none is made up for them below.
+	left := map[string]bool{}
 	for _, m := range doc.HostConfig.Mounts {
 		if m.Type != mount.TypeBind && m.Type != mount.TypeVolume {
 			name := "--mount"
@@ -226,6 +229,10 @@ func (b *runBuilder) mounts(doc container.InspectResponse, image dockerx.ImageCo
 			continue
 		}
 		b.mountOptions(m)
+		if m.VolumeOptions != nil && m.VolumeOptions.Subpath != "" {
+			left[path.Clean(m.Target)] = true
+			continue
+		}
 		source := m.Source
 		if source == "" && data.Kind == mountVolume && path.Clean(m.Target) == data.Destination {
 			source = data.Name
@@ -237,17 +244,25 @@ func (b *runBuilder) mounts(doc container.InspectResponse, image dockerx.ImageCo
 		mounts = append(mounts, runMount{kind: m.Type, source: source, target: m.Target, readOnly: m.ReadOnly})
 	}
 	mounted := func(dir string) bool {
-		return slices.ContainsFunc(mounts, func(m runMount) bool { return path.Clean(m.target) == dir })
+		return left[dir] || slices.ContainsFunc(mounts, func(m runMount) bool { return path.Clean(m.target) == dir })
+	}
+	// --volumes-from carries a subpath without saying so, and only the server's own mount shows it.
+	if data.Inside && !mounted(data.Destination) {
+		b.miss("--mount volume-subpath")
+		left[data.Destination] = true
 	}
 	// The image's VOLUME, -v with a folder alone and --volumes-from leave no mount in what was asked for.
-	if data.Kind == mountVolume && !mounted(data.Destination) {
-		readOnly := slices.ContainsFunc(doc.Mounts, func(p container.MountPoint) bool {
+	if (data.Kind == mountVolume || data.Kind == mountBind) && !mounted(data.Destination) {
+		own := runMount{kind: mount.TypeVolume, source: data.Name, target: data.Destination}
+		if data.Kind == mountBind {
+			own.kind, own.source = mount.TypeBind, data.Source
+		}
+		own.readOnly = slices.ContainsFunc(doc.Mounts, func(p container.MountPoint) bool {
 			return path.Clean(p.Destination) == data.Destination && !p.RW
 		})
-		if data.Name == "" {
+		if own.source == "" {
 			b.miss("--volume")
 		} else {
-			own := runMount{kind: mount.TypeVolume, source: data.Name, target: data.Destination, readOnly: readOnly}
 			mounts = slices.Insert(mounts, 0, own)
 		}
 	}
