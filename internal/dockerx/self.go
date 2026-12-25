@@ -5,6 +5,7 @@ package dockerx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/moby/moby/api/types/container"
@@ -20,4 +21,15 @@ func (c *Client) SelfInspect(ctx context.Context, id string) (container.InspectR
 		return container.InspectResponse{}, fmt.Errorf("inspect TierPlan's own container on %s: %w", c.t.Describe(), err)
 	}
 	return res.Container, nil
+}
+
+// SelfHost is what /info says of the host the server runs on.
+type SelfHost struct {
+	Name, NodeID, SwarmState string
+	Control                  bool
+}
+
+// SelfHost reads the server's own host.
+func (c *Client) SelfHost(context.Context) (SelfHost, error) {
+	return SelfHost{}, errors.New("not implemented")
 }

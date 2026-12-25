@@ -65,6 +65,9 @@ type Install struct {
 	ProjectDir string
 	// Image is the image reference the container was started from, as it was asked for (D-30).
 	Image string
+
+	serviceID, configFiles string
+	doc                    *container.InspectResponse
 }
 
 // The starts of the labels swarm and compose put on their containers.
