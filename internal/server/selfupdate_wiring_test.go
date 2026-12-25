@@ -153,7 +153,10 @@ func TestInstallCapability(t *testing.T) {
 				Config: &container.Config{
 					Image:  installImage,
 					Env:    []string{"TIERPLAN_ENCRYPTION_KEY=" + installCanary},
-					Labels: map[string]string{"com.docker.compose.project": "ops", "com.docker.compose.service": "tierplan"},
+					Labels: map[string]string{
+						"com.docker.compose.project": "ops", "com.docker.compose.service": "tierplan",
+						"com.docker.compose.container-number": "1",
+					},
 				},
 				HostConfig: &container.HostConfig{},
 				Mounts:     []container.MountPoint{{Type: mount.TypeVolume, Name: "ops_tierplan-data", Destination: dataDir, RW: true}},

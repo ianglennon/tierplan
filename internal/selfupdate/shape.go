@@ -126,6 +126,9 @@ const (
 	labelSwarmServiceID       = "com.docker.swarm.service.id"
 	labelComposeProject       = "com.docker.compose.project"
 	labelComposeService       = "com.docker.compose.service"
+	labelComposeNumber        = "com.docker.compose.container-number"
+	labelComposeConfigHash    = "com.docker.compose.config-hash"
+	labelComposeOneoff        = "com.docker.compose.oneoff"
 	labelComposeWorkingDir    = "com.docker.compose.project.working_dir"
 	labelComposeProjectConfig = "com.docker.compose.project.config_files"
 )
@@ -236,7 +239,7 @@ func (s *Service) unreadable(reason Reason, step string, err error) Install {
 
 // shapeOf maps the inspect of the server's container to its install, by its labels (D-02). A swarm service comes first:
 // its task can carry compose labels too, which were then put on it by hand or by an image. What is neither a swarm
-// service nor a compose project was started with docker run. The node is not in the document.
+// service nor a container of a compose service was started with docker run. The node is not in the document.
 func shapeOf(doc container.InspectResponse) (Install, error) {
 	if doc.Config == nil {
 		return Install{}, errors.New("the inspect of the container has no configuration")
@@ -250,12 +253,21 @@ func shapeOf(doc container.InspectResponse) (Install, error) {
 		if stack := labels[stacks.LabelSwarmNamespace]; stack != "" {
 			in.Shape, in.Stack = SwarmStack, stack
 		}
-	case labels[labelComposeProject] != "":
+	case composeService(labels):
 		in.Shape = Compose
 		in.Project, in.Service = labels[labelComposeProject], labels[labelComposeService]
 		in.ProjectDir, in.configFiles = labels[labelComposeWorkingDir], labels[labelComposeProjectConfig]
 	}
 	return in, nil
+}
+
+// composeService reports whether compose made the container for a service of a project. The project and service labels
+// alone do not say so, because an image that compose built carries them to every container made from it, and a one-off
+// of docker compose run is not a container of the service.
+func composeService(labels map[string]string) bool {
+	return labels[labelComposeProject] != "" &&
+		(labels[labelComposeNumber] != "" || labels[labelComposeConfigHash] != "") &&
+		!strings.EqualFold(labels[labelComposeOneoff], "True")
 }
 
 // swarmNode is the node the server's swarm task runs on, or nil when the engine does not say: the shape stands without

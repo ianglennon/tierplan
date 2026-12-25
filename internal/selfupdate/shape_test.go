@@ -207,6 +207,9 @@ func TestShapeLabels(t *testing.T) {
 		namespace   = "com.docker.stack.namespace"
 		project     = "com.docker.compose.project"
 		service     = "com.docker.compose.service"
+		number      = "com.docker.compose.container-number"
+		hash        = "com.docker.compose.config-hash"
+		oneoff      = "com.docker.compose.oneoff"
 	)
 	for _, tc := range []struct {
 		name   string
@@ -220,8 +223,18 @@ func TestShapeLabels(t *testing.T) {
 		{"a service with a stack", map[string]string{serviceName: "shop_web", serviceID: "s1", namespace: "shop"},
 			Install{Shape: SwarmStack, Stack: "shop", Service: "shop_web"}},
 		{"the service ID alone", map[string]string{serviceID: "s1"}, Install{Shape: SwarmService}},
-		{"a compose project", map[string]string{project: "shop", service: "web"},
+		{"a compose project", map[string]string{project: "shop", service: "web", number: "1", hash: "abc", oneoff: "False"},
 			Install{Shape: Compose, Project: "shop", Service: "web"}},
+		{"a compose container with its number alone", map[string]string{project: "shop", service: "web", number: "1"},
+			Install{Shape: Compose, Project: "shop", Service: "web"}},
+		{"a compose container with its config hash alone", map[string]string{project: "shop", service: "web", hash: "abc"},
+			Install{Shape: Compose, Project: "shop", Service: "web"}},
+		// An image that compose built carries the project and the service, and so does every container of it.
+		{"docker run of an image that compose built", map[string]string{project: "shop", service: "web"},
+			Install{Shape: DockerRun}},
+		// docker compose run makes a container that compose up does not replace.
+		{"a one-off of docker compose run", map[string]string{project: "shop", service: "web", number: "1", hash: "abc", oneoff: "True"},
+			Install{Shape: DockerRun}},
 		{"a compose service label without a project", map[string]string{service: "web"}, Install{Shape: DockerRun}},
 		{"a stack label without a service", map[string]string{namespace: "shop"}, Install{Shape: DockerRun}},
 		{"other swarm and compose labels", map[string]string{"com.docker.swarm.node.id": "n1", "com.docker.compose.version": "5"},
