@@ -1,11 +1,22 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useQuery } from "@tanstack/react-query";
-import { Fragment, type ReactNode } from "react";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Fragment,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { type InstallInfo, installQuery } from "@/api/selfupdate";
+import { type InstallInfo, installQuery, SELF_UPDATE_KEY } from "@/api/selfupdate";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
@@ -87,8 +98,45 @@ function Facts({ info, shape }: { info: InstallInfo; shape: KnownShape }) {
   );
 }
 
-// The answer, drawn: the shape in words, then why there is none, or its facts.
-function Answer({ info }: { info: InstallInfo }) {
+// What the Try again button of the section needs from it. A button that leaves the page while it has
+// the focus says so, and the section puts the focus on its heading.
+interface Retry {
+  reading: boolean;
+  press: () => void;
+  lost: RefObject<boolean>;
+}
+
+// It keeps the focus while a read is out: aria-disabled, not disabled. That is why the alert below is
+// not the one the other sections of About share. While it reads, its name is the words on it.
+function TryAgain({ reading, press, lost }: Retry) {
+  const t = useT();
+  const button = useRef<HTMLButtonElement>(null);
+  // Run while the button is still in the document, so that it can tell whether it had the focus.
+  useLayoutEffect(() => {
+    const node = button.current;
+    return () => {
+      if (document.activeElement === node) lost.current = true;
+    };
+  }, [lost]);
+  return (
+    <Button
+      ref={button}
+      type="button"
+      variant="outline"
+      className="h-11 md:h-8"
+      aria-label={reading ? undefined : t(`${KEY}.retryAria`)}
+      aria-disabled={reading || undefined}
+      onClick={press}
+    >
+      {reading ? <Spinner aria-hidden="true" /> : null}
+      {t(reading ? `${KEY}.reading` : `${KEY}.retry`)}
+    </Button>
+  );
+}
+
+// The answer, drawn: the shape in words, then why there is none, or its facts. Only a shape that
+// could not be read can be tried again: the others are what the server found.
+function Answer({ info, retry }: { info: InstallInfo; retry: Retry }) {
   const t = useT();
   const shape = shapeOf(info);
   return (
@@ -101,6 +149,11 @@ function Answer({ info }: { info: InstallInfo }) {
           </p>
         )}
       </div>
+      {shape === "unreadable" ? (
+        <div>
+          <TryAgain {...retry} />
+        </div>
+      ) : null}
       {isKnown(shape) ? <Facts info={info} shape={shape} /> : null}
     </>
   );
@@ -120,11 +173,74 @@ function Loading() {
   );
 }
 
+// The alert takes the place of the content as long as the last read failed, so that an old shape
+// never stands beside an error. While a read after a failure is out with nothing to show, the query
+// says that it is pending again: the alert stays, and its button with it.
+function Body({ install, retry }: { install: UseQueryResult<InstallInfo>; retry: Retry }) {
+  const t = useT();
+  if (install.isError || (!install.data && install.errorUpdateCount > 0)) {
+    return (
+      <Alert variant="destructive">
+        <AlertDescription className="flex flex-wrap items-center gap-3">
+          <span>{t(`${KEY}.loadFailed`)}</span>
+          <TryAgain {...retry} />
+        </AlertDescription>
+      </Alert>
+    );
+  }
+  return install.data ? <Answer info={install.data} retry={retry} /> : <Loading />;
+}
+
+// What Try again does, and what a screen reader is told of it: once at the press and once when the
+// answer is there. A read nobody pressed for is silent, and a failed one is left to the alert, which
+// announces itself. Try again reads everything the server says about its own update.
+function useTryAgain(install: UseQueryResult<InstallInfo>) {
+  const t = useT();
+  const client = useQueryClient();
+  const [announcement, setAnnouncement] = useState("");
+  // Set at the press itself: what the query says of a read reaches the button one render later, and a
+  // double click must send one request.
+  const sending = useRef(false);
+  // Set while the person waits for the answer to a press.
+  const awaited = useRef(false);
+
+  useEffect(() => {
+    if (install.fetchStatus !== "idle") return;
+    if (install.isError) setAnnouncement("");
+    else if (awaited.current && install.data) {
+      const sentence = t(`${KEY}.shape.${shapeOf(install.data)}`);
+      setAnnouncement(t(`${KEY}.announce.read`, { sentence }));
+    }
+    awaited.current = false;
+  });
+
+  const press = () => {
+    if (sending.current || install.isFetching) return;
+    sending.current = true;
+    awaited.current = true;
+    setAnnouncement(t(`${KEY}.announce.reading`));
+    void client.refetchQueries({ queryKey: SELF_UPDATE_KEY }).finally(() => {
+      sending.current = false;
+    });
+  };
+  return { announcement, press };
+}
+
 // The "How TierPlan was installed" section of Settings > About (SELF-01, D-24). It is read from the
-// server's own container and changes nothing. The heading and the description depend on no request.
+// server's own container and changes nothing. The heading and the description depend on no request,
+// and its read is its own: a failure of it or of the release check hides nothing of the other (D-26).
 export function InstallShape() {
   const t = useT();
   const install = useQuery(installQuery);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const lost = useRef(false);
+  const { announcement, press } = useTryAgain(install);
+  // A button that left with the focus hands it to the heading, so that it is never lost to the page.
+  useLayoutEffect(() => {
+    if (!lost.current) return;
+    lost.current = false;
+    heading.current?.focus();
+  });
   return (
     <section
       id="install"
@@ -133,6 +249,7 @@ export function InstallShape() {
     >
       <div className="flex flex-col gap-1">
         <h2
+          ref={heading}
           id="install-heading"
           tabIndex={-1}
           className="rounded-sm text-base font-semibold focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -141,7 +258,10 @@ export function InstallShape() {
         </h2>
         <p className="text-xs text-muted-foreground">{t(`${KEY}.description`)}</p>
       </div>
-      {install.data ? <Answer info={install.data} /> : <Loading />}
+      <Body install={install} retry={{ reading: install.isFetching, press, lost }} />
+      <span role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </span>
     </section>
   );
 }

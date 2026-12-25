@@ -225,6 +225,14 @@
         "heading": "How TierPlan was installed",
         "description": "Read from TierPlan's own container. Nothing on the host is changed.",
         "loading": "Loading the install details…",
+        "loadFailed": "Couldn't load how TierPlan was installed.",
+        "retry": "Try again",
+        "retryAria": "Try again: read how TierPlan was installed",
+        "reading": "Reading…",
+        "announce": {
+          "reading": "Reading the install details…",
+          "read": "Install details read. {{sentence}}"
+        },
         "facts": {
           "stack": "Stack",
           "project": "Project",
