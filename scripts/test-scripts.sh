@@ -1440,6 +1440,15 @@ expect fail "install-shape-smoke-missing-nodes" shape_smoke 0
 expect_out "install-shape-smoke-missing-nodes says so" "FAIL: the dev swarm nodes are not running"
 expect pass "install-shape-smoke-missing-nodes makes nothing" only_reads "${scratch}/shape-calls"
 
+# --- Manual steps smoke (SELF-01, SELF-02): the script parses, and without its image it says so and
+# makes nothing. The same stub stands in for docker. The run itself is `make manual-steps-smoke`.
+steps_smoke() { env MANUAL_STEPS_DOCKER="${shape_stub}" STUB_CALLS="${scratch}/steps-calls" STUB_IMAGE_RC=1 scripts/manual-steps-smoke.sh; }
+expect pass "manual-steps-smoke-syntax" bash -n scripts/manual-steps-smoke.sh
+: >"${scratch}/steps-calls"
+expect fail "manual-steps-smoke-missing-image" steps_smoke
+expect_out "manual-steps-smoke-missing-image says so" "FAIL: the image tierplan:e2e is not built"
+expect pass "manual-steps-smoke-missing-image makes nothing" only_reads "${scratch}/steps-calls"
+
 # --- Dev Pebble (phase 14): the script parses, refuses a bad port before it touches Docker,
 # pins the image, and publishes Pebble's ports on loopback only (T-14-48). The container
 # itself is proved by the manual UAT, not here.
