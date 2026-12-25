@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -843,6 +843,15 @@ homepage-smoke:
 # check; the last line is RESTORE SMOKE PASS. Needs Docker, curl, jq and tar.
 restore-smoke: e2e-image
 	scripts/restore-smoke.sh
+
+# Every install shape on the dev swarm, with a build stamped as an older release so that the
+# published one is offered (SELF-01, SELF-02; D-48): TierPlan names its own shape, reading it
+# changes nothing, and the manual steps of docker run, compose and a swarm service work as they are
+# written. One PASS or FAIL line per check; the last line is INSTALL SHAPE SMOKE PASS. Needs the dev
+# swarm (scripts/dev-swarm.sh up), so it is not part of CI. It leaves tierplan:e2e stamped v0.3.0.
+install-shape-smoke:
+	$(MAKE) e2e-image VERSION=v0.3.0
+	scripts/install-shape-smoke.sh
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real
