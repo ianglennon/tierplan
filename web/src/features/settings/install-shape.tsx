@@ -15,10 +15,12 @@ import {
 import { type InstallInfo, installQuery, SELF_UPDATE_KEY } from "@/api/selfupdate";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
 import { InstallCapability } from "@/features/settings/install-capability";
+import { InstallSteps } from "@/features/settings/install-steps";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -135,10 +137,10 @@ function TryAgain({ reading, press, lost }: Retry) {
   );
 }
 
-// The answer, drawn: the shape in words, then why there is none, or its facts, and whether one click
-// is possible. A shape that could not be read can be tried again: the others are what the server
-// found. A section has one Try again, so a verdict that can't tell brings its own only where the shape
-// was read.
+// The answer, drawn: the shape in words, then why there is none, or its facts, then whether one click
+// is possible, and last how to update by hand. A shape that could not be read can be tried again: the
+// others are what the server found. A section has one Try again, so a verdict that can't tell brings
+// its own only where the shape was read.
 function Answer({ info, retry }: { info: InstallInfo; retry: Retry }) {
   const t = useT();
   const shape = shapeOf(info);
@@ -164,6 +166,8 @@ function Answer({ info, retry }: { info: InstallInfo; retry: Retry }) {
         socketPath={info.socketPath}
         retry={shape === "unreadable" ? null : <TryAgain {...retry} />}
       />
+      <Separator />
+      <InstallSteps info={info} />
     </>
   );
 }

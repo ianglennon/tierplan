@@ -295,6 +295,155 @@
           "data_tmpfs": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "data_anonymous": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "other": "See the upgrade guide."
+        },
+        "manual": {
+          "heading": "Update by hand to {{version}}",
+          "skipped": "You skipped this version. The steps are here if you want it.",
+          "newTab": "(opens in a new tab)",
+          "intro": {
+            "host": "Run these on the host where TierPlan runs.",
+            "composeFolder": "Run these on the host where TierPlan runs, in the folder that holds your compose file.",
+            "swarm": "Run the backup on {{node}}, where TierPlan runs. Run the other commands on a manager.",
+            "swarmNoNode": "Run the backup on the host where TierPlan runs. Run the other commands on a manager.",
+            "fresh": "Run the backup on the host where TierPlan runs.",
+            "imageOnly": "TierPlan can't write steps for this install. This is the image to move to."
+          },
+          "warning": {
+            "missing": "Finish the command in step {{run}} before you run step {{stop}}. TierPlan couldn't fill in all of it.",
+            "check": "Check the command in step {{run}} before you run step {{stop}}.",
+            "fresh": "Don't replace this container. A new one would start without your data.",
+            "autoRemove": "Stopping it deletes it, so take the backup while it runs."
+          }
+        },
+        "steps": {
+          "backup": {
+            "caption": "Back up TierPlan",
+            "runOn": "Run this on {{node}}.",
+            "before": "The command waits for a passphrase and shows no prompt. Type at least 16 characters and press Enter. What you type shows on screen. If TIERPLAN_BACKUP_PASSPHRASE_FILE is set, it reads that file instead.",
+            "after": "Check that it ended without an error and that tierplan-backup.tierplan isn't empty. A backup doesn't hold the master key: also keep a copy of tierplan.key from {{dir}}, or your TIERPLAN_ENCRYPTION_KEY value if you set one.",
+            "link": "Or download a backup in Settings > Backup",
+            "label": "the backup command"
+          },
+          "pull": {
+            "caption": "Pull the new image",
+            "label": "the pull command"
+          },
+          "stop": {
+            "caption": "Stop the old container",
+            "before": "Finish step {{run}} first. TierPlan is unavailable until the new container starts.",
+            "label": "the stop command"
+          },
+          "restart_off": {
+            "caption": "Stop the old container from starting again",
+            "after": "Without this, Docker can start the old container again after a reboot, on the same data. Its restart policy was {{policy}}.",
+            "label": "the restart policy command"
+          },
+          "rename": {
+            "caption": "Rename the old container",
+            "after": "Keep it. It is your way back.",
+            "label": "the rename command"
+          },
+          "run": {
+            "caption": "Start the new container",
+            "incomplete": "This is not a complete command.",
+            "couldNot": "TierPlan couldn't fill in:",
+            "env": "Environment variables (values are never shown)",
+            "options": "Other settings",
+            "rebuilt": "TierPlan rebuilt this command from what it could read. It may not match the one you first used.",
+            "anonymous": "Your data is on an anonymous volume, which this command mounts by name. Don't remove the old container with -v.",
+            "label": "the new container command"
+          },
+          "connect": {
+            "caption": "Connect the network {{network}}",
+            "label": "the network command for {{network}}"
+          },
+          "logs": {
+            "caption": "Check that it started",
+            "after": "Look for errors.",
+            "remove": "When the new version works, you can remove the old container with docker rm {{oldName}}. Don't add -v.",
+            "label": "the log command"
+          },
+          "edit_image": {
+            "composeCaption": "Set this image in your compose file",
+            "stackCaption": "Set this image in your stack file",
+            "before": "Change only the image line of the {{service}} service.",
+            "startedFrom": "TierPlan was started from this file. The path may be on another machine or belong to another tool:",
+            "noFile": "TierPlan can't name the file this was started from.",
+            "anonymous": "Your data is on an anonymous volume. Don't run docker compose down or use --renew-anon-volumes, or the new container won't get the data.",
+            "label": "the image line"
+          },
+          "compose_pull": {
+            "caption": "Pull the new image",
+            "label": "the pull command"
+          },
+          "compose_up": {
+            "caption": "Start the new version",
+            "before": "TierPlan restarts, so this page is unavailable for a short time.",
+            "label": "the up command"
+          },
+          "stack_deploy": {
+            "caption": "Deploy the stack",
+            "before": "Replace STACK_FILE with the path of your stack file. Keep the update order at stop-first, so two TierPlans never share the database. TierPlan restarts, so this page is unavailable for a short time.",
+            "label": "the stack deploy command"
+          },
+          "service_update": {
+            "caption": "Update the service",
+            "before": "TierPlan restarts, so this page is unavailable for a short time.",
+            "label": "the service update command"
+          },
+          "new_install": {
+            "caption": "Start a new install from this image, with a named volume at {{dir}}",
+            "after": "To use the same port, stop this install first, but only after you have checked the backup file.",
+            "label": "the image reference"
+          },
+          "restore": {
+            "caption": "Restore the backup",
+            "text": "Open the new install and choose Restore from a backup during setup.",
+            "link": "Restoring a backup"
+          },
+          "image_ref": {
+            "caption": "The image to move to",
+            "after": "Take a backup first, in {{settings}}, and keep tierplan.key.",
+            "settings": "Settings > Backup",
+            "link": "How to upgrade TierPlan",
+            "label": "the image reference"
+          },
+          "other": {
+            "label": "the command of step {{number}}"
+          }
+        },
+        "back": {
+          "heading": "Going back",
+          "older": "An older TierPlan won't start on a database that a newer one has changed.",
+          "rolling": "Rolling back",
+          "run": {
+            "stop": "Stop the new container and remove it: {{stop}}, then {{remove}}.",
+            "restore": "Restore the database snapshot. See {{link}}.",
+            "rename": "Rename the old container back: {{command}}.",
+            "policy": "Put its restart policy back: {{command}}.",
+            "start": "Start it: {{command}}."
+          },
+          "command": {
+            "stop": "docker stop {{name}}",
+            "remove": "docker rm {{name}}",
+            "rename": "docker rename {{oldName}} {{name}}",
+            "policy": "docker update --restart={{policy}} {{name}}",
+            "start": "docker start {{name}}"
+          },
+          "compose": "An older TierPlan won't start on a database that a newer one has changed. Restore the database snapshot, then put the old image line back and run the same commands. See {{link}}.",
+          "swarm_stack": "An older TierPlan won't start on a database that a newer one has changed. Restore the database snapshot, then put the old image line back and deploy again. See {{link}}.",
+          "swarm_service": "An older TierPlan won't start on a database that a newer one has changed. Restore the database snapshot, then update the service back to the old image. See {{link}}."
+        },
+        "noCommand": {
+          "up_to_date": "There's no manual command, because TierPlan is up to date.",
+          "none_offered": "There's no manual command, because no newer release is offered. See TierPlan updates above.",
+          "check_off": "There's no manual command, because checking for new releases is off. Without it, TierPlan has no verified version to name.",
+          "not_release": "There's no manual command, because this build isn't a TierPlan release.",
+          "other_source": "There's no manual command, because this build's source isn't the TierPlan repository.",
+          "never_checked": "There's no manual command yet, because TierPlan hasn't checked for new releases.",
+          "never_succeeded": "There's no manual command, because TierPlan hasn't been able to check for new releases.",
+          "release_unreadable": "TierPlan couldn't read the release information, so it can't name a version. Choose Check again under Update readiness.",
+          "other": "There's no manual command."
         }
       },
       "vulnData": {

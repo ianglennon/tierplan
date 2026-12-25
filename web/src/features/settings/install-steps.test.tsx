@@ -727,7 +727,11 @@ describe("How TierPlan was installed: links, copy buttons and long content", () 
     ["How to upgrade TierPlan", UNMANAGED, `${DOCS}/upgrade.md`],
   ])("opens %s in a new tab", async (name, body, href) => {
     await drawn(body);
-    const link = screen.getByRole("link", { name: `${name} (opens in a new tab)` });
+    // jsdom drops the space of the hidden words from the name; a browser keeps it, as the text does.
+    const link = screen.getByRole("link", {
+      name: new RegExp(`^${name} ?\\(opens in a new tab\\)$`),
+    });
+    expect(link.textContent).toBe(`${name} (opens in a new tab)`);
     expect(link.getAttribute("href")).toBe(href);
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
