@@ -301,6 +301,9 @@ func TestManualKeepsTheData(t *testing.T) {
 		{"a compose project with --rm", "compose.json", removedOnExit},
 		{"a compose project without a mount", "compose.json", withoutDataMount},
 		{"a stack without a mount", "swarm-stack.json", withoutDataMount},
+		{"a stack on tmpfs", "swarm-stack.json", onTmpfs},
+		{"a service without a mount", "swarm-service.json", withoutDataMount},
+		{"a service on tmpfs", "swarm-service.json", onTmpfs},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := goodInstall(t, tc.base)

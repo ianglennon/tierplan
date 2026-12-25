@@ -106,7 +106,11 @@ func manualFor(in Install, target release.Target, running string) (Manual, error
 		return dockerRunSteps(in, m, image, running)
 	case Compose:
 		return composeSteps(in, m, image)
-	case SwarmStack, SwarmService, Unmanaged, Unreadable:
+	case SwarmStack:
+		return stackSteps(in, m, image)
+	case SwarmService:
+		return serviceSteps(in, m, image)
+	case Unmanaged, Unreadable:
 		// No steps of their own are written for these.
 	}
 	return m, nil

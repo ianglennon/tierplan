@@ -12,13 +12,18 @@ import (
 	"testing"
 )
 
-// stubDocker is a POSIX sh docker for the generated commands. It does nothing but log each call to STUB_LOG: every
-// argument ends with a NUL and every call with a record separator, so that a test sees where one argument ends and the
-// next begins. A value with a control character other than a newline is never written into a command, so neither mark
-// can be part of an argument.
+// stubDocker is a POSIX sh docker for the generated commands. It logs each call to STUB_LOG: every argument ends with
+// a NUL and every call with a record separator, so that a test sees where one argument ends and the next begins. A value
+// with a control character other than a newline is never written into a command, so neither mark can be part of an
+// argument. Besides that, ps prints STUB_PS as the containers it found, and exec fails without a container's name, as
+// docker does.
 const stubDocker = `#!/bin/sh
 for a in "$@"; do printf '%s\0' "$a"; done >> "$STUB_LOG"
 printf '\036' >> "$STUB_LOG"
+case $1 in
+ps) if [ -n "$STUB_PS" ]; then printf '%s\n' "$STUB_PS"; fi ;;
+exec) [ -n "$3" ] || exit 1 ;;
+esac
 `
 
 // shells are the shells a generated command is run under: sh, dash and bash, each when it is installed and is not one
