@@ -31,7 +31,7 @@ type signedRequest struct {
 // parseSigned reads a flattened JWS request body. It checks the shape of the protected header; the
 // signature is checked by verify once the key is known.
 func parseSigned(body []byte) (*signedRequest, error) {
-	jws, err := jose.ParseSigned(string(body), jwsAlgorithms)
+	jws, err := jose.ParseSignedJSON(string(body), jwsAlgorithms)
 	if err != nil {
 		return nil, fmt.Errorf("parse JWS: %w", err)
 	}

@@ -202,8 +202,11 @@ func sharedJanitor(t *testing.T, f *swarmFix) {
 	})
 
 	// Stop the churn: with no task wanted running, the set of exited containers can only shrink as the swarm
-	// reaps tasks past its history limit.
-	sh(t, mgr, "docker service update --detach --replicas 0 jn-crash")
+	// reaps tasks past its history limit. Docker can miss a slot whose task is being replaced at that moment, and
+	// then restarts it for ever although the service asks for no replicas (seen on Engine 29 in 5 of 48 tries with
+	// Docker alone). The same update again stops it, so the wait below repeats it while a task is still wanted.
+	const stopCrash = "docker service update --detach --replicas 0 jn-crash"
+	sh(t, mgr, stopCrash)
 
 	// RESEARCH A2: the labels the planner groups task containers by are on the containers the engine made.
 	var want []swarmTaskBox // the containers the janitor must list: beyond the newest two of their slot
@@ -217,6 +220,19 @@ func sharedJanitor(t *testing.T, f *swarmFix) {
 		keptBefore, err := taskBoxes(t, f, "jn-keep")
 		if err != nil {
 			return false, err.Error()
+		}
+		crashing, err := taskDesiredStates(t, mgr, "jn-crash")
+		if err != nil {
+			return false, err.Error()
+		}
+		for id, state := range crashing {
+			if state != "running" && state != "ready" {
+				continue
+			}
+			if _, err := mgr.Sh(execCtx(t, time.Minute), stopCrash); err != nil {
+				return false, err.Error()
+			}
+			return false, fmt.Sprintf("task %s of jn-crash is still wanted %s, repeated the scale to 0", id, state)
 		}
 		desired, err := taskDesiredStates(t, mgr, "jn-crash", "jn-keep")
 		if err != nil {

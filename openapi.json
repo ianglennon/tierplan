@@ -18649,6 +18649,203 @@
         },
         "type": "object"
       },
+      "ReleaseBlockedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Why it is not offered: incomplete when not all of its images are published, unverified when a signature of it could not be verified",
+            "type": "string"
+          },
+          "version": {
+            "description": "The release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "ReleaseNotesBody": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "description": "The notes: Markdown that the TierPlan project wrote for the release on GitHub. A client must not render any HTML in it. Empty when the release has none or when they were not had",
+            "type": "string"
+          },
+          "missing": {
+            "description": "True when the server has not had the notes of this release from GitHub yet; a later check tries again",
+            "type": "boolean"
+          },
+          "truncated": {
+            "description": "True when the notes were longer than the server keeps and were cut at a line end",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "The release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "body",
+          "truncated",
+          "missing"
+        ],
+        "type": "object"
+      },
+      "ReleaseNotesListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "olderOmitted": {
+            "description": "True when there are more releases between the running version and the offer than are listed, all of them older",
+            "type": "boolean"
+          },
+          "releases": {
+            "description": "The releases above the running version up to the offered one, a skipped one included, newest first, ten at most; empty when nothing is offered or the check is off",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseNotesBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "releases",
+          "olderOmitted"
+        ],
+        "type": "object"
+      },
+      "ReleaseOfferBody": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "type": "object"
+      },
+      "ReleaseSkipBody": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "description": "When it was skipped",
+            "format": "date-time",
+            "type": "string"
+          },
+          "userName": {
+            "description": "Who skipped it, by the name they had then",
+            "type": "string"
+          },
+          "version": {
+            "description": "The skipped release, with its v, such as v0.5.0",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "userName",
+          "at"
+        ],
+        "type": "object"
+      },
+      "ReleaseStateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "description": "The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseBlockedBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checking": {
+            "description": "True while a check is running; false while the check is off",
+            "type": "boolean"
+          },
+          "enabled": {
+            "description": "Whether the check for new TierPlan releases is on: TIERPLAN_RELEASE_CHECK when it is set, otherwise the stored choice. While false nothing is contacted and no result of an earlier check is told",
+            "type": "boolean"
+          },
+          "lastCheckAt": {
+            "description": "When the last check ended; absent when there has been none and while the check is off",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lastErrorCode": {
+            "description": "Why the last check failed: registry_unreachable, registry_refused, rate_limited, unexpected_answer, trust_root_unavailable or timed_out; empty when it did not fail and while the check is off",
+            "type": "string"
+          },
+          "lastOkAt": {
+            "description": "When the last check that did not fail ended; absent when there has been none and while the check is off",
+            "format": "date-time",
+            "type": "string"
+          },
+          "lockVar": {
+            "description": "The environment variable that fixes the switch; left out when it is not locked",
+            "type": "string"
+          },
+          "locked": {
+            "description": "True while the TIERPLAN_RELEASE_CHECK environment variable fixes the switch",
+            "type": "boolean"
+          },
+          "offer": {
+            "description": "The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet, a higher version than the one found is skipped or the check is off. A skipped release that is found stays the offer",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseOfferBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "description": "The running version",
+            "type": "string"
+          },
+          "skip": {
+            "description": "The release an admin skipped, for the whole install, while it is the offer or above what the last check found; null when there is none, a higher version is offered or the check is off",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseSkipBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "storedEnabled": {
+            "description": "The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed",
+            "type": "boolean"
+          },
+          "unavailableReason": {
+            "description": "Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check",
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "storedEnabled",
+          "locked",
+          "running",
+          "unavailableReason",
+          "offer",
+          "skip",
+          "blocked",
+          "lastErrorCode",
+          "checking"
+        ],
+        "type": "object"
+      },
       "RemovalPreviewBody": {
         "additionalProperties": false,
         "properties": {
@@ -23002,6 +23199,21 @@
         "required": [
           "idleMinutes",
           "maxPerUser"
+        ],
+        "type": "object"
+      },
+      "SkipReleaseInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The release to skip, with its v, such as v0.5.0: the version the offer named when it was read",
+            "maxLength": 64,
+            "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
         ],
         "type": "object"
       },
@@ -30238,6 +30450,19 @@
         ],
         "type": "object"
       },
+      "UpdateReleaseSettingsInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "description": "True to let the server check for new TierPlan releases, false to have it contact nothing for that",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "UpdateRunBody": {
         "additionalProperties": false,
         "properties": {
@@ -34497,7 +34722,8 @@
               "ingress_cert_renewal_failed",
               "ingress_certs_paused",
               "ingress_render_failed",
-              "vuln_db_stale"
+              "vuln_db_stale",
+              "release_available"
             ],
             "type": "string"
           },
@@ -34520,6 +34746,10 @@
           "reason": {
             "description": "For data_not_persisted: why the data directory is not persisted",
             "type": "string"
+          },
+          "release": {
+            "$ref": "#/components/schemas/WarningRelease",
+            "description": "For release_available: the newer TierPlan release"
           },
           "scheme": {
             "description": "For proxy_url_mismatch: the scheme the newest request effectively used, http or https",
@@ -34755,6 +34985,19 @@
         },
         "required": [
           "code"
+        ],
+        "type": "object"
+      },
+      "WarningRelease": {
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "description": "The newer release, as vX.Y.Z",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version"
         ],
         "type": "object"
       },
@@ -62207,6 +62450,325 @@
         "x-tierplan-token": "never"
       }
     },
+    "/api/settings/releases": {
+      "get": {
+        "description": "The release on offer, when the server last looked, and the switch of the check: enabled is whether it is on, storedEnabled the choice in the database, which TIERPLAN_RELEASE_CHECK overrides without changing, locked whether that variable fixes the switch and lockVar its name. While the check is off the answer holds no result of an earlier check. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.",
+        "operationId": "getReleaseState",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get what is known of newer TierPlan releases",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      },
+      "put": {
+        "description": "While off, the server contacts nothing to look for releases of itself, a check that is running is ended, its request in flight included, and stores nothing, and no result of an earlier check is told. Turning it on starts a check at once, unless one was started within the last minute; the answer then has checking true. The image update checks are not affected. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with release_check_from and release_check_to (on or off). While TIERPLAN_RELEASE_CHECK fixes the switch every write is refused with 409 release_check_locked, the fixed value included, and nothing is stored or audited. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.",
+        "operationId": "updateReleaseSettings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateReleaseSettingsInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Turn the check for new TierPlan releases on or off",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases/check": {
+      "post": {
+        "description": "Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. One check a minute is started for the whole server, whoever asks, and a check the server made by itself counts: within a minute of the last start the answer is 429 too_many_requests with Retry-After in seconds. 409 release_check_unavailable when this server does not check for releases because of its build, and 409 release_check_off while the check is off. Needs settings.write; no API token holds it.",
+        "operationId": "checkReleases",
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "A check was started less than a minute ago",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until a check can be started",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Check for a newer TierPlan release now",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases/notes": {
+      "get": {
+        "description": "The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. The list is empty when nothing is offered, while the check is off and on a build that does not check. A skipped release that is the offer has its notes listed as any other. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.",
+        "operationId": "getReleaseNotes",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseNotesListBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get the release notes of the newer TierPlan releases",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/releases/skip": {
+      "delete": {
+        "description": "Takes the skip back, whoever made it, also while the check is off. version is the version the skip named when it was read: 409 release_not_skipped when another version is the skipped one, and then nothing is changed. With nothing skipped it answers 200 and writes no audit entry; otherwise it is audited as release.version_unskipped with the version. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.",
+        "operationId": "unskipRelease",
+        "parameters": [
+          {
+            "description": "The release whose skip to take back, with its v, such as v0.5.0: the version the skip named when it was read",
+            "explode": false,
+            "in": "query",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "description": "The release whose skip to take back, with its v, such as v0.5.0: the version the skip named when it was read",
+              "maxLength": 64,
+              "pattern": "^v[0-9]+\\.[0-9]+\\.[0-9]+$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Undo the skip of a TierPlan release",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      },
+      "put": {
+        "description": "Passes over the offered release for the whole install, with who and when. version is the version the offer named when it was read: 409 release_not_offered when it is not the offered one any more, and then nothing is skipped. A skip of the version that is skipped already answers 200, keeps the first person and time and is not audited. Each skip is audited as release.version_skipped with the version. 409 release_check_off while the check is off, and 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.",
+        "operationId": "skipRelease",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkipReleaseInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseStateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Skip one TierPlan release",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
     "/api/settings/shells": {
       "get": {
         "description": "idleMinutes is how long a shell may sit without input or output (5 to 240, default 30) and maxPerUser how many open shells one person may hold across all environments (1 to 50, default 10).",
@@ -65598,7 +66160,7 @@
     },
     "/api/warnings": {
       "get": {
-        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. The plain-HTTP warning is the browser's to compute and is not listed.",
+        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.",
         "operationId": "listWarnings",
         "responses": {
           "200": {

@@ -5,8 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 
 import { NoPermission } from "@/components/full-page-state";
-import { Alert, AlertDescription } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -18,6 +16,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { fetchVersion } from "@/components/version-footer";
+import { LoadFailed, linkClass } from "@/features/settings/about-shared";
+import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import { CREDITS, creditsDocsUrl, NVD_NOTICE } from "@/features/vulns/credits";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -25,10 +25,6 @@ import { withBase } from "@/lib/base-path";
 
 // The licence is an SPDX identifier, not translatable copy.
 const LICENCE = "Apache-2.0";
-
-// Links use the accent ink with a 2px focus ring (UI-SPEC Color, accent use 3).
-const linkClass =
-  "text-accent-ink underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm";
 
 interface Notice {
   name: string;
@@ -56,29 +52,6 @@ async function fetchNotices(): Promise<Notice[]> {
     throw new Error("third-party-notices.json is not a list of notices");
   }
   return body;
-}
-
-function LoadFailed({
-  message,
-  retry,
-  busy,
-  onRetry,
-}: {
-  message: string;
-  retry: string;
-  busy: boolean;
-  onRetry: () => void;
-}) {
-  return (
-    <Alert variant="destructive">
-      <AlertDescription className="flex flex-wrap items-center gap-3">
-        <span>{message}</span>
-        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onRetry}>
-          {retry}
-        </Button>
-      </AlertDescription>
-    </Alert>
-  );
 }
 
 function Notices() {
@@ -282,7 +255,8 @@ function VulnerabilityData() {
 }
 
 // Settings > About (D-60, D-61, PLAT-05): the exact build, its licence, where the
-// source is and every third-party notice. Anyone with settings access can read it.
+// source is, whether a newer TierPlan is on offer and every third-party notice.
+// Anyone with settings access can read it.
 function AboutTab() {
   const t = useT();
   useDocumentTitle(t("settings.about.tabTitle"));
@@ -291,6 +265,7 @@ function AboutTab() {
   return (
     <div className="flex flex-col gap-8">
       <Build />
+      <TierPlanUpdates />
       <VulnerabilityData />
       <Notices />
     </div>

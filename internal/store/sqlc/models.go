@@ -782,6 +782,29 @@ type RegistryCredential struct {
 	CreatedBy       string
 }
 
+type ReleaseCheckState struct {
+	ID             int64
+	LastCheckAt    int64
+	LastOkAt       int64
+	LastErrorCode  string
+	OfferedVersion string
+	BlockedVersion string
+	BlockedReason  string
+}
+
+type ReleaseVersion struct {
+	Version          string
+	Status           string
+	ServerDigest     string
+	AgentDigest      string
+	IngressDigest    string
+	KeepalivedDigest string
+	VerifiedAt       int64
+	Notes            string
+	NotesTruncated   int64
+	NotesFetchedAt   int64
+}
+
 type RestartLoopMute struct {
 	EnvID    string
 	Kind     string

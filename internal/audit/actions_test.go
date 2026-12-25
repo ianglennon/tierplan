@@ -268,6 +268,43 @@ var phase4DetailKeys = map[string][]string{
 	audit.ActionShellEnded: {"container", "node", "sid", "owner"},
 }
 
+// phase50DetailKeys maps every Phase 50 action to the detail keys the plans that
+// record it must use, for the same reason as phase3DetailKeys.
+var phase50DetailKeys = map[string][]string{
+	audit.ActionReleaseVersionSkipped:   {"version"},
+	audit.ActionReleaseVersionUnskipped: {"version"},
+}
+
+func TestEveryPhase50ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) {
+	if got := len(phase50DetailKeys); got != 2 {
+		t.Fatalf("the table covers %d actions, want the 2 of the Phase 50 vocabulary", got)
+	}
+	f := newFixture(t)
+	record := func(action string, keys []string) {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if err := f.w.Record(context.Background(), e); err != nil {
+			if errors.Is(err, audit.ErrSecretField) {
+				t.Errorf("%s: a documented detail key trips the secret-word filter: %v", action, err)
+			} else {
+				t.Errorf("%s: Record: %v", action, err)
+			}
+		}
+	}
+	for action, keys := range phase50DetailKeys {
+		record(action, keys)
+	}
+	// The switch of the release check records its old and new value on settings.updated (D-19).
+	record(audit.ActionSettingsUpdated, []string{"release_check_from", "release_check_to"})
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase50DetailKeys)+1 {
+		t.Fatalf("verify = %+v", got)
+	}
+}
+
 // phase5DetailKeys maps every Phase 5 action to the detail keys the plans that record
 // it must use, for the same reason as phase3DetailKeys. A pull records one row per node:
 // the normalised reference, the digest it resolved to, the node, which credential was used

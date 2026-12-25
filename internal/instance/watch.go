@@ -31,7 +31,8 @@ type Clock interface {
 //
 // Polling the cached rows converges rather than locks: a poll that raced an API
 // write may apply a stale value for one interval, and the next poll restores the
-// database's (RESEARCH Pitfall 7).
+// database's (RESEARCH Pitfall 7). The switch of the release check is the exception:
+// Reload leaves it alone when a change of it was applied meanwhile.
 type Watcher struct {
 	Inst  *Instance
 	Store *store.Store

@@ -75,6 +75,9 @@ const (
 	// EnvAPITokenWrites turns read-write API tokens on or off for the whole server and locks the
 	// setting for the life of the process (D-14). While off, a write token acts as a read token.
 	EnvAPITokenWrites = "TIERPLAN_API_TOKEN_WRITES" //nolint:gosec // G101: a variable name, not a credential
+	// EnvReleaseCheck turns TierPlan's check for new releases of itself on or off and locks the setting
+	// for the life of the process (D-17, D-18). It has nothing to do with the image update checks.
+	EnvReleaseCheck = "TIERPLAN_RELEASE_CHECK"
 )
 
 // The challenge and provider names the environment accepts. They equal acme.ChallengeHTTP01,
@@ -106,6 +109,9 @@ type Config struct {
 	// APITokenWrites is TIERPLAN_API_TOKEN_WRITES: nil when unset (the stored setting applies, on by
 	// default), otherwise the switch value, which locks the setting (D-14).
 	APITokenWrites *bool
+	// ReleaseCheck is TIERPLAN_RELEASE_CHECK: nil when unset (the stored setting applies, on by
+	// default), otherwise the switch value, which locks the setting (D-18).
+	ReleaseCheck *bool
 
 	EncryptionKey string // secret
 	// TrustedProxies are the peers whose forwarded headers are believed (D-39).
@@ -466,6 +472,19 @@ var settings = []setting{
 				return err
 			}
 			c.APITokenWrites = &on
+			return nil
+		}},
+	{env: EnvReleaseCheck, desc: "turns TierPlan's check for new releases of itself on or off and locks the setting; when unset the stored setting applies (on by default)",
+		apply: func(c *Config, raw string) error {
+			if raw == "" {
+				c.ReleaseCheck = nil
+				return nil
+			}
+			on, err := parseSwitch(raw)
+			if err != nil {
+				return err
+			}
+			c.ReleaseCheck = &on
 			return nil
 		}},
 	{env: "TIERPLAN_TLS_SELF_SIGNED", flag: "tls-self-signed", desc: "deprecated and without effect: TierPlan always serves HTTPS with a self-signed certificate unless a certificate file is supplied; any value is accepted and logged at start",

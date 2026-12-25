@@ -36,6 +36,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/server"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -52,7 +53,9 @@ type Options struct {
 	// becomes the host of the public URL, which agents are told to dial and
 	// which the self-signed certificate covers. Required.
 	Host string
-	// Env is extra TIERPLAN_* settings, applied over the defaults.
+	// Env is extra TIERPLAN_* settings, applied over the defaults; an empty value unsets one. The
+	// defaults have the check for new TierPlan releases off and locked
+	// (TIERPLAN_RELEASE_CHECK=off), unless Release is given.
 	Env map[string]string
 	// Version is the version the server reports, as a release build would: it sets
 	// buildinfo.Version for this test process before the server is built, and puts
@@ -97,6 +100,18 @@ type Options struct {
 	// 64 KiB fixture DB needs, and the hub's promotion timer (server.WithVulnDB). Nil keeps the production
 	// defaults. It is kept across Restart.
 	VulnDB *server.VulnDBOptions
+	// Release adjusts the check for new TierPlan releases (server.WithReleaseCheck). Giving it is how
+	// a test asks for the check: without it the server is started with TIERPLAN_RELEASE_CHECK=off,
+	// which Env may replace or unset. A test that checks gives it a transport, a trusted root and an
+	// Ended of its own. With no transport here, and always when Release is nil, the server gets one
+	// that refuses every request, so that no server of this package reaches a public host, whatever
+	// version it reports and whatever Env says (D-04). When Release is nil, ReleaseRounds says what
+	// each round came to. It is kept across Restart.
+	Release *server.ReleaseCheckOptions
+	// ReleaseSchedule lets the scheduler of the release check run, on Release.Clock when that is
+	// set. By default it does not, so that a round is made only when a test asks for one
+	// (server.WithoutReleaseScheduler).
+	ReleaseSchedule bool
 }
 
 // Server is a running TierPlan with an admin signed in.
@@ -118,6 +133,9 @@ type Server struct {
 	rootsMu sync.Mutex
 	roots   *x509.CertPool
 	dial    func(ctx context.Context, network, addr string) (net.Conn, error)
+
+	// releaseRounds is told what each round of the default release check came to.
+	releaseRounds chan release.Outcome
 
 	// env is the TIERPLAN_* settings the server was built from, kept so Restart builds
 	// the same one on the same address. cancel and done stop the running server.
@@ -168,8 +186,12 @@ func Start(t testing.TB, o Options) *Server {
 	if o.VulnDB != nil {
 		s.opts = append(s.opts, server.WithVulnDB(*o.VulnDB))
 	}
+	s.opts = append(s.opts, server.WithReleaseCheck(s.releaseOptions(o.Release)))
 	if !o.JanitorSchedule {
 		s.opts = append(s.opts, server.WithoutJanitorScheduler())
+	}
+	if !o.ReleaseSchedule {
+		s.opts = append(s.opts, server.WithoutReleaseScheduler())
 	}
 	// Nor does the scheduler of the image update checks run: it would ask a registry at 06:00.
 	s.opts = append(s.opts, server.WithoutUpdateScheduler())
@@ -199,6 +221,9 @@ func Start(t testing.TB, o Options) *Server {
 			"TIERPLAN_LISTEN":     "0.0.0.0:" + strconv.Itoa(port),
 			"TIERPLAN_PUBLIC_URL": s.URL,
 		}
+		if o.Release == nil {
+			s.env[config.EnvReleaseCheck] = "off"
+		}
 		for k, v := range o.Env {
 			s.env[k] = v
 		}
@@ -218,6 +243,42 @@ func Start(t testing.TB, o Options) *Server {
 	s.waitReady()
 	s.signIn()
 	return s
+}
+
+// releaseOptions is what Start gives the release check: given, with the refusing transport where it
+// has none.
+func (s *Server) releaseOptions(given *server.ReleaseCheckOptions) server.ReleaseCheckOptions {
+	var o server.ReleaseCheckOptions
+	if given != nil {
+		o = *given
+	} else {
+		rounds := make(chan release.Outcome, 8)
+		s.releaseRounds = rounds
+		o.Ended = func(out release.Outcome) {
+			select {
+			case rounds <- out:
+			default: // nothing reads them
+			}
+		}
+	}
+	if o.Transport == nil {
+		o.Transport = noReleaseHost{}
+	}
+	return o
+}
+
+// ReleaseRounds is what each round of the release check came to, for a server that was started with
+// no Options.Release.
+func (s *Server) ReleaseRounds() <-chan release.Outcome { return s.releaseRounds }
+
+// noReleaseHost is a transport that refuses every request and names the host it was for.
+type noReleaseHost struct{}
+
+func (noReleaseHost) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, fmt.Errorf("servertest: a test reaches no release host, refused a request to %s", req.URL.Host)
 }
 
 // dialerFor is the dialer of the test client: a connection to the public name goes to listen, the
@@ -321,6 +382,10 @@ func (s *Server) stop() {
 	}
 	s.cancel = nil
 }
+
+// Setenv sets a TIERPLAN_* setting for the servers Restart builds from now on, as an operator who
+// changes the container's environment does; an empty value unsets it.
+func (s *Server) Setenv(name, value string) { s.env[name] = value }
 
 // Restart stops the server and starts another on the same address, with the same
 // data directory, certificate and settings, so everything that dials it (the agents)

@@ -24,8 +24,8 @@ func TestServiceAccountColumnsArriveOnA00055Database(t *testing.T) {
 	if from != 55 {
 		t.Fatalf("migrated from %d, want 55", from)
 	}
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 58 {
-		t.Fatalf("SchemaVersion = %d, %v; want 58", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 59 {
+		t.Fatalf("SchemaVersion = %d, %v; want 59", v, err)
 	}
 
 	type row struct {

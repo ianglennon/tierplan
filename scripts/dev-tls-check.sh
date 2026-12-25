@@ -79,7 +79,7 @@ CA="${WORK}/dev-tls/ca.pem"
 # "tierplan listening" line.
 DATA="${WORK}/data"
 (cd "${WORK}" && TIERPLAN_DATA_DIR="${DATA}" TIERPLAN_LISTEN="127.0.0.1:0" \
-  TIERPLAN_PUBLIC_URL="https://localhost:${VITE_PORT}" exec "${WORK}/tierplan" serve) >"${WORK}/go.log" 2>&1 &
+  TIERPLAN_PUBLIC_URL="https://localhost:${VITE_PORT}" TIERPLAN_RELEASE_CHECK=off exec "${WORK}/tierplan" serve) >"${WORK}/go.log" 2>&1 &
 GO_PID=$!
 
 GO_PORT=""

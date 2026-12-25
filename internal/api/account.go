@@ -67,6 +67,9 @@ const (
 	// warningVulnDBStale is the mirror's vulnerability DB being old or never filled, raised only while scanning is
 	// in use (phase 31 D-20, VDB-03). It is for instance admins only and blocks nothing.
 	warningVulnDBStale = "vuln_db_stale"
+	// warningReleaseAvailable tells of a newer TierPlan release (phase 50 D-21, D-43). It is information and no
+	// fault, and it is for instance admins only.
+	warningReleaseAvailable = "release_available"
 	// warningProxyPrefix turns an observer signal kind into a warning ID: the
 	// reverse proxy warnings are proxy_untrusted_forwarded, proxy_url_mismatch and
 	// the third kind with the same prefix (D-53).
@@ -130,6 +133,10 @@ type AccountDeps struct {
 	// ScanningInUse says whether any environment has scanning on, which decides whether the mirror is worth a
 	// vuln_db_stale item at all: an old DB and a never-filled one both say nothing while it is false. Nil means false.
 	ScanningInUse func() bool
+	// ReleaseNotice is the newer TierPlan release an admin is to be told of, with its v, or empty; for the
+	// release_available item. It is read on every request and must make no request of its own. Nil means none. An
+	// error is logged and lists nothing: the bell never fails for it.
+	ReleaseNotice func(ctx context.Context) (string, error)
 	// ListenPort is the port TierPlan listens on, which the renewal-failed fix names when Let's
 	// Encrypt cannot reach it.
 	ListenPort int
@@ -162,7 +169,7 @@ type ChangePasswordOutput struct {
 
 // WarningBody is one instance warning that needs an admin's attention.
 type WarningBody struct {
-	ID      string `json:"id" enum:"data_not_persisted,key_backup,proxy_untrusted_forwarded,proxy_url_mismatch,proxy_websocket_failing,refusal_burst,backup_failed,unknown_agents,https_cert_fallback,https_renewal_failed,https_acme_paused,https_clock_off,https_cert_expiring,https_txt_left,ingress_cert_expiring,ingress_cert_renewal_failed,ingress_certs_paused,ingress_render_failed,vuln_db_stale" doc:"Which warning this is"`
+	ID      string `json:"id" enum:"data_not_persisted,key_backup,proxy_untrusted_forwarded,proxy_url_mismatch,proxy_websocket_failing,refusal_burst,backup_failed,unknown_agents,https_cert_fallback,https_renewal_failed,https_acme_paused,https_clock_off,https_cert_expiring,https_txt_left,ingress_cert_expiring,ingress_cert_renewal_failed,ingress_certs_paused,ingress_render_failed,vuln_db_stale,release_available" doc:"Which warning this is"`
 	Reason  string `json:"reason,omitempty" doc:"For data_not_persisted: why the data directory is not persisted"`
 	KeyPath string `json:"keyPath,omitempty" doc:"For key_backup: where the generated encryption key is stored"`
 	IP      string `json:"ip,omitempty" doc:"For the untrusted-forwarded and failing-upgrade warnings: the address the newest sighting came from"`
@@ -180,6 +187,14 @@ type WarningBody struct {
 	IngressRender *WarningIngressRenderBody `json:"ingressRender,omitempty" doc:"For ingress_render_failed: the route TierPlan could not render and why, as a code"`
 	// VulnDB is a pointer so that the other warnings leave it out.
 	VulnDB *WarningVulnDBBody `json:"vulnDb,omitempty" doc:"For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code"`
+	// Release is a pointer so that the other warnings leave it out.
+	Release *WarningRelease `json:"release,omitempty" doc:"For release_available: the newer TierPlan release"`
+}
+
+// WarningRelease is the facts of the release_available item: the version and nothing more. The release
+// notes are never in the bell, and there is no time: TierPlan does not date a release.
+type WarningRelease struct {
+	Version string `json:"version" doc:"The newer release, as vX.Y.Z"`
 }
 
 // WarningVulnDBBody is the facts of a vuln_db_stale item: a schema, a level, the build time and age or neverFilled,
@@ -422,6 +437,7 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			"unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). " +
 			"The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. " +
 			"vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. " +
+			"release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. " +
 			"The plain-HTTP warning is the browser's to compute and is not listed.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*WarningsOutput, error) {
@@ -474,6 +490,12 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			return nil, internal("read the vulnerability DB mirror state", err)
 		}
 		items = append(items, staleList...)
+		// Last: it is information, after everything that is wrong (D-43).
+		releaseList, err := releaseItems(ctx, d)
+		if err != nil {
+			return nil, internal("read who may be told of a release", err)
+		}
+		items = append(items, releaseList...)
 		return &WarningsOutput{CacheControl: "no-store", Body: WarningsBody{Items: items}}, nil
 	})
 
@@ -792,6 +814,37 @@ func vulnDBStaleItems(ctx context.Context, d AccountDeps) ([]WarningBody, error)
 		now = d.Now
 	}
 	return staleItems(states, d.ScanningInUse != nil && d.ScanningInUse(), now()), nil
+}
+
+// releaseItems is the release_available item, for an active instance admin only: that this TierPlan is behind a
+// release, which may close a hole, is not for a viewer or an environment's admin to learn. It is derived on every
+// read from what the last check stored and is never stored itself, so it goes when the version is skipped, the check
+// is turned off, the offer is withdrawn or that version runs. A failure to read the notice is logged and lists
+// nothing, so the bell still answers.
+func releaseItems(ctx context.Context, d AccountDeps) ([]WarningBody, error) {
+	if d.ReleaseNotice == nil || d.Checker == nil {
+		return nil, nil
+	}
+	a, err := d.Checker.Access(ctx, httpx.PrincipalFrom(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if !a.Active || !a.InstanceAdmin {
+		return nil, nil
+	}
+	version, err := d.ReleaseNotice(ctx)
+	if err != nil {
+		log := d.Log
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("warnings: read the release notice", "err", err)
+		return nil, nil
+	}
+	if version == "" {
+		return nil, nil
+	}
+	return []WarningBody{{ID: warningReleaseAvailable, Release: &WarningRelease{Version: version}}}, nil
 }
 
 // timePtr is t in UTC, or nil when t is the zero time.

@@ -121,13 +121,25 @@ func AgentImage(serverVersion string) string {
 // CI publishes. No image is ever tagged with it.
 var snapshotVersion = regexp.MustCompile(`-snapshot(?:[.-]|$)`)
 
+// ReleaseTag is the image tag of the release serverVersion is, its X.Y.Z or X.Y.Z-prerelease
+// without the v, and false for a build that is no release: a development build, or a snapshot,
+// which main CI publishes as :edge only. It is the one rule for what a release is, for the images
+// TierPlan installs and for whether it looks for newer releases (D-01).
+func ReleaseTag(serverVersion string) (string, bool) {
+	m := releaseVersion.FindStringSubmatch(strings.TrimSpace(serverVersion))
+	if m == nil || snapshotVersion.MatchString(m[1]) {
+		return "", false
+	}
+	return m[1], true
+}
+
 // ImageFor is repository with the tag a server of serverVersion installs: the exact X.Y.Z for a
 // release, edge otherwise. A snapshot build is not a release: it runs from :edge and installs
 // :edge, as main CI publishes no other tag for it. It is the one tag rule of every image TierPlan
 // installs (the agent and the ingress proxy), so a second image cannot drift from it.
 func ImageFor(repository, serverVersion string) string {
-	if m := releaseVersion.FindStringSubmatch(strings.TrimSpace(serverVersion)); m != nil && !snapshotVersion.MatchString(m[1]) {
-		return repository + ":" + m[1]
+	if tag, ok := ReleaseTag(serverVersion); ok {
+		return repository + ":" + tag
 	}
 	return repository + ":edge"
 }

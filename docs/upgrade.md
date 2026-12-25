@@ -150,6 +150,14 @@ A script, a CI job or a dashboard that starts deploys, pulls, scans or other job
 - **A job can end `interrupted`.** TierPlan stopped while the job ran. A script that checks for `done` needs no change. One that lists the states it expects should add this one.
 - **The result of a job is kept for 7 days and survives a restart**, so a script can read it later. A start can also be sent again without starting anything twice: see [Sending a start again](api.md#sending-a-start-again).
 
+## New release notices
+
+From this version a release build [looks for newer TierPlan releases](#version-checks) on GitHub's
+registry and tells instance admins about one. This is new, and it is **on by default**: the first
+check is made within 10 minutes of the new version's start. To have it off from that first start,
+set `TIERPLAN_RELEASE_CHECK=off` in your `docker run` command or compose file before you start the
+new version. Earlier versions of TierPlan did not contact anything for this.
+
 ## After the upgrade
 
 - Agents reconnect on their own. Give them a short grace period, then look at Settings,
@@ -186,6 +194,122 @@ older image and restore it there.
 
 ## Version checks
 
-TierPlan never contacts any server to look for, announce or download a new version. It does not
-check for updates, and nothing in it phones home. Upgrading is always you replacing the image.
-Watch the project's GitHub releases page for new versions.
+A release build of TierPlan looks for newer TierPlan releases and tells instance admins about one,
+in the bell and in **Settings > About**, with its release notes. It installs nothing: upgrading is
+always you replacing the container.
+
+The check is on until you turn it off. It is about TierPlan itself, not the image update checks
+of your stacks and services, which have their own settings.
+
+### What it contacts
+
+Every request is a `GET` or a `HEAD` over HTTPS to one of these four hosts. The server refuses any
+other host, a redirect to one included.
+
+| Host | What it is asked for | When |
+| --- | --- | --- |
+| `ghcr.io` | The tags of the server image. For a newer version, the digests of its four images and their signatures | Every check |
+| `pkg-containers.githubusercontent.com` | The signature files, which `ghcr.io` redirects to it | When a signature has to be verified |
+| `api.github.com` | The release notes, one release at a time, by its tag | Every check while a newer release is on offer |
+| `tuf-repo-cdn.sigstore.dev` | Sigstore's current trusted root, which signatures are judged against | When a signature has to be verified |
+
+The notes of the offered release are asked for again at every check, so what is added to them after
+it came out arrives by itself. Those of the versions between yours and it are read once. When
+notes cannot be read, TierPlan keeps the text it has and asks again at the next check.
+
+### What is sent
+
+- The User-Agent `tierplan/<version>`, for example `tierplan/v0.5.0`, on every request, the one that
+  asks `ghcr.io` for a token included.
+- The names and tags of what is asked for: TierPlan's own repositories and release versions.
+- To `ghcr.io` only, the short-lived token it hands to anybody. TierPlan signs in to none of the
+  four hosts, and it does not send a registry credential you have saved, a `ghcr.io` one included.
+
+Nothing about your install, its users or its environments is sent: no ID, no counts, no cookies.
+
+GitHub and Sigstore do see this server's IP address (or your proxy's) and the time of each
+request, as any site you connect to does. With the User-Agent they can tell which version of
+TierPlan runs at that address.
+
+### How often
+
+A release build checks within 10 minutes of its first start, and after that every 6 hours, plus
+up to 10 minutes so that servers do not all ask at once. **Check now** in **Settings > About**
+checks at once, and so does turning the check back on. At most one check a minute is started for
+the whole install, the server's own included, and a check is stopped after 2 minutes. A host that
+answers 403 or 429 is left alone for the time it names (an hour when it names none, 24 hours at
+most).
+
+Development, snapshot and edge builds never check, and neither does a build of another source
+repository, a fork for example. **Settings > About** says why.
+
+### When a version is offered
+
+A newer version is offered only when all of this holds:
+
+- Its tag is a plain `X.Y.Z`. Pre-releases are never offered.
+- All four images exist under that tag: `ghcr.io/ianglennon/tierplan`,
+  `ghcr.io/ianglennon/tierplan-agent`, `ghcr.io/ianglennon/tierplan-ingress` and
+  `ghcr.io/ianglennon/tierplan-keepalived`. They are four different images.
+- Each of the four is signed by TierPlan's release workflow (`.github/workflows/release.yml` of
+  `ianglennon/tierplan`) at the tag of that version.
+
+There is no way to have a release offered that does not pass. When the newest one does not, the
+next lower one that is still newer than yours can be offered, and **Settings > About** says which
+version was left out and why. A check tries the three highest versions, and
+the one it already offers.
+
+An instance admin can choose **Skip this version**. No lower version is then offered in its place,
+the notice returns for a higher one, and the skip is removed once TierPlan runs the skipped
+version or a higher one. Only instance admins get the notice or can use these actions, and no API
+token can.
+
+### Turning it off
+
+In **Settings > About**, switch off **Check for new TierPlan releases**. A check that is running is
+stopped, nothing more is contacted, the notice leaves the bell and no earlier result is shown.
+
+To have it off before TierPlan starts for the first time, or to keep the switch from being changed
+in the UI, set the environment variable. With `docker run`:
+
+```sh
+docker run -d --name tierplan -e TIERPLAN_RELEASE_CHECK=off ... -v tierplan:/data ghcr.io/ianglennon/tierplan:X.Y
+```
+
+With compose, or a swarm stack file:
+
+```yaml
+services:
+  tierplan:
+    environment:
+      TIERPLAN_RELEASE_CHECK: "off"
+```
+
+`TIERPLAN_RELEASE_CHECK=on` or `off` fixes the switch either way. Your stored choice is kept and
+applies again when you remove the variable. Use the variable as well to keep the check off through a
+restore: the switch is part of a [backup](backup.md), and restoring one that was made while the check
+was on turns it on again.
+
+### Proxies, firewalls and installs without internet access
+
+The check uses the usual proxy variables, `HTTPS_PROXY` and `NO_PROXY`. The proxy sees a
+`CONNECT` to each host with the same User-Agent, and `Proxy-Authorization` when the proxy URL
+holds a user name and password.
+
+If you filter outbound traffic and want the check, allow HTTPS (TCP port 443) from the TierPlan
+server to the four hosts above. `ghcr.io` and `pkg-containers.githubusercontent.com` are both
+needed. Without `api.github.com` releases are still offered, without their notes. Without
+`tuf-repo-cdn.sigstore.dev` TierPlan uses the trusted root it last read, while that has not
+expired, or else the one built into it, which gets older until you upgrade.
+
+An install without internet access works as before. **Settings > About** says that the last check
+failed, and nothing is put in the bell for that. Turn the check off and it is quieter: nothing is
+attempted, so no failure is shown or logged. Watch the project's
+[releases page](https://github.com/ianglennon/tierplan/releases) from a machine that can reach it.
+
+### What this does not cover
+
+The vulnerability scanner's image and its vulnerability database are fetched separately, for
+scanning, and this switch changes neither. See
+[agent.md](agent.md#vulnerability-scanning-on-this-host) and
+[vulnerabilities.md](vulnerabilities.md#the-vulnerability-database-and-its-age).

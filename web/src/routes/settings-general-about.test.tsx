@@ -95,6 +95,22 @@ function settingsState(over: Partial<SettingsState> = {}): SettingsState {
 let settings: SettingsState;
 let patchAnswer: (body: Record<string, unknown>) => Response | Promise<Response>;
 let noticesAnswer: () => Response;
+let releasesAnswer: () => Response;
+// A build that is not a release, so the TierPlan updates section draws no button.
+const NOT_A_RELEASE = {
+  enabled: false,
+  storedEnabled: true,
+  locked: false,
+  running: "v0.1.0",
+  unavailableReason: "not_release",
+  offer: null,
+  skip: null,
+  blocked: null,
+  lastErrorCode: "",
+  checking: false,
+};
+// What the bell lists; null leaves its request unanswered, as most tests here have it.
+let bellItems: unknown[] | null;
 
 function applyPatch(body: Record<string, unknown>) {
   if (typeof body.instanceName === "string") settings.instanceName = body.instanceName;
@@ -110,6 +126,8 @@ beforeEach(() => {
   settings = settingsState();
   patchAnswer = applyPatch;
   noticesAnswer = () => Response.json(NOTICES);
+  releasesAnswer = () => Response.json(NOT_A_RELEASE);
+  bellItems = null;
   setCsrfToken(null);
   vi.stubGlobal(
     "fetch",
@@ -155,6 +173,9 @@ beforeEach(() => {
       // Its write tokens section (plan 41-12) reads its own setting for the same reason.
       if (path === "/api/settings/api-token-writes")
         return Response.json({ enabled: true, storedEnabled: true, locked: false });
+      // The TierPlan updates section of About (plan 50-17): unanswered, its own alert joins the page.
+      if (path === "/api/settings/releases") return releasesAnswer();
+      if (path === "/api/warnings" && bellItems) return Response.json({ items: bellItems });
       if (path === "/api/version") {
         return Response.json({
           commit: SHA,
@@ -1001,6 +1022,114 @@ describe("About tab", () => {
     expect(region.querySelector("a a, script, img")).toBeNull();
   });
 
+  it("puts TierPlan updates between Build and the vulnerability data (D-22)", async () => {
+    renderAt("/settings/about");
+    const updates = await screen.findByRole("region", { name: "TierPlan updates" });
+    const build = await screen.findByText("v0.1.0 (0123456)");
+    const credits = await screen.findByRole("region", { name: "Vulnerability data" });
+    const follows = (a: Node, b: Node) =>
+      Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(build, updates)).toBe(true);
+    expect(follows(updates, credits)).toBe(true);
+    expect(
+      await within(updates).findByText("This build doesn't check for new releases."),
+    ).toBeTruthy();
+    expect(within(updates).queryByRole("button")).toBeNull();
+  });
+
+  // Arriving at #tierplan-updates, as the bell's link does: the section comes into view and its
+  // heading takes the focus.
+  const updatesHeading = () => screen.getByRole("heading", { name: "TierPlan updates" });
+  const arrived = async (scrolled: ReturnType<typeof watchScroll>) => {
+    await waitFor(() => expect(document.activeElement).toBe(updatesHeading()));
+    const section = document.getElementById("tierplan-updates");
+    expect(scrolled.mock.contexts).toContain(section);
+    expect(scrolled.mock.calls).toContainEqual([{ block: "start" }]);
+  };
+  const watchScroll = () => vi.spyOn(Element.prototype, "scrollIntoView");
+
+  it("focuses the TierPlan updates heading on a first load of the hash", async () => {
+    const scrolled = watchScroll();
+    renderAt("/settings/about#tierplan-updates");
+    await screen.findByRole("heading", { name: "TierPlan updates" });
+    await arrived(scrolled);
+    scrolled.mockRestore();
+  });
+
+  it("focuses it when the hash is reached from another page", async () => {
+    const scrolled = watchScroll();
+    const router = renderAt("/settings/general");
+    await screen.findByLabelText("Instance name");
+    await act(() => router.navigate({ to: "/settings/about", hash: "tierplan-updates" }));
+    await arrived(scrolled);
+    scrolled.mockRestore();
+  });
+
+  it("focuses it when the hash is reached from About itself, a second time too", async () => {
+    const scrolled = watchScroll();
+    const router = renderAt("/settings/about");
+    await screen.findByText("v0.1.0 (0123456)");
+    const source = main().getByRole("link", { name: "Source code (opens in a new tab)" });
+    expect(document.activeElement).not.toBe(updatesHeading());
+
+    for (let time = 0; time < 2; time++) {
+      source.focus();
+      scrolled.mockClear();
+      await act(() => router.navigate({ to: "/settings/about", hash: "tierplan-updates" }));
+      await arrived(scrolled);
+    }
+    scrolled.mockRestore();
+  });
+
+  it("keeps the focus on the heading when the bell's link brought the person there", async () => {
+    bellItems = [{ id: "release_available", release: { version: "v0.6.0" } }];
+    renderAt("/settings/general");
+    await screen.findByLabelText("Instance name");
+    fireEvent.click(await screen.findByRole("button", { name: "Notices, a new TierPlan release" }));
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    await screen.findByRole("heading", { name: "TierPlan updates" });
+    await waitFor(() => expect(screen.queryByRole("link", { name: "View in About" })).toBeNull());
+    // The closing list hands focus back one macrotask later: let that pass before looking. Zero
+    // delay orders this after it and waits no length of time.
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(document.activeElement).toBe(updatesHeading());
+  });
+
+  it("reads the release check again when the bell's link is followed on About itself", async () => {
+    const checked = {
+      ...NOT_A_RELEASE,
+      enabled: true,
+      unavailableReason: "",
+      lastCheckAt: "2026-12-20T10:00:00Z",
+      lastOkAt: "2026-12-20T10:00:00Z",
+    };
+    releasesAnswer = () => Response.json(checked);
+    bellItems = [{ id: "release_available", release: { version: "v0.6.0" } }];
+    renderAt("/settings/about");
+    expect(await screen.findByText("TierPlan is up to date.")).toBeTruthy();
+    // The server found it by itself, and the bell read of it first.
+    releasesAnswer = () =>
+      Response.json({
+        ...checked,
+        offer: { version: "v0.6.0" },
+        lastCheckAt: "2026-12-20T16:00:00Z",
+        lastOkAt: "2026-12-20T16:00:00Z",
+      });
+    fireEvent.click(await screen.findByRole("button", { name: "Notices, a new TierPlan release" }));
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    expect(await screen.findByText("TierPlan v0.6.0 is available.")).toBeTruthy();
+    expect(document.activeElement).toBe(updatesHeading());
+  });
+
+  it("shows the rest of About when the release check cannot be read", async () => {
+    releasesAnswer = () => Response.json({}, { status: 500 });
+    renderAt("/settings/about");
+    expect(await screen.findByText("Couldn't load the release check.")).toBeTruthy();
+    expect(await screen.findByText("v0.1.0 (0123456)")).toBeTruthy();
+    expect(await screen.findByRole("region", { name: "Third-party notices list" })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Vulnerability data" })).toBeTruthy();
+  });
+
   it("draws the credits before the version request answers", async () => {
     const answer = globalThis.fetch;
     vi.stubGlobal(
@@ -1060,5 +1189,6 @@ describe("About tab", () => {
     renderAt("/settings/about");
     expect(await screen.findByText("You don't have permission to view this page")).toBeTruthy();
     expect(calls.some((c) => c.path === "/third-party-notices.json")).toBe(false);
+    expect(calls.some((c) => c.path === "/api/settings/releases")).toBe(false);
   });
 });

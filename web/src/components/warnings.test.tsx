@@ -177,6 +177,7 @@ function makeRouter() {
       page("/settings/backup"),
       page("/settings/https"),
       page("/settings/general"),
+      page("/settings/about"),
       page("/env/$envId"),
       page("/env/$envId/ingress"),
       page("/env/$envId/ingress/certificates"),
@@ -3636,5 +3637,171 @@ describe("API token source beside the others", () => {
     const area = document.querySelector("[data-slot=scroll-area]");
     expect(area?.className).toContain("max-h-80");
     expect(area?.querySelectorAll('[role="listitem"]')).toHaveLength(12);
+  });
+});
+
+// The third kind of entry (plan 50-10, D-21, D-43, REL-04): a newer TierPlan release, which is information and no
+// fault. The server alone says who is told of it.
+const release = (version: string) => ({ id: "release_available", release: { version } });
+// Some warnings that have nothing to do with the release.
+const faults = (n: number) =>
+  [{ id: "unknown_agents", count: 1 }, { id: "key_backup" }].slice(0, n);
+
+// The bell button whatever it is named: the one that opens a popover, before it is opened.
+const bellButton = () => {
+  const button = document.querySelector<HTMLButtonElement>("button[aria-haspopup=dialog]");
+  if (!button) throw new Error("no bell");
+  return button;
+};
+const bellBadge = () => bellButton().querySelector<HTMLElement>("[data-slot=badge]");
+const popoverTitle = () => document.querySelector("[data-slot=popover-title]")?.textContent;
+
+const NOTICE = "Notices, a new TierPlan release";
+
+describe("HealthBell new release entry", () => {
+  it("says which version there is, with one link to About and no button", async () => {
+    items = [release("v0.6.0")];
+    renderWarnings();
+    await openBell(NOTICE);
+    expect(await screen.findByText("TierPlan v0.6.0 is available")).toBeTruthy();
+
+    const item = itemOf("release_available");
+    const title = item.querySelector("[data-slot=item-title]");
+    expect(title?.getAttribute("title")).toBe("TierPlan v0.6.0 is available");
+    expect(title?.className).toContain("truncate");
+    expect(item.textContent).toContain(
+      "The release notes and the upgrade guide are linked in Settings > About.",
+    );
+    const links = within(item).getAllByRole("link");
+    expect(links.map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+      ["View in About", "/settings/about#tierplan-updates"],
+    ]);
+    expect(within(item).queryAllByRole("button")).toHaveLength(0);
+    const icon = item.querySelector("[data-slot=item-media] svg");
+    expect(icon?.getAttribute("aria-hidden")).toBe("true");
+    expect(icon?.getAttribute("class")).toContain("text-muted-foreground");
+  });
+
+  it("closes the list when the link to About is followed", async () => {
+    items = [release("v0.6.0")];
+    renderWarnings();
+    await openBell(NOTICE);
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/about"));
+    expect(router.state.location.hash).toBe("tierplan-updates");
+    await waitFor(() => expect(screen.queryByText("TierPlan v0.6.0 is available")).toBeNull());
+  });
+
+  const AMBER = "bg-status-warning";
+  const NEUTRAL = "bg-muted-foreground";
+  it.each([
+    { listed: "nothing", warnings: 0, rel: false, name: "Warnings", number: null, colour: null },
+    {
+      listed: "a warning alone",
+      warnings: 1,
+      rel: false,
+      name: "Warnings, 1 item",
+      number: "1",
+      colour: AMBER,
+    },
+    {
+      listed: "the release alone",
+      warnings: 0,
+      rel: true,
+      name: NOTICE,
+      number: "1",
+      colour: NEUTRAL,
+    },
+    {
+      listed: "a warning and the release",
+      warnings: 1,
+      rel: true,
+      name: "Warnings, 1 item, and a new TierPlan release",
+      number: "1",
+      colour: AMBER,
+    },
+    {
+      listed: "two warnings and the release",
+      warnings: 2,
+      rel: true,
+      name: "Warnings, 2 items, and a new TierPlan release",
+      number: "2",
+      colour: AMBER,
+    },
+  ])("badge and names with $listed", async ({ warnings, rel, name, number, colour }) => {
+    items = [...faults(warnings), ...(rel ? [release("v0.6.0")] : [])];
+    renderWarnings();
+    await openBell(name);
+    await waitFor(() => expect(document.querySelector("[data-loading]")).toBeNull());
+    expect(bellButton().getAttribute("aria-label")).toBe(name);
+    expect(popoverTitle()).toBe(name === NOTICE ? "Notices" : "Warnings");
+    if (colour === null) {
+      expect(bellBadge()).toBeNull();
+      return;
+    }
+    expect(bellBadge()?.textContent).toBe(number);
+    expect(bellBadge()?.getAttribute("aria-hidden")).toBe("true");
+    expect(bellBadge()?.classList.contains(colour)).toBe(true);
+    expect(bellBadge()?.classList.contains(colour === AMBER ? NEUTRAL : AMBER)).toBe(false);
+    expect(bellBadge()?.classList.contains("text-background")).toBe(colour === NEUTRAL);
+  });
+
+  it("counts ten warnings as 9+ and still names the release", async () => {
+    items = [
+      ...Array.from({ length: 10 }, (_, i) => staleWarning({ schema: i + 1, ageSeconds: 300_000 })),
+      release("v0.6.0"),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 10 items, and a new TierPlan release");
+    expect(bellBadge()?.textContent).toBe("9+");
+    const rows = document.querySelectorAll('[data-slot=scroll-area] [role="listitem"]');
+    expect(rows).toHaveLength(11);
+    expect(rows[10]?.getAttribute("data-warning")).toBe("release_available");
+  });
+
+  it("lists it after an error, a dated warning and an undated one", async () => {
+    items = [
+      release("v0.6.0"),
+      { id: "unknown_agents", count: 1 },
+      // Newer than any release TierPlan could be told of, which has no date at all.
+      { id: "backup_failed", subject: "disk full", since: "2100-01-01T00:00:00Z" },
+      staleWarning({ level: "error", ageSeconds: 7 * 86_400 }),
+    ];
+    renderWarnings();
+    await openBell("Warnings, 3 items, and a new TierPlan release");
+    expect(await screen.findByText("TierPlan v0.6.0 is available")).toBeTruthy();
+    expect(listed().map(([id]) => id)).toEqual([
+      "vuln_db_stale",
+      "backup_failed",
+      "unknown_agents",
+      "release_available",
+    ]);
+  });
+
+  it("neither lists nor counts an entry without a version, or one it has no words for", async () => {
+    items = [{ id: "release_available" }, release(""), { id: "from_the_future" }];
+    renderWarnings();
+    await openBell("Warnings");
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(bellButton().getAttribute("aria-label")).toBe("Warnings");
+    expect(bellBadge()).toBeNull();
+    expect(popoverTitle()).toBe("Warnings");
+    expect(listed()).toEqual([]);
+  });
+
+  it("shows no badge while the bell loads", async () => {
+    me = ADMIN_AND_READER;
+    items = [release("v0.6.0")];
+    let answer = () => {};
+    envGate = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    renderWarnings();
+    await waitFor(() => expect(queryClient.getQueryData(["warnings"])).toBeTruthy());
+    expect(bellButton().getAttribute("aria-label")).toBe("Warnings");
+    expect(bellBadge()).toBeNull();
+    answer();
+    await screen.findByRole("button", { name: NOTICE });
+    expect(bellBadge()?.textContent).toBe("1");
   });
 });

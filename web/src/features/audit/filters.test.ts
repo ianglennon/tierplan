@@ -1101,3 +1101,49 @@ describe("actionLabel (vulnerability DB)", () => {
     for (const key of VULNDB_ACTIONS) expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
   });
 });
+
+describe("actionLabel (release check)", () => {
+  const real = (key: string, options?: Record<string, unknown>) => {
+    const parts = key.split(".");
+    let node: unknown = audit;
+    for (const part of parts) node = (node as Record<string, unknown>)?.[part];
+    return typeof node === "string"
+      ? node.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? ""))
+      : key;
+  };
+
+  it.each([
+    [
+      "settings.updated",
+      { release_check_from: "off", release_check_to: "on" },
+      "Turned the TierPlan release check on",
+    ],
+    [
+      "settings.updated",
+      { release_check_from: "on", release_check_to: "off" },
+      "Turned the TierPlan release check off",
+    ],
+    ["release.version_skipped", { version: "v0.4.0" }, "Skipped TierPlan v0.4.0"],
+    ["release.version_skipped", {}, "Skipped a TierPlan release"],
+    ["release.version_unskipped", { version: "v0.4.0" }, "Undid the skip of TierPlan v0.4.0"],
+    ["release.version_unskipped", {}, "Undid a skipped TierPlan release"],
+  ])("names %s with %o in words", (key, details, label) => {
+    expect(actionLabel(key, real, details)).toBe(label);
+  });
+
+  it.each<Record<string, string> | undefined>([
+    undefined,
+    {},
+    { api_writes_from: "on", api_writes_to: "off" },
+    { api_access_from: "off", api_access_to: "on" },
+  ])("keeps the plain label of every other settings change: %o", (details) => {
+    expect(actionLabel("settings.updated", real, details)).toBe("Updated settings");
+  });
+
+  it("is an instance event: both release actions are filterable, neither per environment", () => {
+    for (const key of ["release.version_skipped", "release.version_unskipped"]) {
+      expect(KNOWN_ACTIONS, key).toContain(key);
+      expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
+    }
+  });
+});

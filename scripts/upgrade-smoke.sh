@@ -116,7 +116,8 @@ docker volume create --label "${OWNER_LABEL}" "${AGENT_VOLUME}" >/dev/null
 
 # start_server IMAGE runs the server from IMAGE on the shared volume and alias.
 # The 3 second health interval only speeds up the wait; the probe is the one
-# baked into the image.
+# baked into the image. A base image from before the release check ignores the
+# variable that turns it off.
 start_server() {
   docker run -d --name "${SERVER}" --label "${OWNER_LABEL}" \
     --network "${NET}" --network-alias "${ALIAS}" \
@@ -125,6 +126,7 @@ start_server() {
     -v /var/run/docker.sock:/var/run/docker.sock \
     -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" \
     -e TIERPLAN_TLS_SELF_SIGNED=true \
+    -e TIERPLAN_RELEASE_CHECK=off \
     --health-interval 3s --health-start-period 0s --health-retries 5 \
     "$1" >/dev/null || return 1
   # Docker assigned the host port (unless SMOKE_PORT is set); read it back, because

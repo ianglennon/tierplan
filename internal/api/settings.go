@@ -23,6 +23,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -87,6 +88,8 @@ type SettingsDeps struct {
 	// route's and every stack's, by lower-cased hostname. A save may not point the
 	// agent URL at one (D-10). Nil skips the check.
 	IngressHosts func(ctx context.Context) (map[string]ingress.ClaimInfo, error)
+	// Releases is the check for new TierPlan releases. Nil means none: its routes answer 409.
+	Releases *release.Service
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
@@ -157,6 +160,7 @@ func RegisterSettings(r *httpx.Router, d SettingsDeps) {
 	RegisterStackHistorySettings(r, d)
 	RegisterAPITokenSettings(r, d)
 	RegisterAPITokenWriteSettings(r, d)
+	RegisterReleaseSettings(r, d)
 	internal := func(what string, err error) error {
 		d.Log.Error("settings request failed", "step", what, "error", err)
 		return huma.Error500InternalServerError("internal error")

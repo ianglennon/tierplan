@@ -82,7 +82,15 @@
         "attempt_denied": "Setup attempted after completion"
       },
       "settings": {
-        "updated": "Updated settings"
+        "updated": "Updated settings",
+        "release_check_on": "Turned the TierPlan release check on",
+        "release_check_off": "Turned the TierPlan release check off"
+      },
+      "release": {
+        "version_skipped": "Skipped a TierPlan release",
+        "version_skipped_named": "Skipped TierPlan {{version}}",
+        "version_unskipped": "Undid a skipped TierPlan release",
+        "version_unskipped_named": "Undid the skip of TierPlan {{version}}"
       },
       "environment": {
         "added": "Added environment",

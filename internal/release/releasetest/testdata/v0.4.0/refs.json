@@ -1,0 +1,18 @@
+{
+  "ghcr.io/ianglennon/tierplan": {
+    "0.4.0": "sha256:620b6b1973d7849b453e275e588367321eca84bac1531e6810942e2216b1471e",
+    "sha256-620b6b1973d7849b453e275e588367321eca84bac1531e6810942e2216b1471e": "sha256:e75a85204d1dd5a53faa1691d1e6630805bb94f7e8ddd525d68a25c1d1f0c4f6"
+  },
+  "ghcr.io/ianglennon/tierplan-agent": {
+    "0.4.0": "sha256:3edffe811e29161acac61d4caf2cac41db8e1950b8e85fc2b54a2d967fdae7ad",
+    "sha256-3edffe811e29161acac61d4caf2cac41db8e1950b8e85fc2b54a2d967fdae7ad": "sha256:9dbc0804993fdbbfbb217bc129da2577bb386afb7841cb026dc15d4283c85cc4"
+  },
+  "ghcr.io/ianglennon/tierplan-ingress": {
+    "0.4.0": "sha256:6a9f45b825375bfb1d7c7025fc0f96bcacaffea175c87b5309051cd13bf89d57",
+    "sha256-6a9f45b825375bfb1d7c7025fc0f96bcacaffea175c87b5309051cd13bf89d57": "sha256:261a1c8b58ffcc6b8ff405bc14531bd46d584f4347710848bde105110926a532"
+  },
+  "ghcr.io/ianglennon/tierplan-keepalived": {
+    "0.4.0": "sha256:7ff69c7f193714e5fdd2b79ceb6c0ad6ae88f9e4a95d3c48cc2222cb0c6531d7",
+    "sha256-7ff69c7f193714e5fdd2b79ceb6c0ad6ae88f9e4a95d3c48cc2222cb0c6531d7": "sha256:3272a821648f962713467e4da3470a322e8dda0822fdd8e3e2ec73097c825f97"
+  }
+}

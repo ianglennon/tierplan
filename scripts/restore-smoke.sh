@@ -208,6 +208,7 @@ docker run -d --name "${NAME}" --label "${OWNER_LABEL}" \
   -v "${VOLUME}:/data" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" \
+  -e TIERPLAN_RELEASE_CHECK=off \
   --health-interval 3s --health-start-period 0s --health-retries 5 \
   ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} \
   "${IMAGE}" >/dev/null || fail "image starts" "docker run failed"
@@ -362,6 +363,7 @@ docker run -d --name "${NAME}" --label "${OWNER_LABEL}" \
   -v "${VOLUME}:/data" \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -e "TIERPLAN_PUBLIC_URL=${PUBLIC}" \
+  -e TIERPLAN_RELEASE_CHECK=off \
   --health-interval 3s --health-start-period 0s --health-retries 5 \
   ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} \
   "${IMAGE}" >/dev/null || fail "fresh volume starts" "docker run failed"

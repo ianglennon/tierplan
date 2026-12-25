@@ -3,7 +3,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Bell, TriangleAlert } from "lucide-react";
+import { Bell, CircleArrowUp, TriangleAlert } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 
 import { api } from "@/api/client";
@@ -19,6 +19,7 @@ import {
   ItemContent,
   ItemDescription,
   ItemGroup,
+  ItemMedia,
   ItemTitle,
 } from "@/components/ui/item";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -33,6 +34,7 @@ import { hasPermission, useAnyEnvironmentPermission, useMe, usePermission } from
 import { useT } from "@/i18n/use-t";
 import { formatClock, formatOffsetWords, formatRelative } from "@/lib/format";
 import { toastError } from "@/lib/toast";
+import { cn } from "@/lib/utils";
 
 // Build-time source URL (Vite define). The proxy warning's docs link points at the
 // project's own pages.
@@ -162,7 +164,8 @@ export function useTokenWarnings(): {
 }
 
 // One line of the bell. Environment items, the collapsed offline item and the
-// instance items all have a severity and, where it is known, when they began.
+// instance items all have a severity and, where it is known, when they began. The severity
+// info is something to know and no fault: a newer TierPlan release (D-43).
 type Entry =
   | { kind: "keyBackup"; key: string; severity: "warning"; since?: string }
   | { kind: "proxy"; key: string; severity: "warning"; since?: string; w: Warning }
@@ -173,6 +176,7 @@ type Entry =
   | { kind: "ingress"; key: string; severity: "warning"; since?: string; w: Warning }
   | { kind: "vulnDbStale"; key: string; severity: "error" | "warning"; since?: string; w: Warning }
   | { kind: "env"; key: string; severity: EnvWarning["severity"]; since?: string; w: EnvWarning }
+  | { kind: "release"; key: string; severity: "info"; since?: string; version: string }
   | {
       kind: "tokenExpiry";
       key: string;
@@ -282,8 +286,8 @@ function tokenSince(w: TokenWarning): string | undefined {
   return new Date(at - w.threshold * 86_400_000).toISOString();
 }
 
-// bellEntries is what the bell lists, in order: errors before warnings, then newest
-// first, and what has no time after what has, in the order it came. More than five
+// bellEntries is what the bell lists, in order: errors, then warnings, then information, each
+// newest first, and what has no time after what has, in the order it came. More than five
 // offline environments are one item. now (milliseconds) decides whether a served
 // certificate has already expired.
 export function bellEntries(
@@ -299,6 +303,7 @@ export function bellEntries(
     ingress?: Warning[];
     vulnDb?: Warning[];
     tokens?: TokenWarning[];
+    release?: Warning[];
   },
   now: number = Date.now(),
 ): Entry[] {
@@ -552,6 +557,10 @@ export function bellEntries(
   }
   if (instance.keyBackup)
     entries.push({ kind: "keyBackup", key: "key_backup", severity: "warning" });
+  for (const w of instance.release ?? []) {
+    const version = w.release?.version;
+    if (version) entries.push({ kind: "release", key: w.id, severity: "info", version });
+  }
 
   const byNewest = (a: Entry, b: Entry) => Date.parse(b.since ?? "") - Date.parse(a.since ?? "");
   const group = (severity: Entry["severity"]) => {
@@ -559,7 +568,7 @@ export function bellEntries(
     const dated = all.filter((e) => e.since && !Number.isNaN(Date.parse(e.since)));
     return [...dated.sort(byNewest), ...all.filter((e) => !dated.includes(e))];
   };
-  return [...group("error"), ...group("warning")];
+  return [...group("error"), ...group("warning"), ...group("info")];
 }
 
 const linkClass =
@@ -611,6 +620,43 @@ function BellItem({
           {title}
         </ItemTitle>
         {children}
+      </ItemContent>
+    </Item>
+  );
+}
+
+// A newer TierPlan release (D-21, D-43). It is information and no fault, which its words and
+// its icon say, and there is nothing to do here but read About, where a version can be skipped.
+function ReleaseEntry({
+  version,
+  close,
+}: {
+  version: string;
+  // sameTab is false for a click that opens About in another tab or window.
+  close: (sameTab: boolean) => void;
+}) {
+  const t = useT();
+  const title = t("bell.release.title", { version });
+  return (
+    <Item variant="outline" size="sm" role="listitem" data-warning="release_available">
+      <ItemMedia variant="icon">
+        <CircleArrowUp aria-hidden="true" className="text-muted-foreground" />
+      </ItemMedia>
+      <ItemContent className="min-w-0">
+        <ItemTitle className="block max-w-full truncate" title={title}>
+          {title}
+        </ItemTitle>
+        <ItemDescription className="line-clamp-none wrap-anywhere">
+          {t("bell.release.body")}
+        </ItemDescription>
+        <Link
+          to="/settings/about"
+          hash="tierplan-updates"
+          className={`${linkClass} text-sm ${touchLink}`}
+          onClick={(e) => close(!(e.ctrlKey || e.metaKey || e.shiftKey))}
+        >
+          {t("bell.release.view")}
+        </Link>
       </ItemContent>
     </Item>
   );
@@ -1850,7 +1896,8 @@ function EnvEntry({ w, close, finishSetup, canFinishSetup }: { w: EnvWarning } &
 // "Warnings" popover that lists it (D-59). It merges the instance warnings (an
 // admin's), the reverse proxy problems and the environment problems of every
 // environment the caller may read (D-39). The data-not-persisted warning has its own
-// banner, so it is not repeated here.
+// banner, so it is not repeated here. A newer release is listed last and is not counted
+// beside anything that is wrong; alone, it has a neutral badge and the popover is "Notices".
 export function HealthBell() {
   const t = useT();
   const queryClient = useQueryClient();
@@ -1878,6 +1925,7 @@ export function HealthBell() {
   const httpsItems = items.filter((w) => HTTPS_ORDER.some((id) => id === w.id));
   const ingressItems = items.filter((w) => INGRESS_ORDER.some((id) => id === w.id));
   const vulnDbItems = items.filter((w) => w.id === "vuln_db_stale");
+  const releaseItems = items.filter((w) => w.id === "release_available");
   const now = useNow();
   const entries = bellEntries(
     envItems,
@@ -1892,6 +1940,7 @@ export function HealthBell() {
       ingress: ingressItems,
       vulnDb: vulnDbItems,
       tokens: tokenItems,
+      release: releaseItems,
     },
     now,
   );
@@ -1904,7 +1953,17 @@ export function HealthBell() {
   const onlyTokens = !instanceAllowed && !envAllowed && !registryAllowed;
   const loading = instanceLoading || envLoading || registryLoading || (onlyTokens && tokenLoading);
   const tokensUnreadable = onlyTokens && tokenFailed;
-  const count = loading ? 0 : entries.length;
+  // What is wrong and what is only worth knowing are counted apart: the badge is the number of
+  // faults, and the number of notices only when there are none (D-43).
+  const listedEntries = loading ? [] : entries;
+  const notices = listedEntries.filter((e) => e.severity === "info").length;
+  const faults = listedEntries.length - notices;
+  const count = faults > 0 ? faults : notices;
+  const noticesOnly = faults === 0 && notices > 0;
+  let bellName = t("shell.warnings.bell");
+  if (noticesOnly) bellName = t("shell.warnings.noticeOnly");
+  else if (notices > 0) bellName = t("shell.warnings.bellCountAndRelease", { count: faults });
+  else if (faults > 0) bellName = t("shell.warnings.bellCount", { count: faults });
 
   async function acknowledge() {
     setAcknowledging(true);
@@ -1921,6 +1980,10 @@ export function HealthBell() {
       setAcknowledging(false);
     }
   }
+
+  // Set while a link is followed to a place that takes the focus itself: the closing popover must
+  // not hand the focus back to the bell after it.
+  const leaving = useRef(false);
 
   // The tokens dialog hands focus back to what opened it; the popover is gone by then, so
   // that is the bell. It holds even after a rotate or a revoke removed the item.
@@ -1946,20 +2009,17 @@ export function HealthBell() {
     <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button
-            ref={bell}
-            variant="ghost"
-            size="icon"
-            className="relative"
-            aria-label={
-              count > 0 ? t("shell.warnings.bellCount", { count }) : t("shell.warnings.bell")
-            }
-          >
+          <Button ref={bell} variant="ghost" size="icon" className="relative" aria-label={bellName}>
             <Bell aria-hidden="true" />
             {count > 0 ? (
               <Badge
                 aria-hidden="true"
-                className="absolute -top-0.5 -right-0.5 h-4 min-w-4 justify-center rounded-full bg-status-warning px-1 leading-none text-neutral-950"
+                className={cn(
+                  "absolute -top-0.5 -right-0.5 h-4 min-w-4 justify-center rounded-full px-1 leading-none",
+                  noticesOnly
+                    ? "bg-muted-foreground text-background"
+                    : "bg-status-warning text-neutral-950",
+                )}
               >
                 {count > BADGE_CAP ? `${BADGE_CAP}+` : count}
               </Badge>
@@ -1969,6 +2029,10 @@ export function HealthBell() {
         <PopoverContent
           align="end"
           className="w-80"
+          onCloseAutoFocus={(event) => {
+            if (leaving.current) event.preventDefault();
+            leaving.current = false;
+          }}
           onOpenAutoFocus={(event) => {
             // The popover takes focus itself, so Tab reaches the first item. Left to
             // itself it focuses the first button in the list, which is wherever a
@@ -1977,7 +2041,9 @@ export function HealthBell() {
             if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
           }}
         >
-          <PopoverTitle>{t("shell.warnings.title")}</PopoverTitle>
+          <PopoverTitle>
+            {t(noticesOnly ? "shell.warnings.noticesTitle" : "shell.warnings.title")}
+          </PopoverTitle>
           {loading ? (
             <Item variant="outline" size="sm" aria-hidden="true" data-loading="true">
               <ItemContent className="min-w-0">
@@ -1998,6 +2064,17 @@ export function HealthBell() {
                   switch (entry.kind) {
                     case "env":
                       return <EnvEntry key={entry.key} w={entry.w} {...actions} />;
+                    case "release":
+                      return (
+                        <ReleaseEntry
+                          key={entry.key}
+                          version={entry.version}
+                          close={(sameTab) => {
+                            leaving.current = sameTab;
+                            actions.close();
+                          }}
+                        />
+                      );
                     case "tokenExpiry":
                       return (
                         <TokenExpiryEntry

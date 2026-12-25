@@ -6358,6 +6358,94 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get what is known of newer TierPlan releases
+         * @description The release on offer, when the server last looked, and the switch of the check: enabled is whether it is on, storedEnabled the choice in the database, which TIERPLAN_RELEASE_CHECK overrides without changing, locked whether that variable fixes the switch and lockVar its name. While the check is off the answer holds no result of an earlier check. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
+         */
+        get: operations["getReleaseState"];
+        /**
+         * Turn the check for new TierPlan releases on or off
+         * @description While off, the server contacts nothing to look for releases of itself, a check that is running is ended, its request in flight included, and stores nothing, and no result of an earlier check is told. Turning it on starts a check at once, unless one was started within the last minute; the answer then has checking true. The image update checks are not affected. Takes effect at once. A request for the value already stored answers 200 and is not audited. Each change is audited as settings.updated with release_check_from and release_check_to (on or off). While TIERPLAN_RELEASE_CHECK fixes the switch every write is refused with 409 release_check_locked, the fixed value included, and nothing is stored or audited. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
+         */
+        put: operations["updateReleaseSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/releases/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check for a newer TierPlan release now
+         * @description Starts a check, or joins the one that is running, and answers before it ends: read the state until checking is false. One check a minute is started for the whole server, whoever asks, and a check the server made by itself counts: within a minute of the last start the answer is 429 too_many_requests with Retry-After in seconds. 409 release_check_unavailable when this server does not check for releases because of its build, and 409 release_check_off while the check is off. Needs settings.write; no API token holds it.
+         */
+        post: operations["checkReleases"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/releases/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the release notes of the newer TierPlan releases
+         * @description The notes of the releases above the running version up to the offered one, newest first, ten at most, as the server stored them during a check. Each body is Markdown written by the TierPlan project on GitHub; a client must not render HTML from it. Reading them starts no request, and the check never fails because notes could not be had: a release without them has missing true. The list is empty when nothing is offered, while the check is off and on a build that does not check. A skipped release that is the offer has its notes listed as any other. 409 release_check_unavailable when the server has no release check. Needs settings.read; no API token holds it.
+         */
+        get: operations["getReleaseNotes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/releases/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Skip one TierPlan release
+         * @description Passes over the offered release for the whole install, with who and when. version is the version the offer named when it was read: 409 release_not_offered when it is not the offered one any more, and then nothing is skipped. A skip of the version that is skipped already answers 200, keeps the first person and time and is not audited. Each skip is audited as release.version_skipped with the version. 409 release_check_off while the check is off, and 409 release_check_unavailable when this server does not check for releases. Needs settings.write; no API token holds it.
+         */
+        put: operations["skipRelease"];
+        post?: never;
+        /**
+         * Undo the skip of a TierPlan release
+         * @description Takes the skip back, whoever made it, also while the check is off. version is the version the skip named when it was read: 409 release_not_skipped when another version is the skipped one, and then nothing is changed. With nothing skipped it answers 200 and writes no audit entry; otherwise it is audited as release.version_unskipped with the version. 409 release_check_unavailable when the server has no release check. Needs settings.write; no API token holds it.
+         */
+        delete: operations["unskipRelease"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -7277,7 +7365,7 @@ export interface paths {
         };
         /**
          * List the instance warnings that need an admin's attention
-         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. The plain-HTTP warning is the browser's to compute and is not listed.
+         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
          */
         get: operations["listWarnings"];
         put?: never;
@@ -14934,6 +15022,77 @@ export interface components {
             /** @description Where the CA may send expiry and account notices. Optional: without one no contact is sent */
             email?: string;
         };
+        ReleaseBlockedBody: {
+            /** @description Why it is not offered: incomplete when not all of its images are published, unverified when a signature of it could not be verified */
+            reason: string;
+            /** @description The release, with its v, such as v0.5.0 */
+            version: string;
+        };
+        ReleaseNotesBody: {
+            /** @description The notes: Markdown that the TierPlan project wrote for the release on GitHub. A client must not render any HTML in it. Empty when the release has none or when they were not had */
+            body: string;
+            /** @description True when the server has not had the notes of this release from GitHub yet; a later check tries again */
+            missing: boolean;
+            /** @description True when the notes were longer than the server keeps and were cut at a line end */
+            truncated: boolean;
+            /** @description The release, with its v, such as v0.5.0 */
+            version: string;
+        };
+        ReleaseNotesListBody: {
+            /** @description True when there are more releases between the running version and the offer than are listed, all of them older */
+            olderOmitted: boolean;
+            /** @description The releases above the running version up to the offered one, a skipped one included, newest first, ten at most; empty when nothing is offered or the check is off */
+            releases: components["schemas"]["ReleaseNotesBody"][];
+        };
+        ReleaseOfferBody: {
+            /** @description The release, with its v, such as v0.5.0 */
+            version: string;
+        };
+        ReleaseSkipBody: {
+            /**
+             * Format: date-time
+             * @description When it was skipped
+             */
+            at: string;
+            /** @description Who skipped it, by the name they had then */
+            userName: string;
+            /** @description The skipped release, with its v, such as v0.5.0 */
+            version: string;
+        };
+        ReleaseStateBody: {
+            /** @description The highest release above the offer, or above the running version when there is no offer, that the last successful check would not offer; null when there is none, nothing was checked yet or the check is off */
+            blocked: components["schemas"]["ReleaseBlockedBody"] | null;
+            /** @description True while a check is running; false while the check is off */
+            checking: boolean;
+            /** @description Whether the check for new TierPlan releases is on: TIERPLAN_RELEASE_CHECK when it is set, otherwise the stored choice. While false nothing is contacted and no result of an earlier check is told */
+            enabled: boolean;
+            /**
+             * Format: date-time
+             * @description When the last check ended; absent when there has been none and while the check is off
+             */
+            lastCheckAt?: string;
+            /** @description Why the last check failed: registry_unreachable, registry_refused, rate_limited, unexpected_answer, trust_root_unavailable or timed_out; empty when it did not fail and while the check is off */
+            lastErrorCode: string;
+            /**
+             * Format: date-time
+             * @description When the last check that did not fail ended; absent when there has been none and while the check is off
+             */
+            lastOkAt?: string;
+            /** @description The environment variable that fixes the switch; left out when it is not locked */
+            lockVar?: string;
+            /** @description True while the TIERPLAN_RELEASE_CHECK environment variable fixes the switch */
+            locked: boolean;
+            /** @description The newest release above the running version whose images all exist and verify; null when there is none, nothing was checked yet, a higher version than the one found is skipped or the check is off. A skipped release that is found stays the offer */
+            offer: components["schemas"]["ReleaseOfferBody"] | null;
+            /** @description The running version */
+            running: string;
+            /** @description The release an admin skipped, for the whole install, while it is the offer or above what the last check found; null when there is none, a higher version is offered or the check is off */
+            skip: components["schemas"]["ReleaseSkipBody"] | null;
+            /** @description The choice kept in the database, which TIERPLAN_RELEASE_CHECK overrides without changing and which comes back when the variable is removed */
+            storedEnabled: boolean;
+            /** @description Why this build never checks: not_release for a development, snapshot or edge build and other_source for a build of another source repository; empty when it does check */
+            unavailableReason: string;
+        };
         RemovalPreviewBody: {
             /** @description The configs that carry this stack's own labels, by name on the swarm */
             configs: string[] | null;
@@ -16703,6 +16862,10 @@ export interface components {
              * @description The most open shells one person may hold across all environments
              */
             maxPerUser: number;
+        };
+        SkipReleaseInputBody: {
+            /** @description The release to skip, with its v, such as v0.5.0: the version the offer named when it was read */
+            version: string;
         };
         SmallSubnetsBody: {
             /** @description True when a stack deployed here gets a small subnet of its own for its networks */
@@ -19707,6 +19870,10 @@ export interface components {
             /** @description The digest the stored check found the tag at */
             toDigest: string;
         };
+        UpdateReleaseSettingsInputBody: {
+            /** @description True to let the server check for new TierPlan releases, false to have it contact nothing for that */
+            enabled: boolean;
+        };
         UpdateRunBody: {
             /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
             job?: components["schemas"]["JobBody"];
@@ -21568,7 +21735,7 @@ export interface components {
              * @description Which warning this is
              * @enum {string}
              */
-            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale";
+            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "release_available";
             /** @description For the ingress_ warnings: the facts the bell turns into a headline and a sentence */
             ingress?: components["schemas"]["WarningIngressCertBody"];
             /** @description For ingress_render_failed: the route TierPlan could not render and why, as a code */
@@ -21579,6 +21746,8 @@ export interface components {
             keyPath?: string;
             /** @description For data_not_persisted: why the data directory is not persisted */
             reason?: string;
+            /** @description For release_available: the newer TierPlan release */
+            release?: components["schemas"]["WarningRelease"];
             /** @description For proxy_url_mismatch: the scheme the newest request effectively used, http or https */
             scheme?: string;
             /**
@@ -21720,6 +21889,10 @@ export interface components {
             more?: number;
             /** @description The path prefix of that route; absent when the failure is not about one route */
             path?: string;
+        };
+        WarningRelease: {
+            /** @description The newer release, as vX.Y.Z */
+            version: string;
         };
         WarningVulnDBBody: {
             /**
@@ -35916,6 +36089,208 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JanitorRetentionPreviewBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getReleaseState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    updateReleaseSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateReleaseSettingsInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    checkReleases: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description A check was started less than a minute ago */
+            429: {
+                headers: {
+                    /** @description Seconds until a check can be started */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getReleaseNotes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseNotesListBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    skipRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SkipReleaseInputBody"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    unskipRelease: {
+        parameters: {
+            query: {
+                /** @description The release whose skip to take back, with its v, such as v0.5.0: the version the skip named when it was read */
+                version: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseStateBody"];
                 };
             };
             /** @description Error */

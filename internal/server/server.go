@@ -50,6 +50,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -154,6 +155,8 @@ type Server struct {
 	shells *shells.Registry
 	// jobs holds the image pulls in progress and the ones that finished a few minutes ago.
 	jobs *jobs.Hub
+	// releases is the check for new TierPlan releases.
+	releases *release.Service
 	// jobWaits holds the open waits of GET /api/jobs/{jobId}?wait=true. serve releases them when the server stops.
 	jobWaits *api.JobWaits
 	// stats samples the containers that browsers watch; closed with the server.
@@ -402,6 +405,10 @@ type buildOptions struct {
 	// vulnDB and scanSetting are the Go-only seams of the vulnerability DB mirror (WithVulnDB, WithScanSetting).
 	vulnDB      VulnDBOptions
 	scanSetting tunnel.ScanSettingSource
+	// releaseCheck is the Go-only seam of the release check (WithReleaseCheck), and noReleaseSched
+	// keeps its scheduler from running (WithoutReleaseScheduler).
+	releaseCheck   ReleaseCheckOptions
+	noReleaseSched bool
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }
@@ -1574,6 +1581,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	tokenUsage := auth.NewTokenUsage(st, log, bo.tokenClock)
 	bearer := auth.NewBearer(st, auth.BearerOptions{Now: bo.tokenClock, Limiter: bearerLimiter, Usage: tokenUsage, Enabled: inst.APITokensEnabled, Audit: aud, Log: log})
 	authn = auth.NewCompositeAuthenticator(bearer, authn)
+	// The check for new TierPlan releases makes no request before it is run in the background below.
+	releases := buildReleases(st, inst, info.Path, bo.releaseCheck, log)
+	// A skip of the running version or of a lower one is over (D-30): removed before anything reads it.
+	if err := releases.ForgetInstalledSkip(ctx); err != nil {
+		log.Warn("release check: the skip of an installed release was not removed", "error", err)
+	}
 	router := NewRouter(RouterDeps{
 		Options: httpx.Options{
 			Fallback:       spa,
@@ -1629,6 +1642,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			IngressRender: ingressRecon.Failures,
 			VulnDBStates:  vdb.mirror.Store.List,
 			ScanningInUse: vdbOpts.ScanningInUse,
+			ReleaseNotice: releases.Notice,
 			ListenPort:    listenPort(cfg.Listen),
 			// The password budget shared with the token routes (see pwLimiter).
 			Limiter: pwLimiter,
@@ -1686,7 +1700,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1759,6 +1773,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		restart:    restart,
 		listening:  listening,
 		refusals:   refusals,
+		releases:   releases,
 		tokenUsage: tokenUsage,
 		cfg:        cfg,
 		log:        log,
@@ -1865,6 +1880,14 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	srv.background.Go(func() { addressSpaces.Run(bg) })
 	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
 	srv.background.Go(func() { vdb.sched.Run(bg) })
+	// The release check makes the rounds that are asked for, one at a time, and ends with the server.
+	srv.background.Go(func() { releases.Run(bg) })
+	// A release build looks for newer releases by itself, every 6 hours while the check is on (D-02).
+	// A build that never checks has no scheduler, and so no timer (D-01).
+	if !bo.noReleaseSched && releases.Checks() {
+		releaseSched := &release.Scheduler{Service: releases}
+		srv.background.Go(func() { releaseSched.Run(bg) })
+	}
 	// The scan service plans and runs the queued scans, the scheduler submits each environment's daily pass, the re-match
 	// loop follows each promoted DB and the sweep drops what no node has held for 30 days; all end with bg (D-14, D-25).
 	vulnScanSvc.start(bg, srv.background.Go)

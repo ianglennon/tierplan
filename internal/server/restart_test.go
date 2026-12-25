@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/datadir"
+	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -71,6 +72,18 @@ func seedAdmin(t *testing.T, srv *Server, name string) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// nameInstance names the instance as the settings page does, stored and applied. A name that is only applied
+// lasts until the running server's next settings poll, three seconds later, which puts the stored one back.
+func nameInstance(t *testing.T, srv *Server, name string) {
+	t.Helper()
+	if err := srv.Store().Q.UpsertSetting(context.Background(), sqlc.UpsertSettingParams{
+		Key: instance.SettingName, Value: name, UpdatedAt: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv.Instance().Apply(name, "")
 }
 
 // backupOf builds a data directory of its own (its own master key) with one
@@ -130,7 +143,7 @@ func serveOn(t *testing.T, dir string) *served {
 		t.Fatal(err)
 	}
 	seedAdmin(t, srv, "oldadmin")
-	srv.Instance().Apply("Home lab", "")
+	nameInstance(t, srv, "Home lab")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

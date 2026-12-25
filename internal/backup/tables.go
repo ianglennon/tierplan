@@ -269,6 +269,10 @@ var Tables = map[string]Class{
 	// keyed hashes made under its own master key. A restored instance starts with none.
 	"jobs":             Excluded,
 	"idempotency_keys": Excluded,
+	// What the release check found (Phase 50, D-31): derived from the registry and checked again after a restore. The
+	// restore also deletes any row of them that a file carries.
+	"release_check_state": Excluded,
+	"release_versions":    Excluded,
 
 	// Bookkeeping written by the export and restore code itself.
 	"app_meta":         Special, // instance identity and the audit-prune anchor; carried by hand
