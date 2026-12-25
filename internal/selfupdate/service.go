@@ -102,7 +102,7 @@ func (s *Service) addManual(ctx, engineCtx context.Context, in *Install) {
 		s.o.Log.Warn("there is no manual command: the offered release is not verified", "version", target.Version)
 		in.NoCommand = NoCommandReleaseUnreadable
 	default:
-		if in.Shape == DockerRun && !losesData(*in) {
+		if in.Shape == DockerRun && !losesData(*in) && !unknownVolume(*in) {
 			in.image = s.ownImage(engineCtx, in.doc.Image)
 		}
 		m, err := manualFor(*in, target, s.o.RunningVersion)

@@ -95,10 +95,10 @@ func manualFor(in Install, target release.Target, running string) (Manual, error
 	if losesData(in) {
 		return freshInstall(in, m, image)
 	}
-	// An update of a swarm service makes a new container, which gets an anonymous volume of its own. While it is not
-	// known whether the volume is one, no step is safe.
-	swarmShape := in.Shape == SwarmStack || in.Shape == SwarmService
-	if swarmShape && in.data.Kind == mountVolume && !in.data.AnonymousKnown {
+	// A volume that could not be read can be a tmpfs, which is emptied when its last container stops, and on a swarm it
+	// can be an anonymous one, which a new container does not get. So no shape gets a step that stops or recreates the
+	// container.
+	if unknownVolume(in) {
 		return m, nil
 	}
 	switch in.Shape {
@@ -111,6 +111,9 @@ func manualFor(in Install, target release.Target, running string) (Manual, error
 	}
 	return m, nil
 }
+
+// unknownVolume reports whether the data is on a volume that could not be read.
+func unknownVolume(in Install) bool { return in.data.Kind == mountVolume && !in.data.AnonymousKnown }
 
 // losesData reports whether a new container would not have the data of the server's one, by the reasons of its
 // capability (D-37). An anonymous volume is lost on a swarm only: docker run can mount it by its name.

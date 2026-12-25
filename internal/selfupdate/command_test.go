@@ -354,14 +354,28 @@ func TestManualKeepsTheData(t *testing.T) {
 		}
 	})
 
-	t.Run("a service whose volume cannot be read", func(t *testing.T) {
-		in := goodInstall(t, "swarm-stack.json")
-		failing("/volumes/")(in)
-		m := manualOf(t, in.withRelease(t, answering(offeredRelease(), nil)))
-		if m.Block != BlockImageOnly || !slices.Equal(kinds(m), []StepKind{"image_ref"}) {
-			t.Errorf("block %q with %q, want the image alone", m.Block, kinds(m))
-		}
-	})
+	// Such a volume can be a tmpfs, which is emptied when its last container stops, so no shape gets a step that stops
+	// or recreates the container.
+	for _, tc := range []struct{ name, base string }{
+		{"docker run", "docker-run.json"},
+		{"a compose project", "compose.json"},
+		{"a stack", "swarm-stack.json"},
+	} {
+		t.Run(tc.name+" whose volume cannot be read", func(t *testing.T) {
+			in := goodInstall(t, tc.base)
+			withImage(in)
+			failing("/volumes/")(in)
+			got := in.withRelease(t, answering(offeredRelease(), nil))
+			m := manualOf(t, got)
+			if m.Block != BlockImageOnly || !slices.Equal(kinds(m), []StepKind{"image_ref"}) {
+				t.Errorf("block %q with %q, want the image alone", m.Block, kinds(m))
+			}
+			// The image is read for a command only.
+			if slices.ContainsFunc(got.fake.RequestLines(), func(l string) bool { return strings.HasPrefix(l, "GET /images") }) {
+				t.Errorf("the image was asked for: %q", got.fake.RequestLines())
+			}
+		})
+	}
 }
 
 // An install that no steps are written for is told which image to move to, and nothing else.
