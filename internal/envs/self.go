@@ -48,6 +48,22 @@ func DetectSelfContainerID(mountinfo io.Reader, hostname string) string {
 	return ""
 }
 
+// SelfProcess is what the process knows of itself, read once when it starts.
+type SelfProcess struct {
+	// ContainerID is the ID of the container the process runs in, empty when it cannot tell.
+	ContainerID string
+	// MountInfo is the text of /proc/self/mountinfo, empty when it could not be read.
+	MountInfo string
+	// InContainer is true when the process is known to run in a container, whether or not its ID was found. False
+	// means it is not known.
+	InContainer bool
+}
+
+// readSelfProcess is ReadSelfProcess with the files and the environment it reads handed in.
+func readSelfProcess(mountinfoPath string, markers []string, hostname string, getenv func(string) string) SelfProcess {
+	return SelfProcess{}
+}
+
 // ReadSelfContainerID reads /proc/self/mountinfo and the hostname and applies
 // DetectSelfContainerID. It returns empty when TierPlan does not run in a
 // container, or the files cannot be read. It must run before the privilege

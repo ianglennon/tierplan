@@ -35,6 +35,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/auth"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/server"
@@ -112,6 +113,9 @@ type Options struct {
 	// set. By default it does not, so that a round is made only when a test asks for one
 	// (server.WithoutReleaseScheduler).
 	ReleaseSchedule bool
+	// Self is what the server knows of itself (server.WithSelfProcess), so a test can start it in any container it
+	// describes. Nil is a server that knows of no container of its own. It is kept across Restart.
+	Self *envs.SelfProcess
 }
 
 // Server is a running TierPlan with an admin signed in.
@@ -185,6 +189,9 @@ func Start(t testing.TB, o Options) *Server {
 	}
 	if o.VulnDB != nil {
 		s.opts = append(s.opts, server.WithVulnDB(*o.VulnDB))
+	}
+	if o.Self != nil {
+		s.opts = append(s.opts, server.WithSelfProcess(*o.Self))
 	}
 	s.opts = append(s.opts, server.WithReleaseCheck(s.releaseOptions(o.Release)))
 	if !o.JanitorSchedule {
