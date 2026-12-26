@@ -140,6 +140,12 @@ stop until the new container starts.
    `docker inspect --format '{{json .Mounts}}' tierplan-vX.Y.Z` shows it. An anonymous volume, whose
    name is a long row of letters and digits, carries over when you name it: `-v NAME:/data`.
 
+   Where About could not fill in the value of a variable, its command holds
+   `"${SET_NAME?type the value of NAME}"` for it, and the shell stops there. Replace that part, its
+   double quotes included, with the value in single quotes: `-e NAME='value'`. Left in the double
+   quotes, a `$` or a backquote of the value would be expanded by the shell, with no message. A `'`
+   inside the value is written `'\''`, and an empty value `''`.
+
    About writes this command from what it can read of your container, and lists what it could not
    write. It cannot tell that a MAC address was chosen by hand (`--mac-address`), so it does not name
    one. With `--network host` it lists `--hostname` although you may not have set it.

@@ -356,6 +356,7 @@
             "incomplete": "This is not a complete command.",
             "couldNot": "TierPlan couldn't fill in:",
             "env": "Environment variables (values are never shown)",
+            "replace": "In the command, replace each {{guard}} part, its double quotes included, with the value in single quotes, as in {{example}}.",
             "options": "Other settings",
             "rebuilt": "TierPlan rebuilt this command from what it could read. It may not match the one you first used.",
             "anonymous": "Your data is on an anonymous volume, which this command mounts by name. Don't remove the old container with -v.",

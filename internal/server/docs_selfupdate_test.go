@@ -662,3 +662,32 @@ func TestDocsUpgradeRm(t *testing.T) {
 		t.Error("known bad: a volume that need not be empty was accepted")
 	}
 }
+
+// checkSaysHowToType reports a section for docker run that does not say how a value is typed into the command of
+// About: in double quotes the shell would expand a $ of it, with no message.
+func checkSaysHowToType(doc string) []string {
+	words := docWords(guideSection(doc, upgradeRunSection))
+	var bad []string
+	for _, phrase := range []string{
+		"`\"${SET_NAME?type the value of NAME}\"`",
+		"its double quotes included, with the value in single quotes",
+		"`-e NAME='value'`",
+	} {
+		if !strings.Contains(words, phrase) {
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", upgradeRunSection, phrase))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeSaysHowToType: the page says it too.
+func TestDocsUpgradeSaysHowToType(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSaysHowToType(doc) {
+		t.Error(p)
+	}
+	if len(checkSaysHowToType(strings.Replace(doc, "`-e NAME='value'`", "`-e NAME=\"value\"`", 1))) == 0 {
+		t.Error("known bad: a value in double quotes was accepted")
+	}
+}

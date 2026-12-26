@@ -164,6 +164,9 @@ function useWords(info: InstallInfo, manual: Manual, steps: readonly Step[]) {
             <p className="font-semibold text-foreground">{of("incomplete")}</p>
             <p>{of("couldNot")}</p>
             <Missing label={of("env")} names={manual.missingEnv} />
+            {manual.missingEnv.length > 0 ? (
+              <p>{said("replace", { guard: `"\${SET_…}"`, example: "-e NAME='value'" })}</p>
+            ) : null}
             <Missing label={of("options")} names={manual.missingOptions} />
           </>
         ) : (

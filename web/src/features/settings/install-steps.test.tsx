@@ -76,7 +76,7 @@ const TASK_BACKUP =
 // Lines, two spaces in a value, quotes and a dollar sign: what a copy must keep as it is.
 const RUN = `docker run -d \\
   --name tierplan \\
-  -e TIERPLAN_ENCRYPTION_KEY="\${SET_TIERPLAN_ENCRYPTION_KEY:?type the value of TIERPLAN_ENCRYPTION_KEY}" \\
+  -e TIERPLAN_ENCRYPTION_KEY="\${SET_TIERPLAN_ENCRYPTION_KEY?type the value of TIERPLAN_ENCRYPTION_KEY}" \\
   --label 'note=two  spaces, $HOME and "quotes"' \\
   ${IMAGE}`;
 
@@ -298,6 +298,8 @@ const RUN_LOGS = [
 const LOGS = ["Check that it started", CODE, "Look for errors."];
 const WARNING_FRESH = "Don't replace this container. A new one would start without your data.";
 const WARNING_RM = "Stopping it deletes it, so take the backup while it runs.";
+// A value typed over its guard and left in the double quotes would be expanded by the shell.
+const REPLACE = `In the command, replace each "\${SET_…}" part, its double quotes included, with the value in single quotes, as in -e NAME='value'.`;
 const WARNING_TMPFS =
   "Stopping it empties /data, so take the backup and copy tierplan.key while it runs.";
 const WARNING_RM_ONLY =
@@ -663,6 +665,7 @@ describe("How TierPlan was installed: the manual steps of each install", () => {
       "TierPlan couldn't fill in:",
       "Environment variables (values are never shown)",
       "- TIERPLAN_ENCRYPTION_KEY HTTPS_PROXY",
+      REPLACE,
       "Other settings",
       "- --memory --label com.example.note",
       CODE,
@@ -686,6 +689,8 @@ describe("How TierPlan was installed: the manual steps of each install", () => {
     expect(screen.getByRole("list", { name: drawnList })).toBeTruthy();
     expect(screen.queryByRole("list", { name: emptyList })).toBeNull();
     expect(text()).not.toContain(emptyList);
+    // Only a variable has a part in the command to type a value over.
+    expect(text().includes(REPLACE)).toBe(field === "missingEnv");
     expect(warning()?.[0]).toMatch(/^Finish the command in step 6 /);
   });
 
