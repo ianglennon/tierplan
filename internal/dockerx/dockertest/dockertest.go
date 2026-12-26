@@ -347,6 +347,12 @@ type FakeConfig struct {
 	// container has: starting an exec of one prints the runtime's "no such file or
 	// directory" message and ends with exit code 127 (fake_exec.go).
 	MissingExecutables []string
+	// ExecResults, when set, is how an exec without a terminal ends: the exit code and what the command wrote. It is
+	// given the ID of the container and the command, and runs on the goroutine that serves the start, after the stream
+	// is open, so a function that has not returned yet is a command that still runs. A negative exit code closes the
+	// stream and leaves the engine with no exit code, as a lost answer does. Nil means exit code 0 and no output. It
+	// does not change an exec with a terminal (fake_exec.go).
+	ExecResults func(container string, cmd []string) (exitCode int, output string)
 	// PullStatus makes POST /images/create answer that status and message before any stream,
 	// as the engine on the containerd image store does for a registry's refusal (images.go).
 	// A zero Code answers normally.
