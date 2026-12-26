@@ -136,6 +136,11 @@ func (s *Service) ensureStandalonePass(ctx context.Context, envID string, state 
 	}
 	s.log().Info("the ingress ensure loop is putting a standalone proxy right", "environment", envID, "reason", plan.Reason, "token", plan.Token)
 	if err := s.redeployStandalone(ctx, envID, info, state, l, plan, sp.net.attach); err != nil {
+		// Job starts are held (D-10): no up began, so there is nothing to record or to take down. A token made for it
+		// is kept for the next pass (ensureToken).
+		if errors.Is(err, jobs.ErrHeld) {
+			return "", false
+		}
 		s.log().Warn("the ingress ensure loop could not put a standalone proxy right", "environment", envID, "reason", plan.Reason, "error", err)
 		// A failed up may still have made the network and started the proxy on it: a hit or an unreadable host takes it down.
 		refs, rerr := s.shadowRefs(ctx, info)

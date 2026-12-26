@@ -137,7 +137,8 @@ func (e *LockedError) Error() string {
 // one is on record as waiting and its job polls the lock for up to LockWait before it gives up and
 // ends skipped with the reason deploy_in_progress (D-08). The job holds the lock only while it
 // removes, and has freed it before the job reads finished. The hub's refusals, such as jobs.ErrTooMany
-// and jobs.ErrNotRecorded, are passed on; a Clean now refused by one leaves nothing on record.
+// and jobs.ErrNotRecorded, are passed on; a Clean now refused by one leaves nothing on record, and
+// so does any run refused with jobs.ErrHeld.
 func (r *Runner) Start(ctx context.Context, req RunRequest) (Started, error) {
 	if r.Store == nil {
 		return Started{}, errors.New("janitor: the runner has no store to record a run in")
@@ -189,7 +190,7 @@ func (r *Runner) Start(ctx context.Context, req RunRequest) (Started, error) {
 		r.execute(ctx, req, runID, taken, rep)
 	})
 	if err != nil {
-		r.refused(ctx, req, runID)
+		r.refused(ctx, req, runID, err)
 		free()
 		return Started{}, err
 	}
@@ -200,8 +201,10 @@ func (r *Runner) Start(ctx context.Context, req RunRequest) (Started, error) {
 // token that asked for it has the refusal as its answer, as when the lock is held, so nothing stays on
 // record: a script that tries again at its cap must not fill the history. Nobody is told about a
 // scheduled run, so that one stays on record as failed, and so does a run that cannot be taken back.
-func (r *Runner) refused(ctx context.Context, req RunRequest, runID string) {
-	if req.Trigger != TriggerSchedule {
+// A start that was held (jobs.ErrHeld) is no failure for anyone, a schedule included: its record is
+// taken back, and the schedule runs at its next time (D-10).
+func (r *Runner) refused(ctx context.Context, req RunRequest, runID string, why error) {
+	if req.Trigger != TriggerSchedule || errors.Is(why, jobs.ErrHeld) {
 		err := r.Store.DiscardRun(context.WithoutCancel(ctx), runID)
 		if err == nil {
 			return

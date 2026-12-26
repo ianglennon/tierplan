@@ -352,3 +352,35 @@ func TestStackDeployerOwnerSlots(t *testing.T) {
 		t.Errorf("owner A's own deploy: %d %s, want 202", rec.Code, rec.Body)
 	}
 }
+
+// An automated deploy whose job is not started because starts are held (D-10) is a refusal to try again, not one that
+// holds the commit back, and it leaves nothing behind.
+func TestStackDeployerWhileStartsAreHeld(t *testing.T) {
+	t.Parallel()
+	r := newDeployerRig(t, "swarm")
+	v := r.stack(t, "held", composeWeb127)
+	r.f.jobHub.HoldStarts()
+
+	ref := refusalOf(t, r.deploy(v, "webhook"))
+	if !ref.Retry {
+		t.Errorf("refusal = %+v, want one that is tried again", ref)
+	}
+	if revs := r.f.revisions(t, r.st.ID); len(revs) != 0 {
+		t.Errorf("revisions = %+v, want none", revs)
+	}
+	if rows := r.f.deployAudits(t, r.st.ID); len(rows) != 0 {
+		t.Errorf("deploy audit rows = %+v, want none", rows)
+	}
+	if w := r.f.fake.Writes(); len(w) != 0 {
+		t.Errorf("writes = %v, want none", w)
+	}
+
+	r.f.jobHub.ReleaseStarts()
+	started, err := deployerOf(r.f).DeployDraft(testsupport.Context(t), r.p, r.e.ID, r.st.ID, v, "webhook")
+	if err != nil {
+		t.Fatalf("the deploy after the release: %v", err)
+	}
+	if job := r.f.awaitDeploy(t, started.JobID); job.State != "done" {
+		t.Fatalf("job = %+v, want it done", job)
+	}
+}

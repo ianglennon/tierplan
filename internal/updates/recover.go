@@ -91,7 +91,7 @@ type tried int
 const (
 	// triedDone: the run has been dealt with, rolled back or ended.
 	triedDone tried = iota
-	// triedLocked: the environment's lock is held, or the owner has no job slot; look again soon.
+	// triedLocked: the environment's lock is held, the owner has no job slot or job starts are held; look again soon.
 	triedLocked
 	// triedOffline: the environment cannot be reached; look again after a backoff.
 	triedOffline
@@ -312,7 +312,7 @@ func (r *Recovery) auditStack(ctx context.Context, req Request, run Run, st RunS
 }
 
 // begin takes the environment's lock for the rollback of a run and starts the job that does it. It answers triedLocked when the
-// lock is held or the owner has no job slot left, and triedDone otherwise (the job has ended by then). The job's body gets the
+// lock is held, the owner has no job slot left or job starts are held, and triedDone otherwise (the job has ended by then). The job's body gets the
 // function that ends the run, which also frees the lock.
 func (r *Recovery) begin(ctx context.Context, run Run, t target, items []jobs.ItemSpec, body func(jctx context.Context, rep *jobs.Reporter, end endFunc)) tried {
 	a := r.Applier
@@ -351,7 +351,8 @@ func (r *Recovery) begin(ctx context.Context, run Run, t target, items []jobs.It
 		})
 	if err != nil {
 		release()
-		if errors.Is(err, jobs.ErrTooMany) {
+		// No slot, or job starts are held (D-10): nothing was started and nothing failed, so it is tried again.
+		if errors.Is(err, jobs.ErrTooMany) || errors.Is(err, jobs.ErrHeld) {
 			return triedLocked
 		}
 		r.log().Error("the rollback of an interrupted image update could not be started", "run", run.ID, "error", err)
@@ -449,7 +450,7 @@ func (r *Recovery) recoverStack(ctx context.Context, run Run) tried {
 		return triedDone
 	case errors.As(err, &locked):
 		return triedLocked
-	case errors.Is(err, jobs.ErrTooMany):
+	case errors.Is(err, jobs.ErrTooMany), errors.Is(err, jobs.ErrHeld):
 		return triedLocked
 	case err != nil:
 		r.log().Error("an interrupted stack update could not be rolled back", "run", run.ID, "stack", run.Workload, "error", err)
