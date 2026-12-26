@@ -65,8 +65,10 @@ func (c *stepClock) After(d time.Duration) <-chan time.Time {
 		}
 		return ch
 	}
+	// Every other wait is one end of a call or another: nothing waits to be told that it is armed, and a long watch arms
+	// more of them than the clock can announce.
 	if d != testPoll {
-		return c.Clock.After(d)
+		return c.Quiet().After(d)
 	}
 	if c.onPoll != nil {
 		c.onPoll()
