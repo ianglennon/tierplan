@@ -51,8 +51,8 @@ docker volume inspect VOLUME
 ```
 
 The second command is for a volume the first one names, in place of `VOLUME`. A `local` volume with
-the option `type=tmpfs` is in memory. If the data is in memory, or on no volume or bind mount, follow
-[When you must not replace the container](#when-you-must-not-replace-the-container).
+the option `type=tmpfs` or `type=ramfs` is in memory. If the data is in memory, or on no volume or
+bind mount, follow [When you must not replace the container](#when-you-must-not-replace-the-container).
 
 ## Before you upgrade
 
@@ -350,7 +350,7 @@ An upgrade replaces the container. About shows no step that stops or updates any
 lose something:
 
 - the data directory, `/data` or `TIERPLAN_DATA_DIR`, is on no volume or bind mount;
-- it is in memory: a `--tmpfs` mount, or a `local` volume created with `type=tmpfs`;
+- it is in memory: a `--tmpfs` mount, or a `local` volume created with `type=tmpfs` or `type=ramfs`;
 - on a swarm, it is on an anonymous volume, which a new task does not get. With `docker run` an
   anonymous volume carries over by its name, as in [Upgrade with docker run](#upgrade-with-docker-run);
 - the container was started with `--rm`, so stopping it deletes it and there is no way back.
@@ -431,7 +431,7 @@ tell.
 | `swarm_not_pinned` | No placement constraint names TierPlan's node alone. Two constraints that name it only together do not count | Add one that does, such as `node.hostname == NODE-HOSTNAME`, or a label only that node has |
 | `auto_remove` | The container was started with `--rm`, so there would be no way back | [Back it up and start it again](#when-you-must-not-replace-the-container) without `--rm` |
 | `data_not_mounted` | The data directory is on no volume or bind mount | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
-| `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
+| `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` or `type=ramfs` | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
 | `data_anonymous` | The data directory is on an anonymous volume, which is easy to lose | Restore a backup into an install with a named volume |
 
 ### The readiness checks

@@ -631,7 +631,7 @@ const CAPABILITY_REASONS = [
   {
     code: "data_tmpfs",
     extra: { dir: "/data" },
-    why: "The data directory /data is on tmpfs, which is memory. A new container would start empty.",
+    why: "The data directory /data is in memory (tmpfs or ramfs). A new container would start empty.",
     fix: RESTORE,
   },
   {

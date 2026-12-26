@@ -831,3 +831,27 @@ func TestDocsUpgradeSaysWhatRunCannot(t *testing.T) {
 		t.Error("known bad: a page that does not name the subpath was accepted")
 	}
 }
+
+// checkSaysRamfsIsMemory reports a place of the page that names tmpfs volumes as memory and leaves out ramfs ones,
+// which the server counts as memory too.
+func checkSaysRamfsIsMemory(doc string) []string {
+	var bad []string
+	for _, section := range []string{upgradeInstalledSection, upgradeLostDataSection, upgradeOneClickSection} {
+		if !strings.Contains(docWords(guideSection(doc, section)), "`type=ramfs`") {
+			bad = append(bad, fmt.Sprintf("section %q does not name `type=ramfs`", section))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeSaysRamfsIsMemory: the page says it in each place.
+func TestDocsUpgradeSaysRamfsIsMemory(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSaysRamfsIsMemory(doc) {
+		t.Error(p)
+	}
+	if len(checkSaysRamfsIsMemory(strings.Replace(doc, "`type=ramfs`", "", 1))) == 0 {
+		t.Error("known bad: a page that leaves ramfs out was accepted")
+	}
+}

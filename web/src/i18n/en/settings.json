@@ -281,7 +281,7 @@
             "swarm_not_pinned": "The service isn't pinned to the node that holds its data. Swarm could start it on another node with an empty volume.",
             "auto_remove": "The container was started with --rm, so stopping it deletes it. There would be no way back.",
             "data_not_mounted": "The data directory {{dir}} isn't on a volume or a bind mount. A new container would start empty.",
-            "data_tmpfs": "The data directory {{dir}} is on tmpfs, which is memory. A new container would start empty.",
+            "data_tmpfs": "The data directory {{dir}} is in memory (tmpfs or ramfs). A new container would start empty.",
             "data_anonymous": "The data directory {{dir}} is on an anonymous volume, which is easy to lose.",
             "other": "TierPlan found a reason it has no words for ({{code}})."
           }
