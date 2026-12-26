@@ -290,31 +290,44 @@ func bigDataDir(t *testing.T) string {
 	return dir
 }
 
-// preUpdateFullDiskEnv names the data directory for the process that the full disk case starts.
+// preUpdateFullDiskEnv marks the process that the full disk case starts.
 const preUpdateFullDiskEnv = "TIERPLAN_TEST_PREUPDATE_FULL_DISK"
 
-// snapshotWithoutRoom is that process: no file in it can grow past 64 KiB, room for SQLite's shared memory and not for
-// a copy of a database of a megabyte.
-func snapshotWithoutRoom(t *testing.T, dir string) {
+// snapshotWithoutRoom is that process: for one call no file in it can grow past 64 KiB, room for SQLite's shared memory
+// and not for a copy of a database of a megabyte.
+func snapshotWithoutRoom(t *testing.T) {
 	t.Helper()
+	dir := bigDataDir(t)
+	before := readFile(t, filepath.Join(dir, store.DatabaseFile))
 	signal.Ignore(syscall.SIGXFSZ) // a write then fails with an error, as on a full disk
-	var limit syscall.Rlimit
-	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+	var room syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &room); err != nil {
 		t.Fatal(err)
 	}
-	limit.Cur = 64 << 10
-	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-		t.Fatal(err)
+	limit := func(to syscall.Rlimit) {
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &to); err != nil {
+			t.Fatal(err)
+		}
 	}
+	limit(syscall.Rlimit{Cur: 64 << 10, Max: room.Max})
 	err := PreUpdateSnapshot(context.Background(), dir, preUpdateName)
+	limit(room)
 	if err == nil || !strings.Contains(err.Error(), "copy the database") {
 		t.Fatalf("PreUpdateSnapshot without room = %v, want that the copy failed", err)
+	}
+	assertNoSnapshot(t, dir)
+	if !slices.Equal(readFile(t, filepath.Join(dir, store.DatabaseFile)), before) {
+		t.Error("the database was changed")
+	}
+	// With room the same directory is saved.
+	if err := PreUpdateSnapshot(t.Context(), dir, preUpdateName); err != nil {
+		t.Fatalf("with room again: %v", err)
 	}
 }
 
 func TestPreUpdateSnapshotFails(t *testing.T) {
-	if dir := os.Getenv(preUpdateFullDiskEnv); dir != "" {
-		snapshotWithoutRoom(t, dir)
+	if os.Getenv(preUpdateFullDiskEnv) != "" {
+		snapshotWithoutRoom(t)
 		return
 	}
 	t.Parallel()
@@ -345,20 +358,11 @@ func TestPreUpdateSnapshotFails(t *testing.T) {
 
 	t.Run("a full disk", func(t *testing.T) {
 		t.Parallel()
-		dir := bigDataDir(t)
-		before := readFile(t, filepath.Join(dir, store.DatabaseFile))
 		cmd := exec.Command(os.Args[0], "-test.run=^TestPreUpdateSnapshotFails$", "-test.v") //nolint:gosec // this test binary
-		cmd.Env = append(os.Environ(), preUpdateFullDiskEnv+"="+dir)
-		if out, err := cmd.CombinedOutput(); err != nil {
+		cmd.Env = append(os.Environ(), preUpdateFullDiskEnv+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestPreUpdateSnapshotFails ") {
 			t.Fatalf("on a full disk: %v\n%s", err, out)
-		}
-		assertNoSnapshot(t, dir)
-		if !slices.Equal(readFile(t, filepath.Join(dir, store.DatabaseFile)), before) {
-			t.Error("the database was changed")
-		}
-		// With room the same directory is saved.
-		if err := PreUpdateSnapshot(t.Context(), dir, preUpdateName); err != nil {
-			t.Fatalf("with room again: %v", err)
 		}
 	})
 
@@ -374,12 +378,14 @@ func TestPreUpdateSnapshotFails(t *testing.T) {
 		}
 	})
 
-	// VACUUM INTO copies a row that breaks a constraint without a word, and only the check of the copy sees it.
+	// VACUUM INTO copies a row that breaks its table's definition without a word, and only the check of the copy sees
+	// it. The definition is changed after the row is written, the one way to get such a row.
 	t.Run("a failed check", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		execOn(t, dir, `CREATE TABLE t (v TEXT CHECK (v <> 'broken'))`, `PRAGMA ignore_check_constraints = 1`, `INSERT INTO t VALUES ('broken')`)
-		failed(t, dir, preUpdateName, "quick_check")
+		execOn(t, dir, `CREATE TABLE t (v TEXT)`, `INSERT INTO t VALUES (NULL)`, `PRAGMA writable_schema = ON`,
+			`UPDATE sqlite_schema SET sql = 'CREATE TABLE t (v TEXT NOT NULL)' WHERE name = 't'`, `PRAGMA writable_schema = RESET`)
+		failed(t, dir, preUpdateName, "quick_check found: NULL value in t.v")
 	})
 
 	t.Run("the check sees a damaged page of a copy", func(t *testing.T) {
