@@ -52,7 +52,7 @@ docker volume inspect VOLUME
 
 The second command is for a volume the first one names, in place of `VOLUME`. A `local` volume with
 the option `type=tmpfs` is in memory. If the data is in memory, or on no volume or bind mount, follow
-[When a new container would lose the data](#when-a-new-container-would-lose-the-data).
+[When you must not replace the container](#when-you-must-not-replace-the-container).
 
 ## Before you upgrade
 
@@ -324,16 +324,20 @@ An older TierPlan won't start on a database that a newer one has changed. Stop T
 in [Rolling back](#rolling-back), then run the update of step 2 with the old image, by its exact
 version (`X.Y.Z`) or digest, and start it with `docker service scale tierplan=1`.
 
-## When a new container would lose the data
+## When you must not replace the container
 
-An upgrade replaces the container, so the data has to be where the new one finds it. It is not there,
-and About shows no step that stops or updates anything, when:
+An upgrade replaces the container. About shows no step that stops or updates anything when that would
+lose something:
 
 - the data directory, `/data` or `TIERPLAN_DATA_DIR`, is on no volume or bind mount;
 - it is in memory: a `--tmpfs` mount, or a `local` volume created with `type=tmpfs`;
-- the container was started with `--rm`, so stopping it deletes it;
 - on a swarm, it is on an anonymous volume, which a new task does not get. With `docker run` an
-  anonymous volume carries over by its name, as in [Upgrade with docker run](#upgrade-with-docker-run).
+  anonymous volume carries over by its name, as in [Upgrade with docker run](#upgrade-with-docker-run);
+- the container was started with `--rm`, so stopping it deletes it and there is no way back.
+
+In the first three cases a new container would not have the data. With `--rm` alone it can have it.
+Its data on a named volume or a bind mount stays, but the container itself is gone
+once it is stopped.
 
 A folder of the host that is itself on tmpfs reads as supported, because an upgrade keeps the data. A
 reboot of the host does not: move such a folder to a disk.
@@ -351,9 +355,10 @@ Don't replace such a container. Save the data, start a new install and restore i
    master key, so also keep a copy of `tierplan.key` from the data directory, or the
    `TIERPLAN_ENCRYPTION_KEY` value if you set one.
 
-   Here the key file lies in the data directory that is about to be lost, so copy it out now, before
-   the old container is stopped. On a swarm, use the name of the task's container, which `docker ps`
-   shows, and with `TIERPLAN_DATA_DIR` set, that folder in place of `/data`:
+   Copy the key file out now too, before the old container is stopped: where a new container would
+   not have the data directory, the key is lost with it. On a swarm, use the name of the task's
+   container, which `docker ps` shows, and with `TIERPLAN_DATA_DIR` set, that folder in place of
+   `/data`:
 
    ```sh
    docker cp tierplan:/data/tierplan.key ./tierplan.key
@@ -372,7 +377,8 @@ Don't replace such a container. Save the data, start a new install and restore i
 2. Check both files: the backup ended without an error and is not empty, and the key file is there.
    With `TIERPLAN_ENCRYPTION_KEY` there is no key file, and you keep that value.
 
-3. Start a new install the way you started the first one, with a named volume on `/data`. To use the
+3. Start a new install the way you started the first one, with a new, empty named volume on `/data`:
+   setup, which offers the restore, is shown only where there is no data yet. To use the
    same name and port, stop the old install first, but only after step 2. A `--rm` container is gone
    once stopped. Any other one you also keep from starting again, with
    `docker update --restart=no tierplan`, and rename, so that the new one can take its name.
@@ -399,9 +405,9 @@ tell.
 | `swarm_worker` | TierPlan runs on a swarm worker, and only a manager can update a service | Take a backup and restore it into a service pinned to a manager |
 | `swarm_replicas` | The service is not a replicated one with exactly 1 replica. The database allows one writer | Run it as a replicated service with 1 replica |
 | `swarm_not_pinned` | No placement constraint names TierPlan's node alone. Two constraints that name it only together do not count | Add one that does, such as `node.hostname == NODE-HOSTNAME`, or a label only that node has |
-| `auto_remove` | The container was started with `--rm`, so there would be no way back | [Back it up and start it again](#when-a-new-container-would-lose-the-data) without `--rm` |
-| `data_not_mounted` | The data directory is on no volume or bind mount | [Back it up and restore](#when-a-new-container-would-lose-the-data) into an install with a named volume |
-| `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` | [Back it up and restore](#when-a-new-container-would-lose-the-data) into an install with a named volume |
+| `auto_remove` | The container was started with `--rm`, so there would be no way back | [Back it up and start it again](#when-you-must-not-replace-the-container) without `--rm` |
+| `data_not_mounted` | The data directory is on no volume or bind mount | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
+| `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
 | `data_anonymous` | The data directory is on an anonymous volume, which is easy to lose | Restore a backup into an install with a named volume |
 
 ### The readiness checks

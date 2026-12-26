@@ -316,6 +316,7 @@
             "check": "Check the command in step {{run}} before you run step {{stop}}.",
             "fresh": "Don't replace this container. A new one would start without your data.",
             "autoRemove": "Stopping it deletes it, so take the backup while it runs.",
+            "autoRemoveOnly": "Don't stop this container until you have checked the backup. It was started with --rm, so stopping it deletes it.",
             "replicas": "Before you run step {{step}}, make it a replicated service with 1 replica. TierPlan's database allows one writer.",
             "notPinned": "Before you run step {{step}}, add a placement constraint that keeps the service on {{node}}, unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan on another node, with an empty volume.",
             "worker": "Before you run step {{step}}, check that a placement constraint keeps the service on {{node}}, unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan on another node, with an empty volume."
@@ -398,7 +399,7 @@
             "label": "the service update command"
           },
           "new_install": {
-            "caption": "Start a new install from this image, with a named volume at {{dir}}",
+            "caption": "Start a new install from this image, with a new, empty named volume at {{dir}}",
             "after": "To use the same port, stop this install first, but only after you have checked the backup file.",
             "label": "the image reference"
           },

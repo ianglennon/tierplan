@@ -294,6 +294,9 @@ const SWARM_WARNINGS: Record<string, string> = {
   swarm_worker: "worker",
 };
 
+// The reasons for which a new container would not have the data. With --rm alone it would (WR-C3).
+const LOSES_DATA: readonly string[] = ["data_not_mounted", "data_tmpfs", "data_anonymous"];
+
 // The sentences of the warning box, or none when the steps need no box.
 function useWarnings(info: InstallInfo, manual: Manual, steps: readonly Step[]) {
   const t = useT();
@@ -301,7 +304,9 @@ function useWarnings(info: InstallInfo, manual: Manual, steps: readonly Step[]) 
     t(`${MANUAL}.warning.${name}`, options);
   const has = (code: string) => info.capability.reasons.some((r) => r.code === code);
   if (manual.block === "fresh_install") {
-    return [warn("fresh"), ...(has("auto_remove") ? [warn("autoRemove")] : [])];
+    const rm = has("auto_remove");
+    if (rm && !LOSES_DATA.some(has)) return [warn("autoRemoveOnly")];
+    return [warn("fresh"), ...(rm ? [warn("autoRemove")] : [])];
   }
   const run = numberOf(steps, "run");
   const stop = numberOf(steps, "stop");

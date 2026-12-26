@@ -40,7 +40,7 @@ const (
 	upgradeComposeSection   = "Upgrade with compose"
 	upgradeStackSection     = "Upgrade a swarm stack"
 	upgradeServiceSection   = "Upgrade a swarm service made by hand"
-	upgradeLostDataSection  = "When a new container would lose the data"
+	upgradeLostDataSection  = "When you must not replace the container"
 	upgradeOneClickSection  = "One-click updates and readiness"
 	upgradeStartSection     = "What happens on start"
 	goingBackHeading        = "\n### Going back"
@@ -628,5 +628,37 @@ func TestDocsUpgradeSaysToPin(t *testing.T) {
 		if len(checkSaysToPin(without)) == 0 {
 			t.Errorf("known bad: section %q without the sentence was accepted", section)
 		}
+	}
+}
+
+// checkSaysWhatRmLoses reports a page that does not keep a container started with --rm apart from one whose data a new
+// container would not have: its data on a named volume or a bind mount stays.
+func checkSaysWhatRmLoses(doc string) []string {
+	var bad []string
+	words := docWords(guideSection(doc, upgradeLostDataSection))
+	for _, phrase := range []string{
+		"Its data on a named volume or a bind mount stays",
+		"with a new, empty named volume on `/data`",
+	} {
+		if !strings.Contains(words, phrase) {
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", upgradeLostDataSection, phrase))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeRm: the section for a container that must not be replaced does not claim that --rm loses the data,
+// and asks for a new, empty volume for the new install, which a restore during setup needs.
+func TestDocsUpgradeRm(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSaysWhatRmLoses(doc) {
+		t.Error(p)
+	}
+	without := inSection(t, doc, upgradeLostDataSection, func(sec string) string {
+		return strings.Replace(sec, "new, empty", "", 1)
+	})
+	if len(checkSaysWhatRmLoses(without)) == 0 {
+		t.Error("known bad: a volume that need not be empty was accepted")
 	}
 }

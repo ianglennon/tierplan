@@ -171,8 +171,10 @@ const FRESH = {
 };
 const FRESH_RM = {
   ...FRESH,
-  capability: capability("auto_remove", "data_tmpfs"),
+  capability: capability("auto_remove", "data_anonymous"),
 };
+// --rm with the data on a named volume or a bind mount: nothing is wrong with the data (WR-C3).
+const FRESH_RM_ONLY = { ...FRESH, capability: capability("auto_remove") };
 const FRESH_STACK = { ...STACK, capability: capability("data_anonymous"), manual: FRESH.manual };
 
 const IMAGE_ONLY = manual({ block: "image_only", steps: [step("image_ref", IMAGE)] });
@@ -248,6 +250,7 @@ const EVERY_BODY = [
   FRESH_RM,
   FRESH_STACK,
   UNMANAGED,
+  FRESH_RM_ONLY,
   UNREADABLE,
   RUN_UNREAD,
   SKIPPED,
@@ -288,10 +291,12 @@ const RUN_LOGS = [
 const LOGS = ["Check that it started", CODE, "Look for errors."];
 const WARNING_FRESH = "Don't replace this container. A new one would start without your data.";
 const WARNING_RM = "Stopping it deletes it, so take the backup while it runs.";
+const WARNING_RM_ONLY =
+  "Don't stop this container until you have checked the backup. It was started with --rm, so stopping it deletes it.";
 const FRESH_OUTLINE = (runOn?: string) => [
   backupOutline(runOn),
   [
-    "Start a new install from this image, with a named volume at /data",
+    "Start a new install from this image, with a new, empty named volume at /data",
     CODE,
     "To use the same port, stop this install first, but only after you have checked the backup file.",
   ],
@@ -542,6 +547,14 @@ describe("How TierPlan was installed: the manual steps of each install", () => {
       body: FRESH_RM,
       intro: INTRO_FRESH,
       warns: [WARNING_FRESH, WARNING_RM],
+      steps: FRESH_OUTLINE(),
+      back: false,
+    },
+    {
+      name: "one that was started with --rm and keeps its data",
+      body: FRESH_RM_ONLY,
+      intro: INTRO_FRESH,
+      warns: [WARNING_RM_ONLY],
       steps: FRESH_OUTLINE(),
       back: false,
     },
