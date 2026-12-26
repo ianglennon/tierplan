@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -279,41 +280,48 @@ func TestRollbackOfAFirstAttemptRemovesALeftoverLog(t *testing.T) {
 	}
 }
 
-// fullDiskEnv names the data directory for the process that TestPutBackOnAFullDisk starts.
+// fullDiskEnv marks the process that TestPutBackOnAFullDisk starts.
 const fullDiskEnv = "TIERPLAN_TEST_PUTBACK_FULL_DISK"
 
 // A move needs no free space. The test runs PutBack in a process of its own in which no file can grow by a byte (the
 // file size limit is zero), and the database that is live afterwards is the very file the snapshot was.
 func TestPutBackOnAFullDisk(t *testing.T) {
-	if dir := os.Getenv(fullDiskEnv); dir != "" {
-		signal.Ignore(syscall.SIGXFSZ) // a write then fails with an error, as on a full disk
-		var limit syscall.Rlimit
-		if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-			t.Fatal(err)
-		}
-		limit.Cur = 0
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("x"), 0o600); err == nil { //nolint:gosec // the parent test's own directory
-			t.Fatal("a byte could be written, so this proves nothing")
-		}
-		if err := os.Remove(filepath.Join(dir, "probe")); err != nil { //nolint:gosec // the parent test's own directory
-			t.Fatal(err)
-		}
-		if err := backup.PutBack(dir, updateSnapshot, func(string) error { return nil }); err != nil {
-			t.Fatalf("PutBack: %v", err)
-		}
+	if os.Getenv(fullDiskEnv) != "" {
+		putBackWithoutRoom(t)
 		return
 	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPutBackOnAFullDisk$", "-test.v") //nolint:gosec // this test binary
+	cmd.Env = append(os.Environ(), fullDiskEnv+"=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestPutBackOnAFullDisk ") {
+		t.Fatalf("on a full disk: %v\n%s", err, out)
+	}
+}
+
+// putBackWithoutRoom is that process.
+func putBackWithoutRoom(t *testing.T) {
+	t.Helper()
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"tierplan.db": "new", "backups/" + updateSnapshot: "old", "backups/" + updateSnapshot + "-wal": "old-log"})
 	moved := stat(t, filepath.Join(dir, "backups", updateSnapshot))
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestPutBackOnAFullDisk$", "-test.v") //nolint:gosec // this test binary
-	cmd.Env = append(os.Environ(), fullDiskEnv+"="+dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("on a full disk: %v\n%s", err, out)
+	signal.Ignore(syscall.SIGXFSZ) // a write then fails with an error, as on a full disk
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	limit.Cur = 0
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("x"), 0o600); err == nil {
+		t.Fatal("a byte could be written, so this proves nothing")
+	}
+	if err := os.Remove(filepath.Join(dir, "probe")); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.PutBack(dir, updateSnapshot, func(string) error { return nil }); err != nil {
+		t.Fatalf("PutBack: %v", err)
 	}
 	if got, want := allFiles(t, dir), map[string]string{"tierplan.db": "old", "tierplan.db-wal": "old-log"}; !maps.Equal(got, want) {
 		t.Errorf("files = %v, want %v", got, want)
