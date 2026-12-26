@@ -80,6 +80,7 @@ var exemptSites = []gateSite{
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.replace", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.roll", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/ingressdeploy/vip_enable.go:vipRun.makeService", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
+	{"internal/selfupdate/launch/launch.go:Start", "TierPlan's own update helper, not a compose stack: it runs the image of the server that is running"},
 	{"internal/selfupdate/helper/replace.go:run.create", "TierPlan's own server container, not a compose stack: its image is a TierPlan release whose signature was verified before the update began"},
 }
 

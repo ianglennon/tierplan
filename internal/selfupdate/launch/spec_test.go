@@ -84,19 +84,19 @@ func mounted(doc *container.InspectResponse, binds []string, mounts []mount.Moun
 // expected is the helper of testPlan on a server with the usual two mounts.
 func expected() (*container.Config, *container.HostConfig) {
 	return &container.Config{
-			Image: oldImageID, User: "1000:1000",
-			Entrypoint:  []string{"/usr/local/bin/tierplan"},
-			Cmd:         []string{"update-helper"},
-			Env:         []string{"DOCKER_HOST=unix:///var/run/docker.sock", "TIERPLAN_DATA_DIR=/data"},
-			Labels:      map[string]string{"tierplan.role": "update-helper", "tierplan.keep": "true"},
-			Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
-		}, &container.HostConfig{
-			NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"},
-			SecurityOpt:   []string{"no-new-privileges"},
-			GroupAdd:      []string{"998"},
-			Binds:         []string{"tp51-rec-run-data:/data", "/var/run/docker.sock:/var/run/docker.sock"},
-			RestartPolicy: container.RestartPolicy{Name: "unless-stopped"},
-		}
+		Image: oldImageID, User: "1000:1000",
+		Entrypoint:  []string{"/usr/local/bin/tierplan"},
+		Cmd:         []string{"update-helper"},
+		Env:         []string{"DOCKER_HOST=unix:///var/run/docker.sock", "TIERPLAN_DATA_DIR=/data"},
+		Labels:      map[string]string{"tierplan.role": "update-helper", "tierplan.keep": "true"},
+		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
+	}, &container.HostConfig{
+		NetworkMode: "none", ReadonlyRootfs: true, CapDrop: []string{"ALL"},
+		SecurityOpt:   []string{"no-new-privileges"},
+		GroupAdd:      []string{"998"},
+		Binds:         []string{"tp51-rec-run-data:/data", "/var/run/docker.sock:/var/run/docker.sock"},
+		RestartPolicy: container.RestartPolicy{Name: "unless-stopped"},
+	}
 }
 
 // same fails the test with every setting of got that is not as want has it.
@@ -425,7 +425,11 @@ func newLaunchScene(t *testing.T, change func(*dockertest.FakeConfig), container
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.gid = strconv.Itoa(int(info.Sys().(*syscall.Stat_t).Gid))
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("the socket has no group to read: %T", info.Sys())
+	}
+	s.gid = strconv.Itoa(int(st.Gid))
 	return s
 }
 
