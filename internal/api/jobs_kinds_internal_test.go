@@ -13,6 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
+	"github.com/ianglennon/tierplan/internal/rbac"
 )
 
 // kindConst is a string constant of the source tree and where it is declared.
@@ -159,6 +163,25 @@ func TestJobKindTableCoversEveryStartedKind(t *testing.T) {
 		t.Fatalf("found %d jobs.Spec literals under internal and cmd, want at least 15: the scan found nothing", literals)
 	}
 	t.Logf("%d jobs.Spec literals, %d kind constants checked", literals, len(names))
+
+	// The job of an update of TierPlan is written into the record directly and never started in a hub. It is about the whole
+	// server: a session of an instance admin reads it, and nobody else, its starter's token included (49 D-26).
+	update := jobs.Job{ID: "job-update", Kind: jobstore.SelfUpdateJobKind, Owner: "user:root"}
+	checkVisibility(t, jobsVisibilityFixture(t), update, map[string][2]bool{
+		"the admin who started it":  {true, true},
+		"that admin's token":        {false, false},
+		"that admin's write token":  {false, false},
+		"another user":              {false, false},
+		"an environment admin":      {false, false},
+		"another user's read token": {false, false},
+	}, map[string]*rbac.Principal{
+		"the admin who started it":  pullPrincipal("root", nil),
+		"that admin's token":        pullPrincipal("root", readToken("t-root-r", rbac.TokenEnvsAll)),
+		"that admin's write token":  pullPrincipal("root", writeToken("t-root-w")),
+		"another user":              pullPrincipal("outsider", nil),
+		"an environment admin":      pullPrincipal("envadmin", nil),
+		"another user's read token": pullPrincipal("viewer", readToken("t-viewer", rbac.TokenEnvsAll)),
+	})
 }
 
 // isJobsSpec reports whether typ is jobs.Spec, or Spec inside package jobs.
