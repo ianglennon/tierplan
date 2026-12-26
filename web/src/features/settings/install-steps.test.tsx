@@ -173,9 +173,13 @@ const FRESH_RM = {
   ...FRESH,
   capability: capability("auto_remove", "data_anonymous"),
 };
+// Data in memory is emptied by a stop, the key file with it (WR-C4).
+const FRESH_TMPFS = { ...FRESH, capability: capability("data_tmpfs") };
+const FRESH_RM_TMPFS = { ...FRESH, capability: capability("auto_remove", "data_tmpfs") };
 // --rm with the data on a named volume or a bind mount: nothing is wrong with the data (WR-C3).
 const FRESH_RM_ONLY = { ...FRESH, capability: capability("auto_remove") };
 const FRESH_STACK = { ...STACK, capability: capability("data_anonymous"), manual: FRESH.manual };
+const FRESH_STACK_TMPFS = { ...FRESH_STACK, capability: capability("data_tmpfs") };
 
 const IMAGE_ONLY = manual({ block: "image_only", steps: [step("image_ref", IMAGE)] });
 const UNMANAGED = {
@@ -251,6 +255,9 @@ const EVERY_BODY = [
   FRESH_STACK,
   UNMANAGED,
   FRESH_RM_ONLY,
+  FRESH_TMPFS,
+  FRESH_RM_TMPFS,
+  FRESH_STACK_TMPFS,
   UNREADABLE,
   RUN_UNREAD,
   SKIPPED,
@@ -291,6 +298,8 @@ const RUN_LOGS = [
 const LOGS = ["Check that it started", CODE, "Look for errors."];
 const WARNING_FRESH = "Don't replace this container. A new one would start without your data.";
 const WARNING_RM = "Stopping it deletes it, so take the backup while it runs.";
+const WARNING_TMPFS =
+  "Stopping it empties /data, so take the backup and copy tierplan.key while it runs.";
 const WARNING_RM_ONLY =
   "Don't stop this container until you have checked the backup. It was started with --rm, so stopping it deletes it.";
 const FRESH_OUTLINE = (runOn?: string) => [
@@ -298,7 +307,10 @@ const FRESH_OUTLINE = (runOn?: string) => [
   [
     "Start a new install from this image, with a new, empty named volume at /data",
     CODE,
-    "To use the same port, stop this install first, but only after you have checked the backup file.",
+    // A swarm replaces a task that is stopped by hand, so a service is scaled to 0.
+    runOn
+      ? "To use the same port, scale this service to 0 first, but only after you have checked the backup file."
+      : "To use the same port, stop this install first, but only after you have checked the backup file.",
   ],
   [
     "Restore the backup",
@@ -563,6 +575,30 @@ describe("How TierPlan was installed: the manual steps of each install", () => {
       body: FRESH_STACK,
       intro: INTRO_FRESH,
       warns: [WARNING_FRESH],
+      steps: FRESH_OUTLINE("swarm-01"),
+      back: false,
+    },
+    {
+      name: "one whose data is in memory",
+      body: FRESH_TMPFS,
+      intro: INTRO_FRESH,
+      warns: [WARNING_FRESH, WARNING_TMPFS],
+      steps: FRESH_OUTLINE(),
+      back: false,
+    },
+    {
+      name: "one with its data in memory and --rm",
+      body: FRESH_RM_TMPFS,
+      intro: INTRO_FRESH,
+      warns: [WARNING_FRESH, WARNING_TMPFS, WARNING_RM],
+      steps: FRESH_OUTLINE(),
+      back: false,
+    },
+    {
+      name: "a swarm service whose data is in memory",
+      body: FRESH_STACK_TMPFS,
+      intro: INTRO_FRESH,
+      warns: [WARNING_FRESH, WARNING_TMPFS],
       steps: FRESH_OUTLINE("swarm-01"),
       back: false,
     },

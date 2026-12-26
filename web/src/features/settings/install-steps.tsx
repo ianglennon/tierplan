@@ -214,7 +214,8 @@ function useWords(info: InstallInfo, manual: Manual, steps: readonly Step[]) {
         break;
       case "new_install":
         words.caption = said("caption", { dir });
-        words.after = <p>{of("after")}</p>;
+        // Swarm replaces a task that is stopped by hand, with an empty volume.
+        words.after = <p>{of(swarm ? "afterSwarm" : "after")}</p>;
         break;
       case "restore":
         words.after = (
@@ -306,7 +307,11 @@ function useWarnings(info: InstallInfo, manual: Manual, steps: readonly Step[]) 
   if (manual.block === "fresh_install") {
     const rm = has("auto_remove");
     if (rm && !LOSES_DATA.some(has)) return [warn("autoRemoveOnly")];
-    return [warn("fresh"), ...(rm ? [warn("autoRemove")] : [])];
+    return [
+      warn("fresh"),
+      ...(has("data_tmpfs") ? [warn("tmpfs", { dir: manual.dataDir })] : []),
+      ...(rm ? [warn("autoRemove")] : []),
+    ];
   }
   const run = numberOf(steps, "run");
   const stop = numberOf(steps, "stop");
