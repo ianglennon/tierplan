@@ -304,6 +304,9 @@ func (c FakeConfig) nameTaken(name string) (FakeContainer, bool) {
 	return FakeContainer{}, false
 }
 
+// containerName is what a real daemon accepts as the name of a new container, after it has looked for the image.
+var containerName = regexp.MustCompile(`^/?[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
 // serveContainerCreate answers POST /containers/create. The container is made in the created
 // state under the name asked for (or one the fake makes up), with the labels, command,
 // environment and networks of the body, and joins every list and inspect from then on. A name
@@ -338,6 +341,10 @@ func (f *Fake) serveContainerCreate(w http.ResponseWriter, r *http.Request, p st
 	}
 	if req.Config == nil || req.Image == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Config.Image is required"})
+		return true
+	}
+	if name != "" && !containerName.MatchString(name) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "Invalid container name (" + name + "), only " + containerName.String() + " are allowed"})
 		return true
 	}
 	if other, taken := cfg.nameTaken(name); name != "" && taken {
