@@ -54,9 +54,11 @@ OWNER="${TIERPLAN_CI_OWNER:-local-$$}"
 LABEL="tierplan.ci.owner=${OWNER}"
 ENGINE="tierplan-steps-$$"
 ENGINE_IMAGE=docker:29-dind
-BASE_TAG=tierplan-steps:v0.3.0
-NEXT_TAG=tierplan-steps:next
-OTHER_TAG=tierplan-steps:other # the image of the other service of the compose file
+# The tags are this run's own, so that a second run on the host does not lose its images when the
+# first ends.
+BASE_TAG="tierplan-steps:v0.3.0-$$"
+NEXT_TAG="tierplan-steps:next-$$"
+OTHER_TAG="tierplan-steps:other-$$" # the image of the other service of the compose file
 SOCKET=/var/run/docker.sock
 NAME=tierplan
 NETWORK=steps-net

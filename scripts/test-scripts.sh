@@ -1448,6 +1448,16 @@ expect pass "manual-steps-smoke-syntax" bash -n scripts/manual-steps-smoke.sh
 expect fail "manual-steps-smoke-missing-image" steps_smoke
 expect_out "manual-steps-smoke-missing-image says so" "FAIL: the image tierplan:e2e is not built"
 expect pass "manual-steps-smoke-missing-image makes nothing" only_reads "${scratch}/steps-calls"
+# Every image tag of a run has its process ID, so that a second run on the host does not lose its
+# images when the first ends. The stub stops the run at the first build.
+steps_tags() { env MANUAL_STEPS_DOCKER="${shape_stub}" STUB_CALLS="${scratch}/steps-tags" STUB_IMAGE_RC=0 scripts/manual-steps-smoke.sh; }
+own_tags() {
+  grep -qE 'tierplan-steps:v0\.3\.0-[0-9]+' "$1" && grep -qE '^rmi ' "$1" \
+    && ! grep -qE 'tierplan-steps:(v0\.3\.0|next|other)($| )' "$1"
+}
+: >"${scratch}/steps-tags"
+expect fail "manual-steps-smoke-stops-at-the-first-build" steps_tags
+expect pass "manual-steps-smoke tags are the run's own" own_tags "${scratch}/steps-tags"
 
 # --- Dev Pebble (phase 14): the script parses, refuses a bad port before it touches Docker,
 # pins the image, and publishes Pebble's ports on loopback only (T-14-48). The container
