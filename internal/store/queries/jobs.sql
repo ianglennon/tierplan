@@ -38,6 +38,16 @@ VALUES (?, ?, NULL, '', '', ?, ?, ?, ?, 0)
 ON CONFLICT (id) DO UPDATE SET
   state = excluded.state, finished_at = excluded.finished_at, items = excluded.items, shortened = excluded.shortened;
 
+-- name: UpsertUpdateEnded :exec
+-- The end of the job of an update of TierPlan, written into whichever database is live afterwards: its row reads running
+-- or interrupted, or is not there (Phase 52, D-39). An ended row is written over too, since the helper can have a second
+-- word. A row of another kind with the ID is left as it is.
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, NULL, ?, '', ?, ?, ?, ?, 0)
+ON CONFLICT (id) DO UPDATE SET
+  state = excluded.state, finished_at = excluded.finished_at, items = excluded.items, shortened = excluded.shortened
+WHERE jobs.kind = excluded.kind;
+
 -- name: DeleteOldJobs :execrows
 -- The jobs that ended before the cutoff. A running job is never removed.
 DELETE FROM jobs

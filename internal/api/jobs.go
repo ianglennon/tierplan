@@ -18,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingresscert"
 	"github.com/ianglennon/tierplan/internal/janitor"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
@@ -135,7 +136,7 @@ type JobItemBody struct {
 // owner or its output lines, which hold request data and identities that must not cross.
 type JobBody struct {
 	ID         string        `json:"id" doc:"The job's ID"`
-	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate) or backup_restore (a restore of a backup from Settings)"`
+	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings) or self_update (an update of TierPlan itself)"`
 	EnvID      string        `json:"envId" doc:"The environment the job works on, empty for a job of the whole instance"`
 	State      string        `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended"`
 	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
@@ -186,6 +187,8 @@ var jobRules = map[string]jobRule{
 	acme.JobKind:        {instance: true, state: acmeJobState},
 	restoreJobKind:      {instance: true},
 	jobRestoreKind:      {notServed: true},
+	// Written into the record by the server that accepts an update and by the one that runs after it (Phase 52, D-15).
+	jobstore.SelfUpdateJobKind: {instance: true},
 }
 
 // jobPrefixRules holds the families of kinds: every stack job and every ingress job.
