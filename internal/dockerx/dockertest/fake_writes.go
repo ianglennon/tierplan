@@ -435,9 +435,7 @@ func newFakeMade(id string, req container.CreateRequest, img FakeImage) *fakeMad
 	c.WorkingDir = cmp.Or(c.WorkingDir, img.WorkingDir)
 	c.StopSignal = cmp.Or(c.StopSignal, img.StopSignal)
 	c.Hostname = cmp.Or(c.Hostname, id[:12])
-	if c.Healthcheck == nil {
-		c.Healthcheck = img.Healthcheck
-	}
+	c.Healthcheck = mergeHealthcheck(c.Healthcheck, img.Healthcheck)
 	if len(img.Labels) > 0 {
 		labels := maps.Clone(img.Labels)
 		maps.Copy(labels, c.Labels)
@@ -473,6 +471,27 @@ func mergeEnv(image, own []string) []string {
 		out[i] = entry
 	}
 	return out
+}
+
+// mergeHealthcheck is the health check of a new container, as an engine merges what the create asked for with what the
+// image has: each empty setting is the image's, one by one. A check that was switched off keeps the image's timings.
+// own is a copy of the request's and is written; image is not.
+func mergeHealthcheck(own, image *container.HealthConfig) *container.HealthConfig {
+	if own == nil {
+		return image
+	}
+	if image == nil {
+		return own
+	}
+	if len(own.Test) == 0 {
+		own.Test = slices.Clone(image.Test)
+	}
+	own.Interval = cmp.Or(own.Interval, image.Interval)
+	own.Timeout = cmp.Or(own.Timeout, image.Timeout)
+	own.StartPeriod = cmp.Or(own.StartPeriod, image.StartPeriod)
+	own.StartInterval = cmp.Or(own.StartInterval, image.StartInterval)
+	own.Retries = cmp.Or(own.Retries, image.Retries)
+	return own
 }
 
 // jsonCopy is a deep copy of a value that came over the wire as JSON.

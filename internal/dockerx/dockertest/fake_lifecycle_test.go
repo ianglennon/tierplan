@@ -101,6 +101,35 @@ func TestFakeRestartPolicy(t *testing.T) {
 	}
 }
 
+// A create takes each empty setting of its health check from the image, one by one, as Docker 24 and 29 do.
+func TestFakeCreatedHealthcheck(t *testing.T) {
+	// wall-clock: fields of health checks, which the fake engine stores and never runs.
+	image := container.HealthConfig{Test: []string{"CMD", "true"}, Interval: 11 * time.Second, Timeout: 12 * time.Second, Retries: 4}
+	c, _ := lifecycleFake(t, dockertest.FakeConfig{Images: []dockertest.FakeImage{{
+		ID: "sha256:1111111111111111111111111111111111111111111111111111111111111111", RepoTags: []string{"app:2"}, Healthcheck: &image,
+	}}})
+	ctx := testsupport.Context(t)
+	for name, tc := range map[string]struct{ asked, want *container.HealthConfig }{
+		"none asked for": {nil, &image},
+		"one setting": {&container.HealthConfig{Interval: time.Second},
+			&container.HealthConfig{Test: []string{"CMD", "true"}, Interval: time.Second, Timeout: 12 * time.Second, Retries: 4}},
+		"switched off": {&container.HealthConfig{Test: []string{"NONE"}},
+			&container.HealthConfig{Test: []string{"NONE"}, Interval: 11 * time.Second, Timeout: 12 * time.Second, Retries: 4}},
+	} {
+		id, _, err := c.ContainerCreate(ctx, strings.ReplaceAll(name, " ", "-"), &container.Config{Image: "app:2", Healthcheck: tc.asked}, nil, nil)
+		if err != nil {
+			t.Fatalf("%s: ContainerCreate: %v", name, err)
+		}
+		in, err := c.ContainerInspectFull(ctx, id)
+		if err != nil {
+			t.Fatalf("%s: ContainerInspectFull: %v", name, err)
+		}
+		if !reflect.DeepEqual(in.Config.Healthcheck, tc.want) {
+			t.Errorf("%s: health check = %+v, want %+v", name, in.Config.Healthcheck, tc.want)
+		}
+	}
+}
+
 func TestFakeCreatedContainer(t *testing.T) {
 	const imageID = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	old := running("old-id", "old")
