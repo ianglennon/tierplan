@@ -200,6 +200,8 @@ function useTryAgain(install: UseQueryResult<InstallInfo>) {
   // Set while the person waits for the answer to a press.
   const awaited = useRef(false);
 
+  // Both marks are cleared by the read of the install itself: the other reads of the press can take
+  // much longer, and the button looks idle from here on.
   useEffect(() => {
     if (install.fetchStatus !== "idle") return;
     if (install.isError) setAnnouncement("");
@@ -208,6 +210,7 @@ function useTryAgain(install: UseQueryResult<InstallInfo>) {
       setAnnouncement(t(`${KEY}.announce.read`, { sentence }));
     }
     awaited.current = false;
+    sending.current = false;
   });
 
   const press = () => {
@@ -215,9 +218,7 @@ function useTryAgain(install: UseQueryResult<InstallInfo>) {
     sending.current = true;
     awaited.current = true;
     setAnnouncement(t(`${KEY}.announce.reading`));
-    void client.refetchQueries({ queryKey: SELF_UPDATE_KEY }).finally(() => {
-      sending.current = false;
-    });
+    void client.refetchQueries({ queryKey: SELF_UPDATE_KEY });
   };
   return { announcement, press };
 }

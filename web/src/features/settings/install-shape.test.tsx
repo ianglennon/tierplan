@@ -470,6 +470,36 @@ describe("How TierPlan was installed: Try again where the shape could not be rea
     await act(() => settled(queryClient));
     expect(reads()).toBe(2);
   });
+
+  // The press reads the readiness too, which can take much longer: the button must not stay deaf to a
+  // second press while it looks idle (IN-C1).
+  it("takes another press once the install is read, while the readiness is still out", async () => {
+    const slow = held();
+    let asked = 0;
+    function Readiness() {
+      useQuery({
+        queryKey: [...SELF_UPDATE_KEY, "readiness"],
+        queryFn: () => (++asked === 1 ? "ready" : slow.answer().then(() => "ready")),
+      });
+      return null;
+    }
+    installAnswer = answer(UNREADABLE);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <InstallShape />
+        <Readiness />
+      </QueryClientProvider>,
+    );
+    await screen.findByText(UNREADABLE_SENTENCE);
+    await act(() => settled(queryClient));
+    fireEvent.click(retryButton());
+    await waitFor(() => expect(announced()).toBe(`Install details read. ${UNREADABLE_SENTENCE}`));
+    expect(retryButton().textContent).toBe("Try again");
+    fireEvent.click(retryButton());
+    await waitFor(() => expect(reads()).toBe(3));
+    await slow.give(new Response());
+    await act(() => settled(queryClient));
+  });
 });
 
 describe("How TierPlan was installed: when it is read", () => {
