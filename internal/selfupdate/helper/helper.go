@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -90,7 +91,9 @@ var (
 
 type run struct {
 	Options
-	plan    selfupdatewire.Plan
+	plan selfupdatewire.Plan
+	// mu guards journal, which only record writes.
+	mu      sync.Mutex
 	journal selfupdatewire.Journal
 }
 
@@ -117,6 +120,18 @@ func Run(ctx context.Context, o Options) error {
 	r.plan = plan
 	r.Log = o.Log.With("update", plan.UpdateID)
 
+	err = r.carryOut(ctx)
+	if errors.Is(err, errEnded) {
+		// Whoever ended it has said what became of the update. The helper's own removal is all that is left.
+		r.Log.Info("a server ended this update; the helper removes itself and changes nothing more")
+		return r.removeSelf(ctx)
+	}
+	return err
+}
+
+// carryOut goes on with the update from where the folder says it is.
+func (r *run) carryOut(ctx context.Context) error {
+	plan, o := r.plan, r.Options
 	res, there, err := o.Folder.ReadResult()
 	if err != nil {
 		return err
@@ -192,16 +207,16 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 	if err := r.step(ctx, selfupdatewire.StepStopped); err != nil {
 		return err
 	}
-	if err := r.stop(ctx, old.ID); err != nil {
+	if err := r.stopServer(ctx, old.ID, r.plan.Server.StopTimeoutSeconds); err != nil {
 		return r.fail(ctx, selfupdatewire.StepStopped, selfupdatewire.ReasonStopFailed, nil, false, err)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepRenamed); err != nil {
 		return err
 	}
-	cctx, cancel := bounded(ctx, callTimeout)
-	err = r.Engine.ContainerRename(cctx, old.ID, r.plan.Server.Name+"-"+r.plan.UpdateID)
-	cancel()
+	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
+		return r.Engine.ContainerRename(ctx, old.ID, r.plan.Server.Name+"-"+r.plan.UpdateID)
+	})
 	if err != nil {
 		return r.fail(ctx, selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, nil, false, err)
 	}
@@ -213,14 +228,16 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 	if err != nil {
 		return r.fail(ctx, selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, nil, false, err)
 	}
-	r.journal.NewContainerID = id
+	if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
+		return err
+	}
 
 	if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
 		return err
 	}
-	cctx, cancel = bounded(ctx, createTimeout)
-	err = r.Engine.ContainerAction(cctx, id, dockerx.VerbStart, dockerx.ActionOptions{})
-	cancel()
+	err = r.change(ctx, createTimeout, func(ctx context.Context) error {
+		return r.Engine.ContainerAction(ctx, id, dockerx.VerbStart, dockerx.ActionOptions{})
+	})
 	if err != nil {
 		return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, nil, false, err)
 	}
@@ -236,6 +253,9 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepUpdated); err != nil {
+		return err
+	}
+	if err := r.look(ctx); err != nil {
 		return err
 	}
 	won, err := r.Folder.WriteFirstResult(r.result(selfupdatewire.OutcomeUpdated, selfupdatewire.StepUpdated, ""))
@@ -292,28 +312,13 @@ func (r *run) imageConfig(ctx context.Context, ref string) (*container.Config, e
 	return doc.Config, nil
 }
 
-// stop stops the old server and looks that it is stopped.
-func (r *run) stop(ctx context.Context, id string) error {
-	seconds := r.plan.Server.StopTimeoutSeconds
-	cctx, cancel := bounded(ctx, time.Duration(seconds)*time.Second+stopMargin)
-	defer cancel()
-	if err := r.Engine.ContainerAction(cctx, id, dockerx.VerbStop, dockerx.ActionOptions{Timeout: &seconds}); err != nil {
-		return err
-	}
-	in, err := r.Engine.ContainerInspectFull(cctx, id)
-	if err != nil {
-		return err
-	}
-	if in.State == nil || in.State.Running || in.State.Restarting {
-		return errors.New("the old server's container still runs after the stop")
-	}
-	return nil
-}
-
 func (r *run) create(ctx context.Context, cfg *container.Config, host *container.HostConfig, first *network.NetworkingConfig) (string, error) {
-	cctx, cancel := bounded(ctx, createTimeout)
-	defer cancel()
-	id, warnings, err := r.Engine.ContainerCreate(cctx, r.plan.Server.Name, cfg, host, first)
+	var id string
+	var warnings []string
+	err := r.change(ctx, createTimeout, func(ctx context.Context) (err error) {
+		id, warnings, err = r.Engine.ContainerCreate(ctx, r.plan.Server.Name, cfg, host, first)
+		return err
+	})
 	if err != nil {
 		return "", err
 	}
@@ -349,8 +354,10 @@ func (r *run) observe(ctx context.Context, id string) *verdict {
 		default:
 			if startedAt == "" && in.State != nil {
 				startedAt = in.State.StartedAt
-				r.journal.StartedAt, _ = time.Parse(time.RFC3339Nano, startedAt)
-				r.journal.RestartCount = in.RestartCount
+				at, _ := time.Parse(time.RFC3339Nano, startedAt)
+				if err := r.record(func(j *selfupdatewire.Journal) { j.StartedAt, j.RestartCount = at, in.RestartCount }); err != nil {
+					r.Log.Warn("cannot write when the new server was started", "error", err)
+				}
 				if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
 					return &verdict{reason: selfupdatewire.ReasonStateChanged, cause: err}
 				}
@@ -416,8 +423,7 @@ func (r *run) step(ctx context.Context, s selfupdatewire.Step) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	r.journal.UpdateID, r.journal.Step, r.journal.BeatAt = r.plan.UpdateID, s, r.now()
-	if err := r.Folder.WriteJournal(r.journal); err != nil {
+	if err := r.record(func(j *selfupdatewire.Journal) { j.Step = s }); err != nil {
 		return fmt.Errorf("write the step %s: %w", s, err)
 	}
 	r.Log.Info("update step", "step", s)
@@ -434,13 +440,20 @@ func (r *run) result(outcome selfupdatewire.Outcome, step selfupdatewire.Step, r
 }
 
 // fail ends the update as failed. nothingChanged is true only when nothing was asked of the engine that changes
-// anything; no data is ever put back here.
+// anything; no data is ever put back here. A change that was not made because a server ended the update, or because the
+// helper is told to stop, is no failure of the update.
 func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupdatewire.Reason, exitCode *int,
 	nothingChanged bool, cause error,
 ) error {
+	if errors.Is(cause, errEnded) || (ctx.Err() != nil && errors.Is(cause, ctx.Err())) {
+		return cause
+	}
 	r.Log.Error("the update failed", "step", step, "reason", reason, "error", cause)
-	r.journal.UpdateID, r.journal.Reason, r.journal.ExitCode, r.journal.BeatAt = r.plan.UpdateID, reason, exitCode, r.now()
-	if err := r.Folder.WriteJournal(r.journal); err != nil {
+	// No result is written into a folder that is no longer this update's.
+	if err := r.look(ctx); err != nil {
+		return err
+	}
+	if err := r.record(func(j *selfupdatewire.Journal) { j.Reason, j.ExitCode = reason, exitCode }); err != nil {
 		r.Log.Warn("cannot write why the update failed into the journal", "error", err)
 	}
 	res := r.result(selfupdatewire.OutcomeFailed, step, reason)
@@ -455,9 +468,12 @@ func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupd
 // every case the helper's own.
 func (r *run) finish(ctx context.Context, updated bool) error {
 	if updated {
-		cctx, cancel := bounded(ctx, callTimeout)
-		err := r.Engine.ContainerRemove(cctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
-		cancel()
+		err := r.change(ctx, callTimeout, func(ctx context.Context) error {
+			return r.Engine.ContainerRemove(ctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
+		})
+		if errors.Is(err, errEnded) || (ctx.Err() != nil && errors.Is(err, ctx.Err())) {
+			return err
+		}
 		if err != nil && !dockerx.IsNotFound(err) {
 			r.Log.Warn("the update worked, but the old container could not be removed",
 				"container", r.plan.Server.Name+"-"+r.plan.UpdateID, "error", err)

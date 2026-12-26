@@ -46,38 +46,56 @@ var othersEnd = map[string]func(*scene){
 	},
 }
 
-// changes counts the changes of a run that nothing disturbs, and returns the writes it sent.
-func changes(t *testing.T) (int, []string) {
+// looks runs an update that nothing disturbs and names, for each time the helper asks whether the update is still its
+// own, what it is about to do: a write of the engine, or the writing of its result.
+func looks(t *testing.T) []string {
 	t.Helper()
 	s := newScene(t, nil)
-	n := 0
-	s.beforeLook = func() { n++ }
+	var before []int
+	s.beforeLook = func() { before = append(before, len(s.writes())) }
 	if err := s.run(testsupport.Context(t)); err != nil {
 		t.Fatalf("%v\n%s", err, s.logs)
 	}
 	if res, there := s.result(); !there || res.Outcome != selfupdatewire.OutcomeUpdated {
 		t.Fatalf("the run to count did not update: %+v\n%s", res, s.logs)
 	}
-	return n, s.writes()
+	all := s.writes()
+	var names []string
+	var changed []int
+	for i, n := range before {
+		if i+1 < len(before) && before[i+1] == n {
+			names = append(names, "the result")
+			continue
+		}
+		method, path, _ := strings.Cut(all[n], " ")
+		path, _, _ = strings.Cut(path, "?")
+		names = append(names, method+" "+path[strings.LastIndex(path, "/")+1:])
+		changed = append(changed, n)
+	}
+	// Every write of the run is one change with a look before it, but for the helper's own removal at the end.
+	want := make([]int, len(all)-1)
+	for i := range want {
+		want[i] = i
+	}
+	if !slices.Equal(changed, want) || all[len(all)-1] != removeOwn || len(all) < 6 {
+		t.Fatalf("looks before the writes %v of %q", changed, all)
+	}
+	return names
 }
 
 func TestGuardLooksBeforeEveryChange(t *testing.T) {
-	n, all := changes(t)
-	// Every write of the run is one change, but for the helper's own removal.
-	if n != len(all)-1 || all[len(all)-1] != removeOwn || n < 5 {
-		t.Fatalf("%d changes for the writes %q", n, all)
-	}
-	for i := 1; i <= n; i++ {
+	for i, change := range looks(t) {
 		for name, end := range othersEnd {
-			t.Run(strings.Fields(all[i-1])[1]+"/"+name, func(t *testing.T) {
+			t.Run(change+"/"+name, func(t *testing.T) {
 				s := newScene(t, nil)
 				seen := 0
 				var sent, left []string
 				s.beforeLook = func() {
-					if seen++; seen == i {
+					if seen == i {
 						end(s)
 						sent, left = s.writes(), s.files()
 					}
+					seen++
 				}
 				if err := s.run(testsupport.Context(t)); err != nil {
 					t.Fatalf("%v\n%s", err, s.logs)
@@ -90,10 +108,11 @@ func TestGuardLooksBeforeEveryChange(t *testing.T) {
 						t.Errorf("the folder was written: %q, was %q", got, left)
 					}
 				}
+				// The only result of the helper's is the one it had written before the server ended the update.
 				if res, there := s.result(); there && res.By == selfupdatewire.PartyHelper && res.Outcome != selfupdatewire.OutcomeUpdated {
 					t.Errorf("the helper wrote a result: %+v", res)
 				}
-				if strings.Contains(all[i-1], "/stop") && s.state(oldID) != "running" {
+				if change == "POST stop" && s.state(oldID) != "running" {
 					t.Errorf("the server was stopped all the same: %s", s.state(oldID))
 				}
 				if !strings.Contains(s.logs.String(), "a server ended this update") {
