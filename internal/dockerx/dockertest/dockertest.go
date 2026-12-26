@@ -347,6 +347,13 @@ type FakeConfig struct {
 	// container has: starting an exec of one prints the runtime's "no such file or
 	// directory" message and ends with exit code 127 (fake_exec.go).
 	MissingExecutables []string
+	// WriteFault, when set, is asked about every request that changes something (any method but GET and HEAD) before
+	// it takes effect, with the method and the path without version prefix and query. What it returns is played on that
+	// request: FaultNone, FaultStatus, FaultBefore or FaultAfter. It runs on the goroutine that serves the request with
+	// no lock of the fake held, so a function that has not returned yet is a slow engine: the call stays open, the test
+	// may read and change the fake, and the write then meets the engine as it is by then. The test must let every held
+	// call go before it ends (fake_lifecycle.go).
+	WriteFault func(method, path string) Fault
 	// ExecResults, when set, is how an exec without a terminal ends: the exit code and what the command wrote. It is
 	// given the ID of the container and the command, and runs on the goroutine that serves the start, after the stream
 	// is open, so a function that has not returned yet is a command that still runs. A negative exit code closes the

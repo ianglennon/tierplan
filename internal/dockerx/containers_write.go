@@ -5,6 +5,7 @@ package dockerx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -72,4 +73,9 @@ func (c *Client) NetworkConnectEndpoint(ctx context.Context, networkID, containe
 // which it words "agent_policy_denied": a 403 the engine itself never sends in these words.
 func IsPolicyDenied(err error) bool {
 	return err != nil && cerrdefs.IsPermissionDenied(err) && strings.Contains(err.Error(), "agent_policy_denied")
+}
+
+// ContainerRestartPolicy gives the container id the restart policy and changes nothing else of it.
+func (c *Client) ContainerRestartPolicy(_ context.Context, _ string, _ container.RestartPolicy) error {
+	return errors.New("not implemented")
 }
