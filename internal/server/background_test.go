@@ -66,7 +66,7 @@ func serverSources(t *testing.T) map[string]string {
 		if strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		b, err := os.ReadFile(name)
+		b, err := os.ReadFile(name) //nolint:gosec // G304: the names are this package's own Go files
 		if err != nil {
 			t.Fatal(err)
 		}
