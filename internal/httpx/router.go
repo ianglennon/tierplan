@@ -96,6 +96,9 @@ type Options struct {
 	// as "max-age=300", or "" to send none. The value is the caller's to decide and to keep safe
 	// (D-10): the router only passes it through. Nil never sends the header.
 	HSTS func(*http.Request) string
+	// Hold refuses every change while TierPlan updates itself (D-10, D-12). It stands ahead of every
+	// route, exempt ones included. Nil means nothing is ever held.
+	Hold *Hold
 }
 
 // Router is the chi mux, the huma API and the registry of registered routes.
