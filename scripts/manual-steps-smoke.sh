@@ -29,9 +29,10 @@
 #      line with COMPLETE_THIS_COMMAND is deleted, which is what the command asks a person to do.
 #
 # Two things a person has no step for are stood in for. The new build changes no database, so no
-# snapshot is written: a copy of the database, made while TierPlan is stopped, stands in for one and
-# is restored on the way back as docs/upgrade.md, "Rolling back", says. And the old image of the
-# compose walk is a local one, so compose pull is not run for it.
+# snapshot is written: a copy of the database, made while TierPlan is stopped, stands in for one. The
+# way back lists and restores it with the two commands of docs/upgrade.md, "Rolling back", which are
+# read from that page: only the container's name and the snapshot's are put into them. And the old
+# image of the compose walk is a local one, so compose pull is not run for it.
 #
 # One PASS or FAIL line per check, "MANUAL STEPS SMOKE PASS" at the end, else "MANUAL STEPS SMOKE
 # FAIL" and exit 1. The engine has the name tierplan-steps-<pid> and the label tierplan.ci.owner,
@@ -40,7 +41,7 @@
 #
 # Run it with `make manual-steps-smoke`, which builds the image as v0.3.0. It needs Docker with
 # buildx, curl, jq, openssl and python3, and the engine needs to reach the hosts of the release
-# check. It is not part of CI.
+# check, and Docker Hub for the alpine of "Rolling back". It is not part of CI.
 #
 # Environment (all optional): IMAGE (default tierplan:e2e), TIERPLAN_CI_OWNER (the label's value),
 # MANUAL_STEPS_DOCKER (the docker command; a test hook for scripts/test-scripts.sh).
@@ -67,6 +68,8 @@ COMPOSE_DIR="/root/steps compose"
 BACKUP_FILE=tierplan-backup.tierplan
 # The words of the page, for the way back.
 PAGE_WORDS=web/src/i18n/en/settings.json
+# The guide, for the commands that put a snapshot back.
+GUIDE=docs/upgrade.md
 
 docker() {
   if [ -n "${MANUAL_STEPS_DOCKER:-}" ]; then
@@ -87,6 +90,16 @@ for tool in curl jq openssl python3 awk sed; do
 done
 docker image inspect "${IMAGE}" >/dev/null 2>&1 \
   || refuse "the image ${IMAGE} is not built; run make manual-steps-smoke"
+
+# documented TEXT prints the command of the guide's "Rolling back" that holds the text, on one line.
+documented() {
+  awk '/^## / { sec = ($0 == "## Rolling back") }
+    sec && /^ *```/ { code = !code; next }
+    sec && code { sub(/^ +/, ""); if (sub(/ *\\$/, "")) { line = line $0 " "; next } print line $0; line = "" }' "${GUIDE}" \
+    | grep -F -- "$1"
+}
+LIST_SNAPSHOTS="$(documented 'ls -l /data/backups')" || refuse "${GUIDE} has no command that lists the snapshots"
+RESTORE_SNAPSHOT="$(documented 'cp /data/backups/SNAPSHOT ')" || refuse "${GUIDE} has no command that restores a snapshot"
 
 umask 077
 WORK="$(mktemp -d)"
@@ -499,7 +512,7 @@ page() {
 }
 
 part_docker_run() {
-  local part="docker run" run next_run kind old data ref_version
+  local part="docker run" run next_run kind old data ref_version snapshot list restore
   edocker network create "${NETWORK}" >/dev/null
   edocker volume create "${VOLUME}" >/dev/null
   edocker run -d --name "${NAME}" --restart always -p 7480:7480 -v "${VOLUME}:/data" -v "${SOCKET}:${SOCKET}" \
@@ -556,8 +569,9 @@ part_docker_run() {
   done
   # The stand-in for the snapshot of a version that changes the database: TierPlan is stopped here.
   data="$(data_dir)"
+  snapshot="tierplan-${RUNNING}-$(date -u +%Y%m%dT%H%M%SZ).db"
   eng mkdir -p "${data}/backups"
-  eng cp "${data}/tierplan.db" "${data}/backups/tierplan-${RUNNING}-stand-in.db"
+  eng cp "${data}/tierplan.db" "${data}/backups/${snapshot}"
 
   if ! next_run="$(with_next "${run}")"; then
     bad "${part}: step run" "the pinned reference is not in it exactly once"
@@ -617,12 +631,17 @@ part_docker_run() {
   # newer write-ahead log, while nothing runs.
   data="$(data_dir)"
   check "${part}: back: no server runs on the data" test -z "$(edocker ps -q)"
-  if eng cp "${data}/backups/tierplan-${RUNNING}-stand-in.db" "${data}/tierplan.db" \
-    && eng rm -f "${data}/tierplan.db-wal" "${data}/tierplan.db-shm"; then
-    pass "${part}: back: the snapshot is restored"
-  else
-    bad "${part}: back: the snapshot is restored"
-  fi
+  # The new container is gone, so the second container takes the volume from the old one.
+  list="${LIST_SNAPSHOTS/--volumes-from tierplan /--volumes-from ${NAME}-${RUNNING} }"
+  restore="${RESTORE_SNAPSHOT/--volumes-from tierplan /--volumes-from ${NAME}-${RUNNING} }"
+  restore="${restore/SNAPSHOT/${snapshot}}"
+  run_on "${part}" "back: list the snapshots" "${list}" || return 0
+  check "${part}: back: the list names the snapshot" grep -qF -- "${snapshot}" "${WORK}/step.out"
+  # An empty write-ahead log, so that there is one for the command to delete.
+  eng touch "${data}/tierplan.db-wal"
+  run_on "${part}" "back: restore the snapshot" "${restore}" || return 0
+  check "${part}: back: the database is the snapshot" eng cmp -s "${data}/backups/${snapshot}" "${data}/tierplan.db"
+  check "${part}: back: no write-ahead log is left" eng test ! -e "${data}/tierplan.db-wal"
   run_on "${part}" "back: rename the old container" "$(page rename)" || return 0
   run_on "${part}" "back: put its restart policy back" "$(page policy)" || return 0
   run_on "${part}" "back: start it" "$(page start)" || return 0

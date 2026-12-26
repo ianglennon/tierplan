@@ -557,18 +557,47 @@ new version. Earlier versions of TierPlan did not contact anything for this.
 Downgrades are refused by design. A database written by a newer TierPlan stops an older one at
 startup, naming both schema versions and the newest snapshot. There are no down-migrations.
 
-TierPlan writes a snapshot only when a new version changes the database. If the newest snapshot is
-older than your upgrade, there is nothing to restore: start the older version on the database as it
-is.
+TierPlan writes a snapshot only when a new version changes the database. It is named
+`tierplan-vX.Y.Z-<date>T<time>Z.db`, where `vX.Y.Z` is the version you go back to and the time is in
+UTC. `/data/backups` holds other files too: your scheduled and manual backups (`*.tierplan`) and the
+`prerestore-*` copies a restore makes. Never copy one of those over the database. The older version
+that refuses to start names the newest snapshot, which is not always the one to take.
 
 To go back to the older version:
 
-1. Stop the container. On a swarm, scale the service to 0 instead, or swarm starts a new task.
-2. Move the newest snapshot over the database: copy the newest file in `/data/backups` to
-   `/data/tierplan.db`.
-3. Delete `/data/tierplan.db-wal` and `/data/tierplan.db-shm` if they exist, so SQLite does not
-   replay the newer database's write-ahead log over the restored file.
-4. Start the older image on the same volume.
+1. Stop TierPlan. With `docker run` or compose, stop the container. On a swarm, scale the service to 0
+   instead, or swarm starts a new task.
+2. The image has no shell, so work on its files from a second container on the same host. List them,
+   where `tierplan` is the name of a stopped TierPlan container that has the volume. `docker ps -a`
+   shows it, and after an upgrade with `docker run` it is `tierplan-vX.Y.Z`:
+
+   ```sh
+   docker run --rm --volumes-from tierplan alpine ls -l /data/backups
+   ```
+
+   If no such container is left, mount the volume by its name, with `-v NAME:/data` in place of
+   `--volumes-from tierplan`.
+
+3. Choose the snapshot that names the version you go back to and whose time is that of your upgrade.
+   If there are several from your upgrade, take the oldest: a new version that fails to start writes
+   another one at each restart, and only the newest three are kept.
+4. Copy it over the database, with its name in place of `SNAPSHOT`, and delete the write-ahead log,
+   so that SQLite does not replay the newer database's log over the restored file:
+
+   ```sh
+   docker run --rm --volumes-from tierplan alpine sh -c \
+     'cp /data/backups/SNAPSHOT /data/tierplan.db && rm -f /data/tierplan.db-wal /data/tierplan.db-shm'
+   ```
+
+5. Start the older image on the same volume.
+
+With `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` no snapshot is written. If your upgrade left none, start
+the older version on the database as it is. If the older version refuses to start, with a snapshot
+copied back or without one, start it on a new, empty volume and restore the backup you took before
+the upgrade. That is the case after an upgrade without a snapshot that changed the database, and
+where the new version failed so often that the snapshot from before it is no longer among the three.
+
+With `TIERPLAN_DATA_DIR` set, use that folder in place of `/data`.
 
 Anything saved after the upgrade started is lost by a rollback, because the snapshot predates
 it. Keep `/data/tierplan.key` as it was. If you rotated the master key after the upgrade, the

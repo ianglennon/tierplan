@@ -322,8 +322,14 @@ var goingBackRun = []string{
 func checkKeepsTheOldContainer(doc string) []string {
 	var bad []string
 	for _, command := range docCommands(doc) {
+		// The --rm of a second container that works on the files of a stopped one removes that second container
+		// alone: the volume stays with the one that has it.
+		checked := command
+		if rest, ok := strings.CutPrefix(command, "docker run --rm --volumes-from "); ok {
+			checked = "docker run --volumes-from " + rest
+		}
 		for _, destroys := range docDestroys {
-			if destroys.MatchString(command) {
+			if destroys.MatchString(checked) {
 				bad = append(bad, fmt.Sprintf("a code block removes something: %q", command))
 			}
 		}
@@ -351,7 +357,8 @@ func TestDocsUpgradeKeepsTheOldContainer(t *testing.T) {
 		"the old removal put back": block("docker rm -f tierplan"),
 		"the old run line put back": block("docker run -d --name tierplan ... -v tierplan:/data " +
 			"ghcr.io/ianglennon/tierplan:0.4"),
-		"a compose down": block("docker compose down"),
+		"a compose down":                  block("docker compose down"),
+		"a container that removes itself": block("docker run --rm -v tierplan-data:/data alpine true"),
 		"the new container left to start again": inSection(t, doc, upgradeRunSection, func(sec string) string {
 			before, back, _ := strings.Cut(sec, goingBackHeading)
 			return before + goingBackHeading + strings.Replace(back, "docker update --restart=no tierplan\n", "", 1)
@@ -689,5 +696,75 @@ func TestDocsUpgradeSaysHowToType(t *testing.T) {
 	}
 	if len(checkSaysHowToType(strings.Replace(doc, "`-e NAME='value'`", "`-e NAME=\"value\"`", 1))) == 0 {
 		t.Error("known bad: a value in double quotes was accepted")
+	}
+}
+
+// docRestoreSnapshot puts a snapshot over the database from a second container, since the image has no shell. The
+// write-ahead log goes with it, or SQLite would replay the newer database's over the restored file.
+const docRestoreSnapshot = "docker run --rm --volumes-from tierplan alpine sh -c " +
+	"'cp /data/backups/SNAPSHOT /data/tierplan.db && rm -f /data/tierplan.db-wal /data/tierplan.db-shm'"
+
+// checkSaysHowToGoBack reports a Rolling back section that does not name the one file to take and the commands that
+// take it. /data/backups holds backups and copies of a restore too, and the newest file is often one of those.
+func checkSaysHowToGoBack(doc string) []string {
+	const section = "Rolling back"
+	sec := guideSection(doc, section)
+	words := docWords(sec)
+	var bad []string
+	for _, phrase := range []string{
+		"`tierplan-vX.Y.Z-<date>T<time>Z.db`",
+		"`*.tierplan`",
+		"`prerestore-*`",
+		"take the oldest",
+		"only the newest three are kept",
+		"`TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true`",
+		"on a new, empty volume and restore the backup",
+		"scale the service to 0",
+	} {
+		if !strings.Contains(words, phrase) {
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", section, phrase))
+		}
+	}
+	if strings.Contains(words, "newest file") {
+		bad = append(bad, fmt.Sprintf("section %q sends the reader to the newest file", section))
+	}
+	commands := docCommands(sec)
+	for _, want := range []string{
+		"docker run --rm --volumes-from tierplan alpine ls -l /data/backups",
+		docRestoreSnapshot,
+	} {
+		if !slices.Contains(commands, want) {
+			bad = append(bad, fmt.Sprintf("section %q has no command %q", section, want))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeRollingBack: the way back copies the snapshot of the version gone back to, and what the page says of
+// the snapshots is what the store does.
+func TestDocsUpgradeRollingBack(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSaysHowToGoBack(doc) {
+		t.Error(p)
+	}
+	code, err := os.ReadFile("../store/migrate.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fact := range []string{"snapshotsKept = 3", `snapshotPrefix = "tierplan-"`, `"20060102T150405Z"`} {
+		if !strings.Contains(docWords(string(code)), fact) {
+			t.Errorf("the store no longer has %s: check what Rolling back says of the snapshots", fact)
+		}
+	}
+	for name, page := range map[string]string{
+		"the newest file": inSection(t, doc, "Rolling back", func(sec string) string {
+			return sec + "\nCopy the newest file.\n"
+		}),
+		"a log left in place": strings.Replace(doc, " && rm -f /data/tierplan.db-wal /data/tierplan.db-shm", "", 1),
+	} {
+		if len(checkSaysHowToGoBack(page)) == 0 {
+			t.Errorf("known bad: %s was accepted", name)
+		}
 	}
 }
