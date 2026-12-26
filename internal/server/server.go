@@ -1832,98 +1832,26 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		probation:        newProbation(info.Path, buildinfo.Get().Version, bo.self.ContainerID, log),
 	}
 
-	// The nightly audit.Prune runs in this process for as long as the server does.
+	// bg is the context of the background work, which background.go starts.
 	bg, stop := context.WithCancel(ctx)
 	srv.stopBackground = stop
 	// A fetch of the mirror ends when the server stops, and the previous DB stays in use.
 	vdb.mirror.Base = bg
-	srv.background.Go(func() { audit.RunNightly(bg, srv.audit, cfg.AuditRetentionDays, log) })
-	// A renewed self-signed certificate and a replaced cert-file pair are picked up here, off
-	// the handshake path, so a handshake never waits on the disk.
-	srv.background.Go(func() { runCertRefresh(bg, tlsClock, tlsSrc) })
-	// From now on a Let's Encrypt install or a fallback waits for the proxies to trust it; the one at start did not,
-	// because nothing was rendered or pushed yet. The wait ends with the server.
-	acmeWire.installer.waitIn(bg)
-	// Renewals, the expiry fallback and the resume of an open order run on the ACME clock.
-	srv.background.Go(func() { acmeWire.mgr.Run(bg) })
-	// The per-hostname certificates are ordered and renewed by their own manager, on the same clock.
-	srv.background.Go(func() { certMgr.Run(bg) })
-	// The ingress reconciler renders every environment's bundle and keeps it current until the server stops.
-	srv.background.Go(func() { ingressRecon.Run(bg) })
-	// The ensure loop keeps the switched-on ingress objects as this server wants them; a restored install is paused until an Admin
-	// resumes. A node that was away when ingress was switched off has its certificate cache wiped as soon as its agent connects.
-	// RunVIPReader, the last of them, reads each node's keepalived log through its agent every few seconds, so a move is seen and stored.
-	for _, loop := range ingressDeployLoops(ingressDeploy) {
-		srv.background.Go(func() { loop.Run(bg) })
-	}
-	// The ingress hub pushes each environment's changed bundle to its nodes until the server stops.
-	srv.background.Go(func() { ingressHub.Run(bg) })
-	// The header is decided once before anything is served, then again on every certificate install
-	// and every minute.
+	// The header is decided once before anything is served; a worker decides it again as time passes.
 	hsts.Recompute(ctx)
-	srv.background.Go(func() { hsts.Run(bg) })
-	// A setting another store handle wrote, such as a restore or a CLI user command, is applied here
-	// within one poll, so the redirect gate, the cookie scope and the Origin check follow it without
-	// a restart. The watcher only reloads the instance's cached values: it pushes no address to
-	// agents, and connected agents stay valid because the hub compares the audience without the
-	// scheme.
 	settingsClock := bo.settingsClock
 	if settingsClock == nil {
 		settingsClock = stackops.RealClock()
 	}
-	watcher := &instance.Watcher{Inst: inst, Store: st, Clock: settingsClock, Every: instance.SettingsPollInterval, Log: log}
-	srv.background.Go(func() { watcher.Run(bg) })
-	// Scheduled backups wait for the next instant the saved schedule names.
-	srv.background.Go(func() { backups.Run(bg) })
-	// Expired sessions are refused on lookup; this hourly sweep only keeps the table small.
-	srv.background.Go(func() { auth.RunSessionCleanup(bg, st, cfg.SessionIdleTimeout, nil) })
-	// The record of jobs was purged as the server was built; this keeps it within its limits.
-	srv.background.Go(func() { jobStore.RunPurge(bg) })
-	// Suppressed anonymous refusals are written every minute, and once more when
-	// bg ends, which is before Close shuts the database.
-	srv.background.Go(func() { anonAudit.Run(bg, time.Minute) })
-	srv.background.Go(func() { refusals.Run(bg, 10*time.Second) })
-	// Personal tokens' last uses are written once a minute, and once more when bg ends.
-	srv.background.Go(func() { tokenUsage.Run(bg, time.Minute) })
-	srv.background.Go(func() { agentAudit.Run(bg, time.Minute) })
-	srv.background.Go(func() { ingressAudit.Run(bg, time.Minute) })
-	srv.background.Go(func() { broker.Run(bg) })
-	srv.background.Go(func() { clusters.Run(bg) })
-	// Every environment's address space and orphan list are read every minute and after network, container
-	// and service events, so the overview, the health and the last-seen times of networks stay current
-	// when nobody has the page open (D-09).
-	srv.background.Go(func() { addressSpaces.Run(bg) })
-	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
-	srv.background.Go(func() { vdb.sched.Run(bg) })
-	// The release check makes the rounds that are asked for, one at a time, and ends with the server.
-	srv.background.Go(func() { releases.Run(bg) })
-	// A release build looks for newer releases by itself, every 6 hours while the check is on (D-02).
-	// A build that never checks has no scheduler, and so no timer (D-01).
-	if !bo.noReleaseSched && releases.Checks() {
-		releaseSched := &release.Scheduler{Service: releases}
-		srv.background.Go(func() { releaseSched.Run(bg) })
+	work := backgroundDeps{
+		watcher:   &instance.Watcher{Inst: inst, Store: st, Clock: settingsClock, Every: instance.SettingsPollInterval, Log: log},
+		anonAudit: anonAudit, agentAudit: agentAudit, ingressAudit: ingressAudit, addressSpaces: addressSpaces,
+		certClock: tlsClock, certs: tlsSrc, installer: acmeWire.installer, ingressDeploy: ingressDeploy,
+		backups: backups, jobStore: jobStore, janitor: janitorSched, updates: updateSched, updateRecovery: updateRecovery,
+		noReleaseSched: bo.noReleaseSched, noJanitorSched: bo.noJanitorSched, noUpdateSched: bo.noUpdateSched,
 	}
-	// The scan service plans and runs the queued scans, the scheduler submits each environment's daily pass, the re-match
-	// loop follows each promoted DB and the sweep drops what no node has held for 30 days; all end with bg (D-14, D-25).
-	vulnScanSvc.start(bg, srv.background.Go)
-	// Every environment's janitor runs at its slot, daily at 03:00 server time by default (JAN-01).
-	if !bo.noJanitorSched {
-		srv.background.Go(func() { janitorSched.Run(bg) })
-	}
-	// Every environment's images are checked for updates every 6 hours by default, server time (IMG-04).
-	if !bo.noUpdateSched {
-		srv.background.Go(func() { updateSched.Run(bg) })
-	}
-	// Git stacks are checked against their repositories on their interval, for as long as the server runs (D-14).
-	srv.background.Go(func() { gitDeps.Sync.RunPoller(bg, gitsync.PollerDeps{Clock: stackops.RealClock()}) })
-	// The mirrors of those repositories are a cache: the ones whose repository is gone, that nothing has used for
-	// 14 days or that grew past 2 GiB are removed once a day, and made again on their next use (D-08).
-	srv.background.Go(func() { gitDeps.Sync.RunMirrorGC(bg, gitsync.GCDeps{Clock: stackops.RealClock()}) })
-	// The drift check starts before the environments do, so it hears of each of them.
-	driftMonitor.Start(bg)
-	// Monitoring resumes for the environments an admin already added. The
-	// monitors live as long as bg, and Close waits for them.
-	if err := envSvc.StartAll(bg); err != nil {
+	// The observers first: the workers find the environments being watched.
+	if err := srv.startObservers(bg, work); err != nil {
 		stop()
 		srv.background.Wait()
 		srv.shutdownGitSync()
@@ -1938,8 +1866,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		_ = st.Close()
 		return nil, fmt.Errorf("start environment monitors: %w", err)
 	}
-	// The environments are being watched, so what a restart left half done can be put back (an offline one is tried again later).
-	srv.background.Go(func() { updateRecovery.Run(bg) })
+	if !bo.observersOnly {
+		srv.startWorkers(bg, work)
+	}
 	return srv, nil
 }
 
