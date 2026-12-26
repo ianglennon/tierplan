@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -389,7 +390,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 type Option func(*buildOptions)
 
 type buildOptions struct {
-	selfContainerID string
+	self            envs.SelfProcess
 	refusalClock    func() time.Time
 	tokenClock      func() time.Time
 	addressClock    func() time.Time
@@ -409,6 +410,8 @@ type buildOptions struct {
 	// keeps its scheduler from running (WithoutReleaseScheduler).
 	releaseCheck   ReleaseCheckOptions
 	noReleaseSched bool
+	// freeBytes replaces the free-space reader of the update readiness (WithFreeBytes); nil asks the volume.
+	freeBytes func(string) (uint64, error)
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }
@@ -524,12 +527,11 @@ func WithoutUpdateScheduler() Option {
 	return func(o *buildOptions) { o.noUpdateSched = true }
 }
 
-// WithSelfContainerID supplies the ID of the container TierPlan runs in. The
-// command line reads it from /proc/self/mountinfo before the privilege drop
-// (RESEARCH A9, D-27) and passes it in, so Build never probes /proc itself.
-// Without it nothing is badged "this instance".
+// WithSelfContainerID supplies the ID of the container TierPlan runs in, and
+// nothing else of the process (D-27). The command line passes the ID with the
+// rest, by WithSelfProcess. Without either nothing is badged "this instance".
 func WithSelfContainerID(id string) Option {
-	return func(o *buildOptions) { o.selfContainerID = id }
+	return func(o *buildOptions) { o.self.ContainerID = id }
 }
 
 // checkActiveKey refuses to start on a master key other than the one the
@@ -1033,9 +1035,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The environment registry and its health monitors. Nothing is added here:
 	// the local host becomes an environment only when an admin asks (D-19).
 	// TierPlan's own container was identified before the privilege drop and is
-	// handed in with WithSelfContainerID (RESEARCH A9).
+	// handed in with WithSelfProcess (RESEARCH A9).
 	monitor := envs.NewMonitor(log, nil, nil)
-	selfID := bo.selfContainerID
+	selfID := bo.self.ContainerID
 	selfNamespace := readSelfNamespace(ctx, socketPath, selfID, log)
 	envSvc := envs.NewService(st, aud, monitor, cfg.DockerHost, selfID, nil)
 	// The dashboard counts and the four lists read one snapshot of Docker, cached
@@ -1281,6 +1283,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// which looks at each stack of a monitored environment on a timer, on the Docker events that name it and when an
 	// operation on it ends, and never while an operation holds the lock (D-22).
 	stackLocks, driftStore := stackops.NewLocks(), stackops.NewDriftStore()
+	// The changes of several steps that take no lock and run as no job, counted for the readiness of an update (D-19).
+	inflight := &stackops.Inflight{}
+	// Set by the restore routes while a restore is being applied, before it has a job or has asked for the restart.
+	var restoreApplying atomic.Bool
 	// The orphan check asks the stacks which networks they declare external and whether one holds an operation, so a
 	// network a stack uses or is deploying is never listed (NET-04). It opens the stacks with the vault, as every
 	// other reader of a stack does.
@@ -1666,12 +1672,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Networks:         api.NetworksDeps{Aggregator: aggregator, Clusters: clusters, AddressSpaces: addressSpaces, Audit: aud, SelfContainerID: selfID, Log: log},
 		AddressSpace:     addressSpaceDeps,
 		Janitor:          janitorDeps,
-		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Log: log},
+		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Inflight: inflight, Log: log},
 		Updates:          api.UpdatesDeps{Updates: updateService, Checker: checker, Store: st, Audit: aud, Policies: updatePolicies, Scheduler: updateSched, Applier: updateApplier, Stacks: stacksDeps, Log: log},
 		RestartLoop:      api.RestartLoopDeps{Store: st, Clusters: clusters, Aggregator: aggregator, Audit: aud, Log: log},
-		Secrets:          api.SecretsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Configs:          api.ConfigsDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Log: log},
+		Secrets:          api.SecretsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Configs:          api.ConfigsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Inflight: inflight, Log: log},
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
 		Pulls:            api.PullsDeps{Aggregator: aggregator, Jobs: jobHub, Audit: aud, Checker: checker, Resolver: resolver, Log: log},
@@ -1700,7 +1706,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
+			return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
+		}, log), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1709,7 +1717,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Backup: api.BackupDeps{Store: st, Vault: vlt, Audit: aud, Instance: inst, DataDir: info.Path, Dir: backupDir, Scheduler: backups, AppVersion: buildinfo.Get().Version, MaxUploadBytes: cfg.BackupMaxUpload, Log: log},
 		Restore: api.RestoreDeps{
 			Uploads: backup.NewUploads(info.Path, cfg.BackupMaxUpload), Vault: vlt, Audit: aud, Instance: inst,
-			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log, Jobs: jobHub,
+			Setup: setupDeps, DataDir: info.Path, AppVersion: buildinfo.Get().Version, Log: log, Jobs: jobHub, Applying: &restoreApplying,
 			// Five tries at once, then one every 12 seconds, per signed-in user.
 			Limiter: auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil),
 			Restart: func(swap func(context.Context) error) bool { return restart.request(RestartRequest{Swap: swap}) },

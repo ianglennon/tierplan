@@ -1,0 +1,205 @@
+{
+  "Id": "91688ecfa66b1d77ac60725cec28d135f003d049b3370ef92f7d262f5117fcdd",
+  "Name": "/tp51-rec-worker.1.qswkx6vhin5s9mrjapnlxzjhz",
+  "Image": "sha256:95990165aa3da58740bd995715703316cd1fde555b44f522df8cddabc4843383",
+  "Config": {
+    "Hostname": "91688ecfa66b",
+    "Domainname": "",
+    "User": "0",
+    "AttachStdin": false,
+    "AttachStdout": false,
+    "AttachStderr": false,
+    "ExposedPorts": {
+      "7480/tcp": {}
+    },
+    "Tty": false,
+    "OpenStdin": false,
+    "StdinOnce": false,
+    "Env": [
+      "TIERPLAN_PUBLIC_URL=https://canary-51-url.example.org",
+      "TIERPLAN_ENCRYPTION_KEY=canary-51-key"
+    ],
+    "Cmd": [
+      "serve"
+    ],
+    "Healthcheck": {
+      "Test": [
+        "CMD",
+        "/usr/local/bin/tierplan",
+        "healthcheck"
+      ],
+      "Interval": 30000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+    },
+    "Image": "ghcr.io/ianglennon/tierplan:0.4",
+    "Volumes": {
+      "/data": {}
+    },
+    "WorkingDir": "/",
+    "Entrypoint": [
+      "/usr/local/bin/tierplan"
+    ],
+    "Labels": {
+      "com.docker.swarm.node.id": "t3kd346h4klqg4fnqgi3cfj84",
+      "com.docker.swarm.service.id": "k2hlvm86caok9jgb94rm6h8o7",
+      "com.docker.swarm.service.name": "tp51-rec-worker",
+      "com.docker.swarm.task": "",
+      "com.docker.swarm.task.id": "qswkx6vhin5s9mrjapnlxzjhz",
+      "com.docker.swarm.task.name": "tp51-rec-worker.1.qswkx6vhin5s9mrjapnlxzjhz",
+      "org.opencontainers.image.description": "A web-based manager for Docker Swarm clusters and standalone Docker hosts",
+      "org.opencontainers.image.licenses": "Apache-2.0",
+      "org.opencontainers.image.source": "https://github.com/ianglennon/tierplan",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.url": "https://github.com/ianglennon/tierplan",
+      "org.opencontainers.image.vendor": "The TierPlan Authors"
+    }
+  },
+  "HostConfig": {
+    "Binds": null,
+    "ContainerIDFile": "",
+    "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+    },
+    "NetworkMode": "bridge",
+    "PortBindings": {
+      "7480/tcp": [
+        {
+          "HostIp": "",
+          "HostPort": "7480"
+        }
+      ]
+    },
+    "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+    },
+    "AutoRemove": false,
+    "VolumeDriver": "",
+    "VolumesFrom": null,
+    "ConsoleSize": [
+      0,
+      0
+    ],
+    "CapAdd": null,
+    "CapDrop": null,
+    "CgroupnsMode": "private",
+    "Dns": null,
+    "DnsOptions": null,
+    "DnsSearch": null,
+    "ExtraHosts": null,
+    "GroupAdd": null,
+    "IpcMode": "private",
+    "Cgroup": "",
+    "Links": null,
+    "OomScoreAdj": 0,
+    "PidMode": "",
+    "Privileged": false,
+    "PublishAllPorts": false,
+    "ReadonlyRootfs": false,
+    "SecurityOpt": null,
+    "UTSMode": "",
+    "UsernsMode": "",
+    "ShmSize": 67108864,
+    "Runtime": "runc",
+    "Isolation": "default",
+    "CpuShares": 0,
+    "Memory": 0,
+    "NanoCpus": 0,
+    "CgroupParent": "",
+    "BlkioWeight": 0,
+    "BlkioWeightDevice": null,
+    "BlkioDeviceReadBps": null,
+    "BlkioDeviceWriteBps": null,
+    "BlkioDeviceReadIOps": null,
+    "BlkioDeviceWriteIOps": null,
+    "CpuPeriod": 0,
+    "CpuQuota": 0,
+    "CpuRealtimePeriod": 0,
+    "CpuRealtimeRuntime": 0,
+    "CpusetCpus": "",
+    "CpusetMems": "",
+    "Devices": null,
+    "DeviceCgroupRules": null,
+    "DeviceRequests": null,
+    "MemoryReservation": 0,
+    "MemorySwap": 0,
+    "MemorySwappiness": null,
+    "OomKillDisable": null,
+    "PidsLimit": null,
+    "Ulimits": [],
+    "CpuCount": 0,
+    "CpuPercent": 0,
+    "IOMaximumIOps": 0,
+    "IOMaximumBandwidth": 0,
+    "Mounts": [
+      {
+        "Type": "volume",
+        "Source": "tp51-rec-worker-data",
+        "Target": "/data"
+      },
+      {
+        "Type": "bind",
+        "Source": "/var/run/docker.sock",
+        "Target": "/var/run/docker.sock"
+      }
+    ],
+    "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+    ],
+    "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+    ],
+    "Init": false
+  },
+  "Mounts": [
+    {
+      "Type": "volume",
+      "Name": "tp51-rec-worker-data",
+      "Source": "/var/lib/docker/volumes/tp51-rec-worker-data/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+    },
+    {
+      "Type": "bind",
+      "Source": "/var/run/docker.sock",
+      "Destination": "/var/run/docker.sock",
+      "Mode": "",
+      "RW": true,
+      "Propagation": "rprivate"
+    }
+  ],
+  "NetworkSettings": {
+    "Networks": {
+      "bridge": {
+        "IPAMConfig": null,
+        "Links": null,
+        "Aliases": null,
+        "DriverOpts": null,
+        "GwPriority": 0,
+        "NetworkID": "ed5f4694c9dccfeb08835dcc892ca32461659f27f89981c7a0978264eb550351"
+      }
+    }
+  }
+}

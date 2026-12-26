@@ -38,6 +38,9 @@ type fakeVIP struct {
 	// seenUpdates is how many node updates the daemon had when HandoffVIP was called, -1 before any call.
 	updates func() int
 
+	// atHandoff, when set, is called while a handoff runs.
+	atHandoff func()
+
 	mu          sync.Mutex
 	calls       []string
 	seenUpdates int
@@ -48,6 +51,9 @@ func (v *fakeVIP) HandoffVIP(ctx context.Context, _, node string) (*ingressdeplo
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.calls = append(v.calls, node)
+	if v.atHandoff != nil {
+		v.atHandoff()
+	}
 	if v.updates != nil {
 		v.seenUpdates = v.updates()
 	}

@@ -509,6 +509,15 @@ func (u *Updater) State(agentID string) UpdateState {
 	return UpdateState{State: UpdateIdle}
 }
 
+// Pending is how many agent updates and removals are not answered yet. The update of a swarm
+// counts once, whatever number of agents it rolls, and a standalone agent's counts once. Failed
+// updates and the images tried do not count: nothing runs for them. It names no environment.
+func (u *Updater) Pending() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.pend) + len(u.un)
+}
+
 // ----- starting updates -----
 
 // newUpdateID is a random request id, which the agent echoes in its answer.

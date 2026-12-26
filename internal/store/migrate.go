@@ -28,9 +28,10 @@ var migrationsEmbed embed.FS
 const (
 	// snapshotsKept is how many pre-migration snapshots survive (D-83).
 	snapshotsKept = 3
-	// freeSpaceFactor is the multiple of the database size that must be free
-	// before a snapshot is attempted (D-83).
-	freeSpaceFactor = 2
+	// FreeSpaceFactor is the multiple of the database size that must be free
+	// before a migration attempts its snapshot (D-83). An update of TierPlan
+	// itself asks for more, which is a figure of its own.
+	FreeSpaceFactor = 2
 
 	backupsDir     = "backups"
 	snapshotPrefix = "tierplan-"
@@ -121,7 +122,7 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 		o.Migrations = fsys
 	}
 	if o.FreeBytes == nil {
-		o.FreeBytes = freeBytes
+		o.FreeBytes = FreeBytes
 	}
 	if o.Now == nil {
 		o.Now = time.Now
@@ -187,13 +188,10 @@ func describeSnapshot(path string) string {
 // checkFreeSpace refuses a snapshot when the data directory has less than
 // twice the database (plus its WAL) free (D-83).
 func checkFreeSpace(s *Store, o MigrateOptions) error {
-	var used int64
-	for _, path := range []string{s.Path, s.Path + "-wal"} {
-		if st, err := os.Stat(path); err == nil {
-			used += st.Size()
-		}
-	}
-	need := uint64(used) * freeSpaceFactor //nolint:gosec // file sizes are never negative
+	// The error is ignored on purpose: a migration must not fail over a size it
+	// cannot read, so what could not be read counts as nothing.
+	used, _ := s.DiskSize()
+	need := uint64(used) * FreeSpaceFactor //nolint:gosec // file sizes are never negative
 	free, err := o.FreeBytes(o.DataDir)
 	if err != nil {
 		return fmt.Errorf("check free space in %s before migrating: %w", o.DataDir, err)
@@ -322,8 +320,27 @@ func pruneSnapshots(dir string) error {
 	return errors.Join(errs...)
 }
 
-// freeBytes is the space available to an unprivileged process at path.
-func freeBytes(path string) (uint64, error) {
+// DiskSize is the size of the database file and its write-ahead log, which
+// need not be there. When one of them cannot be read it answers the first such
+// error and the size of what could be read.
+func (s *Store) DiskSize() (int64, error) {
+	var size int64
+	var first error
+	for _, path := range []string{s.Path, s.Path + "-wal"} {
+		st, err := os.Stat(path)
+		switch {
+		case err == nil:
+			size += st.Size()
+		case path != s.Path && errors.Is(err, fs.ErrNotExist):
+		case first == nil:
+			first = fmt.Errorf("read the size of the database: %w", err)
+		}
+	}
+	return size, first
+}
+
+// FreeBytes is the space available to an unprivileged process at path.
+func FreeBytes(path string) (uint64, error) {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, err

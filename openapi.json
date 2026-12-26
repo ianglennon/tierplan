@@ -13231,6 +13231,32 @@
         ],
         "type": "object"
       },
+      "InstallCapabilityBody": {
+        "additionalProperties": false,
+        "properties": {
+          "partial": {
+            "description": "True when something could not be read, so that there may be more reasons",
+            "type": "boolean"
+          },
+          "reasons": {
+            "description": "Every reason that applies, in a fixed order; empty unless the verdict is no",
+            "items": {
+              "$ref": "#/components/schemas/InstallReasonBody"
+            },
+            "type": "array"
+          },
+          "verdict": {
+            "description": "yes, no, or unknown when no reason against it is known but not everything could be read",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verdict",
+          "reasons",
+          "partial"
+        ],
+        "type": "object"
+      },
       "InstallCleanupBody": {
         "additionalProperties": false,
         "properties": {
@@ -13246,6 +13272,34 @@
         "required": [
           "swarm",
           "standalone"
+        ],
+        "type": "object"
+      },
+      "InstallReasonBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous",
+            "type": "string"
+          },
+          "dir": {
+            "description": "The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous",
+            "type": "string"
+          },
+          "node": {
+            "description": "The swarm node's host name, for swarm_worker and swarm_not_pinned",
+            "type": "string"
+          },
+          "path": {
+            "description": "The Docker socket, for unmanaged when there is no socket",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "node",
+          "dir",
+          "path"
         ],
         "type": "object"
       },
@@ -15633,6 +15687,114 @@
         },
         "required": [
           "token"
+        ],
+        "type": "object"
+      },
+      "ManualBody": {
+        "additionalProperties": false,
+        "properties": {
+          "block": {
+            "description": "update; fresh_install when a new container would not have the data, so that no step touches the old one; or image_only",
+            "type": "string"
+          },
+          "dataDir": {
+            "description": "The configured data directory",
+            "type": "string"
+          },
+          "fileService": {
+            "description": "The service's name in the compose or stack file; empty when no step edits one",
+            "type": "string"
+          },
+          "missingEnv": {
+            "description": "The names of the environment variables that the run step needs a value for",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "missingOptions": {
+            "description": "Everything else that the run step does not write",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "oldName": {
+            "description": "What the docker run steps rename the old container to",
+            "type": "string"
+          },
+          "restartPolicy": {
+            "description": "The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only",
+            "type": "string"
+          },
+          "scaleDown": {
+            "description": "Stops the swarm service before a database snapshot is restored: a command for a POSIX shell, already quoted; empty outside swarm",
+            "type": "string"
+          },
+          "scaleUp": {
+            "description": "Starts the swarm service again after that, as scaleDown",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "True when an admin skipped this version",
+            "type": "boolean"
+          },
+          "steps": {
+            "description": "The steps in the order in which they are run",
+            "items": {
+              "$ref": "#/components/schemas/ManualStepBody"
+            },
+            "type": "array"
+          },
+          "version": {
+            "description": "The release the steps move to, with its v",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "skipped",
+          "block",
+          "steps",
+          "oldName",
+          "restartPolicy",
+          "scaleDown",
+          "scaleUp",
+          "missingEnv",
+          "missingOptions",
+          "dataDir",
+          "fileService"
+        ],
+        "type": "object"
+      },
+      "ManualStepBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "What is copied: a command for a POSIX shell, already quoted, or a line for a file; empty for restore",
+            "type": "string"
+          },
+          "files": {
+            "description": "The files an edit_image step was read from",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "description": "backup, pull, stop, restart_off, rename, run, connect, logs, edit_image, compose_pull, compose_up, stack_deploy, service_update, new_install, restore or image_ref",
+            "type": "string"
+          },
+          "network": {
+            "description": "The network that a connect step connects",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "command",
+          "network",
+          "files"
         ],
         "type": "object"
       },
@@ -18569,6 +18731,144 @@
         ],
         "type": "object"
       },
+      "ReadinessBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "description": "Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree",
+            "type": "string"
+          },
+          "checks": {
+            "description": "All five checks, the passed ones too, in the order socket, space, idle, verified, pulled",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessCheckBody"
+            },
+            "type": "array"
+          },
+          "noTarget": {
+            "description": "Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable",
+            "type": "string"
+          },
+          "target": {
+            "description": "The release the checks are about; null when there is none to move to or it could not be read",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ReadinessTargetBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "capability",
+          "target",
+          "noTarget",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "ReadinessBusyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "How many of the kind are in progress, at least 1; a pending restore is one",
+            "format": "int64",
+            "type": "integer"
+          },
+          "kind": {
+            "description": "job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "count"
+        ],
+        "type": "object"
+      },
+      "ReadinessCheckBody": {
+        "additionalProperties": false,
+        "properties": {
+          "busy": {
+            "description": "What is in progress, for busy; empty otherwise",
+            "items": {
+              "$ref": "#/components/schemas/ReadinessBusyBody"
+            },
+            "type": "array"
+          },
+          "command": {
+            "description": "The docker pull command of the verified release, for not_pulled",
+            "type": "string"
+          },
+          "dir": {
+            "description": "The data directory, for not_enough_space",
+            "type": "string"
+          },
+          "free": {
+            "description": "Bytes that are free on the volume of the data directory, for not_enough_space",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "socket, space, idle, verified or pulled",
+            "type": "string"
+          },
+          "needed": {
+            "description": "Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space",
+            "format": "int64",
+            "type": "integer"
+          },
+          "node": {
+            "description": "The swarm node on which the image has to be pulled, for not_pulled in a swarm",
+            "type": "string"
+          },
+          "path": {
+            "description": "Where the Docker socket was looked for, for socket_missing",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command",
+            "type": "string"
+          },
+          "state": {
+            "description": "passed, failed, or unknown when the check could not be made, which is never passed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "reason",
+          "free",
+          "needed",
+          "dir",
+          "path",
+          "node",
+          "command",
+          "busy"
+        ],
+        "type": "object"
+      },
+      "ReadinessTargetBody": {
+        "additionalProperties": false,
+        "properties": {
+          "skipped": {
+            "description": "True when an admin skipped this version",
+            "type": "boolean"
+          },
+          "version": {
+            "description": "The release to move to, with its v",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "skipped"
+        ],
+        "type": "object"
+      },
       "ReassignBody": {
         "additionalProperties": false,
         "properties": {
@@ -20734,6 +21034,111 @@
           "uid",
           "gid",
           "mode"
+        ],
+        "type": "object"
+      },
+      "SelfInstallBody": {
+        "additionalProperties": false,
+        "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/InstallCapabilityBody",
+            "description": "Whether this install can be updated in one click; it is about the install, not about this moment"
+          },
+          "container": {
+            "description": "The name of the server's container, without a leading slash",
+            "type": "string"
+          },
+          "image": {
+            "description": "The image reference the container was started from, as it was asked for",
+            "type": "string"
+          },
+          "manual": {
+            "description": "How to update this install by hand; null while there is no release to name",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ManualBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "noCommand": {
+            "description": "Why manual is null: up_to_date, none_offered, check_off, not_release, other_source, never_checked, never_succeeded or release_unreadable; empty when manual is there",
+            "type": "string"
+          },
+          "node": {
+            "description": "The swarm node the server runs on; null outside a swarm",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfInstallNodeBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project": {
+            "description": "The compose project; empty outside compose",
+            "type": "string"
+          },
+          "projectDir": {
+            "description": "The directory the compose project was started from, on the host it was started on; empty outside compose",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the shape is unmanaged (not_in_container, no_socket or container_unknown) or unreadable (engine_unreachable, socket_refused or read_failed); empty for every other shape",
+            "type": "string"
+          },
+          "service": {
+            "description": "The swarm or compose service; empty for a plain container",
+            "type": "string"
+          },
+          "shape": {
+            "description": "How TierPlan was installed: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable",
+            "type": "string"
+          },
+          "socketPath": {
+            "description": "The Docker socket the server is configured to read its own host through",
+            "type": "string"
+          },
+          "stack": {
+            "description": "The swarm stack; empty outside a stack",
+            "type": "string"
+          }
+        },
+        "required": [
+          "shape",
+          "reason",
+          "socketPath",
+          "stack",
+          "project",
+          "service",
+          "container",
+          "node",
+          "projectDir",
+          "image",
+          "capability",
+          "manual",
+          "noCommand"
+        ],
+        "type": "object"
+      },
+      "SelfInstallNodeBody": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The node's host name",
+            "type": "string"
+          },
+          "role": {
+            "description": "The node's role in the swarm: manager or worker, or unknown when the node is not an active member",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "role"
         ],
         "type": "object"
       },
@@ -62277,6 +62682,51 @@
         "x-tierplan-token": "never"
       }
     },
+    "/api/settings/install": {
+      "get": {
+        "description": "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "operationId": "getInstall",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfInstallBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get how this TierPlan was installed",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
     "/api/settings/janitor": {
       "get": {
         "description": "The settings every environment's janitor follows until the environment sets the field itself (on or off, schedule, how many exited task containers to keep, the grace period and the two opt-ins), how long the run history is kept (retentionDays and retentionRuns), the version a save must send back, the server's time zone and how many environments follow at least one default. Needs settings.read.",
@@ -63118,6 +63568,51 @@
           }
         ],
         "summary": "Change the instance-wide update check defaults",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/update-readiness": {
+      "get": {
+        "description": "Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "operationId": "getUpdateReadiness",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get whether an update of TierPlan could start",
         "tags": [
           "settings"
         ],

@@ -137,6 +137,9 @@ func (c *Client) ContainerOwnership(ctx context.Context, id string) (ContainerOw
 // IsNotFound reports whether err says the engine has no such object.
 func IsNotFound(err error) bool { return cerrdefs.IsNotFound(err) }
 
+// IsConnectionFailed reports whether err says the engine could not be reached, or the connection to it was lost.
+func IsConnectionFailed(err error) bool { return client.IsErrConnectionFailed(err) }
+
 // IsConflict reports whether err says the object is in a state that does not
 // allow the call, for example removing a container that is running.
 func IsConflict(err error) bool { return cerrdefs.IsConflict(err) }

@@ -364,6 +364,8 @@ func setNode(ctx context.Context, d NodesDeps, p *rbac.Principal, envID string, 
 			auditNodeChange(ctx, d, p, envID, ch, rec)
 			return nil, problem
 		}
+		// keepalived is stopped before the node is written, so the two count as one change until both are done (D-19).
+		defer d.Inflight.Begin()()
 		handoff = handOffVIP(ctx, d, p, envID, ch, impact.Hostname)
 	}
 

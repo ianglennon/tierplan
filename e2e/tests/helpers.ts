@@ -753,3 +753,53 @@ export async function removeStackIfPresent(
   expect([202, 404], `remove ${name}: ${await res.text()}`).toContain(res.status());
   await expect.poll(async () => (await list()).some((s) => s.name === name)).toBe(false);
 }
+
+// The width and height of a phone, and the height of a button or link a finger can hit.
+export const PHONE = { width: 375, height: 812 } as const;
+export const TOUCH = 44;
+
+// expectNoSidewaysScroll asserts that the page of a phone does not scroll sideways.
+export async function expectNoSidewaysScroll(page: Page, what: string): Promise<void> {
+  const { scroll, inner } = await page.evaluate(() => ({
+    scroll: document.scrollingElement?.scrollWidth ?? 0,
+    inner: window.innerWidth,
+  }));
+  expect(inner, `${what}: the viewport`).toBe(PHONE.width);
+  expect(scroll, `${what}: the page scrolls sideways`).toBeLessThanOrEqual(inner);
+}
+
+// expectWhole asserts that an element is on the screen from side to side and hides nothing of
+// its own text.
+export async function expectWhole(target: Locator, what: string): Promise<void> {
+  await target.scrollIntoViewIfNeeded();
+  await expect(target, what).toBeVisible();
+  const box = await target.boundingBox();
+  expect(box?.x ?? -1, `${what}: starts inside the screen`).toBeGreaterThanOrEqual(0);
+  expect((box?.x ?? 0) + (box?.width ?? 0), `${what}: ends inside the screen`).toBeLessThanOrEqual(
+    PHONE.width,
+  );
+  const hidden = await target.evaluate((el) =>
+    el.clientWidth > 0 ? el.scrollWidth - el.clientWidth : 0,
+  );
+  expect(hidden, `${what}: is cut off`).toBeLessThanOrEqual(0);
+}
+
+export async function expectTouchTarget(target: Locator, what: string): Promise<void> {
+  await expectWhole(target, what);
+  const box = await target.boundingBox();
+  expect(box?.height ?? 0, `${what} is ${box?.height}px high`).toBeGreaterThanOrEqual(TOUCH);
+}
+
+// The names of whatever scrolls sideways inside an element.
+export async function sidewaysScrollers(scope: Locator): Promise<string[]> {
+  return scope.evaluate((root) =>
+    [root, ...root.querySelectorAll<HTMLElement>("*")]
+      .filter((el) => {
+        const { overflowX } = getComputedStyle(el);
+        return (
+          (overflowX === "auto" || overflowX === "scroll") && el.scrollWidth > el.clientWidth + 1
+        );
+      })
+      .map((el) => el.getAttribute("aria-label") ?? `${el.tagName} ${el.className}`),
+  );
+}

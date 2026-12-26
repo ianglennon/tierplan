@@ -6314,6 +6314,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get how this TierPlan was installed
+         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         */
+        get: operations["getInstall"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/janitor": {
         parameters: {
             query?: never;
@@ -6531,6 +6551,26 @@ export interface paths {
          * @description Replaces every default. A change reaches every environment that follows the field and none that sets it itself; nothing is written to an environment. The schedule is a five-field cron expression that fires no more often than every hour (422 invalid_schedule, 422 schedule_too_frequent). version is the one read with the defaults: a save made against any other version is 409 settings_changed and names who saved last. A save that changes nothing answers 200 and writes nothing. Needs settings.write: an instance admin, not an environment admin. A change is audited as updates.defaults_changed, naming the fields.
          */
         put: operations["setUpdateCheckDefaults"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/update-readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get whether an update of TierPlan could start
+         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         */
+        get: operations["getUpdateReadiness"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -12795,11 +12835,29 @@ export interface components {
              */
             trust: "pin" | "public" | "unverified";
         };
+        InstallCapabilityBody: {
+            /** @description True when something could not be read, so that there may be more reasons */
+            partial: boolean;
+            /** @description Every reason that applies, in a fixed order; empty unless the verdict is no */
+            reasons: components["schemas"]["InstallReasonBody"][];
+            /** @description yes, no, or unknown when no reason against it is known but not everything could be read */
+            verdict: string;
+        };
         InstallCleanupBody: {
             /** @description One line that removes the agent container and its volume */
             standalone: string;
             /** @description Commands that remove the service and the secret on a manager, and the agent volume on every node */
             swarm: string;
+        };
+        InstallReasonBody: {
+            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
+            code: string;
+            /** @description The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous */
+            dir: string;
+            /** @description The swarm node's host name, for swarm_worker and swarm_not_pinned */
+            node: string;
+            /** @description The Docker socket, for unmanaged when there is no socket */
+            path: string;
         };
         InstallStandaloneBody: {
             /** @description One line that starts the agent on a single Docker host. Starts with a space so a shell set to ignore space-led commands keeps it out of its history */
@@ -13782,6 +13840,42 @@ export interface components {
         LookupInviteInputBody: {
             /** @description The token from the part of the link after #token= */
             token: string;
+        };
+        ManualBody: {
+            /** @description update; fresh_install when a new container would not have the data, so that no step touches the old one; or image_only */
+            block: string;
+            /** @description The configured data directory */
+            dataDir: string;
+            /** @description The service's name in the compose or stack file; empty when no step edits one */
+            fileService: string;
+            /** @description The names of the environment variables that the run step needs a value for */
+            missingEnv: string[];
+            /** @description Everything else that the run step does not write */
+            missingOptions: string[];
+            /** @description What the docker run steps rename the old container to */
+            oldName: string;
+            /** @description The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only */
+            restartPolicy: string;
+            /** @description Stops the swarm service before a database snapshot is restored: a command for a POSIX shell, already quoted; empty outside swarm */
+            scaleDown: string;
+            /** @description Starts the swarm service again after that, as scaleDown */
+            scaleUp: string;
+            /** @description True when an admin skipped this version */
+            skipped: boolean;
+            /** @description The steps in the order in which they are run */
+            steps: components["schemas"]["ManualStepBody"][];
+            /** @description The release the steps move to, with its v */
+            version: string;
+        };
+        ManualStepBody: {
+            /** @description What is copied: a command for a POSIX shell, already quoted, or a line for a file; empty for restore */
+            command: string;
+            /** @description The files an edit_image step was read from */
+            files: string[];
+            /** @description backup, pull, stop, restart_off, rename, run, connect, logs, edit_image, compose_pull, compose_up, stack_deploy, service_update, new_install, restore or image_ref */
+            kind: string;
+            /** @description The network that a connect step connects */
+            network: string;
         };
         MapOverlapBody: {
             /** @description The other network's name */
@@ -14997,6 +15091,59 @@ export interface components {
             /** @description True to send Strict-Transport-Security over a certificate that verifies for the public host; false to stop and tell browsers to forget it */
             enabled: boolean;
         };
+        ReadinessBody: {
+            /** @description Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree */
+            capability: string;
+            /** @description All five checks, the passed ones too, in the order socket, space, idle, verified, pulled */
+            checks: components["schemas"]["ReadinessCheckBody"][];
+            /** @description Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable */
+            noTarget: string;
+            /** @description The release the checks are about; null when there is none to move to or it could not be read */
+            target: components["schemas"]["ReadinessTargetBody"] | null;
+        };
+        ReadinessBusyBody: {
+            /**
+             * Format: int64
+             * @description How many of the kind are in progress, at least 1; a pending restore is one
+             */
+            count: number;
+            /** @description job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock */
+            kind: string;
+        };
+        ReadinessCheckBody: {
+            /** @description What is in progress, for busy; empty otherwise */
+            busy: components["schemas"]["ReadinessBusyBody"][];
+            /** @description The docker pull command of the verified release, for not_pulled */
+            command: string;
+            /** @description The data directory, for not_enough_space */
+            dir: string;
+            /**
+             * Format: int64
+             * @description Bytes that are free on the volume of the data directory, for not_enough_space
+             */
+            free: number;
+            /** @description socket, space, idle, verified or pulled */
+            id: string;
+            /**
+             * Format: int64
+             * @description Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space
+             */
+            needed: number;
+            /** @description The swarm node on which the image has to be pulled, for not_pulled in a swarm */
+            node: string;
+            /** @description Where the Docker socket was looked for, for socket_missing */
+            path: string;
+            /** @description Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command */
+            reason: string;
+            /** @description passed, failed, or unknown when the check could not be made, which is never passed */
+            state: string;
+        };
+        ReadinessTargetBody: {
+            /** @description True when an admin skipped this version */
+            skipped: boolean;
+            /** @description The release to move to, with its v */
+            version: string;
+        };
         ReassignBody: {
             /** @description The automation's kind, as the owned list gives it */
             kind: string;
@@ -15867,6 +16014,40 @@ export interface components {
             stack: string;
             /** @description The owner of the file */
             uid: string;
+        };
+        SelfInstallBody: {
+            /** @description Whether this install can be updated in one click; it is about the install, not about this moment */
+            capability: components["schemas"]["InstallCapabilityBody"];
+            /** @description The name of the server's container, without a leading slash */
+            container: string;
+            /** @description The image reference the container was started from, as it was asked for */
+            image: string;
+            /** @description How to update this install by hand; null while there is no release to name */
+            manual: components["schemas"]["ManualBody"] | null;
+            /** @description Why manual is null: up_to_date, none_offered, check_off, not_release, other_source, never_checked, never_succeeded or release_unreadable; empty when manual is there */
+            noCommand: string;
+            /** @description The swarm node the server runs on; null outside a swarm */
+            node: components["schemas"]["SelfInstallNodeBody"] | null;
+            /** @description The compose project; empty outside compose */
+            project: string;
+            /** @description The directory the compose project was started from, on the host it was started on; empty outside compose */
+            projectDir: string;
+            /** @description Why the shape is unmanaged (not_in_container, no_socket or container_unknown) or unreadable (engine_unreachable, socket_refused or read_failed); empty for every other shape */
+            reason: string;
+            /** @description The swarm or compose service; empty for a plain container */
+            service: string;
+            /** @description How TierPlan was installed: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable */
+            shape: string;
+            /** @description The Docker socket the server is configured to read its own host through */
+            socketPath: string;
+            /** @description The swarm stack; empty outside a stack */
+            stack: string;
+        };
+        SelfInstallNodeBody: {
+            /** @description The node's host name */
+            name: string;
+            /** @description The node's role in the swarm: manager or worker, or unknown when the node is not an active member */
+            role: string;
         };
         ServiceAccountBody: {
             /**
@@ -36003,6 +36184,36 @@ export interface operations {
             };
         };
     };
+    getInstall: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfInstallBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getJanitorDefaults: {
         parameters: {
             query?: never;
@@ -36516,6 +36727,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateCheckDefaultsBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getUpdateReadiness: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadinessBody"];
                 };
             };
             /** @description Error */

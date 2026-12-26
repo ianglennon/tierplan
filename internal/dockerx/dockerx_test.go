@@ -552,7 +552,16 @@ func TestConcurrentProbesDoNotRace(t *testing.T) {
 // ImageRemoveNames (Phase 48, CLEAN-02, D-06) removes one image by the names its caller checked: it untags only those,
 // stops at a name it was not given, deletes by ID only an image that had no name and never sends force. It takes and
 // returns no engine type.
-var allowedMethods = []string{"AddressPools", "AwaitNetworkAllocated", "Close", "Cluster", "ConfigCreate", "ConfigInspect", "ConfigList", "ConfigRemove", "ComposeContainers", "ComposeDown", "ComposeStart", "ComposeStop", "ComposeUp", "ConfigsWithLabel", "ContainerAction", "ContainerCreate", "ContainerDetail", "ContainerEnd", "ContainerInspectFull", "ContainerLogs", "ContainerOwnership", "ContainerRemove", "ContainerRename", "ContainerStatsOnce", "ContainersShadowingIngress", "ContainersOnNetwork", "ContainerRowsOnNetwork", "ContainersPublishing", "ContainersWithLabel", "DistributionInspect", "Events", "ImageDetail", "ImageHistory", "ImageIdentity", "ImagePull", "ImageRemove", "ImageRemoveNames", "ImageUntag", "ImageUsers", "IngressLaunchRefusal", "NetworkConnect", "NetworkConnectEndpoint", "NetworkCreate", "NetworkCreateAllocated", "NetworkDetail", "NetworkDisconnect", "NetworkRemove", "NetworkSwarmUsage", "Networks", "NetworksWithLabel", "NodeInspect", "NodeRemove", "NodeUpdate", "Probe", "RestartPolicies", "ResolveImage", "RunningContainers", "SecretCreate", "SecretInspect", "SecretList", "SecretRemove", "SecretsWithLabel", "ServiceCreate", "ServiceForceUpdate", "ServiceInspect", "ServiceLogs", "ServiceRefs", "ServiceRemove", "ServiceRollback", "ServiceScale", "ServiceUpdate", "ServiceUpdateAuthFromSpec", "ServicesWithLabel", "SetTaskHistoryLimit", "ShadowsIngressNetwork", "Snapshot", "StartExec", "SwarmNetworkNames", "SwarmNodes", "SwarmSettings", "SystemTime", "TaskHistoryLimit", "TaskLogs", "TaskNetworkRefs", "Tasks", "VolumeCreate", "VolumeDetail", "VolumeDriver", "VolumeExists", "VolumeRemove", "VolumeSizes", "VolumeUsers", "VolumesWithLabel"}
+// SelfInspect (Phase 51, SELF-01) is a read: one container inspect by ID, of the server's own container. It returns the engine's
+// whole document, which holds the values of environment variables, so internal/selfupdate is its only caller.
+// SelfHost (Phase 51, D-02) is a read: one /info of the server's own host, for the node a swarm shape runs on. It takes and
+// returns no engine type.
+// SelfImage (Phase 51, D-12) is a read: one image inspect by ID or reference, for what the image gives the server's own
+// container and for whether a new version is pulled. It takes and returns no engine type.
+// SelfFileStat (Phase 51, D-40) is a read: the size and the time of change of one file of the container the server took
+// for its own, from a header, so that another container that shares its network is not taken for it. Only
+// internal/selfupdate calls it, and it takes and returns no engine type.
+var allowedMethods = []string{"AddressPools", "AwaitNetworkAllocated", "Close", "Cluster", "ConfigCreate", "ConfigInspect", "ConfigList", "ConfigRemove", "ComposeContainers", "ComposeDown", "ComposeStart", "ComposeStop", "ComposeUp", "ConfigsWithLabel", "ContainerAction", "ContainerCreate", "ContainerDetail", "ContainerEnd", "ContainerInspectFull", "ContainerLogs", "ContainerOwnership", "ContainerRemove", "ContainerRename", "ContainerStatsOnce", "ContainersShadowingIngress", "ContainersOnNetwork", "ContainerRowsOnNetwork", "ContainersPublishing", "ContainersWithLabel", "DistributionInspect", "Events", "ImageDetail", "ImageHistory", "ImageIdentity", "ImagePull", "ImageRemove", "ImageRemoveNames", "ImageUntag", "ImageUsers", "IngressLaunchRefusal", "NetworkConnect", "NetworkConnectEndpoint", "NetworkCreate", "NetworkCreateAllocated", "NetworkDetail", "NetworkDisconnect", "NetworkRemove", "NetworkSwarmUsage", "Networks", "NetworksWithLabel", "NodeInspect", "NodeRemove", "NodeUpdate", "Probe", "RestartPolicies", "ResolveImage", "RunningContainers", "SecretCreate", "SecretInspect", "SecretList", "SecretRemove", "SecretsWithLabel", "SelfFileStat", "SelfHost", "SelfImage", "SelfInspect", "ServiceCreate", "ServiceForceUpdate", "ServiceInspect", "ServiceLogs", "ServiceRefs", "ServiceRemove", "ServiceRollback", "ServiceScale", "ServiceUpdate", "ServiceUpdateAuthFromSpec", "ServicesWithLabel", "SetTaskHistoryLimit", "ShadowsIngressNetwork", "Snapshot", "StartExec", "SwarmNetworkNames", "SwarmNodes", "SwarmSettings", "SystemTime", "TaskHistoryLimit", "TaskLogs", "TaskNetworkRefs", "Tasks", "VolumeCreate", "VolumeDetail", "VolumeDriver", "VolumeExists", "VolumeRemove", "VolumeSizes", "VolumeUsers", "VolumesWithLabel"}
 
 // typedMethodsWithForbiddenWords are allowed methods whose names contain a word the
 // pattern below refuses, each reviewed one by one.
@@ -560,8 +569,9 @@ var typedMethodsWithForbiddenWords = []string{"ComposeStart", "ComposeStop", "Se
 
 // methodsWithMobyTypes are the methods that may take or return the engine's own configuration types, each reviewed one
 // by one: the recreate copies a container's whole inspect document, which no hand-made mirror type could keep complete
-// (RESEARCH Pitfall 11). Every other method keeps the engine's types inside dockerx.
-var methodsWithMobyTypes = []string{"ContainerInspectFull", "ContainerCreate", "NetworkConnectEndpoint"}
+// (RESEARCH Pitfall 11). SelfInspect returns the server's own inspect document, from which the install and the command
+// that recreates it are read, to internal/selfupdate. Every other method keeps the engine's types inside dockerx.
+var methodsWithMobyTypes = []string{"ContainerInspectFull", "ContainerCreate", "NetworkConnectEndpoint", "SelfInspect"}
 
 var forbiddenName = regexp.MustCompile(`Plugin|Swarm(Init|Join|Leave|Unlock)|Create|Remove|Start|Stop|Kill|Exec|Update|Prune|Raw|Do$|Passthrough`)
 

@@ -81,12 +81,12 @@ export function formatClock(iso: string | undefined): string | undefined {
 
 const UNITS = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] as const;
 
-// formatBytes shows a size in binary units with at most one decimal:
-// 1536 is "1.5 KiB" and 734003200 is "700 MiB". A size that is not a
-// non-negative number is an empty string.
-export function formatBytes(n: number): string {
+// formatBytes shows a size in binary units with at most one decimal, or as
+// many as asked for: 1536 is "1.5 KiB" and 734003200 is "700 MiB". A size
+// that is not a non-negative number is an empty string.
+export function formatBytes(n: number, decimals = 1): string {
   if (!Number.isFinite(n) || n < 0) return "";
-  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: decimals });
   let value = n;
   let unit = 0;
   while (value >= 1024 && unit < UNITS.length - 1) {
@@ -94,7 +94,8 @@ export function formatBytes(n: number): string {
     unit++;
   }
   // 1,023.96 KiB would print as "1,024 KiB"; say "1 MiB" instead.
-  if (unit > 0 && unit < UNITS.length - 1 && Math.round(value * 10) / 10 >= 1024) {
+  const step = 10 ** decimals;
+  if (unit > 0 && unit < UNITS.length - 1 && Math.round(value * step) / step >= 1024) {
     value /= 1024;
     unit++;
   }

@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +52,10 @@ type restoreHook struct {
 	swaps   []func(context.Context) error
 	// refuse makes the next Restart report that a restart is already pending.
 	refuse bool
+	// applying is what the routes say of a restore being applied.
+	applying atomic.Bool
+	// atNow, when set, is called whenever the routes ask for the time.
+	atNow func()
 }
 
 // restoreLimiterBurst is how many Settings checks and restores one user may make
@@ -71,7 +76,13 @@ func (f *authFixture) restoreDeps(log *slog.Logger) api.RestoreDeps {
 	return api.RestoreDeps{
 		Uploads: h.uploads, Vault: f.v, Audit: f.aud, Instance: f.inst,
 		Limiter: auth.NewIPLimiter(12*time.Second, burst, 10*time.Minute, f.clk.now),
-		DataDir: f.dataInfo.Path, AppVersion: "v9.9.9", Now: f.clk.now, Log: log, Jobs: f.jobHub,
+		DataDir: f.dataInfo.Path, AppVersion: "v9.9.9", Log: log, Jobs: f.jobHub, Applying: &h.applying,
+		Now: func() time.Time {
+			if h.atNow != nil {
+				h.atNow()
+			}
+			return f.clk.now()
+		},
 		Restart: func(swap func(context.Context) error) bool {
 			if h.refuse {
 				return false
@@ -1279,5 +1290,52 @@ func TestWizardRestoreCheckWithAWrongPassphraseIsAuditedAsAnonymous(t *testing.T
 		if reason != "unreadable" || result != "failure" || actor != "anonymous" || src != c.source {
 			t.Fatalf("%s = reason %q result %q actor %q source %q", c.action, reason, result, actor, src)
 		}
+	}
+}
+
+// A restore that is being applied is work an update of this server would interrupt from its first step, long before it
+// has a job or has asked for the restart (D-19). One that only checks a backup, or ends refused, is not.
+func TestRestoreSaysItIsApplyingFromTheFirstStep(t *testing.T) {
+	t.Parallel()
+	for name, refuse := range map[string]bool{"accepted": false, "refused at the restart": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAuthFixture(t, config.Config{})
+			f.inst.Apply("Home lab", "")
+			f.restoreJobs(t)
+			_, apply := readyRestore(t, f)
+			f.restore.refuse = refuse
+			var during []bool
+			f.restore.atNow = func() { during = append(during, f.restore.applying.Load()) }
+
+			want := http.StatusAccepted
+			if refuse {
+				want = http.StatusConflict
+			}
+			if rec := apply(); rec.Code != want {
+				t.Fatalf("apply = %d %s, want %d", rec.Code, rec.Body, want)
+			}
+			// The first time asked for is the one before the staged copy is prepared, when there is no job yet.
+			if len(during) == 0 || !during[0] {
+				t.Errorf("applying while the restore runs = %v, want true", during)
+			}
+			// An accepted restore stays so until the process is gone.
+			if got := f.restore.applying.Load(); got == refuse {
+				t.Errorf("applying after the answer = %v, want %v", got, !refuse)
+			}
+		})
+	}
+}
+
+func TestRestoreCheckOfABackupIsNotApplying(t *testing.T) {
+	t.Parallel()
+	f := newAuthFixture(t, config.Config{})
+	cookie, csrf := f.signIn(t, "admin", false)
+	id := uploadedID(t, f.upload(t, cookie, csrf, makeBackup(t, "Old lab", "oldadmin", "")))
+	var during []bool
+	f.restore.atNow = func() { during = append(during, f.restore.applying.Load()) }
+	rec := f.restoreCall(t, cookie, csrf, "check", map[string]string{"uploadId": id, "passphrase": restorePass})
+	if rec.Code != http.StatusOK || f.restore.applying.Load() || slices.Contains(during, true) {
+		t.Errorf("check = %d, applying after %v and during %v, want none", rec.Code, f.restore.applying.Load(), during)
 	}
 }

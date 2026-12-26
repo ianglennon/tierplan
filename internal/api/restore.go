@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -60,6 +61,9 @@ const uploadReadWindow = 15 * time.Minute
 
 // RestoreDeps are the dependencies of the restore routes.
 type RestoreDeps struct {
+	// Applying, when set, is true from the moment a restore is applied until it is refused. An accepted one leaves it true
+	// until the process is gone. The readiness of an update reads it (D-19).
+	Applying *atomic.Bool
 	// Uploads holds the one encrypted file waiting to be checked and applied.
 	Uploads *backup.Uploads
 	// Vault is the live master key. Prepare re-wraps the backup's secrets to it,
@@ -706,8 +710,10 @@ func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source str
 	// Held for good once the restart is requested: the process is going away, and a
 	// second restore must not start in the meantime.
 	accepted := false
+	a.setApplying(true)
 	defer func() {
 		if !accepted {
+			a.setApplying(false)
 			a.busy.Unlock()
 		}
 	}()
@@ -773,6 +779,13 @@ func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source str
 		a.Log.Info("restore accepted, TierPlan restarts to swap the database in", "job", jobID)
 	}
 	return jobID, nil
+}
+
+// setApplying tells whoever reads RestoreDeps.Applying whether a restore is being applied.
+func (a *restoreAPI) setApplying(applying bool) {
+	if a.Applying != nil {
+		a.Applying.Store(applying)
+	}
 }
 
 // startJob starts the job of a restore from Settings and returns its ID. It belongs to nobody (D-31): a restore signs

@@ -10,6 +10,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -733,6 +735,11 @@ func TestDetectSelfContainerID(t *testing.T) {
 	noise := "25 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n26 25 0:5 / /proc rw - proc proc rw\n"
 	// Another container's directory mounted for log shipping, listed first.
 	foreign := "700 690 8:1 /var/lib/docker/containers/" + other + " /var/log/containers ro - ext4 /dev/sda1 rw\n"
+	// One mount line: root is the path inside the filesystem, point where it is mounted.
+	mount := func(root, point string) string {
+		return "710 700 8:1 " + root + " " + point + " rw,relatime - ext4 /dev/sda1 rw\n"
+	}
+	dir := "/var/lib/docker/containers/" + id
 
 	tests := []struct {
 		name, mountinfo, hostname, want string
@@ -748,11 +755,72 @@ func TestDetectSelfContainerID(t *testing.T) {
 		{"no match and an upper-case hex hostname", noise, "0123456789AB", ""},
 		{"a 63 character directory is not an ID", "1 2 8:1 /var/lib/docker/containers/" + id[:63] + "/hostname /etc/hostname rw - ext4 x rw\n", "", ""},
 		{"an empty mountinfo and no hostname", "", "", ""},
+		// The data root is not part of the rule (D-40).
+		{"a data root on its own partition", noise + mount("/containers/"+id+"/hostname", "/etc/hostname"), "", id},
+		{"a custom data root", noise + mount("/srv/docker/containers/"+id+"/hostname", "/etc/hostname"), "", id},
+		{"a data root inside a dev-swarm node", noise + mount("/var/lib/docker/volumes/node-1/_data/containers/"+id+"/hostname", "/etc/hostname"), "", id},
+		{"a rootless data root", noise + mount("/home/u/.local/share/docker/containers/"+id+"/resolv.conf", "/etc/resolv.conf"), "", id},
+		{"the hosts file alone", noise + mount("/containers/"+id+"/hosts", "/etc/hosts"), "", id},
+		// Near misses: taking one of these for TierPlan's own would mark another container as this instance.
+		{"the hostname file mounted at /etc/hosts", mount(dir+"/hostname", "/etc/hosts"), "", ""},
+		{"the hostname file mounted outside /etc", mount(dir+"/hostname", "/data/hostname"), "", ""},
+		{"the hostname file mounted below /etc", mount(dir+"/hostname", "/etc/foreign/hostname"), "", ""},
+		{"a Podman userdata file", mount("/containers/"+id+"/userdata/hostname", "/etc/hostname"), "", ""},
+		{"a 63 digit directory under another root", mount("/containers/"+id[:63]+"/hostname", "/etc/hostname"), "", ""},
+		{"a 65 digit directory is not an ID", mount("/containers/"+id+"a/hostname", "/etc/hostname"), "", ""},
+		{"a file name that only starts like one", mount("/x/containers/"+id+"/hostname.bak", "/etc/hostname"), "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := DetectSelfContainerID(strings.NewReader(tc.mountinfo), tc.hostname); got != tc.want {
 				t.Errorf("DetectSelfContainerID = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// What the process knows of itself: the ID, the text of its mountinfo and whether it runs in a container, which a marker
+// file or the variable Kubernetes sets can say when no ID is found (D-46).
+func TestReadSelfProcess(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	plain := "25 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n"
+	own := plain + "710 700 8:1 /containers/" + id + "/hostname /etc/hostname rw - ext4 /dev/sdb1 rw\n"
+	ownPath, plainPath := write("own", own), write("plain", plain)
+	marker := write("marker", "")
+	missing := filepath.Join(dir, "missing")
+
+	tests := []struct {
+		name, mountinfo string
+		markers         []string
+		hostname        string
+		env             map[string]string
+		want            SelfProcess
+	}{
+		{"an ID", ownPath, []string{missing}, "", nil, SelfProcess{ContainerID: id, MountInfo: own, InContainer: true}},
+		{"a short hostname as the ID", plainPath, []string{missing}, "0123456789ab", nil,
+			SelfProcess{ContainerID: "0123456789ab", MountInfo: plain, InContainer: true}},
+		{"a marker file and no ID", plainPath, []string{missing, marker}, "node-1", nil, SelfProcess{MountInfo: plain, InContainer: true}},
+		{"Kubernetes and no ID", plainPath, []string{missing}, "node-1", map[string]string{"KUBERNETES_SERVICE_HOST": "192.0.2.1"},
+			SelfProcess{MountInfo: plain, InContainer: true}},
+		{"no sign of a container", plainPath, []string{missing}, "node-1", nil, SelfProcess{MountInfo: plain}},
+		{"an unreadable mountinfo", missing, []string{missing}, "node-1", nil, SelfProcess{}},
+		{"an unreadable mountinfo in a container", missing, []string{marker}, "0123456789ab", nil,
+			SelfProcess{ContainerID: "0123456789ab", InContainer: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := readSelfProcess(tc.mountinfo, tc.markers, tc.hostname, func(k string) string { return tc.env[k] })
+			if got != tc.want {
+				t.Errorf("readSelfProcess = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

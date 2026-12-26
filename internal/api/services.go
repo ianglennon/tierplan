@@ -77,6 +77,8 @@ const (
 
 // ServicesDeps are the dependencies of the swarm service routes.
 type ServicesDeps struct {
+	// Inflight counts a rotation and a service written with its objects while it runs. Nil counts nothing.
+	Inflight *stackops.Inflight
 	// Aggregator reaches the manager a write goes to: WriteOnManager, the one write path
 	// of a cluster-scoped change.
 	Aggregator *envs.Aggregator

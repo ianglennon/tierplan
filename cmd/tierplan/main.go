@@ -36,14 +36,14 @@ func main() {
 }
 
 func newRoot() *cobra.Command {
-	// selfID is TierPlan's own container ID, read before the privilege drop.
-	var selfID string
+	// self is what the process knows of itself, read before the privilege drop.
+	var self envs.SelfProcess
 
 	serve := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the TierPlan server",
 		Args:  cobra.NoArgs,
-		RunE:  func(cmd *cobra.Command, _ []string) error { return runServe(cmd, selfID) },
+		RunE:  func(cmd *cobra.Command, _ []string) error { return runServe(cmd, self) },
 	}
 
 	root := &cobra.Command{
@@ -56,11 +56,11 @@ func newRoot() *cobra.Command {
 		// is as unprivileged as the server (D-17, RESEARCH A8).
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			var err error
-			selfID, err = dropPrivileges(cmd)
+			self, err = dropPrivileges(cmd)
 			return err
 		},
 		// The default action is serve.
-		RunE: func(cmd *cobra.Command, _ []string) error { return runServe(cmd, selfID) },
+		RunE: func(cmd *cobra.Command, _ []string) error { return runServe(cmd, self) },
 	}
 	// Every setting is also a flag; precedence is in internal/config (D-11).
 	config.BindFlags(root.PersistentFlags())
@@ -127,16 +127,17 @@ func writeOpenAPI(w io.Writer) error {
 // it only probes /healthz (WR-08).
 var noDataDir = map[string]bool{"version": true, "openapi": true, "permissions": true, "help": true, "completion": true, "healthcheck": true}
 
-// dropPrivileges reads TierPlan's own container ID and then, when started as
-// root, joins the Docker socket's group, fixes /data and becomes UID and GID
-// 1000. The order matters: after the user change the process is non-dumpable
-// and some /proc/self entries stop being readable (RESEARCH A9, D-27).
-func dropPrivileges(cmd *cobra.Command) (selfID string, err error) {
-	selfID = envs.ReadSelfContainerID()
+// dropPrivileges reads what the process knows of itself, its own container ID
+// among it, and then, when started as root, joins the Docker socket's group,
+// fixes /data and becomes UID and GID 1000. The order matters: after the user
+// change the process is non-dumpable and some /proc/self entries stop being
+// readable (RESEARCH A9, D-27).
+func dropPrivileges(cmd *cobra.Command) (envs.SelfProcess, error) {
+	self := envs.ReadSelfProcess()
 	if _, err := privdrop.Drop(dropOptions(cmd)); err != nil {
-		return "", err
+		return envs.SelfProcess{}, err
 	}
-	return selfID, nil
+	return self, nil
 }
 
 // dropOptions builds what the privilege drop needs from the configuration.
@@ -157,7 +158,7 @@ func dropOptions(cmd *cobra.Command) privdrop.Options {
 	return opts
 }
 
-func runServe(cmd *cobra.Command, selfID string) error {
+func runServe(cmd *cobra.Command, self envs.SelfProcess) error {
 	cfg, err := loadConfig(cmd)
 	if err != nil {
 		return err
@@ -172,7 +173,7 @@ func runServe(cmd *cobra.Command, selfID string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv, err := server.Build(ctx, cfg, log, server.WithSelfContainerID(selfID))
+	srv, err := server.Build(ctx, cfg, log, server.WithSelfProcess(self))
 	if err != nil {
 		return err
 	}

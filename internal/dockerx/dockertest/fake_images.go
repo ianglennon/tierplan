@@ -99,6 +99,16 @@ func (f *Fake) serveImageInspect(w http.ResponseWriter, r *http.Request, p strin
 		}
 		config["ExposedPorts"] = exposed
 	}
+	if len(fi.Volumes) > 0 {
+		volumes := map[string]struct{}{}
+		for _, v := range fi.Volumes {
+			volumes[v] = struct{}{}
+		}
+		config["Volumes"] = volumes
+	}
+	if fi.Healthcheck != nil {
+		config["Healthcheck"] = fi.Healthcheck
+	}
 	layers := []string{fakeDigest("layer:" + fi.ID)}
 	if fi.Layers != nil {
 		layers = fi.Layers

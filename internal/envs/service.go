@@ -191,7 +191,7 @@ type Service struct {
 
 // NewService returns the registry. dockerHost is the raw DOCKER_HOST setting
 // (empty means the default socket). selfID is TierPlan's own container ID from
-// ReadSelfContainerID, empty when it does not run in a container.
+// ReadSelfProcess, empty when it cannot tell, as outside a container.
 func NewService(s *store.Store, w *audit.Writer, m *Monitor, dockerHost string, selfID string, now func() time.Time) *Service {
 	if now == nil {
 		now = time.Now

@@ -2,12 +2,57 @@
 
 Upgrading TierPlan means replacing the container with one from a newer image and keeping the
 same `/data` volume. Your users, environments, agents, settings and audit history all live in
-that volume, so they carry over. This page covers both `docker run` and compose installs, what
-TierPlan does when it starts on an older database, and how to go back.
+that volume, so they carry over. This page covers `docker run`, compose, a swarm stack and a swarm
+service made by hand, what TierPlan does when it starts on an older database, and how to go back.
+TierPlan never upgrades itself: you run the steps.
 
 TierPlan is on 0.x versions, so a minor release can change behaviour. Read the release notes of
 the version you are moving to before you upgrade, and pin an `X.Y` tag (for example `0.4`)
 rather than a floating tag.
+
+## How TierPlan was installed
+
+The steps depend on how TierPlan was installed. **Settings > About** says which of these is yours,
+under **How TierPlan was installed**:
+
+| Install | About says TierPlan | Steps |
+| --- | --- | --- |
+| `docker run` | runs as a single container | [Upgrade with docker run](#upgrade-with-docker-run) |
+| compose | runs in a Docker Compose project | [Upgrade with compose](#upgrade-with-compose) |
+| a stack | runs as a swarm service from a stack | [Upgrade a swarm stack](#upgrade-a-swarm-stack) |
+| a hand-made swarm service | runs as a swarm service that isn't part of a stack | [Upgrade a swarm service made by hand](#upgrade-a-swarm-service-made-by-hand) |
+| one TierPlan cannot see | is unmanaged, or couldn't read how it was installed | the section for the way you started it |
+
+While a newer release is on offer, About also shows the steps with your own names and the verified
+digest filled in. This page holds the general form, with the names of the documented install
+(`tierplan`). Use your own where they differ.
+
+### Which image to name
+
+- **The tag form**, `ghcr.io/ianglennon/tierplan:0.4`, follows the patch releases of one minor line.
+  The steps below use it, and you change it only for a new minor version.
+- **The digest form**, `ghcr.io/ianglennon/tierplan:X.Y.Z@sha256:DIGEST`, is exactly what TierPlan
+  verified, and About shows it with the digest filled in. It never moves, so you have to change it
+  at every upgrade.
+
+### If About names only the image
+
+About writes no steps when TierPlan cannot see its own install, and also when it could not read the
+data volume. Such a volume can be held in memory, and stopping the container then empties it. So do
+not stop or remove the container until a backup is made and checked: it ended without an error and
+the file is not empty. A data directory under `/dev/shm` is in memory too, and makes About say that
+the Docker engine doesn't know TierPlan's container.
+
+To see what holds `/data`:
+
+```sh
+docker inspect --format '{{json .Mounts}} {{json .HostConfig.Tmpfs}}' tierplan
+docker volume inspect VOLUME
+```
+
+The second command is for a volume the first one names, in place of `VOLUME`. A `local` volume with
+the option `type=tmpfs` or `type=ramfs` is in memory. If the data is in memory, or on no volume or
+bind mount, follow [When you must not replace the container](#when-you-must-not-replace-the-container).
 
 ## Before you upgrade
 
@@ -20,6 +65,10 @@ rather than a floating tag.
    docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan
    ```
 
+   The command waits for a passphrase and shows no prompt. Type at least 16 characters and press
+   Enter. What you type shows on screen. If `TIERPLAN_BACKUP_PASSPHRASE_FILE` is set, it reads that
+   file instead.
+
    A backup does not hold the master key. Also copy `/data/tierplan.key` somewhere safe: the key
    encrypts stored secrets and keys the audit log. If you supply `TIERPLAN_ENCRYPTION_KEY`
    yourself, keep that value too. If your version is older than the one that added
@@ -30,31 +79,380 @@ rather than a floating tag.
 
 ## Upgrade with docker run
 
-Use the same volume and the same environment variables as before. Only the image tag changes.
+The old container is stopped and renamed, not removed, so it stays as your way back. Run these on the
+host where TierPlan runs. `vX.Y.Z` stands for the version you run now, which **Settings > About**
+shows. Have the command of step 6 complete before you run step 3: TierPlan is unavailable from the
+stop until the new container starts.
+
+1. Back up TierPlan:
+
+   ```sh
+   docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan
+   ```
+
+   Check that it ended without an error and that the file is not empty. A backup doesn't hold the
+   master key, so also keep a copy of `tierplan.key` from the data directory, or the
+   `TIERPLAN_ENCRYPTION_KEY` value if you set one.
+
+2. Pull the new image:
+
+   ```sh
+   docker pull ghcr.io/ianglennon/tierplan:0.4
+   ```
+
+3. Stop the old container. Note its restart policy first, which you need to go back:
+   `docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' tierplan`.
+
+   ```sh
+   docker stop tierplan
+   ```
+
+4. Stop the old container from starting again. Without this, Docker can start it again at its own
+   restart, after a reboot for example, on the same data as the new one. Skip the step if the policy
+   is `no`.
+
+   ```sh
+   docker update --restart=no tierplan
+   ```
+
+5. Rename the old container:
+
+   ```sh
+   docker rename tierplan tierplan-vX.Y.Z
+   ```
+
+6. Start the new container. This is the command of the [documented install](../README.md#install):
+
+   ```sh
+   docker run -d --name tierplan --restart unless-stopped \
+     -p 7480:7480 \
+     -v tierplan-data:/data \
+     -v /var/run/docker.sock:/var/run/docker.sock \
+     -v /proc/1/net/route:/host/route:ro \
+     ghcr.io/ianglennon/tierplan:0.4
+   ```
+
+   Before you run it, add what your own install has beyond this one, and change what differs: every
+   environment variable you set (each as a `-e` option), the published ports, the volumes and bind
+   mounts, the network, added groups (`--group-add`), and any other option you used, such as a memory
+   limit, a label, a user or a host name. `/data` has to get the same volume or folder as before, or
+   you get an empty TierPlan:
+   `docker inspect --format '{{json .Mounts}}' tierplan-vX.Y.Z` shows it. An anonymous volume, whose
+   name is a long row of letters and digits, carries over when you name it: `-v NAME:/data`.
+
+   Where About could not fill in the value of a variable, its command holds
+   `"${SET_NAME?type the value of NAME}"` for it, and the shell stops there. Replace that part, its
+   double quotes included, with the value in single quotes: `-e NAME='value'`. Left in the double
+   quotes, a `$` or a backquote of the value would be expanded by the shell, with no message. A `'`
+   inside the value is written `'\''`, and an empty value `''`.
+
+   About writes this command from what it can read of your container, and lists what it could not
+   write. It cannot tell that a MAC address was chosen by hand (`--mac-address`), so it does not name
+   one. With `--network host` it lists `--hostname` although you may not have set it. It does not
+   name `--log-driver json-file` on a daemon whose default is another driver: add it yourself.
+
+   What it lists is yours to add before you run the command. Three of the names need a word:
+
+   - `--mount volume-subpath`: a mount of one folder of a volume gets no line in the command, because
+     `-v` would mount the whole volume. Add it, as
+     `--mount type=volume,source=VOLUME,target=/data,volume-subpath=FOLDER` with your own names and
+     path. Without it the new container does not get what was there.
+   - `--env`: an `-e NAME` without `=`, which takes away a variable that the image sets.
+   - `--network`: the old container was taken off the default network, and the command attaches it
+     again. Undo that afterwards with `docker network disconnect bridge tierplan`.
+
+   A container that `docker compose run` made reads as a single container too, so About shows these
+   steps for it and not the compose ones.
+
+7. If the old container was on more than one network, connect each of the others, with its name in
+   place of `NETWORK`:
+
+   ```sh
+   docker network connect NETWORK tierplan
+   ```
+
+8. Check that it started, and look for errors:
+
+   ```sh
+   docker logs --tail 100 tierplan
+   ```
+
+When the new version works, you can remove the old container, `tierplan-vX.Y.Z`, with `docker rm`.
+Don't add `-v`.
+
+### Going back
+
+An older TierPlan won't start on a database that a newer one has changed. First stop the new
+container, keep it from starting again and move it out of the way:
 
 ```sh
-docker pull ghcr.io/ianglennon/tierplan:0.4
-docker rm -f tierplan
-docker run -d --name tierplan ... -v tierplan:/data ghcr.io/ianglennon/tierplan:0.4
+docker stop tierplan
+docker update --restart=no tierplan
+docker rename tierplan tierplan-new
 ```
 
-Replace `...` with the flags you used the first time (the published port, the Docker socket
-mount, your environment variables). Then check `docker logs tierplan` and confirm TierPlan
-started without an error.
+About says to remove the new container instead. Either frees the name; a renamed one keeps its logs.
+Then restore the database snapshot, as in [Rolling back](#rolling-back). Then give the old container
+its name and its restart policy back, the one you noted in step 3 (leave that line out if it was
+`no`), and start it:
 
-A volume that is not named or bind-mounted is lost when the old container is removed. Make sure
-`/data` is a named volume or a bind mount before you run `docker rm`.
+```sh
+docker rename tierplan-vX.Y.Z tierplan
+docker update --restart=unless-stopped tierplan
+docker start tierplan
+```
 
 ## Upgrade with compose
 
-Change the image tag in your compose file, then:
+Run these on the host where TierPlan runs, in the folder that holds your compose file. If you started
+the project with `-p`, `-f` or `--env-file`, give the same options to every `docker compose` command:
+without your environment file compose puts empty values in place of its variables. About writes the
+options it can read.
 
-```sh
-docker compose pull
-docker compose up -d
-```
+1. Back up TierPlan, with your container's name (`docker compose ps` shows it):
 
-Compose recreates the container on the same volume. Check `docker compose logs tierplan`.
+   ```sh
+   docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan
+   ```
+
+   Check that it ended without an error and that the file is not empty. A backup doesn't hold the
+   master key, so also keep a copy of `tierplan.key` from the data directory, or the
+   `TIERPLAN_ENCRYPTION_KEY` value if you set one.
+
+2. In your compose file, change only the image line of the `tierplan` service:
+
+   ```yaml
+   image: ghcr.io/ianglennon/tierplan:0.4
+   ```
+
+3. Pull the new image:
+
+   ```sh
+   docker compose pull tierplan
+   ```
+
+4. Start the new version. Compose recreates the container on the same volume, and TierPlan is
+   unavailable for a short time:
+
+   ```sh
+   docker compose up -d --no-deps tierplan
+   ```
+
+   `--no-deps` touches TierPlan's service only: without it compose could also recreate a service that
+   TierPlan depends on.
+
+5. Check that it started, and look for errors:
+
+   ```sh
+   docker compose logs --tail 100 tierplan
+   ```
+
+If the data is on an anonymous volume, don't run `docker compose down` and don't use
+`--renew-anon-volumes`, or the new container won't get the data.
+
+### Going back
+
+An older TierPlan won't start on a database that a newer one has changed. Stop TierPlan with
+`docker compose stop tierplan`, restore the database snapshot, as in [Rolling back](#rolling-back),
+then put the old image back in the compose file, by its exact version (`X.Y.Z`) or digest, and run
+steps 3 and 4 again.
+
+## Upgrade a swarm stack
+
+The names are those of the stack file in [install-in-swarm.md](install-in-swarm.md): the stack is
+`tierplan` and the service `tierplan_tierplan`.
+
+1. Back up TierPlan, on the node where it runs. The command finds the running task:
+
+   ```sh
+   docker exec -i "$(docker ps -q --filter label=com.docker.swarm.service.name=tierplan_tierplan --filter status=running)" tierplan backup --out - > tierplan-backup.tierplan
+   ```
+
+   Check that it ended without an error and that the file is not empty. A backup doesn't hold the
+   master key, so also keep a copy of `tierplan.key` from the data directory, or the
+   `TIERPLAN_ENCRYPTION_KEY` value if you set one.
+
+2. In your stack file, change only the image line of the `tierplan` service:
+
+   ```yaml
+   image: ghcr.io/ianglennon/tierplan:0.4
+   ```
+
+3. Deploy the stack, on a manager, with the path of your stack file in place of `STACK_FILE`.
+   Before you run step 3, check that a placement constraint keeps the service on TierPlan's node,
+   unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan
+   on another node, with an empty volume.
+
+   ```sh
+   docker stack deploy -c STACK_FILE tierplan
+   ```
+
+   Keep the update order in the file at `stop-first`, so that two TierPlans never share the
+   database. Add `--with-registry-auth` if you deploy with it. The whole file is deployed, so set
+   the environment variables it reads as you did before. TierPlan is unavailable for a short time.
+
+4. Check that it started, on a manager:
+
+   ```sh
+   docker service logs --tail 100 tierplan_tierplan
+   ```
+
+### Going back
+
+An older TierPlan won't start on a database that a newer one has changed. Stop TierPlan with
+`docker service scale tierplan_tierplan=0` on a manager (swarm replaces a task that you stop by
+hand), restore the database snapshot on TierPlan's node, as in [Rolling back](#rolling-back), then put
+the old image back in the stack file, by its exact version (`X.Y.Z`) or digest, and deploy again.
+
+## Upgrade a swarm service made by hand
+
+For a service made with `docker service create`, here called `tierplan`. Use your service's name.
+
+1. Back up TierPlan, on the node where it runs. The command finds the running task:
+
+   ```sh
+   docker exec -i "$(docker ps -q --filter label=com.docker.swarm.service.name=tierplan --filter status=running)" tierplan backup --out - > tierplan-backup.tierplan
+   ```
+
+   Check that it ended without an error and that the file is not empty. A backup doesn't hold the
+   master key, so also keep a copy of `tierplan.key` from the data directory, or the
+   `TIERPLAN_ENCRYPTION_KEY` value if you set one.
+
+2. Update the service, on a manager. TierPlan is unavailable for a short time.
+   Before you run step 2, check that a placement constraint keeps the service on TierPlan's node,
+   unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan
+   on another node, with an empty volume.
+
+   ```sh
+   docker service update --update-order stop-first --image ghcr.io/ianglennon/tierplan:0.4 tierplan
+   ```
+
+   `--update-order stop-first` stops the old task before the new one starts, whatever the service is
+   set to. Without it two TierPlans could share the database. Add `--with-registry-auth` if the node
+   needs your login to pull.
+
+3. Check that it started, on a manager:
+
+   ```sh
+   docker service logs --tail 100 tierplan
+   ```
+
+### Going back
+
+An older TierPlan won't start on a database that a newer one has changed. Stop TierPlan with
+`docker service scale tierplan=0` on a manager, restore the database snapshot on TierPlan's node, as
+in [Rolling back](#rolling-back), then run the update of step 2 with the old image, by its exact
+version (`X.Y.Z`) or digest, and start it with `docker service scale tierplan=1`.
+
+## When you must not replace the container
+
+An upgrade replaces the container. About shows no step that stops or updates anything when that would
+lose something:
+
+- the data directory, `/data` or `TIERPLAN_DATA_DIR`, is on no volume or bind mount;
+- it is in memory: a `--tmpfs` mount, or a `local` volume created with `type=tmpfs` or `type=ramfs`;
+- on a swarm, it is on an anonymous volume, which a new task does not get. With `docker run` an
+  anonymous volume carries over by its name, as in [Upgrade with docker run](#upgrade-with-docker-run);
+- the container was started with `--rm`, so stopping it deletes it and there is no way back.
+
+In the first three cases a new container would not have the data. With `--rm` alone it can have it.
+Its data on a named volume or a bind mount stays, but the container itself is gone
+once it is stopped.
+
+A folder of the host that is itself on tmpfs reads as supported, because an upgrade keeps the data. A
+reboot of the host does not: move such a folder to a disk.
+
+Don't replace such a container. Save the data, start a new install and restore it there.
+
+1. Back up TierPlan while it runs. On a swarm, use the backup command of your section above, which
+   finds the running task.
+
+   ```sh
+   docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan
+   ```
+
+   Check that it ended without an error and that the file is not empty. A backup doesn't hold the
+   master key, so also keep a copy of `tierplan.key` from the data directory, or the
+   `TIERPLAN_ENCRYPTION_KEY` value if you set one.
+
+   Copy the key file out now too, before the old container is stopped: where a new container would
+   not have the data directory, the key is lost with it. On a swarm, use the name of the task's
+   container, which `docker ps` shows, and with `TIERPLAN_DATA_DIR` set, that folder in place of
+   `/data`:
+
+   ```sh
+   docker cp tierplan:/data/tierplan.key ./tierplan.key
+   ```
+
+   `docker cp` cannot read a `--tmpfs` mount. For one, run this on the host instead:
+
+   ```sh
+   sudo cp "/proc/$(docker inspect --format '{{.State.Pid}}' tierplan)/root/data/tierplan.key" ./tierplan.key
+   ```
+
+   The two files are for different things. The backup file opens with its passphrase and is restored
+   under the new install's own key: it restores without the old key. The old key is what opens a copy
+   of the old database or an older snapshot. Keep it as safe as the backup, or safer.
+
+2. Check both files: the backup ended without an error and is not empty, and the key file is there.
+   With `TIERPLAN_ENCRYPTION_KEY` there is no key file, and you keep that value.
+
+3. Start a new install the way you started the first one, with a new, empty named volume on `/data`:
+   setup, which offers the restore, is shown only where there is no data yet. To use the
+   same name and port, stop the old install first, but only after step 2. A `--rm` container is gone
+   once stopped. Any other one you also keep from starting again, with
+   `docker update --restart=no tierplan`, and rename, so that the new one can take its name.
+
+   On a swarm, don't stop the task's container, because swarm starts another one. Scale the old
+   service to 0 on a manager instead: `docker service scale SERVICE=0`, where `SERVICE` is
+   `tierplan_tierplan` for the stack of [Install in a swarm](install-in-swarm.md).
+
+4. Open the new install and choose **Restore from a backup** during setup
+   ([Restoring a backup](backup.md#restoring)). Then see
+   [After a restore: agents](backup.md#after-a-restore-agents).
+
+## One-click updates and readiness
+
+This version of TierPlan updates nothing by itself: you upgrade with the steps above. **Settings >
+About** already says whether your install could be updated in one click, and what would stop an
+update right now.
+
+### What a one-click update needs
+
+About lists every reason that applies. On a swarm worker TierPlan cannot read its own service, so
+there can be more reasons than it lists, and when something could not be read it says that it can't
+tell.
+
+| Reason | What is in the way | What to do |
+| --- | --- | --- |
+| `unmanaged` | TierPlan can't find its own container: it is not in a container, there is no Docker socket, or the engine does not know it (Kubernetes, Podman, another container's network, a data directory under `/dev/shm`) | Run TierPlan from its image with Docker or a swarm, with the socket of the engine that runs it |
+| `swarm_worker` | TierPlan runs on a swarm worker, and only a manager can update a service | Take a backup and restore it into a service pinned to a manager |
+| `swarm_replicas` | The service is not a replicated one with exactly 1 replica. The database allows one writer | Run it as a replicated service with 1 replica |
+| `swarm_not_pinned` | No placement constraint names TierPlan's node alone. Two constraints that name it only together do not count | Add one that does, such as `node.hostname == NODE-HOSTNAME`, or a label only that node has |
+| `auto_remove` | The container was started with `--rm`, so there would be no way back | [Back it up and start it again](#when-you-must-not-replace-the-container) without `--rm` |
+| `data_not_mounted` | The data directory is on no volume or bind mount | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
+| `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` or `type=ramfs` | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
+| `data_anonymous` | The data directory is on an anonymous volume, which is easy to lose | Restore a backup into an install with a named volume |
+
+### The readiness checks
+
+**Update readiness** makes five checks when you open the page and when you choose **Check again**.
+Reading them changes nothing on the host
+(see [threat-model.md](threat-model.md)). A check that could not be made counts as not ready.
+
+| Check | It passes when | When it does not |
+| --- | --- | --- |
+| `socket` | TierPlan can write to the Docker socket and the engine answers | Give TierPlan's user the socket's group (`TIERPLAN_DOCKER_GID`), let a socket proxy allow write requests, mount the socket or set `DOCKER_HOST`, or check that Docker runs |
+| `space` | The volume of the data directory has enough room free | Free up space there, or make the volume larger |
+| `idle` | No job, change to a stack or environment, restore, certificate order or agent update is in progress | Wait for it to finish. Starting or stopping a container is not counted |
+| `verified` | The offered release is verified | Choose **Check now** under **TierPlan updates**. With no release on offer it cannot be checked |
+| `pulled` | The host TierPlan runs on has the image with exactly the verified digest. A tag alone does not count | Run the `docker pull` command About shows, on that host (on a swarm, on TierPlan's node). TierPlan does not download it |
+
+The space check asks for three times the database, with its write-ahead log, to be free. One is for
+the snapshot an update writes itself. Two are for the new version, which needs twice the database's
+size free when it [starts on an older database](#what-happens-on-start) and refuses to start without
+it, by which time the old one has stopped. `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP` does not change this
+check.
 
 ## What happens on start
 
@@ -177,14 +575,47 @@ new version. Earlier versions of TierPlan did not contact anything for this.
 Downgrades are refused by design. A database written by a newer TierPlan stops an older one at
 startup, naming both schema versions and the newest snapshot. There are no down-migrations.
 
+TierPlan writes a snapshot only when a new version changes the database. It is named
+`tierplan-vX.Y.Z-<date>T<time>Z.db`, where `vX.Y.Z` is the version you go back to and the time is in
+UTC. `/data/backups` holds other files too: your scheduled and manual backups (`*.tierplan`) and the
+`prerestore-*` copies a restore makes. Never copy one of those over the database. The older version
+that refuses to start names the newest snapshot, which is not always the one to take.
+
 To go back to the older version:
 
-1. Stop the container.
-2. Move the newest snapshot over the database: copy the newest file in `/data/backups` to
-   `/data/tierplan.db`.
-3. Delete `/data/tierplan.db-wal` and `/data/tierplan.db-shm` if they exist, so SQLite does not
-   replay the newer database's write-ahead log over the restored file.
-4. Start the older image on the same volume.
+1. Stop TierPlan. With `docker run` or compose, stop the container. On a swarm, scale the service to 0
+   instead, or swarm starts a new task.
+2. The image has no shell, so work on its files from a second container on the same host. List them,
+   where `tierplan` is the name of a stopped TierPlan container that has the volume. `docker ps -a`
+   shows it, and after an upgrade with `docker run` it is `tierplan-vX.Y.Z`:
+
+   ```sh
+   docker run --rm --volumes-from tierplan alpine ls -l /data/backups
+   ```
+
+   If no such container is left, mount the volume by its name, with `-v NAME:/data` in place of
+   `--volumes-from tierplan`.
+
+3. Choose the snapshot that names the version you go back to and whose time is that of your upgrade.
+   If there are several from your upgrade, take the oldest: a new version that fails to start writes
+   another one at each restart, and only the newest three are kept.
+4. Copy it over the database, with its name in place of `SNAPSHOT`, and delete the write-ahead log,
+   so that SQLite does not replay the newer database's log over the restored file:
+
+   ```sh
+   docker run --rm --volumes-from tierplan alpine sh -c \
+     'cp /data/backups/SNAPSHOT /data/tierplan.db && rm -f /data/tierplan.db-wal /data/tierplan.db-shm'
+   ```
+
+5. Start the older image on the same volume.
+
+With `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` no snapshot is written. If your upgrade left none, start
+the older version on the database as it is. If the older version refuses to start, with a snapshot
+copied back or without one, start it on a new, empty volume and restore the backup you took before
+the upgrade. That is the case after an upgrade without a snapshot that changed the database, and
+where the new version failed so often that the snapshot from before it is no longer among the three.
+
+With `TIERPLAN_DATA_DIR` set, use that folder in place of `/data`.
 
 Anything saved after the upgrade started is lost by a rollback, because the snapshot predates
 it. Keep `/data/tierplan.key` as it was. If you rotated the master key after the upgrade, the
@@ -270,10 +701,17 @@ In **Settings > About**, switch off **Check for new TierPlan releases**. A check
 stopped, nothing more is contacted, the notice leaves the bell and no earlier result is shown.
 
 To have it off before TierPlan starts for the first time, or to keep the switch from being changed
-in the UI, set the environment variable. With `docker run`:
+in the UI, set the environment variable. With `docker run`, add it to your command, as here to the
+one of the documented install:
 
 ```sh
-docker run -d --name tierplan -e TIERPLAN_RELEASE_CHECK=off ... -v tierplan:/data ghcr.io/ianglennon/tierplan:X.Y
+docker run -d --name tierplan --restart unless-stopped \
+  -e TIERPLAN_RELEASE_CHECK=off \
+  -p 7480:7480 \
+  -v tierplan-data:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /proc/1/net/route:/host/route:ro \
+  ghcr.io/ianglennon/tierplan:0.4
 ```
 
 With compose, or a swarm stack file:

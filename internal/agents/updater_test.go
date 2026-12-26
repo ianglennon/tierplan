@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/tunnel"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
@@ -670,4 +671,63 @@ func TestUpdaterManualUpdateIsNeededOnlyWhenTierPlanCannotDoItForTheAdmin(t *tes
 			t.Errorf("%s: ManualUpdateNeeded = %v, want %v", c.name, got, c.want)
 		}
 	}
+}
+
+// TestUpdaterPending: the updates and removals that are not answered yet, as a number only.
+func TestUpdaterPending(t *testing.T) {
+	pending := func(t *testing.T, r *updRig, when string, want int) {
+		t.Helper()
+		if got := r.upd.Pending(); got != want {
+			t.Errorf("Pending() %s = %d, want %d", when, got, want)
+		}
+	}
+
+	t.Run("a swarm update counts once", func(t *testing.T) {
+		r := newUpdRig(t, "v0.2.1")
+		pending(t, r, "before any update", 0)
+		r.leader("m1")
+		r.connect(r.manager("m1", "0.2.0"), r.manager("m2", "0.2.0"), r.worker("w1", "0.2.0"))
+		pending(t, r, "with three agents in one update", 1)
+		r.upd.OnConnected(r.manager("m2", "0.2.1"))
+		r.upd.OnConnected(r.worker("w1", "0.2.1"))
+		pending(t, r, "with one of the three still to come back", 1)
+		r.upd.OnConnected(r.manager("m1", "0.2.1"))
+		pending(t, r, "when all are back", 0)
+	})
+
+	t.Run("a failed update does not count", func(t *testing.T) {
+		r := newUpdRig(t, "v0.2.1")
+		r.connect(r.standalone("a1", "0.2.0", true), r.standalone("a2", "0.2.0", true))
+		pending(t, r, "with two standalone updates", 2)
+		r.upd.HandleResult("a1", wire.UpdateResult{T: wire.TypeUpdateResult, ID: r.hub.sent[0].Msg.ID, Error: "update_failed"})
+		if s := r.state("a1"); s != "failed:update_failed" {
+			t.Fatalf("state of a1 = %q, want failed:update_failed", s)
+		}
+		pending(t, r, "after one failed", 1)
+	})
+
+	t.Run("removals count until they end", func(t *testing.T) {
+		r := newUpdRig(t, "v0.2.1")
+		r.connect(r.standalone("a0", "0.2.0", true))
+		r.hub.set(r.env, r.standalone("a1", "0.2.1", true), r.standalone("a2", "0.2.1", true))
+		type removal struct {
+			agent string
+			msg   wire.Uninstall
+		}
+		sent := make(chan removal, 2)
+		r.hub.onUninstall = func(agentID string, msg wire.Uninstall) { sent <- removal{agentID, msg} }
+		done := make(chan []string, 1)
+		// The timeout is longer than the shared deadline: only the answers end the call.
+		go func() { done <- r.upd.UninstallAll(r.ctx, admin, r.env, "", "", 10*time.Minute) }()
+		first := testsupport.Await(t, "the first uninstall to be sent", sent)
+		second := testsupport.Await(t, "the second uninstall to be sent", sent)
+		pending(t, r, "with an update and two removals unanswered", 3)
+		for _, s := range []removal{first, second} {
+			r.upd.HandleResult(s.agent, wire.UpdateResult{T: wire.TypeUpdateResult, ID: s.msg.ID, OK: true})
+		}
+		testsupport.Await(t, "UninstallAll to return once both answered", done)
+		pending(t, r, "after both removals ended", 1)
+		r.upd.OnConnected(r.standalone("a0", "0.2.1", true))
+		pending(t, r, "after the update ended", 0)
+	})
 }

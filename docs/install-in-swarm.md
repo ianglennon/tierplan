@@ -117,7 +117,7 @@ Then add the lines above, deploy again, and turn ingress on. TierPlan takes the 
 
 3. Open `https://NODE-HOSTNAME:7480` and claim the new instance, as in [First run](../README.md#first-run). The setup token is in the service log: `docker service logs tierplan_tierplan`.
 
-The stack is called `tierplan` here, so the service is `tierplan_tierplan`. To update TierPlan later, change the tag in the file and run the same `docker stack deploy` command again. The old task stops first, then the new one starts, on the same volume. See [docs/upgrade.md](upgrade.md).
+The stack is called `tierplan` here, so the service is `tierplan_tierplan`. To update TierPlan later, change the tag in the file and run the same `docker stack deploy` command again. The old task stops first, then the new one starts, on the same volume. Take a backup first: the steps are in [Upgrade a swarm stack](upgrade.md#upgrade-a-swarm-stack).
 
 While TierPlan restarts it cannot answer, and the swarm holds traffic back from the new task until the task's health check passes. The TierPlan image asks its health check every second while it starts. On Docker Engine 25 and later, TierPlan's own route and the direct address answer again about a second after TierPlan is ready. Engine 24 ignores that setting of the image, so there the swarm can keep holding traffic back until the first health probe, which comes 30 seconds after the task starts. The stack file needs no setting for this.
 
@@ -162,6 +162,8 @@ Do it in this order:
 | A worker | Through the socket | Through the manager agents. A worker's socket cannot answer them |
 
 A promotion or a demotion of the node is picked up on the next probe. You do not fold again.
+
+On a worker TierPlan cannot read its own service, so it does not offer a one-click update there: see [One-click updates and readiness](upgrade.md#one-click-updates-and-readiness).
 
 ## What not to do
 

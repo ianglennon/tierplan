@@ -119,3 +119,11 @@ func (l *Locks) Held(envID string) (Holder, bool) {
 	cur, ok := l.held[envID]
 	return cur.holder, ok
 }
+
+// Count is how many environments are locked. It names none of them, so that it can be told to
+// somebody who may not see them.
+func (l *Locks) Count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.held)
+}
