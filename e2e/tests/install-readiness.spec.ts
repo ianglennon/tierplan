@@ -114,7 +114,7 @@ const RUN_COMMAND = [
   IMAGE,
 ].join(" \\\n  ");
 
-const BACKUP = "docker exec -i tierplan tierplan backup create --out - > tierplan-backup.tierplan";
+const BACKUP = "docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan";
 
 const DOCKER_RUN = install({
   manual: {
@@ -156,13 +156,10 @@ const COMPOSE = install({
   ]),
 });
 
+// Reasons that leave the steps of an update: a new task has the data, if it starts on the right node.
 const swarmCapability = {
   verdict: "no",
-  reasons: [
-    reason("swarm_replicas"),
-    reason("swarm_not_pinned", { node: NODE }),
-    reason("data_not_mounted", { dir: LONG_PATH }),
-  ],
+  reasons: [reason("swarm_replicas"), reason("swarm_not_pinned", { node: NODE })],
   partial: false,
 };
 const STACK = install({
@@ -348,6 +345,45 @@ async function expectCopyButtons(page: Page, section: Locator, count: number): P
   }
 }
 
+// The lines of the box above the steps of a swarm service that the update could move (CR-C1).
+const PIN = "Without one, swarm can start the new TierPlan on another node, with an empty volume.";
+const SWARM_LINES = [
+  {
+    what: "a stack that isn't pinned",
+    body: STACK,
+    lines: [
+      "Before you run step 3, make it a replicated service with 1 replica. TierPlan's database allows one writer.",
+      `Before you run step 3, add a placement constraint that keeps the service on ${NODE}, unless its volume is one that every node can reach. ${PIN}`,
+    ],
+  },
+  {
+    what: "a service seen from a worker",
+    body: SERVICE,
+    lines: [
+      `Before you run step 2, check that a placement constraint keeps the service on ${NODE}, unless its volume is one that every node can reach. ${PIN}`,
+    ],
+  },
+];
+
+for (const { what, body, lines } of SWARM_LINES) {
+  test(`${what} is warned about on a 375px screen, before the steps`, async ({ page }) => {
+    await answer(page, { install: () => body });
+    await page.goto(at("/settings/about"));
+    const section = installSection(page);
+    const steps = section.getByRole("heading", { name: `Update by hand to ${VERSION}` });
+    await expect(steps).toBeVisible();
+    const first = await section.locator("pre").first().boundingBox();
+    for (const line of lines) {
+      const said = section.getByText(line, { exact: true });
+      await expectWhole(said, `${what}: the warning`);
+      expect((await said.boundingBox())?.y, `${what}: above the first command`).toBeLessThan(
+        first?.y ?? 0,
+      );
+    }
+    await expectNoSidewaysScroll(page, what);
+  });
+}
+
 // The install section with one answer: it fits, and everything in it can be reached.
 async function expectInstallFits(
   page: Page,
@@ -376,6 +412,7 @@ test("the mocked answers have the fields of the API", () => {
     type?: string;
     items?: Schema;
     properties?: Record<string, Schema>;
+    description?: string;
   }
   const api = JSON.parse(readFileSync(resolve(ROOT, "openapi.json"), "utf8")) as {
     components: { schemas: Record<string, Schema> };
@@ -383,7 +420,24 @@ test("the mocked answers have the fields of the API", () => {
   const schemaOf = (ref: string): Schema =>
     api.components.schemas[ref.replace("#/components/schemas/", "")] ?? {};
 
-  // compare notes every object whose keys are not those of its schema, at any depth.
+  // The fields that hold one of a list of words, which the schema's description names. The API has
+  // no enum for them.
+  const CODED = new Set([
+    "block",
+    "code",
+    "id",
+    "kind",
+    "noCommand",
+    "noTarget",
+    "reason",
+    "role",
+    "shape",
+    "state",
+    "verdict",
+  ]);
+
+  // compare notes every object whose keys are not those of its schema, at any depth, and every
+  // word of a coded field that its schema does not name.
   const wrong: string[] = [];
   const compare = (value: unknown, schema: Schema, path: string): void => {
     if (schema.$ref) {
@@ -409,7 +463,13 @@ test("the mocked answers have the fields of the API", () => {
     const keys = Object.keys(value).sort();
     if (keys.join() !== fields.join()) wrong.push(`${path}: ${keys} is not ${fields}`);
     for (const [key, item] of Object.entries(value)) {
-      compare(item, schema.properties?.[key] ?? {}, `${path}.${key}`);
+      const field = schema.properties?.[key] ?? {};
+      if (CODED.has(key) && typeof item === "string" && item !== "") {
+        if (!new RegExp(`\\b${item}\\b`).test(field.description ?? "")) {
+          wrong.push(`${path}.${key}: the API does not name "${item}"`);
+        }
+      }
+      compare(item, field, `${path}.${key}`);
     }
   };
 
@@ -428,6 +488,24 @@ test("the mocked answers have the fields of the API", () => {
     compare(body, schemaOf(name), name);
   }
   expect(wrong).toEqual([]);
+});
+
+// The block of the manual follows from the reasons, as the server chooses it (D-37): a new install
+// where a new container would not have the data, and where the container was started with --rm.
+test("the mocked answers are ones the server gives", () => {
+  for (const body of [DOCKER_RUN, COMPOSE, STACK, SERVICE, DATA_LOSS]) {
+    const swarm = body.shape.startsWith("swarm_");
+    const fresh = body.capability.reasons.some(({ code }) =>
+      code === "data_anonymous"
+        ? swarm
+        : ["auto_remove", "data_not_mounted", "data_tmpfs"].includes(code),
+    );
+    expect(body.manual?.block, `${body.shape}: the block`).toBe(fresh ? "fresh_install" : "update");
+  }
+  const written = readFileSync(resolve(ROOT, "internal/selfupdate/command.go"), "utf8");
+  expect(written, "the backup command is the server's").toContain(
+    BACKUP.replace("docker exec -i tierplan ", ""),
+  );
 });
 
 test("a docker run install with a long command fits a 375px screen", async ({ page }) => {
@@ -575,7 +653,10 @@ test("the test server reads itself as unknown to its engine, with no error", asy
   );
   const ready = readinessSection(page);
   await expect(ready).toContainText("There's nothing to update to.");
-  await expect(ready.getByRole("listitem").filter({ hasText: /./ })).not.toHaveCount(0);
+  // All five checks, the ones that passed too (D-16).
+  await expect(
+    ready.getByRole("listitem").filter({ hasText: /^(Failed|Not checked|Passed):/ }),
+  ).toHaveCount(5);
   for (const section of [shape, ready]) {
     await expect(section.getByRole("alert")).toHaveCount(0);
   }
