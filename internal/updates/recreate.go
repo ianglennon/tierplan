@@ -6,6 +6,7 @@ package updates
 import (
 	"bytes"
 	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -148,10 +149,12 @@ func RecreateSpec(old container.InspectResponse, image string) (cfg *container.C
 
 // reattachAnonymousVolumes turns each volume the old container holds without having been asked
 // for it by a bind or a mount into an explicit mount of that same volume, and takes its target
-// off cfg.Volumes. A volume the container reaches through VolumesFrom is not in Config.Volumes
-// and is left to VolumesFrom. cfg and host are copies of the old container's: only the map and
-// the slice that change are cloned.
+// off cfg.Volumes. A mount that asked for a volume without naming one is given the name of the
+// volume it got, since as it is it would make a new, empty one. A volume the container reaches
+// through VolumesFrom is not in Config.Volumes and is left to VolumesFrom. cfg and host are
+// copies of the old container's: only the map and the slice that change are cloned.
 func reattachAnonymousVolumes(old container.InspectResponse, cfg *container.Config, host *container.HostConfig) {
+	nameUnnamedMounts(old, host)
 	asked := map[string]bool{}
 	for _, b := range host.Binds {
 		if t, ok := bindTarget(b); ok {
@@ -174,6 +177,27 @@ func reattachAnonymousVolumes(old container.InspectResponse, cfg *container.Conf
 		})
 		delete(cfg.Volumes, mp.Destination)
 		asked[mp.Destination] = true
+	}
+}
+
+// nameUnnamedMounts puts into each volume mount of host that names no volume the name of the one the old container has
+// at its target (--mount type=volume,target=/data).
+func nameUnnamedMounts(old container.InspectResponse, host *container.HostConfig) {
+	cloned := false
+	for i, m := range host.Mounts {
+		if m.Type != mount.TypeVolume || m.Source != "" {
+			continue
+		}
+		at := slices.IndexFunc(old.Mounts, func(mp container.MountPoint) bool {
+			return mp.Type == mount.TypeVolume && mp.Name != "" && path.Clean(mp.Destination) == path.Clean(m.Target)
+		})
+		if at < 0 {
+			continue
+		}
+		if !cloned {
+			host.Mounts, cloned = slices.Clone(host.Mounts), true
+		}
+		host.Mounts[i].Source = old.Mounts[at].Name
 	}
 }
 
