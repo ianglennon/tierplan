@@ -817,23 +817,32 @@ describe("How TierPlan was installed: going back", () => {
   });
 
   // TierPlan is stopped before the snapshot is copied over its database (docs/upgrade.md, Rolling back).
+  // The commands above start with the backup, which run again with TierPlan stopped would empty the
+  // file it wrote before the upgrade, and a floating tag is not the old version (WR-C5).
+  it("asks compose for the pull and up commands only", async () => {
+    await drawn(COMPOSE);
+    const said = afterSteps().join(" ");
+    expect(said).not.toContain("the same commands");
+    expect(said).not.toContain("old image line");
+  });
+
   it.each([
     [
       "compose",
       COMPOSE,
-      `${OLDER} Stop TierPlan with docker stop ops-tierplan-1, restore the database snapshot, then put the old image line back and run the same commands. See Rolling back (opens in a new tab).`,
+      `${OLDER} Stop TierPlan with docker stop ops-tierplan-1, restore the database snapshot, then set the image line to the old version, by its exact number or digest, and run the pull and up commands again. See Rolling back (opens in a new tab).`,
       ["docker stop ops-tierplan-1"],
     ],
     [
       "a stack",
       STACK,
-      `${OLDER} Scale the service to 0 on a manager with docker service scale infra_tierplan=0, restore the database snapshot, then put the old image line back and deploy again. See Rolling back (opens in a new tab).`,
+      `${OLDER} Scale the service to 0 on a manager with docker service scale infra_tierplan=0, restore the database snapshot, then set the image line to the old version, by its exact number or digest, and deploy again. See Rolling back (opens in a new tab).`,
       ["docker service scale infra_tierplan=0"],
     ],
     [
       "a service made by hand",
       SERVICE,
-      `${OLDER} Scale the service to 0 on a manager with docker service scale tierplan=0, restore the database snapshot, update the service back to the old image, then scale it to 1 with docker service scale tierplan=1. See Rolling back (opens in a new tab).`,
+      `${OLDER} Scale the service to 0 on a manager with docker service scale tierplan=0, restore the database snapshot, update the service to the old version, by its exact number or digest, then scale it to 1 with docker service scale tierplan=1. See Rolling back (opens in a new tab).`,
       ["docker service scale tierplan=0", "docker service scale tierplan=1"],
     ],
   ])("says it in one paragraph for %s", async (_shape, body, sentence, commands) => {

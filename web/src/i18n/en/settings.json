@@ -441,9 +441,9 @@
             "down": "docker service scale {{service}}=0",
             "up": "docker service scale {{service}}=1"
           },
-          "compose": "An older TierPlan won't start on a database that a newer one has changed. Stop TierPlan with {{stop}}, restore the database snapshot, then put the old image line back and run the same commands. See {{link}}.",
-          "swarm_stack": "An older TierPlan won't start on a database that a newer one has changed. Scale the service to 0 on a manager with {{down}}, restore the database snapshot, then put the old image line back and deploy again. See {{link}}.",
-          "swarm_service": "An older TierPlan won't start on a database that a newer one has changed. Scale the service to 0 on a manager with {{down}}, restore the database snapshot, update the service back to the old image, then scale it to 1 with {{up}}. See {{link}}."
+          "compose": "An older TierPlan won't start on a database that a newer one has changed. Stop TierPlan with {{stop}}, restore the database snapshot, then set the image line to the old version, by its exact number or digest, and run the pull and up commands again. See {{link}}.",
+          "swarm_stack": "An older TierPlan won't start on a database that a newer one has changed. Scale the service to 0 on a manager with {{down}}, restore the database snapshot, then set the image line to the old version, by its exact number or digest, and deploy again. See {{link}}.",
+          "swarm_service": "An older TierPlan won't start on a database that a newer one has changed. Scale the service to 0 on a manager with {{down}}, restore the database snapshot, update the service to the old version, by its exact number or digest, then scale it to 1 with {{up}}. See {{link}}."
         },
         "noCommand": {
           "up_to_date": "There's no manual command, because TierPlan is up to date.",
