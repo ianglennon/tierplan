@@ -855,3 +855,39 @@ func TestDocsUpgradeSaysRamfsIsMemory(t *testing.T) {
 		t.Error("known bad: a page that leaves ramfs out was accepted")
 	}
 }
+
+// checkSaysHowTierPlanFindsItself reports a Phase 51 section of the threat model that does not say how the container
+// the engine answered with is checked, or what counts as work in progress.
+func checkSaysHowTierPlanFindsItself(doc string) []string {
+	const section = "What Phase 51 adds: the install shape and update readiness"
+	words := docWords(guideSection(doc, section))
+	var bad []string
+	for _, phrase := range []string{
+		"`<name>/_data`",
+		"with a `HEAD` request",
+		"creates and changes nothing",
+		"the rule of the names applies",
+		"the same size and time reads as the same",
+		"**What counts as work in progress.**",
+		"a drain that moves the virtual IP first",
+		"a restore, from the moment it is applied",
+		"`HEAD /containers/{id}/archive`",
+	} {
+		if !strings.Contains(words, phrase) {
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", section, phrase))
+		}
+	}
+	return bad
+}
+
+// TestDocsThreatModelOwnContainer: the page says it.
+func TestDocsThreatModelOwnContainer(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "threat-model.md")
+	for _, p := range checkSaysHowTierPlanFindsItself(doc) {
+		t.Error(p)
+	}
+	if len(checkSaysHowTierPlanFindsItself(strings.Replace(doc, "`<name>/_data`", "", 1))) == 0 {
+		t.Error("known bad: a page that does not name the volume's folder was accepted")
+	}
+}
