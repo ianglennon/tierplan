@@ -522,6 +522,10 @@ func (f *Fake) serveNetworkConnect(w http.ResponseWriter, r *http.Request, p str
 	ep := FakeEndpoint{NetworkID: fn.ID, IPv4: "10.99.0.2"}
 	if req.EndpointConfig != nil {
 		ep.Aliases = slices.Clone(req.EndpointConfig.Aliases)
+		ep.asked = req.EndpointConfig
+		if len(req.EndpointConfig.MacAddress) > 0 {
+			ep.MAC = req.EndpointConfig.MacAddress.String()
+		}
 		if ipam := req.EndpointConfig.IPAMConfig; ipam != nil {
 			if ipam.IPv4Address.IsValid() {
 				ep.IPv4 = ipam.IPv4Address.String()

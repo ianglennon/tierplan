@@ -196,6 +196,23 @@ func TestExecOnceLostAnswer(t *testing.T) {
 		})
 		lost(t, c)
 	})
+	t.Run("the answer to the start is lost after the command ran", func(t *testing.T) {
+		ran := make(chan struct{}, 1)
+		c, _ := execOnceFake(t, dockertest.FakeConfig{
+			ExecResults: func(string, []string) (int, string) {
+				ran <- struct{}{}
+				return 0, ""
+			},
+			WriteFault: func(_, path string) dockertest.Fault {
+				if strings.HasSuffix(path, "/start") {
+					return dockertest.FaultAfter
+				}
+				return dockertest.FaultNone
+			},
+		})
+		lost(t, c)
+		testsupport.Await(t, "the command to have run", ran)
+	})
 	t.Run("the exit code cannot be read", func(t *testing.T) {
 		c, _ := execOnceFake(t, dockertest.FakeConfig{
 			FailRead: func(path string) string {

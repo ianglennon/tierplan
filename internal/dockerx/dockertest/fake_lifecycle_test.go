@@ -170,7 +170,7 @@ func TestFakeCreatedContainer(t *testing.T) {
 			t.Errorf("%s: /cache = %+v, want an anonymous volume", state, m)
 		}
 		if !slices.Equal(in.HostConfig.Binds, host.Binds) || !slices.Equal(in.HostConfig.GroupAdd, host.GroupAdd) ||
-			!slices.Equal(in.HostConfig.CapAdd, host.CapAdd) || in.HostConfig.RestartPolicy != host.RestartPolicy ||
+			!slices.Equal(in.HostConfig.CapAdd, []string{"CAP_NET_ADMIN"}) || in.HostConfig.RestartPolicy != host.RestartPolicy ||
 			!reflect.DeepEqual(in.HostConfig.PortBindings, host.PortBindings) || in.HostConfig.NetworkMode != "front" {
 			t.Errorf("%s: host config = %+v", state, in.HostConfig)
 		}

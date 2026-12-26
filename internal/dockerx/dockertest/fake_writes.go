@@ -4,8 +4,10 @@
 package dockertest
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -41,14 +43,10 @@ var _ = registerFakeHandler((*Fake).serveWrite)
 // containerVerb matches the six container verbs that take no body.
 var containerVerb = regexp.MustCompile(`^/containers/([^/]+)/(start|stop|restart|kill|pause|unpause)$`)
 
-// verbState is the state each verb leaves a container in, and the Status text a
-// list then shows.
+// verbState is the state pause and unpause leave a container in, and the Status text a
+// list then shows. The verbs that start or end its process are in fake_lifecycle.go.
 var verbState = map[string]fakeState{
-	"start":   {"running", "Up 1 second"},
-	"restart": {"running", "Up 1 second"},
 	"unpause": {"running", "Up 1 second"},
-	"stop":    {"exited", "Exited (0) 1 second ago"},
-	"kill":    {"exited", "Exited (137) 1 second ago"},
 	"pause":   {"paused", "Up 1 second (Paused)"},
 }
 
@@ -94,17 +92,27 @@ func (f *Fake) serveWrite(w http.ResponseWriter, r *http.Request, p string, cfg 
 		w.WriteHeader(http.StatusNotModified)
 		return true
 	}
-	next := verbState[verb]
-	if verb == "start" && cfg.ExitOnStart[c.Image] {
-		next = fakeState{"exited", "Exited (1) 1 second ago"}
+	// A container whose health SetHealth gave is starting again after a start.
+	health := ""
+	if c.run != nil && c.run.checked {
+		health = "starting"
 	}
 	f.mu.Lock()
-	f.states[id] = next
-	if h := cfg.HealthOnStart[c.Image]; verb == "start" && h != "" {
-		if f.ctr.health == nil {
-			f.ctr.health = map[string]string{}
+	switch verb {
+	case "start", "restart":
+		f.startedLocked(id, 0, health)
+		if verb == "start" && cfg.ExitOnStart[c.Image] {
+			f.endedLocked(id, 1, false)
 		}
-		f.ctr.health[id] = h
+	case "stop":
+		f.endedLocked(id, 0, true)
+	case "kill":
+		f.endedLocked(id, 137, true)
+	default:
+		f.states[id] = verbState[verb]
+	}
+	if h := cfg.HealthOnStart[c.Image]; verb == "start" && h != "" {
+		f.setHealthLocked(id, h)
 	}
 	f.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
@@ -264,13 +272,14 @@ type FakeContainerCreate struct {
 // name it was given, without a leading slash.
 type FakeRename struct{ ID, From, To string }
 
-// fakeContainerWrites is what creates and renames left: the containers made through the fake,
-// the creates and renames themselves, and the current name of every container that was renamed,
+// fakeContainerWrites is what creates, renames and updates left: the containers made through the fake,
+// the creates, renames and updates themselves, and the current name of every container that was renamed,
 // by ID. All of it is guarded by Fake.mu.
 type fakeContainerWrites struct {
 	created []FakeContainer
 	creates []FakeContainerCreate
 	renames []FakeRename
+	updates []FakeContainerUpdate
 	names   map[string]string
 	// health is the health status a started container reports (FakeConfig.HealthOnStart), by ID.
 	health map[string]string
@@ -343,7 +352,7 @@ func (f *Fake) serveContainerCreate(w http.ResponseWriter, r *http.Request, p st
 				writeJSON(w, http.StatusNotFound, map[string]string{"message": "network " + netName + " not found"})
 				return true
 			}
-			ep := FakeEndpoint{NetworkID: fn.ID, IPv4: "10.99.0.2"}
+			ep := FakeEndpoint{NetworkID: fn.ID, IPv4: "10.99.0.2", asked: es}
 			if es != nil {
 				ep.Aliases = slices.Clone(es.Aliases)
 				if es.IPAMConfig != nil && es.IPAMConfig.IPv4Address.IsValid() {
@@ -380,7 +389,15 @@ func (f *Fake) serveContainerCreate(w http.ResponseWriter, r *http.Request, p st
 	}
 	if req.HostConfig != nil {
 		fc.Inspect.MemoryBytes, fc.Inspect.NanoCPUs = req.HostConfig.Memory, req.HostConfig.NanoCPUs
+		if req.HostConfig.RestartPolicy.Name != "" {
+			f.life.setPolicy(id, req.HostConfig.RestartPolicy)
+		}
 	}
+	img, haveImage := cfg.resolveImage(req.Image)
+	if haveImage {
+		fc.Inspect.ImageID = img.ID
+	}
+	fc.made = newFakeMade(id, req, img)
 	f.ctr.created = append(f.ctr.created, fc)
 	f.ctr.creates = append(f.ctr.creates, FakeContainerCreate{
 		ID: id, Name: strings.TrimPrefix(name, "/"), Config: req.Config, HostConfig: req.HostConfig, NetworkingConfig: req.NetworkingConfig,
@@ -388,6 +405,86 @@ func (f *Fake) serveContainerCreate(w http.ResponseWriter, r *http.Request, p st
 	f.mu.Unlock()
 	writeJSON(w, http.StatusCreated, container.CreateResponse{ID: id})
 	return true
+}
+
+// fakeMade is the configuration and host configuration of a container made through the fake, as the engine documents
+// them: what the create sent, with what the image gives where the create left it out.
+type fakeMade struct {
+	config container.Config
+	host   container.HostConfig
+}
+
+// newFakeMade is the document of the container id made from req. img is the image req names, the zero value when the
+// fake has none of that name. req is not written to.
+func newFakeMade(id string, req container.CreateRequest, img FakeImage) *fakeMade {
+	m := &fakeMade{config: jsonCopy(*req.Config)}
+	if req.HostConfig != nil {
+		m.host = jsonCopy(*req.HostConfig)
+	}
+	c := &m.config
+	c.Env = mergeEnv(img.Env, c.Env)
+	if len(c.Entrypoint) == 0 {
+		if len(c.Cmd) == 0 {
+			c.Cmd = slices.Clone(img.Cmd)
+		}
+		if c.Entrypoint == nil {
+			c.Entrypoint = slices.Clone(img.Entrypoint)
+		}
+	}
+	c.User = cmp.Or(c.User, img.User)
+	c.WorkingDir = cmp.Or(c.WorkingDir, img.WorkingDir)
+	c.StopSignal = cmp.Or(c.StopSignal, img.StopSignal)
+	c.Hostname = cmp.Or(c.Hostname, id[:12])
+	if c.Healthcheck == nil {
+		c.Healthcheck = img.Healthcheck
+	}
+	if len(img.Labels) > 0 {
+		labels := maps.Clone(img.Labels)
+		maps.Copy(labels, c.Labels)
+		c.Labels = labels
+	}
+	for _, v := range img.Volumes {
+		if c.Volumes == nil {
+			c.Volumes = map[string]struct{}{}
+		}
+		c.Volumes[v] = struct{}{}
+	}
+	for _, e := range img.ExposedPorts {
+		if port, err := network.ParsePort(e); err == nil {
+			if c.ExposedPorts == nil {
+				c.ExposedPorts = network.PortSet{}
+			}
+			c.ExposedPorts[port] = struct{}{}
+		}
+	}
+	return m
+}
+
+// mergeEnv is the image's variables with the container's over them, never nil.
+func mergeEnv(image, own []string) []string {
+	out := append([]string{}, image...)
+	for _, entry := range own {
+		name, _, _ := strings.Cut(entry, "=")
+		i := slices.IndexFunc(out, func(e string) bool { n, _, _ := strings.Cut(e, "="); return n == name })
+		if i < 0 {
+			out = append(out, entry)
+			continue
+		}
+		out[i] = entry
+	}
+	return out
+}
+
+// jsonCopy is a deep copy of a value that came over the wire as JSON.
+func jsonCopy[T any](v T) (out T) {
+	b, err := json.Marshal(v)
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	if err != nil {
+		panic("dockertest: copy of a request: " + err.Error())
+	}
+	return out
 }
 
 // serveContainerRename answers POST /containers/{id}/rename?name=. An unknown container is the

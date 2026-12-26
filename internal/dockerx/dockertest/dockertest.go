@@ -575,6 +575,10 @@ type FakeContainer struct {
 	// StopTimeout and StopSignal are the container's own, as inspect reports them.
 	StopTimeout *int
 	StopSignal  string
+	// made is what the create of a container made through the fake gave it, and run what the fake did to the container
+	// since (fake_writes.go, fake_lifecycle.go).
+	made *fakeMade
+	run  *fakeRun
 }
 
 // FakeEndpoint is one network attachment of a FakeContainer.
@@ -585,6 +589,8 @@ type FakeEndpoint struct {
 	MAC       string
 	// Aliases are the extra DNS names the container answers to on the network.
 	Aliases []string
+	// asked are the endpoint settings a create or a connect through the fake asked for.
+	asked *network.EndpointSettings
 }
 
 // FakePort is one published or exposed container port. IP is empty for a port
@@ -719,8 +725,10 @@ type Fake struct {
 	// writes is every write served, in order (fake_writes.go).
 	states map[string]fakeState
 	writes []string
-	// ctr is what container creates and renames left (fake_writes.go).
+	// ctr is what container creates, renames and updates left (fake_writes.go).
 	ctr fakeContainerWrites
+	// life is what became of the containers (fake_lifecycle.go).
+	life fakeLife
 	// inflight is how many container writes are being served now, and maxInflight
 	// the most there have been at once (fake_writes.go).
 	inflight, maxInflight int
@@ -1034,7 +1042,12 @@ func withEnvProbeDelay(cfg FakeConfig) (FakeConfig, error) {
 func (f *Fake) config() FakeConfig {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost)
+	return f.configLocked()
+}
+
+// configLocked is config with f.mu held.
+func (f *Fake) configLocked() FakeConfig {
+	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
@@ -1105,6 +1118,18 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p = m[3]
+	}
+
+	if cfg.WriteFault != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		answer, lose := f.playFault(w, r, cfg.WriteFault(r.Method, p))
+		if answer == nil {
+			return
+		}
+		if lose != nil {
+			defer lose()
+		}
+		// The function may have held the call while the fake changed.
+		w, cfg = answer, f.config()
 	}
 
 	if cfg.FailRead != nil && r.Method == http.MethodGet {

@@ -5,7 +5,6 @@ package dockerx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -75,7 +74,16 @@ func IsPolicyDenied(err error) bool {
 	return err != nil && cerrdefs.IsPermissionDenied(err) && strings.Contains(err.Error(), "agent_policy_denied")
 }
 
-// ContainerRestartPolicy gives the container id the restart policy and changes nothing else of it.
-func (c *Client) ContainerRestartPolicy(_ context.Context, _ string, _ container.RestartPolicy) error {
-	return errors.New("not implemented")
+// ContainerRestartPolicy gives the container id the restart policy and changes nothing else of it: the engine's
+// container update keeps every setting that is left at zero. It takes an empty policy name the same way, so a policy
+// with no name, which is how some containers without one are documented, is sent as "no". An unknown container is not
+// found (IsNotFound).
+func (c *Client) ContainerRestartPolicy(ctx context.Context, id string, policy container.RestartPolicy) error {
+	if policy.Name == "" {
+		policy.Name = container.RestartPolicyDisabled
+	}
+	if _, err := c.cur().ContainerUpdate(ctx, id, client.ContainerUpdateOptions{RestartPolicy: &policy}); err != nil {
+		return fmt.Errorf("set the restart policy of a container on %s: %w", c.t.Describe(), err)
+	}
+	return nil
 }
