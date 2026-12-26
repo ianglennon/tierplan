@@ -349,6 +349,124 @@ func TestFailedMigrationNamesSnapshotAndRollsBack(t *testing.T) {
 	}
 }
 
+// brokenAt is plus(t, n) with a last migration that fails, so the ones before it are applied and stay.
+func brokenAt(t *testing.T, n int) fstest.MapFS {
+	t.Helper()
+	fsys := plus(t, n)
+	name := fmt.Sprintf("%05d_extra%d.sql", 36+n, 36+n)
+	if _, ok := fsys[name]; !ok {
+		t.Fatalf("no migration %s to break", name)
+	}
+	fsys[name] = &fstest.MapFile{Data: []byte("-- +goose Up\nINSERT INTO no_such_table VALUES (1);\n")}
+	return fsys
+}
+
+// A new version whose migration fails is started again and again by the restart policy. The snapshot from before the
+// upgrade is the only way back, so no later one may push it out.
+func TestFailedStartsKeepTheSnapshotFromBeforeTheUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	clock := fixedClock(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
+	migrate := func(version string, fsys fstest.MapFS, skip bool) (store.MigrateResult, error) {
+		// Each start is a process of its own.
+		s, err := store.Open(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		return store.Migrate(ctx, s, store.MigrateOptions{AppVersion: version, DataDir: dir, Now: clock, Migrations: fsys, SkipBackup: skip})
+	}
+	if _, err := migrate("v1", plus(t, 0), false); err != nil {
+		t.Fatal(err)
+	}
+	var first string
+	for i := 1; i <= 5; i++ {
+		_, err := migrate("v2", brokenAt(t, 2), false)
+		if err == nil {
+			t.Fatal("a broken migration must fail")
+		}
+		files := snapshots(t, dir)
+		if i == 1 && len(files) == 1 {
+			first = files[0]
+		}
+		if first == "" || len(files) != 1 || files[0] != first || !strings.Contains(err.Error(), first) {
+			t.Fatalf("start %d: snapshots %v, error %q; want the one of the first start, %q, and its name", i, files, err, first)
+		}
+	}
+	if _, err := migrate("v2", brokenAt(t, 2), true); err == nil {
+		t.Fatal("a broken migration must fail")
+	}
+
+	// It is the database of before the upgrade: the version gone back to opens it.
+	back := t.TempDir()
+	data, err := os.ReadFile(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(back, "tierplan.db"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := store.Migrate(ctx, open(t, back), store.MigrateOptions{AppVersion: "v1", DataDir: back, Migrations: plus(t, 0)}); err != nil || res.From != 36 {
+		t.Errorf("the older version on the snapshot: %+v, %v; want schema 36", res, err)
+	}
+
+	// A fixed version ends the upgrade with the same snapshot, and the next upgrade takes its own.
+	res, err := migrate("v3", plus(t, 2), false)
+	if err != nil || res.SnapshotPath != first {
+		t.Fatalf("the fixed version: snapshot %q, %v; want %q", res.SnapshotPath, err, first)
+	}
+	if res, err = migrate("v4", plus(t, 3), false); err != nil || res.SnapshotPath == first || !strings.Contains(res.SnapshotPath, "tierplan-v3-") {
+		t.Errorf("the next upgrade: snapshot %q, %v; want one of its own", res.SnapshotPath, err)
+	}
+}
+
+// The snapshot of a failed upgrade is used again only while nothing has run on the database since and the file is there.
+func TestFailedUpgradeSnapshotIsNotUsedWhenItIsNoLongerTrue(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		between func(t *testing.T, s *store.Store, dir string, clock func() time.Time, snapshot string)
+	}{
+		// Nothing was applied, so the older version starts on the database and goes on writing.
+		{"the older version ran", func(t *testing.T, s *store.Store, dir string, clock func() time.Time, _ string) {
+			if _, err := store.Migrate(context.Background(), s, store.MigrateOptions{AppVersion: "v1", DataDir: dir, Now: clock, Migrations: plus(t, 0)}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the file is gone", func(t *testing.T, _ *store.Store, _ string, _ func() time.Time, snapshot string) {
+			if err := os.Remove(snapshot); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the file is empty", func(t *testing.T, _ *store.Store, _ string, _ func() time.Time, snapshot string) {
+			if err := os.Truncate(snapshot, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx := context.Background()
+			s := open(t, dir)
+			clock := fixedClock(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))
+			if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v1", DataDir: dir, Now: clock, Migrations: plus(t, 0)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v2", DataDir: dir, Now: clock, Migrations: brokenAt(t, 1)}); err == nil {
+				t.Fatal("a broken migration must fail")
+			}
+			old := snapshots(t, dir)
+			if len(old) != 1 {
+				t.Fatalf("snapshots = %v, want one", old)
+			}
+			tc.between(t, s, dir, clock, old[0])
+			res, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v3", DataDir: dir, Now: clock, Migrations: plus(t, 1)})
+			if err != nil || res.SnapshotPath == "" || res.SnapshotPath == old[0] {
+				t.Errorf("snapshot %q, %v; want a new one, not %q", res.SnapshotPath, err, old[0])
+			}
+		})
+	}
+}
+
 func TestOpenMakesTheDatabaseFilesPrivate(t *testing.T) {
 	// Not parallel: the process umask is global.
 	old := syscall.Umask(0o022)

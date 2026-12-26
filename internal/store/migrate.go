@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ const (
 	snapshotTimeLayout = "20060102T150405Z"
 
 	metaAppVersion = "app_version"
+	// metaUpgradeSnapshot names the snapshot of an upgrade that has begun: see upgradeSnapshot.
+	metaUpgradeSnapshot = "upgrade_snapshot"
 )
 
 // ErrDowngrade is returned when the database was migrated by a newer TierPlan
@@ -70,7 +73,8 @@ type MigrateOptions struct {
 type MigrateResult struct {
 	// From and To are the schema versions before and after.
 	From, To int64
-	// SnapshotPath is the pre-migration snapshot, empty when none was taken.
+	// SnapshotPath is the pre-migration snapshot, empty when there is none. An
+	// earlier start of the same upgrade can have taken it.
 	SnapshotPath string
 }
 
@@ -108,7 +112,10 @@ func TargetSchema() (int64, error) { return embeddedTarget() }
 // Migrate brings the database to this binary's schema version (D-82 to D-84).
 //
 // Before applying pending migrations to an existing database it writes a
-// VACUUM INTO snapshot under <DataDir>/backups and keeps the newest three.
+// VACUUM INTO snapshot under <DataDir>/backups and keeps the newest three. When
+// the migrations fail and TierPlan is started again, it keeps that snapshot and
+// takes no other: a later one would hold a partly migrated database, and a few
+// of them would push out the only way back.
 // A database newer than the binary is refused with ErrDowngrade.
 func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, error) {
 	if o.AppVersion == "" {
@@ -152,10 +159,7 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 		return res, fmt.Errorf("check pending migrations: %w", err)
 	}
 	if pending && current > 0 && !o.SkipBackup {
-		if err := checkFreeSpace(s, o); err != nil {
-			return res, err
-		}
-		res.SnapshotPath, err = snapshot(ctx, s, o)
+		res.SnapshotPath, err = upgradeSnapshot(ctx, s, o)
 		if err != nil {
 			return res, err
 		}
@@ -176,6 +180,71 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 	}
 	s.schemaVersion.Store(target)
 	return res, nil
+}
+
+// upgradeSnapshot is the snapshot from before the upgrade: the one an earlier,
+// failed start took, or else a new one, which it records for the next start.
+func upgradeSnapshot(ctx context.Context, s *Store, o MigrateOptions) (string, error) {
+	started, err := lastStart(ctx, s)
+	if err != nil {
+		return "", err
+	}
+	if path := recordedSnapshot(ctx, s, o.DataDir, started); path != "" {
+		return path, nil
+	}
+	if err := checkFreeSpace(s, o); err != nil {
+		return "", err
+	}
+	path, err := snapshot(ctx, s, o)
+	if err != nil {
+		return path, err
+	}
+	err = s.Q.UpsertMeta(ctx, sqlc.UpsertMetaParams{
+		Key: metaUpgradeSnapshot, Value: started + " " + filepath.Base(path), UpdatedAt: o.Now().UTC().UnixNano(),
+	})
+	if err != nil {
+		return path, fmt.Errorf("record the snapshot %s: %w", path, err)
+	}
+	return path, nil
+}
+
+// lastStart is when a TierPlan last brought this database to its own schema, as
+// a word to compare. Every version writes the row on every start that gets that
+// far, and no server writes anything but migrations before it. So a snapshot
+// recorded with the same word is still the database from before the upgrade, and
+// one with another word is not: a version ran since.
+func lastStart(ctx context.Context, s *Store) (string, error) {
+	at, err := s.Q.GetMetaUpdatedAt(ctx, metaAppVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "never", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read when TierPlan last started: %w", err)
+	}
+	return strconv.FormatInt(at, 10), nil
+}
+
+// recordedSnapshot is the snapshot recorded since the start named by started,
+// or "" when there is none or its file is not there any more.
+func recordedSnapshot(ctx context.Context, s *Store, dataDir, started string) string {
+	v, err := s.Q.GetMeta(ctx, metaUpgradeSnapshot)
+	if err != nil {
+		return ""
+	}
+	at, name, _ := strings.Cut(v, " ")
+	paths, err := listSnapshots(dataDir)
+	if at != started || err != nil {
+		return ""
+	}
+	for _, path := range paths {
+		if filepath.Base(path) != name {
+			continue
+		}
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			return path
+		}
+	}
+	return ""
 }
 
 func describeSnapshot(path string) string {
