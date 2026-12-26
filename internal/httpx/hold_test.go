@@ -300,10 +300,12 @@ func drainNow(h *Hold, own int) error {
 	return h.Drain(ctx, own)
 }
 
-func drainWaiting(h *Hold) bool {
+// waitChannel is what a waiting Drain waits on, nil when none waits. A Drain that has woken and waits
+// again waits on a new one.
+func waitChannel(h *Hold) chan struct{} {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.ended != nil
+	return h.ended
 }
 
 // waitUntil yields until cond is true. The limit only turns a hang into a failure.
@@ -406,10 +408,14 @@ func TestHoldDrain(t *testing.T) {
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- h.Drain(ctx, 0) }()
-	waitUntil(t, "Drain waits", func() bool { return drainWaiting(h) })
+	waitUntil(t, "Drain waits", func() bool { return waitChannel(h) != nil })
+	first := waitChannel(h)
 	close(release["post"])
 	// It wakes, sees one more in flight and waits again.
-	waitUntil(t, "Drain waits again", func() bool { return drainWaiting(h) })
+	waitUntil(t, "Drain waits again or returns", func() bool {
+		now := waitChannel(h)
+		return (now != nil && now != first) || len(done) > 0
+	})
 	select {
 	case err := <-done:
 		t.Fatalf("Drain returned %v with a request still in flight", err)
@@ -483,7 +489,7 @@ func TestHoldBeginAtOnce(t *testing.T) {
 			}
 			done <- err
 		}()
-		waitUntil(t, "Drain waits or returns", func() bool { return drainWaiting(h) || len(done) > 0 })
+		waitUntil(t, "Drain waits or returns", func() bool { return waitChannel(h) != nil || len(done) > 0 })
 		close(release)
 		err := <-done
 		stop()

@@ -132,7 +132,17 @@ func New(opts Options) *Router {
 	// Security headers come before the token-in-query refusal, so its 400 carries them too
 	// (Referrer-Policy matters most on the response to a URL that leaked a token).
 	r.mux.Use(securityHeaders(opts.HSTS))
+	// The token refusal answers before the gate, and that answer has to carry the updating header too
+	// (D-70), so the header is put on in front of it.
+	if opts.Hold != nil {
+		r.mux.Use(opts.Hold.mark)
+	}
 	r.mux.Use(rejectTokenInQuery)
+	// The gate that holds every change (D-10) stands ahead of every route, exempt ones included, and
+	// after the security headers, so that its refusal carries them.
+	if opts.Hold != nil {
+		r.mux.Use(opts.Hold.gate)
+	}
 	if opts.Proxy != nil {
 		r.mux.Use(opts.Proxy.Observe)
 	}
