@@ -10,8 +10,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -301,6 +303,54 @@ func TestEveryPhase50ActionIsDefinedAndItsDetailKeysAreRecordable(t *testing.T) 
 	// The switch of the release check records its old and new value on settings.updated (D-19).
 	record(audit.ActionSettingsUpdated, []string{"release_check_from", "release_check_to"})
 	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase50DetailKeys)+1 {
+		t.Fatalf("verify = %+v", got)
+	}
+}
+
+// phase52DetailKeys maps every Phase 52 action to the detail keys the plans that record it must use, for the same
+// reason as phase3DetailKeys. The actions are named by their values, so that the test below can tell a missing or an
+// extra constant apart from a test that does not compile.
+var phase52DetailKeys = map[string][]string{
+	"update.started":     {"update_id", "from", "to", "from_digest", "to_digest"},
+	"update.completed":   {"update_id", "from", "to", "from_digest", "to_digest", "step"},
+	"update.rolled_back": {"update_id", "from", "to", "from_digest", "to_digest", "step", "reason", "exit_code"},
+	"update.failed":      {"update_id", "from", "to", "from_digest", "to_digest", "step", "reason", "exit_code"},
+}
+
+// The update of TierPlan itself has exactly these four actions, and none of their detail keys holds a secret word.
+func TestPhase52Actions(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "audit.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var defined []string
+	ast.Inspect(file, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			if v, err := strconv.Unquote(lit.Value); err == nil && strings.HasPrefix(v, "update.") {
+				defined = append(defined, v)
+			}
+		}
+		return true
+	})
+	slices.Sort(defined)
+	want := slices.Sorted(maps.Keys(phase52DetailKeys))
+	if !slices.Equal(defined, want) {
+		t.Errorf("audit.go defines the update actions %q, want %q", defined, want)
+	}
+
+	f := newFixture(t)
+	for action, keys := range phase52DetailKeys {
+		details := make(map[string]string, len(keys))
+		for _, k := range keys {
+			details[k] = "x"
+		}
+		e := ent(action)
+		e.Details = details
+		if err := f.w.Record(context.Background(), e); err != nil {
+			t.Errorf("%s: Record: %v", action, err)
+		}
+	}
+	if got := f.verify(t); got.Broken != nil || got.Entries != len(phase52DetailKeys) {
 		t.Fatalf("verify = %+v", got)
 	}
 }

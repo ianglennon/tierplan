@@ -1147,3 +1147,38 @@ describe("actionLabel (release check)", () => {
     }
   });
 });
+
+describe("actionLabel (update of TierPlan)", () => {
+  const real = (key: string, options?: Record<string, unknown>) => {
+    const parts = key.split(".");
+    let node: unknown = audit;
+    for (const part of parts) node = (node as Record<string, unknown>)?.[part];
+    return typeof node === "string"
+      ? node.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? ""))
+      : key;
+  };
+  const details = { from: "v0.5.0", to: "v0.5.1" };
+
+  it.each([
+    ["update.started", "Started an update of TierPlan to v0.5.1", "Started an update of TierPlan"],
+    ["update.completed", "Updated TierPlan to v0.5.1", "Updated TierPlan"],
+    ["update.rolled_back", "Rolled TierPlan back to v0.5.0", "Rolled TierPlan back"],
+    ["update.failed", "An update of TierPlan to v0.5.1 failed", "An update of TierPlan failed"],
+  ])("names %s with its version, and without details", (key, named, plain) => {
+    expect(actionLabel(key, real, details)).toBe(named);
+    expect(actionLabel(key, real)).toBe(plain);
+    expect(actionLabel(key, real, {})).toBe(plain);
+  });
+
+  it("is an instance event: all four are filterable, none per environment", () => {
+    for (const key of [
+      "update.started",
+      "update.completed",
+      "update.rolled_back",
+      "update.failed",
+    ]) {
+      expect(KNOWN_ACTIONS, key).toContain(key);
+      expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
+    }
+  });
+});
