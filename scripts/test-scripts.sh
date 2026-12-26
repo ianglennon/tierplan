@@ -1428,7 +1428,8 @@ case "$1 $2" in
 esac
 STUB
 chmod +x "${shape_stub}"
-shape_smoke() { env INSTALL_SHAPE_DOCKER="${shape_stub}" STUB_CALLS="${scratch}/shape-calls" STUB_IMAGE_RC="$1" scripts/install-shape-smoke.sh; }
+shape_smoke() { env INSTALL_SHAPE_DOCKER="${shape_stub}" INSTALL_SHAPE_LOCK="${scratch}/shape-lock" \
+  STUB_CALLS="${scratch}/shape-calls" STUB_IMAGE_RC="$1" scripts/install-shape-smoke.sh; }
 only_reads() { [ -s "$1" ] && ! grep -vE '^(image|container) inspect ' "$1"; }
 expect pass "install-shape-smoke-syntax" bash -n scripts/install-shape-smoke.sh
 : >"${scratch}/shape-calls"
@@ -1439,6 +1440,16 @@ expect pass "install-shape-smoke-missing-image makes nothing" only_reads "${scra
 expect fail "install-shape-smoke-missing-nodes" shape_smoke 0
 expect_out "install-shape-smoke-missing-nodes says so" "FAIL: the dev swarm nodes are not running"
 expect pass "install-shape-smoke-missing-nodes makes nothing" only_reads "${scratch}/shape-calls"
+# While one run holds the lock, a second one refuses before it asks docker for anything: it would
+# remove the first one's installs as leftovers.
+second_shape_smoke() {
+  flock -n "${scratch}/shape-lock" env INSTALL_SHAPE_DOCKER="${shape_stub}" INSTALL_SHAPE_LOCK="${scratch}/shape-lock" \
+    STUB_CALLS="${scratch}/shape-calls" STUB_IMAGE_RC=0 scripts/install-shape-smoke.sh
+}
+: >"${scratch}/shape-calls"
+expect fail "install-shape-smoke-second-run" second_shape_smoke
+expect_out "install-shape-smoke-second-run says so" "FAIL: another run of install-shape-smoke holds"
+expect pass "install-shape-smoke-second-run asks docker nothing" test ! -s "${scratch}/shape-calls"
 
 # --- Manual steps smoke (SELF-01, SELF-02): the script parses, and without its image it says so and
 # makes nothing. The same stub stands in for docker. The run itself is `make manual-steps-smoke`.

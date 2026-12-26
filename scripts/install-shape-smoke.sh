@@ -27,14 +27,16 @@
 # One PASS or FAIL line per check, "INSTALL SHAPE SMOKE PASS" at the end, else "INSTALL SHAPE
 # SMOKE FAIL" and exit 1. Everything it makes has the prefix tierplan-shape- and the label
 # tierplan.ci.owner, and is removed on exit. It refuses to start when something with the prefix
-# and without the label exists. It contacts the dev swarm's nodes and the hosts of the release
-# check, and no other host.
+# and without the label exists. One run at a time: it holds a lock file of the host, since it starts
+# by removing what an earlier run left. It contacts the dev swarm's nodes and the hosts of the
+# release check, and no other host.
 #
 # Run it with `make install-shape-smoke`, which builds the image as v0.3.0. It needs the dev swarm
 # (scripts/dev-swarm.sh up), Docker with buildx, curl, jq and openssl. It is not part of CI.
 #
 # Environment (all optional): IMAGE (default tierplan:e2e), TIERPLAN_CI_OWNER (the label's value),
-# INSTALL_SHAPE_DOCKER (the docker command; a test hook for scripts/test-scripts.sh).
+# INSTALL_SHAPE_DOCKER (the docker command; a test hook for scripts/test-scripts.sh),
+# INSTALL_SHAPE_LOCK (the lock file, default /tmp/tierplan-shape-smoke.lock).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -71,9 +73,14 @@ refuse() {
   exit 1
 }
 
-for tool in curl jq openssl awk sed; do
+for tool in curl jq openssl awk sed flock; do
   command -v "${tool}" >/dev/null || refuse "${tool} is required"
 done
+# The lock is held until the script ends. Without it, the removal of what a stopped run left would
+# take the installs of a run that is still going.
+LOCK="${INSTALL_SHAPE_LOCK:-/tmp/tierplan-shape-smoke.lock}"
+exec 9>>"${LOCK}" || refuse "the lock file ${LOCK} cannot be opened"
+flock -n 9 || refuse "another run of install-shape-smoke holds ${LOCK}; wait for it to end"
 docker image inspect "${IMAGE}" >/dev/null 2>&1 \
   || refuse "the image ${IMAGE} is not built; run make install-shape-smoke"
 for n in "${NODES[@]}"; do
