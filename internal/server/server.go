@@ -1041,8 +1041,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The environment registry and its health monitors. Nothing is added here:
 	// the local host becomes an environment only when an admin asks (D-19).
 	// TierPlan's own container was identified before the privilege drop and is
-	// handed in with WithSelfProcess (RESEARCH A9).
+	// handed in with WithSelfProcess (RESEARCH A9). The ID is checked here, once
+	// and before anything relies on it: from here on everything takes it from bo.self.
 	monitor := envs.NewMonitor(log, nil, nil)
+	bo.self = checkedSelfID(ctx, socketPath, bo.self, info.Path, 0, log)
 	selfID := bo.self.ContainerID
 	selfNamespace := readSelfNamespace(ctx, socketPath, selfID, log)
 	envSvc := envs.NewService(st, aud, monitor, cfg.DockerHost, selfID, nil)
