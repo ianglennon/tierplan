@@ -146,6 +146,7 @@ function Answer({ info, retry }: { info: InstallInfo; retry: Retry }) {
         capability={info.capability}
         unmanaged={info.reason}
         socketPath={info.socketPath}
+        manual={info.manual}
         retry={shape === "unreadable" ? null : <TryAgain {...retry} />}
       />
       <Separator />

@@ -270,7 +270,10 @@
           "notRead": "Part of the install couldn't be read.",
           "partial": "Part of the install couldn't be read, so there may be more reasons.",
           "worker": "A worker can't read the service, so there may be other reasons about the service.",
-          "byHand": "You can still update it by hand.",
+          "byHand": {
+            "update": "You can still update it by hand, with the steps below.",
+            "fresh_install": "It can't be updated in place. To move to {{version}}, start a new install and restore a backup into it, as below."
+          },
           "why": {
             "unmanaged": "TierPlan can't find its own container to replace.",
             "swarm_worker": "TierPlan runs on {{node}}, a swarm worker. Only a manager can update a service.",

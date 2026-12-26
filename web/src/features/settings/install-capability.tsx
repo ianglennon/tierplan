@@ -58,19 +58,26 @@ function Item({
   );
 }
 
+// The blocks of steps that a refusal can point at. An image reference alone is no way to update, and
+// a block of a newer server is not known to be one (WR-C2).
+const BY_HAND: readonly string[] = ["update", "fresh_install"];
+
 // Whether this install supports one-click updates, and every reason why not, in the server's order
 // (D-07, D-08). It is about the install and not about this moment, and it tells nobody to press
-// anything (D-09). unmanaged is the reason of the shape, socketPath the socket the server reads, and
-// retry the Try again of a section that does not show one already.
+// anything (D-09). unmanaged is the reason of the shape, socketPath the socket the server reads,
+// manual the steps that follow in the section, and retry the Try again of a section that does not
+// show one already.
 export function InstallCapability({
   capability,
   unmanaged,
   socketPath,
+  manual,
   retry,
 }: {
   capability: Capability;
   unmanaged: string;
   socketPath: string;
+  manual: InstallInfo["manual"];
   retry: ReactNode;
 }) {
   const t = useT();
@@ -78,6 +85,12 @@ export function InstallCapability({
   // A verdict a newer server sends, which this page has no words for, is one it can't tell.
   const verdict =
     capability.verdict === "yes" || capability.verdict === "no" ? capability.verdict : "unknown";
+  const under: string[] = [];
+  if (partial) under.push(t(`${KEY}.partial`));
+  if (reasons.some((r) => r.code === "swarm_worker")) under.push(t(`${KEY}.worker`));
+  if (manual && BY_HAND.includes(manual.block)) {
+    under.push(t(`${KEY}.byHand.${manual.block}`, { version: manual.version }));
+  }
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-col gap-1">
@@ -96,11 +109,13 @@ export function InstallCapability({
               />
             ))}
           </ul>
-          <div className="flex flex-col gap-1">
-            {partial ? <p>{t(`${KEY}.partial`)}</p> : null}
-            {reasons.some((r) => r.code === "swarm_worker") ? <p>{t(`${KEY}.worker`)}</p> : null}
-            <p>{t(`${KEY}.byHand`)}</p>
-          </div>
+          {under.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              {under.map((line) => (
+                <p key={line}>{line}</p>
+              ))}
+            </div>
+          ) : null}
         </>
       ) : null}
       {verdict === "unknown" ? (

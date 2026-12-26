@@ -505,7 +505,25 @@ const UNKNOWN = "TierPlan can't tell whether this install supports one-click upd
 const NOT_READ = "Part of the install couldn't be read.";
 const MAY_BE_MORE = "Part of the install couldn't be read, so there may be more reasons.";
 const WORKER = "A worker can't read the service, so there may be other reasons about the service.";
-const BY_HAND = "You can still update it by hand.";
+const BY_HAND = "You can still update it by hand, with the steps below.";
+const NOT_IN_PLACE =
+  "It can't be updated in place. To move to v0.5.0, start a new install and restore a backup into it, as below.";
+// The words of either line under a refusal.
+const UPDATE_LINES = /update it by hand|updated in place/;
+
+// A manual of one block, with no steps: the line under a refusal hangs on the block alone.
+const manualOf = (block: string) => ({
+  version: "v0.5.0",
+  skipped: false,
+  block,
+  steps: [],
+  oldName: "",
+  restartPolicy: "",
+  missingEnv: [],
+  missingOptions: [],
+  dataDir: "/data",
+  fileService: "",
+});
 
 const reason = (code: string, over: { node?: string; dir?: string; path?: string } = {}) => ({
   code,
@@ -600,7 +618,7 @@ describe("How TierPlan was installed: one-click update", () => {
     expect(screen.getByRole("heading", { name: "One-click update" }).tagName).toBe("H3");
     expect(screen.getByText(YES).className).toContain("font-semibold");
     expect(within(section()).queryByRole("list")).toBeNull();
-    expect(text()).not.toContain(BY_HAND);
+    expect(text()).not.toMatch(UPDATE_LINES);
     expect(text()).not.toContain("couldn't be read");
     expect(within(section()).queryByRole("button")).toBeNull();
   });
@@ -637,13 +655,15 @@ describe("How TierPlan was installed: one-click update", () => {
       reason("swarm_replicas"),
       reason("data_tmpfs", { dir: "/data" }),
     ];
-    await drawn({ ...STACK, capability: refused(reasons) }, NO);
+    await drawn({ ...STACK, capability: refused(reasons), manual: manualOf("update") }, NO);
     expect(items().map(([why]) => why?.slice(0, 26))).toEqual([
       "The service isn't pinned t",
       "The service doesn't run ex",
       "The data directory /data i",
     ]);
-    const list = within(section()).getByRole("list");
+    // The first list is the reasons; the steps of the manual have one of their own.
+    const [list] = within(section()).getAllByRole("list") as [HTMLElement];
+    expect(list.tagName).toBe("UL");
     expect(follows(list, screen.getByText(BY_HAND))).toBe(true);
     expect(text()).not.toContain("couldn't be read");
     expect(text()).not.toContain(WORKER);
@@ -654,10 +674,27 @@ describe("How TierPlan was installed: one-click update", () => {
   });
 
   it("says that there may be more reasons when part of the install could not be read", async () => {
-    await drawn({ ...STACK, capability: refused([reason("swarm_replicas")], true) }, NO);
+    const capability = refused([reason("swarm_replicas")], true);
+    await drawn({ ...STACK, capability, manual: manualOf("update") }, NO);
     expect(screen.getByText(MAY_BE_MORE)).toBeTruthy();
     expect(screen.getByText(BY_HAND)).toBeTruthy();
     expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  // Only where there are steps to update with does the page say that it can be done by hand (WR-C2).
+  it.each([
+    ["the steps of an update", manualOf("update"), BY_HAND],
+    ["the steps of a new install", manualOf("fresh_install"), NOT_IN_PLACE],
+    ["only the image", manualOf("image_only"), null],
+    ["a block of a newer server", manualOf("later"), null],
+    ["no manual command", null, null],
+  ])("says under a refusal what there is with %s", async (_what, manual, line) => {
+    const capability = refused([reason("data_tmpfs", { dir: "/data" })]);
+    await drawn({ ...DOCKER_RUN, capability, manual, noCommand: "up_to_date" }, NO);
+    if (line === null) expect(text()).not.toMatch(UPDATE_LINES);
+    else expect(screen.getByText(line)).toBeTruthy();
+    expect(text().match(new RegExp(UPDATE_LINES, "g")) ?? []).toHaveLength(line ? 1 : 0);
+    expect(text()).not.toContain("settings.");
   });
 
   it("says on a worker that there may be other reasons about the service (D-50)", async () => {
@@ -670,7 +707,7 @@ describe("How TierPlan was installed: one-click update", () => {
     await drawn({ ...STACK, capability: UNKNOWN_VERDICT }, UNKNOWN);
     expect(screen.getByText(NOT_READ)).toBeTruthy();
     expect(within(section()).queryByRole("list")).toBeNull();
-    expect(text()).not.toContain(BY_HAND);
+    expect(text()).not.toMatch(UPDATE_LINES);
     const next = held();
     installAnswer = next.answer;
     const button = await pressRetry();
