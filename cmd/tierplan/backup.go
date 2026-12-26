@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/instance"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -98,6 +99,9 @@ func runBackup(cmd *cobra.Command, out string, allowBroken bool) error {
 		return fail(err)
 	}
 	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return fail(err)
+	}
+	if err := exchange.RefuseUnfinished(cfg.DataDir); err != nil {
 		return fail(err)
 	}
 	dbPath := filepath.Join(cfg.DataDir, store.DatabaseFile)

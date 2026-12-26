@@ -17,6 +17,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/datadir"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -114,6 +115,9 @@ func runRestore(cmd *cobra.Command, file string, yes bool) error {
 	}
 	defer func() { _ = release() }()
 	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return fail(err)
+	}
+	if err := exchange.RefuseUnfinished(cfg.DataDir); err != nil {
 		return fail(err)
 	}
 

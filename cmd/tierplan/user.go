@@ -20,6 +20,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/instance"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -105,6 +106,9 @@ func openHostTools(cmd *cobra.Command, command string) (*hostTools, func(), erro
 	}
 
 	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return nil, nil, fail(err)
+	}
+	if err := exchange.RefuseUnfinished(cfg.DataDir); err != nil {
 		return nil, nil, fail(err)
 	}
 
