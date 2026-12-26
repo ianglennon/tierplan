@@ -768,3 +768,32 @@ func TestDocsUpgradeRollingBack(t *testing.T) {
 		}
 	}
 }
+
+// checkStopsASwarmService reports a section for a container that must not be replaced that lets a swarm's task be
+// stopped by hand: swarm starts another one, which takes the port and, on an anonymous volume, starts empty.
+func checkStopsASwarmService(doc string) []string {
+	words := docWords(guideSection(doc, upgradeLostDataSection))
+	var bad []string
+	for _, phrase := range []string{
+		"On a swarm, don't stop the task's container, because swarm starts another one",
+		"Scale the old service to 0 on a manager instead: `docker service scale SERVICE=0`",
+		"`tierplan_tierplan`",
+	} {
+		if !strings.Contains(words, phrase) {
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", upgradeLostDataSection, phrase))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeScalesASwarmService: the old install of a swarm is scaled to 0, not stopped.
+func TestDocsUpgradeScalesASwarmService(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkStopsASwarmService(doc) {
+		t.Error(p)
+	}
+	if len(checkStopsASwarmService(strings.Replace(doc, "`docker service scale SERVICE=0`", "`docker stop`", 1))) == 0 {
+		t.Error("known bad: a task stopped by hand was accepted")
+	}
+}

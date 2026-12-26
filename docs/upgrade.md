@@ -389,6 +389,10 @@ Don't replace such a container. Save the data, start a new install and restore i
    once stopped. Any other one you also keep from starting again, with
    `docker update --restart=no tierplan`, and rename, so that the new one can take its name.
 
+   On a swarm, don't stop the task's container, because swarm starts another one. Scale the old
+   service to 0 on a manager instead: `docker service scale SERVICE=0`, where `SERVICE` is
+   `tierplan_tierplan` for the stack of [Install in a swarm](install-in-swarm.md).
+
 4. Open the new install and choose **Restore from a backup** during setup
    ([Restoring a backup](backup.md#restoring)). Then see
    [After a restore: agents](backup.md#after-a-restore-agents).
