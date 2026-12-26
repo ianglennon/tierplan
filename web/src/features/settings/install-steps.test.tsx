@@ -328,10 +328,10 @@ const RELEASES = {
   unavailableReason: "",
   offer: { version: "v0.5.0" } as { version: string } | null,
   skip: null as { version: string; userName: string; at: string } | null,
-  blocked: null,
+  blocked: null as { version: string; reason: string } | null,
   lastErrorCode: "",
-  lastCheckAt: CHECKED_AT,
-  lastOkAt: CHECKED_AT,
+  lastCheckAt: CHECKED_AT as string | undefined,
+  lastOkAt: CHECKED_AT as string | undefined,
   checking: false,
 };
 const SKIP = { version: "v0.5.0", userName: "Ada", at: CHECKED_AT };
@@ -954,6 +954,52 @@ describe("How TierPlan was installed: a release that changes on the page (D-49)"
     await told(over);
     await screen.findByText(NO_COMMAND[1][1]);
     expect(reads.install).toBe(2);
+  });
+
+  // Why there is no command hangs on more than the offer: a check can change the reason and leave the
+  // offer as it was (WR-C1).
+  it.each([
+    [
+      "the first check ends",
+      { offer: null, lastCheckAt: undefined, lastOkAt: undefined },
+      { lastCheckAt: CHECKED_AT, lastOkAt: CHECKED_AT },
+    ],
+    [
+      "a first check fails",
+      { offer: null, lastCheckAt: undefined, lastOkAt: undefined },
+      { lastCheckAt: CHECKED_AT, lastErrorCode: "timed_out" },
+    ],
+    [
+      "a check succeeds after none ever had",
+      { offer: null, lastOkAt: undefined, lastErrorCode: "timed_out" },
+      { lastOkAt: CHECKED_AT, lastErrorCode: "" },
+    ],
+    ["a check fails while up to date", { offer: null }, { lastErrorCode: "timed_out" }],
+    [
+      "a check succeeds after a failed one",
+      { offer: null, lastErrorCode: "timed_out" },
+      { lastErrorCode: "" },
+    ],
+    [
+      "a newer release is held back",
+      { offer: null },
+      { blocked: { version: "v0.6.0", reason: "incomplete" } },
+    ],
+  ])("reads the install once again when %s", async (_what, before, over) => {
+    releases = { ...RELEASES, ...before };
+    await opened(without("none_offered"));
+    await told(over);
+    await waitFor(() => expect(reads.install).toBe(2));
+    await act(() => settled(queryClient));
+    expect(reads.install).toBe(2);
+  });
+
+  it("does not read it again when a check fails a second time", async () => {
+    releases = { ...RELEASES, lastErrorCode: "timed_out" };
+    await opened();
+    await told({ lastErrorCode: "rate_limited", lastCheckAt: "2026-12-20T16:00:00Z" });
+    expect(reads.releases).toBe(2);
+    expect(reads.install).toBe(1);
   });
 
   it("reads it once again when the skip is undone", async () => {

@@ -8,14 +8,24 @@ import { type ReleaseState, releasesQuery } from "@/api/releases";
 import { SELF_UPDATE_KEY } from "@/api/selfupdate";
 
 // What of the release state the server's answer about its own update hangs on: whether the check is
-// on, the version offered and the version skipped. The check time and the rest are not in it.
+// on, the version offered, skipped and held back, and whether a check has run, has succeeded and has
+// failed the last time. The last three are part of why there is no command. The times themselves and
+// which error it was are not in it, so that an ordinary check reads nothing.
 const offerOf = (state: ReleaseState) =>
-  JSON.stringify([state.enabled, state.offer?.version ?? "", state.skip?.version ?? ""]);
+  JSON.stringify([
+    state.enabled,
+    state.offer?.version ?? "",
+    state.skip?.version ?? "",
+    state.blocked?.version ?? "",
+    state.lastCheckAt === undefined,
+    state.lastOkAt === undefined,
+    state.lastErrorCode !== "",
+  ]);
 
 // Reads the server's answer about its own update again when a check, a skip, an undo or the saved
-// switch changes the release on offer on this page, so that the command of a step never contradicts
-// the section above it (D-49). It is no polling: it asks for nothing and only watches what the page
-// has been told of the releases.
+// switch changes, on this page, the release on offer or why there is none, so that what the sections
+// below say never contradicts the one above them (D-49). It is no polling: it asks for nothing and
+// only watches what the page has been told of the releases.
 export function useSelfUpdateRefresh(): void {
   const client = useQueryClient();
   const { data: offer } = useQuery({
