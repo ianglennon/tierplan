@@ -202,7 +202,9 @@ const neverStarted = "0001-01-01T00:00:00Z"
 
 // document adds to resp what only a container made through the fake, or one the fake did something to, has: the
 // configuration, mounts and published ports of its create, the endpoint settings that were asked for, the health
-// checks, and, as on the engine, no address, MAC address or endpoint on a network while it does not run (D-60).
+// checks, and, as on the engine, no address or endpoint on a network while it does not run. Nor a MAC address, so a
+// stopped container no longer shows a chosen one (D-60). One that never ran does show the MAC address that was chosen
+// for it, as Engine 29 does (Engine 24 does not).
 func (c FakeContainer) document(resp *container.InspectResponse) {
 	up := alive(c.State)
 	started := c.run != nil && c.run.startedAt != ""
@@ -231,9 +233,12 @@ func (c FakeContainer) document(resp *container.InspectResponse) {
 		}
 		switch {
 		case !up && (c.made != nil || c.run != nil):
-			es.IPAddress, es.GlobalIPv6Address, es.MacAddress, es.EndpointID = netip.Addr{}, netip.Addr{}, nil, ""
+			es.IPAddress, es.GlobalIPv6Address, es.EndpointID = netip.Addr{}, netip.Addr{}, ""
 			if c.made != nil && !started {
+				// Its MacAddress is the chosen one or none.
 				es.NetworkID = ""
+			} else {
+				es.MacAddress = nil
 			}
 		case c.made != nil:
 			es.EndpointID = hexName(resp.ID, name)

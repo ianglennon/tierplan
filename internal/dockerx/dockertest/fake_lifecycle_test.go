@@ -206,7 +206,11 @@ func TestFakeCreatedContainer(t *testing.T) {
 
 	in := inspect(t, c, id)
 	check("created", in)
-	down("created", in)
+	// Engine 29 shows a chosen MAC address before the first start, and makes none up.
+	if f, b := in.NetworkSettings.Networks["front"], in.NetworkSettings.Networks["back"]; f.MacAddress.String() != mac.String() ||
+		len(b.MacAddress) != 0 || f.IPAddress.IsValid() || b.IPAddress.IsValid() || f.EndpointID != "" || len(in.NetworkSettings.Ports) != 0 {
+		t.Errorf("created: front = %+v, back = %+v, ports = %v, want the chosen MAC and nothing the engine makes", f, b, in.NetworkSettings.Ports)
+	}
 	if in.State.Status != "created" || in.State.StartedAt != zeroTime || in.State.FinishedAt != zeroTime {
 		t.Errorf("created: state = %+v", in.State)
 	}
