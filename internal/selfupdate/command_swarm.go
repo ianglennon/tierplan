@@ -20,6 +20,7 @@ func stackSteps(in Install, m Manual, image string) (Manual, error) {
 		return m, errUnwritable
 	}
 	m.Block, m.FileService = BlockUpdate, in.Service
+	m.ScaleDown, m.ScaleUp = scaleCommands(service)
 	// The file names the service without the stack's name, which docker stack deploy puts before it.
 	if short, ok := strings.CutPrefix(in.Service, in.Stack+"_"); ok && short != "" {
 		m.FileService = short
@@ -43,6 +44,7 @@ func serviceSteps(in Install, m Manual, image string) (Manual, error) {
 		return m, errUnwritable
 	}
 	m.Block = BlockUpdate
+	m.ScaleDown, m.ScaleUp = scaleCommands(service)
 	m.Steps = []Step{
 		taskBackupStep(in.Service),
 		newStep(StepServiceUpdate, "docker service update --update-order stop-first --image "+ref+" "+service),
@@ -56,6 +58,11 @@ func serviceSteps(in Install, m Manual, image string) (Manual, error) {
 func taskBackupStep(service string) Step {
 	filter, _ := quote("label=" + labelSwarmServiceName + "=" + service)
 	return backupStep(`"$(docker ps -q --filter ` + filter + ` --filter status=running)"`)
+}
+
+// scaleCommands stop the service, already quoted, and start it again. Swarm replaces a task that is stopped by hand.
+func scaleCommands(service string) (down, up string) {
+	return "docker service scale " + service + "=0", "docker service scale " + service + "=1"
 }
 
 // serviceLogsStep reads the logs of the service, already quoted, on a manager.

@@ -71,13 +71,15 @@ const reason = (code: string, more: { node?: string; dir?: string; path?: string
   dir: more.dir ?? "",
   path: more.path ?? "",
 });
-const manual = (block: string, steps: ReturnType<typeof step>[]) => ({
+const manual = (block: string, steps: ReturnType<typeof step>[], service = "") => ({
   version: VERSION,
   skipped: false,
   block,
   steps,
   oldName: "tierplan-old",
   restartPolicy: "unless-stopped",
+  scaleDown: service && `docker service scale ${service}=0`,
+  scaleUp: service && `docker service scale ${service}=1`,
   missingEnv: [] as string[],
   missingOptions: [] as string[],
   dataDir: "/data",
@@ -151,7 +153,10 @@ const COMPOSE = install({
     step("backup", BACKUP),
     step("edit_image", `image: ${IMAGE}`, { files: [COMPOSE_FILE_PATH] }),
     step("compose_pull", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' pull tierplan`),
-    step("compose_up", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' up -d --no-deps tierplan`),
+    step(
+      "compose_up",
+      `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' up -d --no-deps tierplan`,
+    ),
     step("logs", `docker compose -p tierplan -f '${COMPOSE_FILE_PATH}' logs tierplan`),
   ]),
 });
@@ -169,12 +174,16 @@ const STACK = install({
   container: "a-stack-with-a-long-name_tierplan.1.0123456789abcdefghijklmno",
   node: { name: NODE, role: "manager" },
   capability: swarmCapability,
-  manual: manual("update", [
-    step("backup", BACKUP),
-    step("edit_image", `image: ${IMAGE}`),
-    step("stack_deploy", "docker stack deploy -c STACK_FILE a-stack-with-a-long-name-for-the"),
-    step("logs", "docker service logs a-stack-with-a-long-name_tierplan"),
-  ]),
+  manual: manual(
+    "update",
+    [
+      step("backup", BACKUP),
+      step("edit_image", `image: ${IMAGE}`),
+      step("stack_deploy", "docker stack deploy -c STACK_FILE a-stack-with-a-long-name-for-the"),
+      step("logs", "docker service logs a-stack-with-a-long-name_tierplan"),
+    ],
+    "a-stack-with-a-long-name-for-the-manager-of-the-whole-rack_tierplan",
+  ),
 });
 
 const SERVICE = install({
@@ -187,11 +196,18 @@ const SERVICE = install({
     reasons: [reason("swarm_worker", { node: NODE })],
     partial: true,
   },
-  manual: manual("update", [
-    step("backup", BACKUP),
-    step("service_update", `docker service update --update-order stop-first --image ${IMAGE} svc`),
-    step("logs", "docker service logs a-service-made-by-hand-with-a-name-of-some-length"),
-  ]),
+  manual: manual(
+    "update",
+    [
+      step("backup", BACKUP),
+      step(
+        "service_update",
+        `docker service update --update-order stop-first --image ${IMAGE} svc`,
+      ),
+      step("logs", "docker service logs a-service-made-by-hand-with-a-name-of-some-length"),
+    ],
+    "a-service-made-by-hand-with-a-name-of-some-length",
+  ),
 });
 
 const DATA_LOSS = install({

@@ -77,6 +77,9 @@ type Manual struct {
 	// OldName is what the old container is renamed to and RestartPolicy the policy it has, as docker takes it: both of
 	// the docker run steps only.
 	OldName, RestartPolicy string
+	// ScaleDown and ScaleUp stop the service and start it again on the way back to the old version, on a manager: of a
+	// swarm service only. They are no steps, because the database snapshot is restored between them.
+	ScaleDown, ScaleUp string
 	// MissingEnv and MissingOptions are the names of what the command of StepRun lacks (D-12).
 	MissingEnv, MissingOptions []string
 	// DataDir is the data directory, and FileService the service's name in the person's own compose or stack file.

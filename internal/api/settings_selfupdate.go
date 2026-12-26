@@ -57,6 +57,8 @@ type ManualBody struct {
 	Steps          []ManualStepBody `json:"steps" nullable:"false" doc:"The steps in the order in which they are run"`
 	OldName        string           `json:"oldName" doc:"What the docker run steps rename the old container to"`
 	RestartPolicy  string           `json:"restartPolicy" doc:"The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only"`
+	ScaleDown      string           `json:"scaleDown" doc:"Stops the swarm service before a database snapshot is restored: a command for a POSIX shell, already quoted; empty outside swarm"`
+	ScaleUp        string           `json:"scaleUp" doc:"Starts the swarm service again after that, as scaleDown"`
 	MissingEnv     []string         `json:"missingEnv" nullable:"false" doc:"The names of the environment variables that the run step needs a value for"`
 	MissingOptions []string         `json:"missingOptions" nullable:"false" doc:"Everything else that the run step does not write"`
 	DataDir        string           `json:"dataDir" doc:"The configured data directory"`
@@ -212,7 +214,7 @@ func readinessBody(p selfupdate.Preflight) ReadinessBody {
 func manualBody(m selfupdate.Manual) ManualBody {
 	b := ManualBody{
 		Version: m.Version, Skipped: m.Skipped, Block: string(m.Block), Steps: []ManualStepBody{},
-		OldName: m.OldName, RestartPolicy: m.RestartPolicy, MissingEnv: m.MissingEnv, MissingOptions: m.MissingOptions,
+		OldName: m.OldName, RestartPolicy: m.RestartPolicy, ScaleDown: m.ScaleDown, ScaleUp: m.ScaleUp, MissingEnv: m.MissingEnv, MissingOptions: m.MissingOptions,
 		DataDir: m.DataDir, FileService: m.FileService,
 	}
 	for _, s := range m.Steps {

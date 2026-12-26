@@ -1196,6 +1196,8 @@ describe("About tab", () => {
           ],
           oldName: "tierplan-v0.4.0",
           restartPolicy: "no",
+          scaleDown: "",
+          scaleUp: "",
           missingEnv: [],
           missingOptions: [],
           dataDir: "/data",

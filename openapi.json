@@ -15727,6 +15727,14 @@
             "description": "The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only",
             "type": "string"
           },
+          "scaleDown": {
+            "description": "Stops the swarm service before a database snapshot is restored: a command for a POSIX shell, already quoted; empty outside swarm",
+            "type": "string"
+          },
+          "scaleUp": {
+            "description": "Starts the swarm service again after that, as scaleDown",
+            "type": "string"
+          },
           "skipped": {
             "description": "True when an admin skipped this version",
             "type": "boolean"
@@ -15750,6 +15758,8 @@
           "steps",
           "oldName",
           "restartPolicy",
+          "scaleDown",
+          "scaleUp",
           "missingEnv",
           "missingOptions",
           "dataDir",

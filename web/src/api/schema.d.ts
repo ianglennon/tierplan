@@ -13856,6 +13856,10 @@ export interface components {
             oldName: string;
             /** @description The restart policy the container has, as docker run takes it, no when it has none; of the docker run steps only */
             restartPolicy: string;
+            /** @description Stops the swarm service before a database snapshot is restored: a command for a POSIX shell, already quoted; empty outside swarm */
+            scaleDown: string;
+            /** @description Starts the swarm service again after that, as scaleDown */
+            scaleUp: string;
             /** @description True when an admin skipped this version */
             skipped: boolean;
             /** @description The steps in the order in which they are run */

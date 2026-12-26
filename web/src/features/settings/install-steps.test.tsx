@@ -42,6 +42,8 @@ const MANUAL = {
   steps: [] as StepBody[],
   oldName: "",
   restartPolicy: "",
+  scaleDown: "",
+  scaleUp: "",
   missingEnv: [] as string[],
   missingOptions: [] as string[],
   dataDir: "/data",
@@ -140,6 +142,8 @@ const STACK = {
   node: MANAGER,
   manual: manual({
     fileService: "tierplan",
+    scaleDown: "docker service scale infra_tierplan=0",
+    scaleUp: "docker service scale infra_tierplan=1",
     steps: [
       step("backup", TASK_BACKUP),
       step("edit_image", `image: ${IMAGE}`),
@@ -155,6 +159,8 @@ const SERVICE = {
   container: "tierplan.1.abc",
   node: MANAGER,
   manual: manual({
+    scaleDown: "docker service scale tierplan=0",
+    scaleUp: "docker service scale tierplan=1",
     steps: [
       step("backup", TASK_BACKUP),
       step("service_update", `docker service update --update-order stop-first --image ${IMAGE} x`),
@@ -856,6 +862,19 @@ describe("How TierPlan was installed: going back", () => {
     const block = goingBack()?.parentElement as HTMLElement;
     expect(Array.from(block.querySelectorAll("code"), (c) => c.textContent)).toEqual(commands);
     expect(block.querySelector("button, pre")).toBeNull();
+  });
+
+  // The name of a service is from a label, which can hold anything (T-51-26).
+  it("shows the scale commands as the server quoted them", async () => {
+    const down = "docker service scale 'x; touch pwned #'=0";
+    const up = "docker service scale 'x; touch pwned #'=1";
+    await drawn({
+      ...SERVICE,
+      service: "x; touch pwned #",
+      manual: { ...SERVICE.manual, scaleDown: down, scaleUp: up },
+    });
+    const block = goingBack()?.parentElement as HTMLElement;
+    expect(Array.from(block.querySelectorAll("code"), (c) => c.textContent)).toEqual([down, up]);
   });
 });
 

@@ -358,18 +358,15 @@ function Warning({
 
 // Inline code of a sentence about going back. It is prose with no copy button, so that the commands
 // are not pasted as one run: the snapshot has to be restored in between.
-function Command({ name, values }: { name: string; values: Record<string, string> }) {
-  const t = useT();
-  return (
-    <code className="rounded bg-muted px-1 font-mono text-xs wrap-anywhere">
-      {t(`${BACK}.command.${name}`, values)}
-    </code>
-  );
+function Command({ children }: { children: string }) {
+  return <code className="rounded bg-muted px-1 font-mono text-xs wrap-anywhere">{children}</code>;
 }
 
 // How to get back to the old version, for the steps that replace the server (D-38). A new container
 // keeps the name, and the old one was renamed. TierPlan is stopped first, so that the database is not
-// replaced under a running server; a swarm service by scaling it, or swarm starts a new task.
+// replaced under a running server; a swarm service by scaling it, or swarm starts a new task. The name
+// of a container is one that Docker made sure is plain. That of a service is from a label, which can
+// hold anything, so its commands come from the server, quoted (T-51-26).
 function GoingBack({ info, manual }: { info: InstallInfo; manual: Manual }) {
   const t = useT();
   const dockerRun = info.shape === "docker_run";
@@ -379,9 +376,8 @@ function GoingBack({ info, manual }: { info: InstallInfo; manual: Manual }) {
     name: info.container,
     oldName: manual.oldName,
     policy: manual.restartPolicy,
-    service: info.service,
   };
-  const command = (name: string) => <Command name={name} values={values} />;
+  const command = (name: string) => <Command>{t(`${BACK}.command.${name}`, values)}</Command>;
   const policy = manual.restartPolicy !== "" && manual.restartPolicy !== "no";
   return (
     <div className="flex min-w-0 flex-col gap-2 wrap-anywhere">
@@ -406,8 +402,8 @@ function GoingBack({ info, manual }: { info: InstallInfo; manual: Manual }) {
           {rich(t, `${BACK}.${info.shape}`, {
             link: rolling,
             stop: command("stop"),
-            down: command("down"),
-            up: command("up"),
+            down: <Command>{manual.scaleDown}</Command>,
+            up: <Command>{manual.scaleUp}</Command>,
           })}
         </p>
       )}

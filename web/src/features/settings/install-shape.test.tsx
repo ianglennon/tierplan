@@ -549,6 +549,8 @@ const manualOf = (block: string) => ({
   steps: [],
   oldName: "",
   restartPolicy: "",
+  scaleDown: "",
+  scaleUp: "",
   missingEnv: [],
   missingOptions: [],
   dataDir: "/data",

@@ -95,7 +95,7 @@ func backsUpTheTask(t *testing.T, m Manual, service string) {
 func imageAlone(t *testing.T, base string, labels map[string]string) {
 	t.Helper()
 	m := swarmManual(t, base, swarmLabels(labels))
-	if m.Block != BlockImageOnly || !slices.Equal(kinds(m), []StepKind{"image_ref"}) || m.FileService != "" {
+	if m.Block != BlockImageOnly || !slices.Equal(kinds(m), []StepKind{"image_ref"}) || m.FileService+m.ScaleDown+m.ScaleUp != "" {
 		t.Errorf("block %q with %q, service %q, want the image alone", m.Block, kinds(m), m.FileService)
 	}
 }
@@ -130,6 +130,9 @@ func TestManualStack(t *testing.T) {
 			t.Errorf("calls = %q, want %q", got, logs)
 		}
 		backsUpTheTask(t, m, stackService)
+		if m.ScaleDown != "docker service scale "+stackService+"=0" || m.ScaleUp != "docker service scale "+stackService+"=1" {
+			t.Errorf("the way back = %q and %q", m.ScaleDown, m.ScaleUp)
+		}
 	})
 
 	// A service that is not named after its stack has its whole name in the file as far as anyone can tell.
@@ -183,6 +186,9 @@ func TestManualService(t *testing.T) {
 			t.Errorf("calls = %q, want %q", got, update(handService))
 		}
 		backsUpTheTask(t, m, handService)
+		if m.ScaleDown != "docker service scale "+handService+"=0" || m.ScaleUp != "docker service scale "+handService+"=1" {
+			t.Errorf("the way back = %q and %q", m.ScaleDown, m.ScaleUp)
+		}
 	})
 
 	// The name is one argument inside the command substitution too.
@@ -193,6 +199,22 @@ func TestManualService(t *testing.T) {
 			t.Errorf("calls = %q, want %q", got, update(name))
 		}
 		backsUpTheTask(t, m, name)
+	})
+
+	// The way back is a command of the server too, so that its quoting is not lost on the page (T-51-26).
+	t.Run("the way back of a name with a command in it", func(t *testing.T) {
+		const name = "x; touch pwned #"
+		for _, base := range []string{"swarm-service.json", "swarm-stack.json"} {
+			m := swarmManual(t, base, swarmLabels(map[string]string{labelSwarmServiceName: name}))
+			for command, want := range map[string]string{m.ScaleDown: name + "=0", m.ScaleUp: name + "=1"} {
+				for _, shell := range shells(t) {
+					got, status := runScript(t, shell, command)
+					if status != 0 || !reflect.DeepEqual(got, [][]string{{"service", "scale", want}}) {
+						t.Errorf("%s, %s: %s ended with %d and calls %q, want one scale of %q", base, shell, command, status, got, want)
+					}
+				}
+			}
+		}
 	})
 
 	for _, tc := range []struct{ name, value string }{

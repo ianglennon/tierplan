@@ -438,9 +438,7 @@
             "remove": "docker rm {{name}}",
             "rename": "docker rename {{oldName}} {{name}}",
             "policy": "docker update --restart={{policy}} {{name}}",
-            "start": "docker start {{name}}",
-            "down": "docker service scale {{service}}=0",
-            "up": "docker service scale {{service}}=1"
+            "start": "docker start {{name}}"
           },
           "compose": "An older TierPlan won't start on a database that a newer one has changed. Stop TierPlan with {{stop}}, restore the database snapshot, then set the image line to the old version, by its exact number or digest, and run the pull and up commands again. See {{link}}.",
           "swarm_stack": "An older TierPlan won't start on a database that a newer one has changed. Scale the service to 0 on a manager with {{down}}, restore the database snapshot, then set the image line to the old version, by its exact number or digest, and deploy again. See {{link}}.",
