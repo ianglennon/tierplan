@@ -17,7 +17,10 @@ import {
 } from "@/components/ui/table";
 import { fetchVersion } from "@/components/version-footer";
 import { LoadFailed, linkClass } from "@/features/settings/about-shared";
+import { InstallShape } from "@/features/settings/install-shape";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
+import { UpdateReadiness } from "@/features/settings/update-readiness";
+import { useSelfUpdateRefresh } from "@/features/settings/use-self-update-refresh";
 import { CREDITS, creditsDocsUrl, NVD_NOTICE } from "@/features/vulns/credits";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -255,17 +258,22 @@ function VulnerabilityData() {
 }
 
 // Settings > About (D-60, D-61, PLAT-05): the exact build, its licence, where the
-// source is, whether a newer TierPlan is on offer and every third-party notice.
-// Anyone with settings access can read it.
+// source is, whether a newer TierPlan is on offer, how this TierPlan was installed
+// and what would stop an update now (D-24), and every third-party notice. Anyone with
+// settings access can read it.
 function AboutTab() {
   const t = useT();
   useDocumentTitle(t("settings.about.tabTitle"));
+  // The two sections under TierPlan updates follow the release that it offers (D-49).
+  useSelfUpdateRefresh();
   const allowed = usePermission("settings.read");
   if (!allowed) return <NoPermission />;
   return (
     <div className="flex flex-col gap-8">
       <Build />
       <TierPlanUpdates />
+      <InstallShape />
+      <UpdateReadiness />
       <VulnerabilityData />
       <Notices />
     </div>

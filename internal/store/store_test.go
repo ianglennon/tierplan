@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -473,4 +474,119 @@ func TestFileURIMakesARelativePathAbsolute(t *testing.T) {
 			t.Errorf("the database is not at the absolute path: %v", err)
 		}
 	})
+}
+
+// databaseFiles writes a database file and its write-ahead log of the given
+// sizes and returns a store of that database. A size below zero leaves the file
+// out, and loop makes it a symlink to itself, which cannot be read by anybody.
+func databaseFiles(t *testing.T, database, wal int) *store.Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), store.DatabaseFile)
+	for name, size := range map[string]int{path: database, path + "-wal": wal} {
+		var err error
+		switch {
+		case size == loop:
+			err = os.Symlink(name, name)
+		case size >= 0:
+			err = os.WriteFile(name, make([]byte, size), 0o600)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &store.Store{Path: path}
+}
+
+const (
+	absent = -1
+	loop   = -2
+)
+
+func TestDiskSize(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		database, wal int
+		want          int64
+		// failure is the file the error names, "" for no error.
+		failure string
+	}{
+		{name: "the database and its write-ahead log", database: 4096, wal: 1000, want: 5096},
+		{name: "no write-ahead log", database: 4096, wal: absent, want: 4096},
+		{name: "no database file", database: absent, wal: 1000, want: 1000, failure: "tierplan.db"},
+		{name: "a database file that cannot be read", database: loop, wal: 1000, want: 1000, failure: "tierplan.db"},
+		{name: "a write-ahead log that cannot be read", database: 4096, wal: loop, want: 4096, failure: "tierplan.db-wal"},
+		{name: "neither can be read", database: loop, wal: loop, failure: "tierplan.db"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := databaseFiles(t, tc.database, tc.wal).DiskSize()
+			if got != tc.want {
+				t.Errorf("DiskSize() = %d, want %d", got, tc.want)
+			}
+			var path *fs.PathError
+			switch {
+			case tc.failure == "" && err != nil:
+				t.Errorf("DiskSize(): %v, want no error", err)
+			case tc.failure != "" && (!errors.As(err, &path) || filepath.Base(path.Path) != tc.failure):
+				t.Errorf("DiskSize() error = %v, want one of %s", err, tc.failure)
+			}
+		})
+	}
+}
+
+func TestFreeBytes(t *testing.T) {
+	dir := t.TempDir()
+	if free, err := store.FreeBytes(dir); err != nil || free == 0 {
+		t.Errorf("FreeBytes(%s) = %d, %v; want a number above zero", dir, free, err)
+	}
+	if free, err := store.FreeBytes(filepath.Join(dir, "not there")); err == nil {
+		t.Errorf("FreeBytes of a path that does not exist = %d, want an error", free)
+	}
+}
+
+// A migration asks for twice what DiskSize measures, to the byte (D-18).
+func TestMigrateAsksForTwiceTheDiskSize(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v1", DataDir: dir, Migrations: plus(t, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	size, err := s.DiskSize()
+	if err != nil || size == 0 {
+		t.Fatalf("DiskSize() = %d, %v", size, err)
+	}
+	need := uint64(size) * 2 //nolint:gosec // a file size is never negative
+	migrate := func(free uint64) error {
+		_, err := store.Migrate(ctx, s, store.MigrateOptions{
+			AppVersion: "v2", DataDir: dir, Migrations: plus(t, 1),
+			FreeBytes: func(string) (uint64, error) { return free, nil },
+		})
+		return err
+	}
+	want := fmt.Sprintf("%d bytes free, %d needed (twice the database size)", need-1, need)
+	if err := migrate(need - 1); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("one byte short: error = %v, want one with %q", err, want)
+	}
+	if err := migrate(need); err != nil {
+		t.Fatalf("twice the size free: %v", err)
+	}
+}
+
+// A size that cannot be read is no reason to refuse a start: it counts as what
+// could be read of it.
+func TestMigrateStartsWhenTheSizeCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	ctx := context.Background()
+	s := open(t, dir)
+	if _, err := store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v1", DataDir: dir, Migrations: plus(t, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	s.Path = filepath.Join(dir, "not there")
+	res, err := store.Migrate(ctx, s, store.MigrateOptions{
+		AppVersion: "v2", DataDir: dir, Migrations: plus(t, 1),
+		FreeBytes: func(string) (uint64, error) { return 0, nil },
+	})
+	if err != nil || res.SnapshotPath == "" {
+		t.Fatalf("result %+v, error %v; want the migration with its snapshot", res, err)
+	}
 }

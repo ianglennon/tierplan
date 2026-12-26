@@ -1415,6 +1415,61 @@ expect_out "restore-smoke-missing-image says so" "RESTORE SMOKE FAIL"
 expect fail "restore-smoke-bad-mode" env RESTART_MODE=reboot scripts/restore-smoke.sh
 expect_out "restore-smoke-bad-mode names the setting" "RESTART_MODE must be exec or exit"
 
+# --- Install shape smoke (SELF-01, SELF-02): the script parses, and without its image or without
+# the dev swarm's nodes it says so and makes nothing. A stub stands in for docker: it records each
+# call and knows no node, so no engine is touched. The run itself is `make install-shape-smoke`.
+shape_stub="${scratch}/shape-docker"
+cat >"${shape_stub}" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"${STUB_CALLS}"
+case "$1 $2" in
+  "image inspect") exit "${STUB_IMAGE_RC}" ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "${shape_stub}"
+shape_smoke() { env INSTALL_SHAPE_DOCKER="${shape_stub}" INSTALL_SHAPE_LOCK="${scratch}/shape-lock" \
+  STUB_CALLS="${scratch}/shape-calls" STUB_IMAGE_RC="$1" scripts/install-shape-smoke.sh; }
+only_reads() { [ -s "$1" ] && ! grep -vE '^(image|container) inspect ' "$1"; }
+expect pass "install-shape-smoke-syntax" bash -n scripts/install-shape-smoke.sh
+: >"${scratch}/shape-calls"
+expect fail "install-shape-smoke-missing-image" shape_smoke 1
+expect_out "install-shape-smoke-missing-image says so" "FAIL: the image tierplan:e2e is not built"
+expect pass "install-shape-smoke-missing-image makes nothing" only_reads "${scratch}/shape-calls"
+: >"${scratch}/shape-calls"
+expect fail "install-shape-smoke-missing-nodes" shape_smoke 0
+expect_out "install-shape-smoke-missing-nodes says so" "FAIL: the dev swarm nodes are not running"
+expect pass "install-shape-smoke-missing-nodes makes nothing" only_reads "${scratch}/shape-calls"
+# While one run holds the lock, a second one refuses before it asks docker for anything: it would
+# remove the first one's installs as leftovers.
+second_shape_smoke() {
+  flock -n "${scratch}/shape-lock" env INSTALL_SHAPE_DOCKER="${shape_stub}" INSTALL_SHAPE_LOCK="${scratch}/shape-lock" \
+    STUB_CALLS="${scratch}/shape-calls" STUB_IMAGE_RC=0 scripts/install-shape-smoke.sh
+}
+: >"${scratch}/shape-calls"
+expect fail "install-shape-smoke-second-run" second_shape_smoke
+expect_out "install-shape-smoke-second-run says so" "FAIL: another run of install-shape-smoke holds"
+expect pass "install-shape-smoke-second-run asks docker nothing" test ! -s "${scratch}/shape-calls"
+
+# --- Manual steps smoke (SELF-01, SELF-02): the script parses, and without its image it says so and
+# makes nothing. The same stub stands in for docker. The run itself is `make manual-steps-smoke`.
+steps_smoke() { env MANUAL_STEPS_DOCKER="${shape_stub}" STUB_CALLS="${scratch}/steps-calls" STUB_IMAGE_RC=1 scripts/manual-steps-smoke.sh; }
+expect pass "manual-steps-smoke-syntax" bash -n scripts/manual-steps-smoke.sh
+: >"${scratch}/steps-calls"
+expect fail "manual-steps-smoke-missing-image" steps_smoke
+expect_out "manual-steps-smoke-missing-image says so" "FAIL: the image tierplan:e2e is not built"
+expect pass "manual-steps-smoke-missing-image makes nothing" only_reads "${scratch}/steps-calls"
+# Every image tag of a run has its process ID, so that a second run on the host does not lose its
+# images when the first ends. The stub stops the run at the first build.
+steps_tags() { env MANUAL_STEPS_DOCKER="${shape_stub}" STUB_CALLS="${scratch}/steps-tags" STUB_IMAGE_RC=0 scripts/manual-steps-smoke.sh; }
+own_tags() {
+  grep -qE 'tierplan-steps:v0\.3\.0-[0-9]+' "$1" && grep -qE '^rmi ' "$1" \
+    && ! grep -qE 'tierplan-steps:(v0\.3\.0|next|other)($| )' "$1"
+}
+: >"${scratch}/steps-tags"
+expect fail "manual-steps-smoke-stops-at-the-first-build" steps_tags
+expect pass "manual-steps-smoke tags are the run's own" own_tags "${scratch}/steps-tags"
+
 # --- Dev Pebble (phase 14): the script parses, refuses a bad port before it touches Docker,
 # pins the image, and publishes Pebble's ports on loopback only (T-14-48). The container
 # itself is proved by the manual UAT, not here.

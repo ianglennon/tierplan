@@ -545,6 +545,8 @@ func applyServiceUpdate(ctx context.Context, d ServicesDeps, p *rbac.Principal, 
 		return ServiceApplyBody{}, err
 	}
 	caller := swarmops.Caller{Principal: p, Reveal: redact.CanReveal(ctx, d.Checker, p, envID)}
+	// The objects and the service are several writes with no lock, counted while they run (D-19).
+	defer d.Inflight.Begin()()
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
 	sd := applyDeps(writeCtx, d, p, envID, in.UserAgent)

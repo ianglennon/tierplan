@@ -22,6 +22,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/stackops"
 )
 
 const (
@@ -43,6 +44,8 @@ var nodeStatuses = []string{nodeStatusManagers, nodeStatusWorkers, nodeStatusDra
 
 // NodesDeps are the dependencies of the swarm node routes.
 type NodesDeps struct {
+	// Inflight counts a drain that moves the virtual IP first while it runs. Nil counts nothing.
+	Inflight *stackops.Inflight
 	// Aggregator finds the node TierPlan's own container is on, and maps swarm nodes to the
 	// agents that reach them.
 	Aggregator *envs.Aggregator

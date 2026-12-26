@@ -305,6 +305,10 @@ type FakeConfig struct {
 	// image's inspect, or a node's container list at a chosen moment. It runs on the goroutine that
 	// serves the request and must not call the daemon's own client. Nil changes nothing.
 	FailRead func(path string) string
+	// DenyRead, when set, is asked for every GET before it is answered, with the path without its version
+	// prefix: true makes that read answer 403, as a socket proxy that allows no container reads does. It
+	// runs on the goroutine that serves the request and must not call the daemon's own client.
+	DenyRead func(path string) bool
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
@@ -606,6 +610,10 @@ type FakeImage struct {
 	// ExposedPorts are its EXPOSE lines ("80/tcp" each).
 	User, WorkingDir, StopSignal string
 	ExposedPorts                 []string
+	// Volumes are the image config's VOLUME lines, a folder each, and Healthcheck its HEALTHCHECK, carried in Config
+	// when set.
+	Volumes     []string
+	Healthcheck *container.HealthConfig
 	// History is the layers /images/{name}/history answers, newest first. Empty gives one
 	// layer.
 	History []FakeLayer
@@ -691,7 +699,9 @@ type Fake struct {
 	mu       sync.Mutex
 	cfg      FakeConfig
 	requests []string
-	srv      *httptest.Server // nil while the daemon is stopped
+	// lines are the same requests with their method, as RequestLines gives them.
+	lines []string
+	srv   *httptest.Server // nil while the daemon is stopped
 	// states is the state a write left each container in, by container ID, and
 	// writes is every write served, in order (fake_writes.go).
 	states map[string]fakeState
@@ -971,6 +981,13 @@ func (f *Fake) Requests() []string {
 	return append([]string(nil), f.requests...)
 }
 
+// RequestLines returns the requests served so far, in order, as "METHOD path" without any version prefix.
+func (f *Fake) RequestLines() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.lines)
+}
+
 // Reconfigure changes what the fake reports from now on, as a daemon that was
 // upgraded or downgraded between two probes.
 func (f *Fake) Reconfigure(cfg FakeConfig) {
@@ -1009,8 +1026,13 @@ func (f *Fake) config() FakeConfig {
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 	cfg := f.config()
+	line := r.Method + " " + r.URL.Path
+	if m := versionPrefix.FindStringSubmatch(r.URL.Path); m != nil {
+		line = r.Method + " " + m[3]
+	}
 	f.mu.Lock()
 	f.requests = append(f.requests, r.URL.Path)
+	f.lines = append(f.lines, line)
 	f.mu.Unlock()
 	f.await.notify()
 	defer f.await.notify()
@@ -1077,6 +1099,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"message": msg})
 			return
 		}
+	}
+
+	if cfg.DenyRead != nil && r.Method == http.MethodGet && cfg.DenyRead(p) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "the socket proxy does not allow GET " + p})
+		return
 	}
 
 	// A write is answered by the first handler that claims it (fake_writes.go and
