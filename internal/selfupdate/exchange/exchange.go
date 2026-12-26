@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -35,6 +36,8 @@ const SignaturesFile = "signatures.json"
 // Folder is the exchange folder of one data directory.
 type Folder struct {
 	dataDir, dir string
+	// Log receives why kept signatures are not used. Nil means slog.Default().
+	Log *slog.Logger
 }
 
 // Open names the folder of dataDir. It touches nothing: the first write makes the folder.
