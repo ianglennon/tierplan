@@ -112,7 +112,7 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
     if (await copyText(detail.id, host.current)) {
       toastSuccess(t("servicedetail.actions.copied"));
     } else {
-      toastError(t("servicedetail.actions.copyFailed"));
+      toastError(t("servicedetail.actions.copyFailed"), { asIs: true });
     }
   }
 

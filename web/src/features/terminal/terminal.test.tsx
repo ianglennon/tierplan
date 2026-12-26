@@ -348,6 +348,7 @@ describe("copy, paste and the escape chord (D-33)", () => {
     await waitFor(() =>
       expect(toast.toastError).toHaveBeenCalledWith(
         "Copy failed. Select the text and copy it manually.",
+        { asIs: true },
       ),
     );
   });

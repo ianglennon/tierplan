@@ -305,7 +305,10 @@ describe("/login", () => {
       renderAt(`/login?notice=${encodeURIComponent(value)}`);
       await screen.findByLabelText("Username");
       expect(screen.queryByText("Password set. Sign in to continue.")).toBeNull();
-      expect(screen.queryByRole("status")).toBeNull();
+      // The paused banner's region is always on the page, and is empty until TierPlan is updated.
+      const banner = screen.getByTestId("updating-banner");
+      expect(screen.queryAllByRole("status").filter((el) => el !== banner)).toEqual([]);
+      expect(banner.textContent).toBe("");
     },
   );
 

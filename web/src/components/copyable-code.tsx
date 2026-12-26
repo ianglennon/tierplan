@@ -144,7 +144,7 @@ export function CopyableCode({ code, label, secret, showLabel, hideLabel }: Copy
     } else {
       selectText();
     }
-    toastError(t("env.copy.failed"));
+    toastError(t("env.copy.failed"), { asIs: true });
   }
 
   const hidden = secret !== undefined && secret !== "" && !revealed;

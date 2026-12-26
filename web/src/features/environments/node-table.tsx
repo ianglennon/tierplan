@@ -163,7 +163,7 @@ function Fingerprint({ agent }: { agent: AgentItem }) {
         aria-label={t("envsettings.nodes.copyFingerprint", { node: agent.node })}
         onClick={async () => {
           if (await copyText(full)) toastSuccess(t("envsettings.nodes.fingerprintCopied"));
-          else toastError(t("env.copy.failed"));
+          else toastError(t("env.copy.failed"), { asIs: true });
         }}
       >
         <Copy aria-hidden="true" />

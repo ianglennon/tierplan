@@ -7,6 +7,7 @@ import { api, getCsrfToken } from "@/api/client";
 import { readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 import { apiUrl } from "@/lib/base-path";
+import { reportAnswer } from "@/lib/updating";
 
 // The passphrase rule the server states, used until (or unless) it is read.
 export const DEFAULT_MIN_PASSPHRASE = 16;
@@ -158,6 +159,8 @@ async function postFile(
     body: file,
     credentials: "same-origin",
   });
+  // Outside the typed client, so this tells of an update itself.
+  await reportAnswer({ method: "POST", url: apiUrl(path) }, response);
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => undefined);
     throw restoreErrorOf(body, response);

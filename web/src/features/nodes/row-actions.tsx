@@ -440,7 +440,7 @@ export function NodeHeaderActions({ envId, node, actions, noManager }: NodeHeade
 
   async function copyId() {
     if (await copyText(node.id)) toastSuccess(t("nodes.copied"));
-    else toastError(t("nodes.copyFailed"));
+    else toastError(t("nodes.copyFailed"), { asIs: true });
   }
 
   return (

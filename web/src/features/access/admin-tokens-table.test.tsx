@@ -728,7 +728,10 @@ describe("loading, failing, empty and off", () => {
     ).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: "Search API tokens" })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /^Status/ })).toBeTruthy();
-    expect(screen.queryByRole("status")).toBeNull();
+    // The paused banner's region is always on the page, and is empty until TierPlan is updated.
+    const banner = screen.getByTestId("updating-banner");
+    expect(screen.queryAllByRole("status").filter((el) => el !== banner)).toEqual([]);
+    expect(banner.textContent).toBe("");
     expect(screen.queryByRole("table", { name: "API tokens" })).toBeNull();
     expect(screen.queryByText("No tokens match")).toBeNull();
   });

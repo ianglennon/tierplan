@@ -35,7 +35,7 @@ export function Fingerprint({ value }: { value: string }) {
       return;
     }
     setCopied(false);
-    toastError(t("env.copy.failed"));
+    toastError(t("env.copy.failed"), { asIs: true });
   }
 
   return (

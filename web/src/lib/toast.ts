@@ -4,6 +4,9 @@
 import { createElement } from "react";
 import { toast } from "sonner";
 
+import i18n from "@/i18n";
+import { isPaused } from "@/lib/updating";
+
 // UI-SPEC "Toasts": success lasts 4 seconds and is announced politely, an error
 // lasts 8 seconds and is announced assertively. The sonner region itself is
 // polite, so the message carries its own live-region role.
@@ -20,7 +23,25 @@ export function toastSuccess(message: string): void {
   });
 }
 
-export function toastError(message: string, _options?: { asIs?: boolean }): void {
+// toastUpdating says why a change was refused while TierPlan is updated. It has one id, so that
+// repeats replace it: any number of refusals leave one toast (D-44).
+export function toastUpdating(
+  message: string = i18n.t("common.updating.toast", { ns: "common" }),
+): void {
+  toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
+    id: "updating",
+    duration: ERROR_TOAST_MS,
+  });
+}
+
+// toastError reports a failure. While changes are paused, a failed request is the pause, so the one
+// sentence about that stands in place of message. A message that is not about a request, a failed
+// copy for one, passes asIs and is drawn as it is.
+export function toastError(message: string, options?: { asIs?: boolean }): void {
+  if (isPaused() && !options?.asIs) {
+    toastUpdating();
+    return;
+  }
   toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
     duration: ERROR_TOAST_MS,
   });
@@ -39,6 +60,10 @@ export function toastSuccessWithAction(message: string, label: string, onClick: 
 // toastErrorWithAction is an error toast with one button, such as "Details" on
 // a bulk action that partly failed. It stays as long as any error does.
 export function toastErrorWithAction(message: string, label: string, onClick: () => void): void {
+  if (isPaused()) {
+    toastUpdating();
+    return;
+  }
   toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
     duration: ERROR_TOAST_MS,
     action: { label, onClick },

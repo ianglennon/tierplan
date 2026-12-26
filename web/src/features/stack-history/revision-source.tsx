@@ -38,7 +38,7 @@ function CopyCommit({ sha }: { sha: string }) {
       timer.current = setTimeout(() => setCopied(false), COPIED_MS);
       return;
     }
-    toastError(t("env.copy.failed"));
+    toastError(t("env.copy.failed"), { asIs: true });
   }
 
   return (

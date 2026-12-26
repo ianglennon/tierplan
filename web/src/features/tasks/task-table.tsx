@@ -148,7 +148,7 @@ function TaskActions({
 
   async function copyId() {
     if (await copyText(task.id, host.current)) toastSuccess(t("tasks.actions.copied"));
-    else toastError(t("tasks.actions.copyFailed"));
+    else toastError(t("tasks.actions.copyFailed"), { asIs: true });
   }
 
   return (

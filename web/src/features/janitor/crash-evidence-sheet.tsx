@@ -210,7 +210,7 @@ function CopyLog({ lines }: { lines: readonly string[] }) {
       timer.current = setTimeout(() => setCopied(false), COPIED_MS);
     } else {
       setCopied(false);
-      toastError(t("env.copy.failed"));
+      toastError(t("env.copy.failed"), { asIs: true });
     }
   }
   return (

@@ -69,7 +69,7 @@ export function InspectJson({ name, value, masked, maskedNotice }: InspectJsonPr
       selection.removeAllRanges();
       selection.addRange(range);
     }
-    toastError(t("env.copy.failed"));
+    toastError(t("env.copy.failed"), { asIs: true });
   }
 
   function onDownload() {

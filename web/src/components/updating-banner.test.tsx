@@ -142,6 +142,11 @@ describe("the banner", () => {
     expect(region().className).toContain("sticky top-0 z-40");
     expect(within(region()).queryByRole("button")).toBeNull();
     expect(document.activeElement).toBe(draft);
+    // The fixed sidebar is told how much of the top is taken, and no longer once nothing is.
+    const taken = () => document.documentElement.style.getPropertyValue("--top-banner");
+    expect(taken()).toBe("0px");
+    await over();
+    expect(taken()).toBe("");
   });
 
   it("asks for the version every 5 seconds only while it is shown", async () => {

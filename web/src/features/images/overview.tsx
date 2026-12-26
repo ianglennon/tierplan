@@ -67,7 +67,7 @@ function NamesCard({ envId, detail }: { envId: string; detail: ImageDetail }) {
   const reason = needs.reason ?? (readOnly ? t("pulls.readOnly.reason") : undefined);
   async function copy(name: string) {
     if (await copyText(name)) toastSuccess(t(`${key}.names.copied`, { name }));
-    else toastError(t(`${key}.names.copyFailed`));
+    else toastError(t(`${key}.names.copyFailed`), { asIs: true });
   }
   return (
     <SettingsCard title={t(`${key}.names.title`)}>

@@ -141,7 +141,7 @@ export function SpecEditor({ initial, start, onChange, onValidityChange }: SpecE
       return;
     }
     setCopied(false);
-    toastError(t("env.copy.failed"));
+    toastError(t("env.copy.failed"), { asIs: true });
   }
 
   const label = t("specEditor.editor.name", { format: t(`specEditor.editor.${format}`) });

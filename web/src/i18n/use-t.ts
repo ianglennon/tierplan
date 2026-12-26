@@ -4,6 +4,7 @@
 import { useTranslation } from "react-i18next";
 
 import i18n, { resources } from "@/i18n";
+import { usePaused } from "@/lib/updating";
 
 type Options = Record<string, unknown>;
 
@@ -14,7 +15,13 @@ type Options = Record<string, unknown>;
 // has to say which file it lives in twice.
 export function useT(): (key: string, options?: Options) => string {
   const { t } = useTranslation(Object.keys(resources.en));
-  return (key, options) => String(t(key, { ...options, ns: key.split(".")[0] }));
+  const paused = usePaused();
+  return (key, options) => {
+    // The general failure, which forms draw inside themselves: while TierPlan is updated the reason
+    // is known, and it is said instead (D-44).
+    const name = paused && key === "common.mutationFailed" ? "common.updating.toast" : key;
+    return String(t(name, { ...options, ns: name.split(".")[0] }));
+  };
 }
 
 // keyExists says whether the text has words for a key, read from the namespace its first segment names

@@ -63,7 +63,7 @@ export function CopyValueRow({
     }
     setCopied(false);
     input.current?.select();
-    toastError(t("env.copy.failed"));
+    toastError(t("env.copy.failed"), { asIs: true });
   }
 
   return (

@@ -65,7 +65,7 @@ export function DeployOutput({ lines, failed }: DeployOutputProps) {
   async function copy() {
     const ok = await copyText(lines.map(lineText).join("\n"), surface.current?.parentElement);
     if (ok) toastSuccess(t("stackDeploy.output.copied"));
-    else toastError(t("stackDeploy.output.copyFailed"));
+    else toastError(t("stackDeploy.output.copyFailed"), { asIs: true });
   }
 
   return (
