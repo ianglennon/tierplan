@@ -92,6 +92,16 @@
         "version_unskipped": "Undid a skipped TierPlan release",
         "version_unskipped_named": "Undid the skip of TierPlan {{version}}"
       },
+      "update": {
+        "started": "Started an update of TierPlan",
+        "started_named": "Started an update of TierPlan to {{version}}",
+        "completed": "Updated TierPlan",
+        "completed_named": "Updated TierPlan to {{version}}",
+        "rolled_back": "Rolled TierPlan back",
+        "rolled_back_named": "Rolled TierPlan back to {{version}}",
+        "failed": "An update of TierPlan failed",
+        "failed_named": "An update of TierPlan to {{version}} failed"
+      },
       "environment": {
         "added": "Added environment",
         "renamed": "Renamed environment",

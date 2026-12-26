@@ -62,6 +62,9 @@ var (
 	// SystemAPITokens writes the token.expired row, the first refused use of an expired personal API token (Phase 40,
 	// D-14). Like SystemACME it is an audit actor only and holds no permission.
 	SystemAPITokens = Actor{Type: ActorSystem, ID: "system:api-tokens", Name: "system:api-tokens"}
+	// SystemUpdate records the outcome of an update of TierPlan whose starter is not known (Phase 52, D-39). Like
+	// SystemACME it is an audit actor only and holds no permission.
+	SystemUpdate = Actor{Type: ActorSystem, ID: "system:update", Name: "system:update"}
 )
 
 // Result is the outcome of an action.
@@ -318,6 +321,25 @@ const (
 	// version. A skip the start removes, because that version runs, writes none (D-30).
 	ActionReleaseVersionSkipped   = "release.version_skipped"
 	ActionReleaseVersionUnskipped = "release.version_unskipped"
+)
+
+// The actions of TierPlan's update of itself (Phase 52, SELF-09, D-39). They are instance-level: the target is
+// TargetType TargetTypeTierPlan and TargetID the version the update was to, and none carries an environment. The actor is
+// the person who started the update, or SystemUpdate when that is not known. Every entry carries update_id, from, to,
+// from_digest and to_digest. The entry of an outcome adds, where there is one, step, reason (a word of the exchange
+// format's closed list, or unknown) and exit_code. No entry holds a line of a log or the words of the engine (D-40).
+const (
+	// TargetTypeTierPlan is the target type of every row about TierPlan itself.
+	TargetTypeTierPlan = "tierplan"
+
+	// An update was started. The row is written before the snapshot, so a database that is put back holds it (D-15).
+	ActionUpdateStarted = "update.started"
+	// The new version runs.
+	ActionUpdateCompleted = "update.completed"
+	// The new version was taken back and the version before it runs again.
+	ActionUpdateRolledBack = "update.rolled_back"
+	// The update ended without either.
+	ActionUpdateFailed = "update.failed"
 )
 
 // The HTTPS and Let's Encrypt actions (Phase 17, SET-04). They are instance-level: the target of every row is
