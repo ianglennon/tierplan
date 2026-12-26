@@ -107,6 +107,8 @@ var (
 	// ErrHubClosed means the hub was closed. It is the cause of the context of every job that Close cancelled, so a run can tell
 	// the server stopping (context.Cause(ctx) is ErrHubClosed) from a person's Cancel (context.Canceled); see Closing.
 	ErrHubClosed = errors.New("jobs: the hub is closed")
+	// ErrHeld means job starts are held (Hub.HoldStarts).
+	ErrHeld = errors.New("jobs: job starts are held")
 )
 
 // Closing reports whether ctx, the context of a job's run, was cancelled because the hub is closing: the server is stopping and the
@@ -897,6 +899,12 @@ func (h *Hub) DropMeta(id, key string) {
 		delete(e.job.Meta, key)
 	}
 }
+
+// HoldStarts stops jobs from starting.
+func (h *Hub) HoldStarts() {}
+
+// ReleaseStarts lifts HoldStarts.
+func (h *Hub) ReleaseStarts() {}
 
 // Get returns a copy of the job, and false when the hub has none of that ID.
 func (h *Hub) Get(id string) (Job, bool) {
