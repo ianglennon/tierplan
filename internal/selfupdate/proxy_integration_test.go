@@ -23,7 +23,6 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/moby/moby/client"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -34,47 +33,32 @@ import (
 // own (StartHost), not the one that CI shares between packages: its lists are compared, and must change for no other
 // reason.
 
-// engineLists is what an engine has of containers, networks, volumes and images, a line each, sorted.
-func engineLists(t *testing.T, raw *client.Client) []string {
+// engineLists is what an engine has of containers, networks, volumes and images, a line each, sorted, as the docker
+// command on node says.
+func engineLists(t *testing.T, node *dockertest.Node) []string {
 	t.Helper()
-	step := testsupport.Steps(t)
-	var out []string
-	containers, err := raw.ContainerList(step(), client.ContainerListOptions{All: true})
+	out := nodeSh(t, node, `docker ps -a --no-trunc --format 'container {{.ID}} {{.Names}} {{.State}}' && `+
+		`docker network ls --no-trunc --format 'network {{.ID}} {{.Name}}' && `+
+		`docker volume ls --format 'volume {{.Name}}' && `+
+		`docker images -a --no-trunc --format 'image {{.ID}}'`)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	slices.Sort(lines)
+	return lines
+}
+
+// nodeSh runs line in a shell of node and returns what it writes.
+func nodeSh(t *testing.T, node *dockertest.Node, line string) string {
+	t.Helper()
+	out, err := node.Sh(testsupport.Context(t), line)
 	if err != nil {
-		t.Fatalf("list the containers: %v", err)
+		t.Fatalf("%s on %s: %v\n%s", line, node.Hostname, err, out)
 	}
-	for _, c := range containers.Items {
-		out = append(out, "container "+c.ID+" "+strings.Join(c.Names, ",")+" "+string(c.State))
-	}
-	networks, err := raw.NetworkList(step(), client.NetworkListOptions{})
-	if err != nil {
-		t.Fatalf("list the networks: %v", err)
-	}
-	for _, n := range networks.Items {
-		out = append(out, "network "+n.ID+" "+n.Name)
-	}
-	volumes, err := raw.VolumeList(step(), client.VolumeListOptions{})
-	if err != nil {
-		t.Fatalf("list the volumes: %v", err)
-	}
-	for _, v := range volumes.Items {
-		out = append(out, "volume "+v.Name)
-	}
-	images, err := raw.ImageList(step(), client.ImageListOptions{All: true})
-	if err != nil {
-		t.Fatalf("list the images: %v", err)
-	}
-	for _, i := range images.Items {
-		out = append(out, "image "+i.ID)
-	}
-	slices.Sort(out)
 	return out
 }
 
 // Every question is let through by the engine itself and changes nothing on it.
 func TestProbesChangeNothing(t *testing.T) {
 	node := dockertest.StartHost(t, "")
-	raw := node.Client(t)
 	cli, err := dockerx.New(dockertest.TCPTransportFor(node.Host()))
 	if err != nil {
 		t.Fatal(err)
@@ -82,13 +66,15 @@ func TestProbesChangeNothing(t *testing.T) {
 	t.Cleanup(func() { _ = cli.Close() })
 
 	// Something beside what an engine always has, so that the lists are not empty where a question could reach.
-	if _, err := raw.VolumeCreate(testsupport.Context(t), client.VolumeCreateOptions{Name: "bystander"}); err != nil {
-		t.Fatalf("make a volume: %v", err)
+	nodeSh(t, node, "docker volume create bystander && docker network create bystander")
+	before := engineLists(t, node)
+	for _, kind := range []string{"volume ", "network "} {
+		if !slices.ContainsFunc(before, func(line string) bool {
+			return strings.HasPrefix(line, kind) && strings.HasSuffix(line, "bystander")
+		}) {
+			t.Fatalf("the lists have no %sbystander: %q", kind, before)
+		}
 	}
-	if _, err := raw.NetworkCreate(testsupport.Context(t), "bystander", client.NetworkCreateOptions{}); err != nil {
-		t.Fatalf("make a network: %v", err)
-	}
-	before := engineLists(t, raw)
 
 	if len(helperCalls) != len(questions) {
 		t.Fatalf("%d calls are asked about, want %d", len(helperCalls), len(questions))
@@ -109,7 +95,7 @@ func TestProbesChangeNothing(t *testing.T) {
 		t.Errorf("the socket check = %+v, want passed", got)
 	}
 
-	if after := engineLists(t, raw); !slices.Equal(after, before) {
+	if after := engineLists(t, node); !slices.Equal(after, before) {
 		t.Errorf("the engine has\n %q\nwant what it had before\n %q", after, before)
 	}
 }
