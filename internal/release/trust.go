@@ -60,8 +60,11 @@ type Trust interface {
 // and keeps none of it, and starts nothing: sigstore's root that refreshes itself on a timer is not
 // used, as it would ask the mirror while the check is off (D-15).
 type tufTrust struct {
-	dataDir   string
-	client    *http.Client
+	dataDir string
+	client  *http.Client
+	// asked, when set, is the client of what a person asked for, which the check's switch does not
+	// hold.
+	asked     *http.Client
 	userAgent string
 	embedded  []byte
 	log       *slog.Logger
@@ -199,7 +202,7 @@ func (t *tufTrust) options(f fetcher.Fetcher) *tuf.Options {
 func (t *tufTrust) fromMirror(ctx context.Context) fetcher.Fetcher {
 	inner := fetcher.NewDefaultFetcher()
 	inner.SetHTTPUserAgent(t.userAgent)
-	inner.SetHTTPClient(t.client)
+	inner.SetHTTPClient(clientFor(ctx, t.client, t.asked))
 	return mirrorFetcher{ctx: ctx, inner: inner}
 }
 

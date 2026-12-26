@@ -6,6 +6,10 @@ package release
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/sigstore/sigstore-go/pkg/root"
 )
 
 // Evidence is the signatures of the server image of one release, as they were read from the
@@ -20,12 +24,65 @@ type Evidence struct {
 	Bundles [][]byte
 }
 
-// FetchEvidence reads and checks the signatures of a server image.
-func (s *Service) FetchEvidence(context.Context, string, string) (Evidence, error) {
-	return Evidence{}, errors.New("not implemented")
+// FetchEvidence reads the signatures of the server image with digest from the registry and checks
+// that they are those of release version, with the trust root in the order of a check. An error that
+// is ErrUnverified says that the image is not signed as that release; any other says that nothing is
+// known about it, the registry not having answered for example. It works while the release check is
+// switched off, since a person asked for it, and ctx bounds it. It does not touch the database. A
+// build that does not check for releases answers ErrUnavailable.
+func (s *Service) FetchEvidence(ctx context.Context, version, digest string) (Evidence, error) {
+	if !s.Checks() {
+		return Evidence{}, ErrUnavailable
+	}
+	ctx = askedByPerson(ctx)
+	bundles, err := s.source(ctx).Bundles(ctx, ServerRepository, digest)
+	if err != nil {
+		return Evidence{}, fmt.Errorf("read the signatures of %s: %w", version, err)
+	}
+	e := Evidence{Version: version, Digest: digest, Bundles: bundles}
+	if err := s.verifyEvidence(ctx, s.trust.Load, e); err != nil {
+		return Evidence{}, err
+	}
+	return e, nil
 }
 
-// VerifyEvidence checks kept signatures again.
-func (s *Service) VerifyEvidence(context.Context, Evidence) error {
-	return errors.New("not implemented")
+// VerifyEvidence checks kept signatures again, for an update that is about to start (D-08, D-62): the
+// bytes are verified, and no stored verdict is looked at. It asks the registry nothing, and sigstore's
+// mirror only when neither the cached nor the built-in trust root is usable, so it works while the
+// release check is switched off too. It takes the version and the digest from e: the caller has
+// compared them with what it is about to run. The errors are FetchEvidence's.
+func (s *Service) VerifyEvidence(ctx context.Context, e Evidence) error {
+	return s.verifyEvidence(askedByPerson(ctx), s.trust.LoadLocal, e)
+}
+
+// verifyEvidence judges e against the trust root that load gives.
+func (s *Service) verifyEvidence(ctx context.Context, load func(context.Context) (root.TrustedMaterial, error), e Evidence) error {
+	material, err := load(ctx)
+	if err != nil {
+		return fmt.Errorf("verify the server image of %s: %w", e.Version, err)
+	}
+	err = s.verifier.Verify(material, e.Version, e.Digest, e.Bundles)
+	if errors.Is(err, ErrUnverified) {
+		s.log.Warn("self-update: the server image is not signed as this release", "version", e.Version, "digest", e.Digest, "error", logText(err))
+	}
+	if err != nil {
+		return fmt.Errorf("verify the server image of %s: %w", e.Version, err)
+	}
+	return nil
+}
+
+// personKey marks the context of work that a person asked for.
+type personKey struct{}
+
+func askedByPerson(ctx context.Context) context.Context {
+	return context.WithValue(ctx, personKey{}, true)
+}
+
+// clientFor is the client that the requests of ctx go through: asked when a person asked for them
+// and there is one, and the check's otherwise.
+func clientFor(ctx context.Context, check, asked *http.Client) *http.Client {
+	if ctx.Value(personKey{}) != nil && asked != nil {
+		return asked
+	}
+	return check
 }

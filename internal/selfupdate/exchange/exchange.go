@@ -206,7 +206,10 @@ func Unfinished(dataDir string) (bool, error) {
 }
 
 // read returns the bytes of a file of the folder.
-func (f *Folder) read(name string) ([]byte, bool, error) {
+func (f *Folder) read(name string) ([]byte, bool, error) { return f.readAtMost(name, MaxFileSize) }
+
+// readAtMost is read with a limit of its own for the file.
+func (f *Folder) readAtMost(name string, limit int) ([]byte, bool, error) {
 	file, err := os.Open(filepath.Join(f.dir, name)) //nolint:gosec // a fixed name in the data directory
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -215,12 +218,12 @@ func (f *Folder) read(name string) ([]byte, bool, error) {
 		return nil, true, fmt.Errorf("read %s: %w", name, err)
 	}
 	defer func() { _ = file.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(file, MaxFileSize+1))
+	raw, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
 		return nil, true, fmt.Errorf("read %s: %w", name, err)
 	}
-	if len(raw) > MaxFileSize {
-		return nil, true, fmt.Errorf("read %s: it is larger than %d bytes", name, MaxFileSize)
+	if len(raw) > limit {
+		return nil, true, fmt.Errorf("read %s: it is larger than %d bytes", name, limit)
 	}
 	return raw, true, nil
 }

@@ -102,6 +102,14 @@ func NewGuard(base http.RoundTripper, version string, enabled func() bool, clock
 	return &Guard{base: base, userAgent: userAgentOf(version), enabled: enabled, blocks: newBackoff(clock)}
 }
 
+// unswitched is g without the check's switch, for what a person asked for (D-62); enabled says
+// whether there is to be any request at all. It asks the same hosts under the same rules, and a host
+// that asked to be left alone is left alone by both. Its counts are its own, so that nothing it meets
+// is taken for a round's.
+func (g *Guard) unswitched(enabled func() bool) *Guard {
+	return &Guard{base: g.base, userAgent: g.userAgent, enabled: enabled, blocks: g.blocks}
+}
+
 // newClient is the client of the check. It has no cookie jar.
 func newClient(g *Guard) *http.Client {
 	return &http.Client{Transport: g, Timeout: requestTimeout, CheckRedirect: checkRedirect}

@@ -98,7 +98,7 @@ func TestSignaturesFile(t *testing.T) {
 		dir, f, log := kept(t)
 		must(t, os.Remove(folderPath(dir, exchange.SignaturesFile)))
 		must(t, os.Mkdir(folderPath(dir, exchange.SignaturesFile), 0o700))
-		none(t, f, log, "v0.5.1", digest, "could not be read")
+		none(t, f, log, "v0.5.1", digest, "is a directory")
 	})
 
 	// What would not be read back is not written.
