@@ -112,8 +112,10 @@ func TestFakeCreatedHealthcheck(t *testing.T) {
 	for name, tc := range map[string]struct{ asked, want *container.HealthConfig }{
 		"none asked for": {nil, &image},
 		"one setting": {&container.HealthConfig{Interval: time.Second},
+			// wall-clock: a field of a health check, which is only compared.
 			&container.HealthConfig{Test: []string{"CMD", "true"}, Interval: time.Second, Timeout: 12 * time.Second, Retries: 4}},
 		"switched off": {&container.HealthConfig{Test: []string{"NONE"}},
+			// wall-clock: a field of a health check, which is only compared.
 			&container.HealthConfig{Test: []string{"NONE"}, Interval: 11 * time.Second, Timeout: 12 * time.Second, Retries: 4}},
 	} {
 		id, _, err := c.ContainerCreate(ctx, strings.ReplaceAll(name, " ", "-"), &container.Config{Image: "app:2", Healthcheck: tc.asked}, nil, nil)

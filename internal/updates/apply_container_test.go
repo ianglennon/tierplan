@@ -362,6 +362,7 @@ func TestUpdateFollowsTheNewImageForWhatTheImageGave(t *testing.T) {
 		t.Parallel()
 		// wall-clock: fields of health checks, which the fake engine stores and never runs.
 		oldHC := container.HealthConfig{Test: []string{"CMD", "old"}, Interval: 30 * time.Second, Timeout: 20 * time.Second, Retries: 3}
+		// wall-clock: a field of a health check, which is only compared.
 		newHC := container.HealthConfig{Test: []string{"CMD", "new"}, Interval: 10 * time.Second, Timeout: 5 * time.Second, Retries: 6}
 		mine := oldHC
 		mine.Interval = 2 * time.Second
@@ -412,6 +413,7 @@ func TestForgetImageDefaultsHealthcheck(t *testing.T) {
 	}
 	// wall-clock: fields of health checks that are only compared.
 	theImage := func() *container.HealthConfig {
+		// wall-clock: a field of a health check, which is only compared.
 		return &container.HealthConfig{Test: []string{"CMD", "true"}, Interval: 11 * time.Second, Timeout: 12 * time.Second,
 			StartPeriod: 13 * time.Second, StartInterval: 14 * time.Second, Retries: 4}
 	}
@@ -430,6 +432,7 @@ func TestForgetImageDefaultsHealthcheck(t *testing.T) {
 		{"the interval", theImage(), changed(func(h *container.HealthConfig) { h.Interval = time.Second }),
 			&container.HealthConfig{Interval: time.Second}},
 		{"the timeout", theImage(), changed(func(h *container.HealthConfig) { h.Timeout = time.Second }),
+			// wall-clock: a field of a health check, which is only compared.
 			&container.HealthConfig{Timeout: time.Second}},
 		{"the start period", theImage(), changed(func(h *container.HealthConfig) { h.StartPeriod = time.Second }),
 			&container.HealthConfig{StartPeriod: time.Second}},
