@@ -289,7 +289,9 @@ func adoptSnapshot(ctx context.Context, s *Store, dataDir, started string, curre
 		name := filepath.Base(path)
 		stem := strings.TrimSuffix(name, snapshotSuffix)
 		at := len(stem) - len(snapshotTimeLayout)
-		if stem[:at] != prefix || stem[at:] < since {
+		// One of the same second is that of the upgrade the last start ended:
+		// a source build keeps its version, so the name does not tell them apart.
+		if stem[:at] != prefix || stem[at:] <= since {
 			continue
 		}
 		from, err := snapshotSchema(ctx, path)

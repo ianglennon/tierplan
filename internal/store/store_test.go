@@ -633,8 +633,11 @@ func TestFirstSnapshotOfAnOlderFailedUpgradeIsFound(t *testing.T) {
 	if _, err := st.s.Write.ExecContext(context.Background(), "VACUUM INTO ?", abandoned); err != nil {
 		t.Fatal(err)
 	}
+	st.now = fixedClock(time.Date(2026, 10, 1, 0, 30, 0, 0, time.UTC))
 	_ = st.fails(brokenAt(t, 2), false)
 	first := snapshots(t, st.dir)[1]
+	// One that was not written to its end comes before it, and is passed over.
+	junk := st.put("tierplan-v1-20261001T001000Z.db")
 	// v0.4's second start: a snapshot of the partly migrated database, and no record.
 	partial := filepath.Join(st.dir, "backups", "tierplan-v1-20261001T010000Z.db")
 	if _, err := st.s.Write.ExecContext(context.Background(), "VACUUM INTO ?", partial); err != nil {
@@ -651,8 +654,27 @@ func TestFirstSnapshotOfAnOlderFailedUpgradeIsFound(t *testing.T) {
 	if res, err := st.start("v2", plus(t, 2), false); err != nil || res.SnapshotPath != first {
 		t.Errorf("the fixed version: snapshot %q, %v; want %q", res.SnapshotPath, err, first)
 	}
-	if files := snapshots(t, st.dir); !slices.Equal(files, []string{abandoned, first, partial}) {
-		t.Errorf("snapshots = %v, want %v", files, []string{abandoned, first, partial})
+	if files, want := snapshots(t, st.dir), []string{abandoned, junk, first, partial}; !slices.Equal(files, want) {
+		t.Errorf("snapshots = %v, want %v", files, want)
+	}
+}
+
+// A source build is "dev" before and after an upgrade, which can end in the second it took its snapshot. The next
+// upgrade must not take that snapshot for its own.
+func TestNextUpgradeOfASourceBuildTakesItsOwnSnapshot(t *testing.T) {
+	st := newUpgradeStage(t)
+	now := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { now = now.Add(time.Millisecond); return now }
+	if _, err := st.start("dev", plus(t, 1), false); err != nil {
+		t.Fatal(err)
+	}
+	second, err := st.start("dev", plus(t, 2), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third, err := st.start("dev", plus(t, 3), false)
+	if err != nil || third.SnapshotPath == "" || third.SnapshotPath == second.SnapshotPath {
+		t.Errorf("snapshot %q, %v; want a new one, not %q", third.SnapshotPath, err, second.SnapshotPath)
 	}
 }
 
