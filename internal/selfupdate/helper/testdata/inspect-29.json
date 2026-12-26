@@ -1,0 +1,2532 @@
+{
+ "engine": "29.10.0",
+ "pairs": {
+  "documented": {
+   "created": {
+    "Id": "fbab92721015acecf9604de0317f6248d68a997f8605f4e1abe2e1a6b574d9e6",
+    "Created": "2026-12-26T22:14:19.476936923Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "7200"
+    ],
+    "State": {
+     "Status": "created",
+     "Running": false,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 0,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "0001-01-01T00:00:00Z",
+     "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:578018cd7b9f401c590ba727b4a951f112b56c8d706b2a7a6a8d514f29e0d60b",
+    "ResolvConfPath": "",
+    "HostnamePath": "",
+    "HostsPath": "",
+    "LogPath": "",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "",
+    "ExecIDs": null,
+    "HostConfig": {
+     "Binds": [
+      "tierplan-data:/data",
+      "/var/run/docker.sock:/var/run/docker.sock",
+      "/proc/1/net/route:/host/route:ro"
+     ],
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {
+       "max-size": "10m"
+      }
+     },
+     "NetworkMode": "front",
+     "PortBindings": {
+      "7480/tcp": [
+       {
+        "HostIp": "",
+        "HostPort": "7480"
+       },
+       {
+        "HostIp": "127.0.0.1",
+        "HostPort": "7481"
+       }
+      ]
+     },
+     "RestartPolicy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": [
+      "CAP_CHOWN",
+      "CAP_NET_RAW",
+      "CAP_SETGID",
+      "CAP_SETUID"
+     ],
+     "CapDrop": [
+      "ALL"
+     ],
+     "CgroupnsMode": "private",
+     "Dns": [
+      "1.1.1.1"
+     ],
+     "DnsOptions": [],
+     "DnsSearch": [
+      "example.org"
+     ],
+     "ExtraHosts": [
+      "a.example:10.0.0.1",
+      "b.example:10.0.0.2"
+     ],
+     "GroupAdd": [
+      "999",
+      "998"
+     ],
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 100,
+     "PidMode": "",
+     "Privileged": false,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": true,
+     "SecurityOpt": [
+      "no-new-privileges"
+     ],
+     "Tmpfs": {
+      "/tmp": ""
+     },
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 134217728,
+     "Sysctls": {
+      "net.core.somaxconn": "1024"
+     },
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 512,
+     "Memory": 536870912,
+     "NanoCpus": 1500000000,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [
+      {
+       "PathOnHost": "/dev/null",
+       "PathInContainer": "/dev/xnull",
+       "CgroupPermissions": "rwm"
+      }
+     ],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 1073741824,
+     "MemorySwappiness": null,
+     "OomKillDisable": false,
+     "PidsLimit": 200,
+     "Ulimits": [
+      {
+       "Name": "nofile",
+       "Hard": 8192,
+       "Soft": 4096
+      },
+      {
+       "Name": "nproc",
+       "Hard": 512,
+       "Soft": 512
+      }
+     ],
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+     ],
+     "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+     ],
+     "Init": true
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "9c6fe252590e2536e12d9ffbb5a2c8658605013d5722d71e87e1b5fd7a412f78",
+      "Source": "/var/lib/docker/volumes/9c6fe252590e2536e12d9ffbb5a2c8658605013d5722d71e87e1b5fd7a412f78/_data",
+      "Destination": "/cache",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "tierplan-data",
+      "Source": "/var/lib/docker/volumes/tierplan-data/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "bind",
+      "Source": "/proc/1/net/route",
+      "Destination": "/host/route",
+      "Mode": "ro",
+      "RW": false,
+      "Propagation": "rprivate"
+     },
+     {
+      "Type": "bind",
+      "Source": "/var/run/docker.sock",
+      "Destination": "/var/run/docker.sock",
+      "Mode": "",
+      "RW": true,
+      "Propagation": "rprivate"
+     }
+    ],
+    "Config": {
+     "Hostname": "fbab92721015",
+     "Domainname": "",
+     "User": "1001",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {},
+      "7999/tcp": {}
+     },
+     "Tty": false,
+     "OpenStdin": false,
+     "StdinOnce": false,
+     "Env": [
+      "TIERPLAN_PUBLIC_URL=https://tierplan.example.org",
+      "GREETING=hello \"world\" ünïcode",
+      "MULTI=a\nb",
+      "IMAGE_LEVEL=mine",
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "TIERPLAN_DATA_DIR=/data",
+      "ONLY_new=1"
+     ],
+     "Cmd": [
+      "7200"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD",
+       "true"
+      ],
+      "Interval": 15000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:new",
+     "Volumes": {
+      "/cache": {},
+      "/data": {}
+     },
+     "WorkingDir": "/app-new",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "com.example.note": "a b",
+      "only-new": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.1"
+     },
+     "StopTimeout": 90
+    },
+    "NetworkSettings": {
+     "SandboxID": "",
+     "SandboxKey": "",
+     "Ports": {},
+     "Networks": {
+      "back": {
+       "IPAMConfig": {
+        "IPv4Address": "172.31.0.10"
+       },
+       "Links": null,
+       "Aliases": [
+        "tierplan-back"
+       ],
+       "DriverOpts": {},
+       "GwPriority": 0,
+       "NetworkID": "",
+       "EndpointID": "",
+       "Gateway": "",
+       "IPAddress": "",
+       "MacAddress": "a2:d2:07:b9:e5:5c",
+       "IPPrefixLen": 0,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      },
+      "front": {
+       "IPAMConfig": {
+        "IPv4Address": "172.30.0.10"
+       },
+       "Links": null,
+       "Aliases": [
+        "tp"
+       ],
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "",
+       "EndpointID": "",
+       "Gateway": "",
+       "IPAddress": "",
+       "MacAddress": "02:42:aa:bb:cc:01",
+       "IPPrefixLen": 0,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:520347b6d891de4eb25dd7255211f842e082dc7c357d60f145fe18e54228b310",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "dataDir": "/data",
+   "newImage": {
+    "User": "1001",
+    "ExposedPorts": {
+     "7480/tcp": {},
+     "7999/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_new=1",
+     "IMAGE_LEVEL=new"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "7200"
+    ],
+    "Volumes": {
+     "/cache": {},
+     "/data": {}
+    },
+    "WorkingDir": "/app-new",
+    "Labels": {
+     "only-new": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.1"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 15000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   },
+   "old": {
+    "Id": "31a0e39e5e70e7388228c677b75bd10407dd7c32175aca0dceb6e979e3fc2d10",
+    "Created": "2026-12-26T22:14:17.858231626Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "3600"
+    ],
+    "State": {
+     "Status": "running",
+     "Running": true,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 3030,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "2026-12-26T22:14:17.914213652Z",
+     "FinishedAt": "0001-01-01T00:00:00Z",
+     "Health": {
+      "Status": "healthy",
+      "FailingStreak": 0,
+      "Log": [
+       {
+        "Start": "2026-12-26T22:14:19.033170938Z",
+        "End": "2026-12-26T22:14:19.080980567Z",
+        "ExitCode": 0,
+        "Output": ""
+       }
+      ]
+     }
+    },
+    "Image": "sha256:ac7bf1e2860404bebeb1fe40b705b2028a96a4118b1588e53eee7e46a1279ee8",
+    "ResolvConfPath": "/var/lib/docker/containers/31a0e39e5e70e7388228c677b75bd10407dd7c32175aca0dceb6e979e3fc2d10/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/31a0e39e5e70e7388228c677b75bd10407dd7c32175aca0dceb6e979e3fc2d10/hostname",
+    "HostsPath": "/var/lib/docker/containers/31a0e39e5e70e7388228c677b75bd10407dd7c32175aca0dceb6e979e3fc2d10/hosts",
+    "LogPath": "/var/lib/docker/containers/31a0e39e5e70e7388228c677b75bd10407dd7c32175aca0dceb6e979e3fc2d10/31a0e39e5e70e7388228c677b75bd10407dd7c32175aca0dceb6e979e3fc2d10-json.log",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "docker-default",
+    "ExecIDs": null,
+    "HostConfig": {
+     "Binds": [
+      "tierplan-data:/data",
+      "/var/run/docker.sock:/var/run/docker.sock",
+      "/proc/1/net/route:/host/route:ro"
+     ],
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {
+       "max-size": "10m"
+      }
+     },
+     "NetworkMode": "front",
+     "PortBindings": {
+      "7480/tcp": [
+       {
+        "HostIp": "",
+        "HostPort": "7480"
+       },
+       {
+        "HostIp": "127.0.0.1",
+        "HostPort": "7481"
+       }
+      ]
+     },
+     "RestartPolicy": {
+      "Name": "unless-stopped",
+      "MaximumRetryCount": 0
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": [
+      "CAP_CHOWN",
+      "CAP_NET_RAW",
+      "CAP_SETGID",
+      "CAP_SETUID"
+     ],
+     "CapDrop": [
+      "ALL"
+     ],
+     "CgroupnsMode": "private",
+     "Dns": [
+      "1.1.1.1"
+     ],
+     "DnsOptions": [],
+     "DnsSearch": [
+      "example.org"
+     ],
+     "ExtraHosts": [
+      "a.example:10.0.0.1",
+      "b.example:10.0.0.2"
+     ],
+     "GroupAdd": [
+      "999",
+      "998"
+     ],
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 100,
+     "PidMode": "",
+     "Privileged": false,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": true,
+     "SecurityOpt": [
+      "no-new-privileges"
+     ],
+     "Tmpfs": {
+      "/tmp": ""
+     },
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 134217728,
+     "Sysctls": {
+      "net.core.somaxconn": "1024"
+     },
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 512,
+     "Memory": 536870912,
+     "NanoCpus": 1500000000,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [
+      {
+       "PathOnHost": "/dev/null",
+       "PathInContainer": "/dev/xnull",
+       "CgroupPermissions": "rwm"
+      }
+     ],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 1073741824,
+     "MemorySwappiness": null,
+     "OomKillDisable": null,
+     "PidsLimit": 200,
+     "Ulimits": [
+      {
+       "Name": "nofile",
+       "Hard": 8192,
+       "Soft": 4096
+      },
+      {
+       "Name": "nproc",
+       "Hard": 512,
+       "Soft": 512
+      }
+     ],
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+     ],
+     "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+     ],
+     "Init": true
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "tierplan-data",
+      "Source": "/var/lib/docker/volumes/tierplan-data/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "bind",
+      "Source": "/proc/1/net/route",
+      "Destination": "/host/route",
+      "Mode": "ro",
+      "RW": false,
+      "Propagation": "rprivate"
+     },
+     {
+      "Type": "bind",
+      "Source": "/var/run/docker.sock",
+      "Destination": "/var/run/docker.sock",
+      "Mode": "",
+      "RW": true,
+      "Propagation": "rprivate"
+     }
+    ],
+    "Config": {
+     "Hostname": "31a0e39e5e70",
+     "Domainname": "",
+     "User": "1000",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {}
+     },
+     "Tty": false,
+     "OpenStdin": false,
+     "StdinOnce": false,
+     "Env": [
+      "TIERPLAN_PUBLIC_URL=https://tierplan.example.org",
+      "GREETING=hello \"world\" ünïcode",
+      "MULTI=a\nb",
+      "IMAGE_LEVEL=mine",
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "TIERPLAN_DATA_DIR=/data",
+      "ONLY_old=1"
+     ],
+     "Cmd": [
+      "3600"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD",
+       "true"
+      ],
+      "Interval": 30000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:old",
+     "Volumes": {
+      "/data": {}
+     },
+     "WorkingDir": "/app-old",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "com.example.note": "a b",
+      "only-old": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.0"
+     },
+     "StopTimeout": 90
+    },
+    "NetworkSettings": {
+     "SandboxID": "45d03feb38a70fb46f4032930d2b3187aa43795c7f01157cdec79568105e56e5",
+     "SandboxKey": "/var/run/docker/netns/45d03feb38a7",
+     "Ports": {
+      "7480/tcp": [
+       {
+        "HostIp": "0.0.0.0",
+        "HostPort": "7480"
+       },
+       {
+        "HostIp": "::",
+        "HostPort": "7480"
+       },
+       {
+        "HostIp": "127.0.0.1",
+        "HostPort": "7481"
+       }
+      ]
+     },
+     "Networks": {
+      "back": {
+       "IPAMConfig": {
+        "IPv4Address": "172.31.0.10"
+       },
+       "Links": null,
+       "Aliases": [
+        "tierplan-back"
+       ],
+       "DriverOpts": {},
+       "GwPriority": 0,
+       "NetworkID": "a2f4473e1b63861f33ee67e11f4ef9845a94c688f927448311b080106bafce6a",
+       "EndpointID": "b2f81de61626b0548725d737aeadf947a5a125031848107fa782e888368295bd",
+       "Gateway": "172.31.0.1",
+       "IPAddress": "172.31.0.10",
+       "MacAddress": "a2:d2:07:b9:e5:5c",
+       "IPPrefixLen": 24,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": [
+        "tierplan",
+        "tierplan-back",
+        "31a0e39e5e70"
+       ]
+      },
+      "front": {
+       "IPAMConfig": {
+        "IPv4Address": "172.30.0.10"
+       },
+       "Links": null,
+       "Aliases": [
+        "tp"
+       ],
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "b57b92d76075c40e8b096372725f4b1eb35905e260b295ca6e644661d46ecb23",
+       "EndpointID": "295dadad40a08cc808390516607a5fd35a16913991acfd596f22ad852e57e51f",
+       "Gateway": "172.30.0.1",
+       "IPAddress": "172.30.0.10",
+       "MacAddress": "02:42:aa:bb:cc:01",
+       "IPPrefixLen": 24,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": [
+        "tierplan",
+        "tp",
+        "31a0e39e5e70"
+       ]
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:491ca8287e875c55f3b8788ebd885defeb718b58c5bd599b721786d4ab6a5616",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "oldImage": {
+    "User": "1000",
+    "ExposedPorts": {
+     "7480/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_old=1",
+     "IMAGE_LEVEL=old"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "3600"
+    ],
+    "Volumes": {
+     "/data": {}
+    },
+    "WorkingDir": "/app-old",
+    "Labels": {
+     "only-old": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.0"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 30000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   }
+  },
+  "smallest": {
+   "created": {
+    "Id": "19795fe8bde7a0a456ba7b30ed016d44d58f194adf9fe0c6dbf8e169d696aee2",
+    "Created": "2026-12-26T22:14:22.371883654Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "7200"
+    ],
+    "State": {
+     "Status": "created",
+     "Running": false,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 0,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "0001-01-01T00:00:00Z",
+     "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:578018cd7b9f401c590ba727b4a951f112b56c8d706b2a7a6a8d514f29e0d60b",
+    "ResolvConfPath": "",
+    "HostnamePath": "",
+    "HostsPath": "",
+    "LogPath": "",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "",
+    "ExecIDs": null,
+    "HostConfig": {
+     "Binds": null,
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+     },
+     "NetworkMode": "bridge",
+     "PortBindings": {},
+     "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": null,
+     "CapDrop": null,
+     "CgroupnsMode": "private",
+     "Dns": null,
+     "DnsOptions": [],
+     "DnsSearch": [],
+     "ExtraHosts": null,
+     "GroupAdd": null,
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 0,
+     "PidMode": "",
+     "Privileged": false,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": false,
+     "SecurityOpt": null,
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 67108864,
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 0,
+     "Memory": 0,
+     "NanoCpus": 0,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 0,
+     "MemorySwappiness": null,
+     "OomKillDisable": false,
+     "PidsLimit": null,
+     "Ulimits": null,
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "Mounts": [
+      {
+       "Type": "volume",
+       "Source": "df46ea4e85bea8c1f8f4fc4423cb3869c3710311df421012d7c7464ad2ff9c3f",
+       "Target": "/data"
+      }
+     ],
+     "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+     ],
+     "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+     ]
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "43268e40c313069b4de5651ec7c712f5276533fe5eb1263c54e2d452aa501ad5",
+      "Source": "/var/lib/docker/volumes/43268e40c313069b4de5651ec7c712f5276533fe5eb1263c54e2d452aa501ad5/_data",
+      "Destination": "/cache",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "df46ea4e85bea8c1f8f4fc4423cb3869c3710311df421012d7c7464ad2ff9c3f",
+      "Source": "/var/lib/docker/volumes/df46ea4e85bea8c1f8f4fc4423cb3869c3710311df421012d7c7464ad2ff9c3f/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     }
+    ],
+    "Config": {
+     "Hostname": "19795fe8bde7",
+     "Domainname": "",
+     "User": "1001",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {},
+      "7999/tcp": {}
+     },
+     "Tty": false,
+     "OpenStdin": false,
+     "StdinOnce": false,
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "TIERPLAN_DATA_DIR=/data",
+      "ONLY_new=1",
+      "IMAGE_LEVEL=new"
+     ],
+     "Cmd": [
+      "7200"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD",
+       "true"
+      ],
+      "Interval": 15000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:new",
+     "Volumes": {
+      "/cache": {},
+      "/data": {}
+     },
+     "WorkingDir": "/app-new",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "only-new": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.1"
+     }
+    },
+    "NetworkSettings": {
+     "SandboxID": "",
+     "SandboxKey": "",
+     "Ports": {},
+     "Networks": {
+      "bridge": {
+       "IPAMConfig": null,
+       "Links": null,
+       "Aliases": null,
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "",
+       "EndpointID": "",
+       "Gateway": "",
+       "IPAddress": "",
+       "MacAddress": "da:12:e0:c1:f5:d8",
+       "IPPrefixLen": 0,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:520347b6d891de4eb25dd7255211f842e082dc7c357d60f145fe18e54228b310",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "dataDir": "/data",
+   "newImage": {
+    "User": "1001",
+    "ExposedPorts": {
+     "7480/tcp": {},
+     "7999/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_new=1",
+     "IMAGE_LEVEL=new"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "7200"
+    ],
+    "Volumes": {
+     "/cache": {},
+     "/data": {}
+    },
+    "WorkingDir": "/app-new",
+    "Labels": {
+     "only-new": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.1"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 15000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   },
+   "old": {
+    "Id": "06bb6c2c63f7637a6c7714d7d5a1a9fd056a9692f4a68254165e1a15eac00a14",
+    "Created": "2026-12-26T22:14:20.051680813Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "3600"
+    ],
+    "State": {
+     "Status": "running",
+     "Running": true,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 3395,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "2026-12-26T22:14:20.106543462Z",
+     "FinishedAt": "0001-01-01T00:00:00Z",
+     "Health": {
+      "Status": "starting",
+      "FailingStreak": 0,
+      "Log": []
+     }
+    },
+    "Image": "sha256:ac7bf1e2860404bebeb1fe40b705b2028a96a4118b1588e53eee7e46a1279ee8",
+    "ResolvConfPath": "/var/lib/docker/containers/06bb6c2c63f7637a6c7714d7d5a1a9fd056a9692f4a68254165e1a15eac00a14/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/06bb6c2c63f7637a6c7714d7d5a1a9fd056a9692f4a68254165e1a15eac00a14/hostname",
+    "HostsPath": "/var/lib/docker/containers/06bb6c2c63f7637a6c7714d7d5a1a9fd056a9692f4a68254165e1a15eac00a14/hosts",
+    "LogPath": "/var/lib/docker/containers/06bb6c2c63f7637a6c7714d7d5a1a9fd056a9692f4a68254165e1a15eac00a14/06bb6c2c63f7637a6c7714d7d5a1a9fd056a9692f4a68254165e1a15eac00a14-json.log",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "docker-default",
+    "ExecIDs": [
+     "b14b4ec6b46848499c49aec8630ca96ae7fdd0cd9a890945d04a8c20f7d47726"
+    ],
+    "HostConfig": {
+     "Binds": null,
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+     },
+     "NetworkMode": "bridge",
+     "PortBindings": {},
+     "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": null,
+     "CapDrop": null,
+     "CgroupnsMode": "private",
+     "Dns": null,
+     "DnsOptions": [],
+     "DnsSearch": [],
+     "ExtraHosts": null,
+     "GroupAdd": null,
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 0,
+     "PidMode": "",
+     "Privileged": false,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": false,
+     "SecurityOpt": null,
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 67108864,
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 0,
+     "Memory": 0,
+     "NanoCpus": 0,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 0,
+     "MemorySwappiness": null,
+     "OomKillDisable": null,
+     "PidsLimit": null,
+     "Ulimits": null,
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+     ],
+     "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+     ]
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "df46ea4e85bea8c1f8f4fc4423cb3869c3710311df421012d7c7464ad2ff9c3f",
+      "Source": "/var/lib/docker/volumes/df46ea4e85bea8c1f8f4fc4423cb3869c3710311df421012d7c7464ad2ff9c3f/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     }
+    ],
+    "Config": {
+     "Hostname": "06bb6c2c63f7",
+     "Domainname": "",
+     "User": "1000",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {}
+     },
+     "Tty": false,
+     "OpenStdin": false,
+     "StdinOnce": false,
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "TIERPLAN_DATA_DIR=/data",
+      "ONLY_old=1",
+      "IMAGE_LEVEL=old"
+     ],
+     "Cmd": [
+      "3600"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD",
+       "true"
+      ],
+      "Interval": 30000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:old",
+     "Volumes": {
+      "/data": {}
+     },
+     "WorkingDir": "/app-old",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "only-old": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.0"
+     }
+    },
+    "NetworkSettings": {
+     "SandboxID": "a9f2a586aa628eb6cc164cf83ade457aa753b118eb6b1f1461bb692a3459c936",
+     "SandboxKey": "/var/run/docker/netns/a9f2a586aa62",
+     "Ports": {
+      "7480/tcp": null
+     },
+     "Networks": {
+      "bridge": {
+       "IPAMConfig": null,
+       "Links": null,
+       "Aliases": null,
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "5f3ef2f7614af14f640b66f325fad927383e76c3706baab90acd1aab53550aa0",
+       "EndpointID": "c49ddadc75eafc4540a6f2f394e2c67a986d08045533ada7dbb92ad5975a2535",
+       "Gateway": "172.18.0.1",
+       "IPAddress": "172.18.0.2",
+       "MacAddress": "da:12:e0:c1:f5:d8",
+       "IPPrefixLen": 16,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:491ca8287e875c55f3b8788ebd885defeb718b58c5bd599b721786d4ab6a5616",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "oldImage": {
+    "User": "1000",
+    "ExposedPorts": {
+     "7480/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_old=1",
+     "IMAGE_LEVEL=old"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "3600"
+    ],
+    "Volumes": {
+     "/data": {}
+    },
+    "WorkingDir": "/app-old",
+    "Labels": {
+     "only-old": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.0"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 30000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   }
+  },
+  "mountflags": {
+   "created": {
+    "Id": "04e8c0e38a539f0d0e337ae58cfe4226c4d8c3a38ee1f1da839a56c742d5a48a",
+    "Created": "2026-12-26T22:14:25.167026304Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "7200"
+    ],
+    "State": {
+     "Status": "created",
+     "Running": false,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 0,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "0001-01-01T00:00:00Z",
+     "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:578018cd7b9f401c590ba727b4a951f112b56c8d706b2a7a6a8d514f29e0d60b",
+    "ResolvConfPath": "",
+    "HostnamePath": "",
+    "HostsPath": "",
+    "LogPath": "",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "",
+    "ExecIDs": null,
+    "HostConfig": {
+     "Binds": null,
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+     },
+     "NetworkMode": "bridge",
+     "PortBindings": {},
+     "RestartPolicy": {
+      "Name": "on-failure",
+      "MaximumRetryCount": 5
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": null,
+     "CapDrop": null,
+     "CgroupnsMode": "private",
+     "Dns": null,
+     "DnsOptions": [],
+     "DnsSearch": [],
+     "ExtraHosts": null,
+     "GroupAdd": null,
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 0,
+     "PidMode": "",
+     "Privileged": false,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": false,
+     "SecurityOpt": null,
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 67108864,
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 0,
+     "Memory": 0,
+     "NanoCpus": 0,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 0,
+     "MemorySwappiness": null,
+     "OomKillDisable": false,
+     "PidsLimit": null,
+     "Ulimits": null,
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "Mounts": [
+      {
+       "Type": "volume",
+       "Source": "c94eab4920617aa52b4c5bd1e3d8c2e229a53a2fcff68553cbc3d0d3a71531ff",
+       "Target": "/var/lib/tierplan"
+      },
+      {
+       "Type": "bind",
+       "Source": "/var/run/docker.sock",
+       "Target": "/var/run/docker.sock"
+      },
+      {
+       "Type": "volume",
+       "Source": "7395e41c3adc96afc7632f9db73b517bd855b9d19d70ebe93870d9af82813fb2",
+       "Target": "/data"
+      },
+      {
+       "Type": "volume",
+       "Source": "1b1588d6eb08272117333bf20d1d64638aab6e62342fce3dfb28bb306dc40e1d",
+       "Target": "/extra"
+      }
+     ],
+     "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+     ],
+     "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+     ]
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "6568152d86df2dd66237f2d5ea2e25584d4c2463d651d51a303ca1f61c0c4d78",
+      "Source": "/var/lib/docker/volumes/6568152d86df2dd66237f2d5ea2e25584d4c2463d651d51a303ca1f61c0c4d78/_data",
+      "Destination": "/cache",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "7395e41c3adc96afc7632f9db73b517bd855b9d19d70ebe93870d9af82813fb2",
+      "Source": "/var/lib/docker/volumes/7395e41c3adc96afc7632f9db73b517bd855b9d19d70ebe93870d9af82813fb2/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "1b1588d6eb08272117333bf20d1d64638aab6e62342fce3dfb28bb306dc40e1d",
+      "Source": "/var/lib/docker/volumes/1b1588d6eb08272117333bf20d1d64638aab6e62342fce3dfb28bb306dc40e1d/_data",
+      "Destination": "/extra",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "c94eab4920617aa52b4c5bd1e3d8c2e229a53a2fcff68553cbc3d0d3a71531ff",
+      "Source": "/var/lib/docker/volumes/c94eab4920617aa52b4c5bd1e3d8c2e229a53a2fcff68553cbc3d0d3a71531ff/_data",
+      "Destination": "/var/lib/tierplan",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "bind",
+      "Source": "/var/run/docker.sock",
+      "Destination": "/var/run/docker.sock",
+      "Mode": "",
+      "RW": true,
+      "Propagation": "rprivate"
+     }
+    ],
+    "Config": {
+     "Hostname": "04e8c0e38a53",
+     "Domainname": "",
+     "User": "1001",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {},
+      "7999/tcp": {}
+     },
+     "Tty": false,
+     "OpenStdin": false,
+     "StdinOnce": false,
+     "Env": [
+      "TIERPLAN_DATA_DIR=/var/lib/tierplan",
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "ONLY_new=1",
+      "IMAGE_LEVEL=new"
+     ],
+     "Cmd": [
+      "7200"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD",
+       "true"
+      ],
+      "Interval": 15000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:new",
+     "Volumes": {
+      "/cache": {},
+      "/data": {}
+     },
+     "WorkingDir": "/app-new",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "only-new": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.1"
+     }
+    },
+    "NetworkSettings": {
+     "SandboxID": "",
+     "SandboxKey": "",
+     "Ports": {},
+     "Networks": {
+      "bridge": {
+       "IPAMConfig": null,
+       "Links": null,
+       "Aliases": null,
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "",
+       "EndpointID": "",
+       "Gateway": "",
+       "IPAddress": "",
+       "MacAddress": "16:d3:f8:60:56:e2",
+       "IPPrefixLen": 0,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:520347b6d891de4eb25dd7255211f842e082dc7c357d60f145fe18e54228b310",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "dataDir": "/var/lib/tierplan",
+   "newImage": {
+    "User": "1001",
+    "ExposedPorts": {
+     "7480/tcp": {},
+     "7999/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_new=1",
+     "IMAGE_LEVEL=new"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "7200"
+    ],
+    "Volumes": {
+     "/cache": {},
+     "/data": {}
+    },
+    "WorkingDir": "/app-new",
+    "Labels": {
+     "only-new": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.1"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 15000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   },
+   "old": {
+    "Id": "6cba89d2847f969938cbd64b622a2892aa7901e76745842c7a233e1563f6ab7f",
+    "Created": "2026-12-26T22:14:22.792093476Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "3600"
+    ],
+    "State": {
+     "Status": "running",
+     "Running": true,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 3594,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "2026-12-26T22:14:22.890748632Z",
+     "FinishedAt": "0001-01-01T00:00:00Z",
+     "Health": {
+      "Status": "starting",
+      "FailingStreak": 0,
+      "Log": []
+     }
+    },
+    "Image": "sha256:ac7bf1e2860404bebeb1fe40b705b2028a96a4118b1588e53eee7e46a1279ee8",
+    "ResolvConfPath": "/var/lib/docker/containers/6cba89d2847f969938cbd64b622a2892aa7901e76745842c7a233e1563f6ab7f/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/6cba89d2847f969938cbd64b622a2892aa7901e76745842c7a233e1563f6ab7f/hostname",
+    "HostsPath": "/var/lib/docker/containers/6cba89d2847f969938cbd64b622a2892aa7901e76745842c7a233e1563f6ab7f/hosts",
+    "LogPath": "/var/lib/docker/containers/6cba89d2847f969938cbd64b622a2892aa7901e76745842c7a233e1563f6ab7f/6cba89d2847f969938cbd64b622a2892aa7901e76745842c7a233e1563f6ab7f-json.log",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "docker-default",
+    "ExecIDs": [
+     "4ebcd0219e8c1df0902dee2bc745a4047581f1859d14fdf297164f6aff9fc01c"
+    ],
+    "HostConfig": {
+     "Binds": null,
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+     },
+     "NetworkMode": "bridge",
+     "PortBindings": {},
+     "RestartPolicy": {
+      "Name": "on-failure",
+      "MaximumRetryCount": 5
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": null,
+     "CapDrop": null,
+     "CgroupnsMode": "private",
+     "Dns": null,
+     "DnsOptions": [],
+     "DnsSearch": [],
+     "ExtraHosts": null,
+     "GroupAdd": null,
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 0,
+     "PidMode": "",
+     "Privileged": false,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": false,
+     "SecurityOpt": null,
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 67108864,
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 0,
+     "Memory": 0,
+     "NanoCpus": 0,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 0,
+     "MemorySwappiness": null,
+     "OomKillDisable": null,
+     "PidsLimit": null,
+     "Ulimits": null,
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "Mounts": [
+      {
+       "Type": "volume",
+       "Target": "/var/lib/tierplan"
+      },
+      {
+       "Type": "bind",
+       "Source": "/var/run/docker.sock",
+       "Target": "/var/run/docker.sock"
+      }
+     ],
+     "MaskedPaths": [
+      "/proc/acpi",
+      "/proc/asound",
+      "/proc/interrupts",
+      "/proc/kcore",
+      "/proc/keys",
+      "/proc/latency_stats",
+      "/proc/sched_debug",
+      "/proc/scsi",
+      "/proc/timer_list",
+      "/proc/timer_stats",
+      "/sys/devices/virtual/powercap",
+      "/sys/firmware"
+     ],
+     "ReadonlyPaths": [
+      "/proc/bus",
+      "/proc/fs",
+      "/proc/irq",
+      "/proc/sys",
+      "/proc/sysrq-trigger"
+     ]
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "7395e41c3adc96afc7632f9db73b517bd855b9d19d70ebe93870d9af82813fb2",
+      "Source": "/var/lib/docker/volumes/7395e41c3adc96afc7632f9db73b517bd855b9d19d70ebe93870d9af82813fb2/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "1b1588d6eb08272117333bf20d1d64638aab6e62342fce3dfb28bb306dc40e1d",
+      "Source": "/var/lib/docker/volumes/1b1588d6eb08272117333bf20d1d64638aab6e62342fce3dfb28bb306dc40e1d/_data",
+      "Destination": "/extra",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "c94eab4920617aa52b4c5bd1e3d8c2e229a53a2fcff68553cbc3d0d3a71531ff",
+      "Source": "/var/lib/docker/volumes/c94eab4920617aa52b4c5bd1e3d8c2e229a53a2fcff68553cbc3d0d3a71531ff/_data",
+      "Destination": "/var/lib/tierplan",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "bind",
+      "Source": "/var/run/docker.sock",
+      "Destination": "/var/run/docker.sock",
+      "Mode": "",
+      "RW": true,
+      "Propagation": "rprivate"
+     }
+    ],
+    "Config": {
+     "Hostname": "6cba89d2847f",
+     "Domainname": "",
+     "User": "1000",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {}
+     },
+     "Tty": false,
+     "OpenStdin": false,
+     "StdinOnce": false,
+     "Env": [
+      "TIERPLAN_DATA_DIR=/var/lib/tierplan",
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "ONLY_old=1",
+      "IMAGE_LEVEL=old"
+     ],
+     "Cmd": [
+      "3600"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD",
+       "true"
+      ],
+      "Interval": 30000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:old",
+     "Volumes": {
+      "/data": {},
+      "/extra": {}
+     },
+     "WorkingDir": "/app-old",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "only-old": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.0"
+     }
+    },
+    "NetworkSettings": {
+     "SandboxID": "1ff6110f1d085172b747f86492e41418eed0935d4ad3ac592daea4428dca93b3",
+     "SandboxKey": "/var/run/docker/netns/1ff6110f1d08",
+     "Ports": {
+      "7480/tcp": null
+     },
+     "Networks": {
+      "bridge": {
+       "IPAMConfig": null,
+       "Links": null,
+       "Aliases": null,
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "5f3ef2f7614af14f640b66f325fad927383e76c3706baab90acd1aab53550aa0",
+       "EndpointID": "0bb86621321c0e0ffb24d87093ba930f5e33a943447794cf895abe5d46b6d8f5",
+       "Gateway": "172.18.0.1",
+       "IPAddress": "172.18.0.2",
+       "MacAddress": "16:d3:f8:60:56:e2",
+       "IPPrefixLen": 16,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:491ca8287e875c55f3b8788ebd885defeb718b58c5bd599b721786d4ab6a5616",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "oldImage": {
+    "User": "1000",
+    "ExposedPorts": {
+     "7480/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_old=1",
+     "IMAGE_LEVEL=old"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "3600"
+    ],
+    "Volumes": {
+     "/data": {}
+    },
+    "WorkingDir": "/app-old",
+    "Labels": {
+     "only-old": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.0"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 30000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   }
+  },
+  "hostnet": {
+   "created": {
+    "Id": "c9b10ff73fdbce7eac9200374b88bb4e43b8739b2fc320799f209b2d84fa7cd0",
+    "Created": "2026-12-26T22:14:26.871993387Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "100000"
+    ],
+    "State": {
+     "Status": "created",
+     "Running": false,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 0,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "0001-01-01T00:00:00Z",
+     "FinishedAt": "0001-01-01T00:00:00Z"
+    },
+    "Image": "sha256:578018cd7b9f401c590ba727b4a951f112b56c8d706b2a7a6a8d514f29e0d60b",
+    "ResolvConfPath": "",
+    "HostnamePath": "",
+    "HostsPath": "",
+    "LogPath": "",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "",
+    "ExecIDs": null,
+    "HostConfig": {
+     "Binds": [
+      "tierplan-data:/data"
+     ],
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+     },
+     "NetworkMode": "host",
+     "PortBindings": {},
+     "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": null,
+     "CapDrop": null,
+     "CgroupnsMode": "private",
+     "Dns": null,
+     "DnsOptions": [],
+     "DnsSearch": [],
+     "ExtraHosts": null,
+     "GroupAdd": null,
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 0,
+     "PidMode": "host",
+     "Privileged": true,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": false,
+     "SecurityOpt": [
+      "label=disable"
+     ],
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 67108864,
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 0,
+     "Memory": 0,
+     "NanoCpus": 0,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 0,
+     "MemorySwappiness": null,
+     "OomKillDisable": false,
+     "PidsLimit": null,
+     "Ulimits": null,
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "MaskedPaths": null,
+     "ReadonlyPaths": null
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "5735a3f8101d9951a63b4f7342c99c63c02662293a1d533391b0966937f3bc34",
+      "Source": "/var/lib/docker/volumes/5735a3f8101d9951a63b4f7342c99c63c02662293a1d533391b0966937f3bc34/_data",
+      "Destination": "/cache",
+      "Driver": "local",
+      "Mode": "",
+      "RW": true,
+      "Propagation": ""
+     },
+     {
+      "Type": "volume",
+      "Name": "tierplan-data",
+      "Source": "/var/lib/docker/volumes/tierplan-data/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     }
+    ],
+    "Config": {
+     "Hostname": "chosen-name",
+     "Domainname": "example.org",
+     "User": "0",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {},
+      "7999/tcp": {}
+     },
+     "Tty": true,
+     "OpenStdin": true,
+     "StdinOnce": false,
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "TIERPLAN_DATA_DIR=/data",
+      "ONLY_new=1",
+      "IMAGE_LEVEL=new"
+     ],
+     "Cmd": [
+      "100000"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD-SHELL",
+       "exit 0"
+      ],
+      "Interval": 45000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:new",
+     "Volumes": {
+      "/cache": {},
+      "/data": {}
+     },
+     "WorkingDir": "/tmp",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "only-new": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.1"
+     }
+    },
+    "NetworkSettings": {
+     "SandboxID": "",
+     "SandboxKey": "",
+     "Ports": {},
+     "Networks": {
+      "host": {
+       "IPAMConfig": null,
+       "Links": null,
+       "Aliases": null,
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "",
+       "EndpointID": "",
+       "Gateway": "",
+       "IPAddress": "",
+       "MacAddress": "",
+       "IPPrefixLen": 0,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:520347b6d891de4eb25dd7255211f842e082dc7c357d60f145fe18e54228b310",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "dataDir": "/data",
+   "newImage": {
+    "User": "1001",
+    "ExposedPorts": {
+     "7480/tcp": {},
+     "7999/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_new=1",
+     "IMAGE_LEVEL=new"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "7200"
+    ],
+    "Volumes": {
+     "/cache": {},
+     "/data": {}
+    },
+    "WorkingDir": "/app-new",
+    "Labels": {
+     "only-new": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.1"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 15000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   },
+   "old": {
+    "Id": "a9fead06097d1f0fc4eb8149f85786f93847ac749bb6fa90dd7c18617a66a9d4",
+    "Created": "2026-12-26T22:14:25.612616411Z",
+    "Path": "/bin/sleep",
+    "Args": [
+     "100000"
+    ],
+    "State": {
+     "Status": "running",
+     "Running": true,
+     "Paused": false,
+     "Restarting": false,
+     "OOMKilled": false,
+     "Dead": false,
+     "Pid": 3796,
+     "ExitCode": 0,
+     "Error": "",
+     "StartedAt": "2026-12-26T22:14:25.704560894Z",
+     "FinishedAt": "0001-01-01T00:00:00Z",
+     "Health": {
+      "Status": "starting",
+      "FailingStreak": 0,
+      "Log": []
+     }
+    },
+    "Image": "sha256:ac7bf1e2860404bebeb1fe40b705b2028a96a4118b1588e53eee7e46a1279ee8",
+    "ResolvConfPath": "/var/lib/docker/containers/a9fead06097d1f0fc4eb8149f85786f93847ac749bb6fa90dd7c18617a66a9d4/resolv.conf",
+    "HostnamePath": "/var/lib/docker/containers/a9fead06097d1f0fc4eb8149f85786f93847ac749bb6fa90dd7c18617a66a9d4/hostname",
+    "HostsPath": "/var/lib/docker/containers/a9fead06097d1f0fc4eb8149f85786f93847ac749bb6fa90dd7c18617a66a9d4/hosts",
+    "LogPath": "/var/lib/docker/containers/a9fead06097d1f0fc4eb8149f85786f93847ac749bb6fa90dd7c18617a66a9d4/a9fead06097d1f0fc4eb8149f85786f93847ac749bb6fa90dd7c18617a66a9d4-json.log",
+    "Name": "/tierplan",
+    "RestartCount": 0,
+    "Driver": "overlayfs",
+    "Platform": "linux",
+    "MountLabel": "",
+    "ProcessLabel": "",
+    "AppArmorProfile": "unconfined",
+    "ExecIDs": [
+     "dc4b98431e45a185e84aee78143f7ea3cc9610a9110dc373f012465a18676068"
+    ],
+    "HostConfig": {
+     "Binds": [
+      "tierplan-data:/data"
+     ],
+     "ContainerIDFile": "",
+     "LogConfig": {
+      "Type": "json-file",
+      "Config": {}
+     },
+     "NetworkMode": "host",
+     "PortBindings": {},
+     "RestartPolicy": {
+      "Name": "no",
+      "MaximumRetryCount": 0
+     },
+     "AutoRemove": false,
+     "VolumeDriver": "",
+     "VolumesFrom": null,
+     "ConsoleSize": [
+      0,
+      0
+     ],
+     "CapAdd": null,
+     "CapDrop": null,
+     "CgroupnsMode": "private",
+     "Dns": null,
+     "DnsOptions": [],
+     "DnsSearch": [],
+     "ExtraHosts": null,
+     "GroupAdd": null,
+     "IpcMode": "private",
+     "Cgroup": "",
+     "Links": null,
+     "OomScoreAdj": 0,
+     "PidMode": "host",
+     "Privileged": true,
+     "PublishAllPorts": false,
+     "ReadonlyRootfs": false,
+     "SecurityOpt": [
+      "label=disable"
+     ],
+     "UTSMode": "",
+     "UsernsMode": "",
+     "ShmSize": 67108864,
+     "Runtime": "runc",
+     "Isolation": "",
+     "CpuShares": 0,
+     "Memory": 0,
+     "NanoCpus": 0,
+     "CgroupParent": "",
+     "BlkioWeight": 0,
+     "BlkioWeightDevice": [],
+     "BlkioDeviceReadBps": [],
+     "BlkioDeviceWriteBps": [],
+     "BlkioDeviceReadIOps": [],
+     "BlkioDeviceWriteIOps": [],
+     "CpuPeriod": 0,
+     "CpuQuota": 0,
+     "CpuRealtimePeriod": 0,
+     "CpuRealtimeRuntime": 0,
+     "CpusetCpus": "",
+     "CpusetMems": "",
+     "Devices": [],
+     "DeviceCgroupRules": null,
+     "DeviceRequests": null,
+     "MemoryReservation": 0,
+     "MemorySwap": 0,
+     "MemorySwappiness": null,
+     "OomKillDisable": null,
+     "PidsLimit": null,
+     "Ulimits": null,
+     "CpuCount": 0,
+     "CpuPercent": 0,
+     "IOMaximumIOps": 0,
+     "IOMaximumBandwidth": 0,
+     "MaskedPaths": null,
+     "ReadonlyPaths": null
+    },
+    "Storage": {
+     "RootFS": {
+      "Snapshot": {
+       "Name": "overlayfs"
+      }
+     }
+    },
+    "Mounts": [
+     {
+      "Type": "volume",
+      "Name": "tierplan-data",
+      "Source": "/var/lib/docker/volumes/tierplan-data/_data",
+      "Destination": "/data",
+      "Driver": "local",
+      "Mode": "z",
+      "RW": true,
+      "Propagation": ""
+     }
+    ],
+    "Config": {
+     "Hostname": "chosen-name",
+     "Domainname": "example.org",
+     "User": "0",
+     "AttachStdin": false,
+     "AttachStdout": false,
+     "AttachStderr": false,
+     "ExposedPorts": {
+      "7480/tcp": {}
+     },
+     "Tty": true,
+     "OpenStdin": true,
+     "StdinOnce": false,
+     "Env": [
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "TIERPLAN_DATA_DIR=/data",
+      "ONLY_old=1",
+      "IMAGE_LEVEL=old"
+     ],
+     "Cmd": [
+      "100000"
+     ],
+     "Healthcheck": {
+      "Test": [
+       "CMD-SHELL",
+       "exit 0"
+      ],
+      "Interval": 45000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 20000000000,
+      "StartInterval": 1000000000,
+      "Retries": 3
+     },
+     "Image": "tp:old",
+     "Volumes": {
+      "/data": {}
+     },
+     "WorkingDir": "/tmp",
+     "Entrypoint": [
+      "/bin/sleep"
+     ],
+     "Labels": {
+      "only-old": "yes",
+      "org.opencontainers.image.title": "TierPlan",
+      "org.opencontainers.image.version": "0.5.0"
+     }
+    },
+    "NetworkSettings": {
+     "SandboxID": "6940f7d09aa5c47c82e52fec49fd3a87cdc2d70d731158c1639899b1e69d2c69",
+     "SandboxKey": "/var/run/docker/netns/default",
+     "Ports": {},
+     "Networks": {
+      "host": {
+       "IPAMConfig": null,
+       "Links": null,
+       "Aliases": null,
+       "DriverOpts": null,
+       "GwPriority": 0,
+       "NetworkID": "a588591ac4bf38eb2941bd79c821f539e5953523af75320d71fdaa32d9cba3dc",
+       "EndpointID": "8874aaec9139a3be100950ae33a8033fb3de89c8ab690c63ef1c1f54ec465b54",
+       "Gateway": "",
+       "IPAddress": "",
+       "MacAddress": "",
+       "IPPrefixLen": 0,
+       "IPv6Gateway": "",
+       "GlobalIPv6Address": "",
+       "GlobalIPv6PrefixLen": 0,
+       "DNSNames": null
+      }
+     }
+    },
+    "ImageManifestDescriptor": {
+     "mediaType": "application/vnd.oci.image.manifest.v1+json",
+     "digest": "sha256:491ca8287e875c55f3b8788ebd885defeb718b58c5bd599b721786d4ab6a5616",
+     "size": 669,
+     "platform": {
+      "architecture": "amd64",
+      "os": "linux"
+     }
+    }
+   },
+   "oldImage": {
+    "User": "1000",
+    "ExposedPorts": {
+     "7480/tcp": {}
+    },
+    "Env": [
+     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+     "TIERPLAN_DATA_DIR=/data",
+     "ONLY_old=1",
+     "IMAGE_LEVEL=old"
+    ],
+    "Entrypoint": [
+     "/bin/sleep"
+    ],
+    "Cmd": [
+     "3600"
+    ],
+    "Volumes": {
+     "/data": {}
+    },
+    "WorkingDir": "/app-old",
+    "Labels": {
+     "only-old": "yes",
+     "org.opencontainers.image.title": "TierPlan",
+     "org.opencontainers.image.version": "0.5.0"
+    },
+    "ArgsEscaped": true,
+    "Healthcheck": {
+     "Test": [
+      "CMD",
+      "true"
+     ],
+     "Interval": 30000000000,
+     "Timeout": 5000000000,
+     "StartPeriod": 20000000000,
+     "StartInterval": 1000000000,
+     "Retries": 3
+    }
+   }
+  }
+ }
+}
