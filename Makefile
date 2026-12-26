@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -860,6 +860,17 @@ install-shape-smoke:
 manual-steps-smoke:
 	$(MAKE) e2e-image VERSION=v0.3.0
 	scripts/manual-steps-smoke.sh
+
+# A helper from the old image replaces a running TierPlan by a new one on a throwaway docker:29-dind
+# engine (SELF-05, SELF-08). The image is built twice from this tree, as v0.5.0 and v0.5.1, and each
+# is tagged for this run only; the tags are removed at the end. Needs Docker with buildx, pnpm, curl,
+# jq and openssl. It leaves tierplan:e2e stamped v0.5.1.
+self-update-smoke:
+	@set -e; old=tierplan-selfupdate:v0.5.0-$$$$; new=tierplan-selfupdate:v0.5.1-$$$$; \
+	trap "docker rmi $$old $$new >/dev/null 2>&1 || true" EXIT; \
+	$(MAKE) e2e-image VERSION=v0.5.0; docker tag tierplan:e2e $$old; \
+	$(MAKE) e2e-image VERSION=v0.5.1; docker tag tierplan:e2e $$new; \
+	OLD_IMAGE=$$old NEW_IMAGE=$$new scripts/self-update-smoke.sh
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real

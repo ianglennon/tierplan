@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -93,6 +94,9 @@ type SettingsDeps struct {
 	Releases *release.Service
 	// SelfUpdate reads TierPlan's own install. Nil means none: its routes answer 409.
 	SelfUpdate *selfupdate.Service
+	// UpdateFiles is the folder of the data directory that says how an update of TierPlan itself went. Nil means none:
+	// its route answers 409.
+	UpdateFiles *exchange.Folder
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }

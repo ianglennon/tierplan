@@ -21142,6 +21142,98 @@
         ],
         "type": "object"
       },
+      "SelfUpdateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "last": {
+            "description": "How the last update ended; null when no update has ended on this server",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfUpdateLastBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "last"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateLastBody": {
+        "additionalProperties": false,
+        "properties": {
+          "dataRestored": {
+            "description": "True when the database from just before the update was put back. False also when that is not known",
+            "type": "boolean"
+          },
+          "exitCode": {
+            "description": "The exit code of the version that failed; null when there is none",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "finishedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "description": "The version before the update, with its v",
+            "type": "string"
+          },
+          "hasLog": {
+            "description": "True when lines of the log of the version that failed were kept",
+            "type": "boolean"
+          },
+          "nothingChanged": {
+            "description": "True when the server, its container and its data are as before the update was started. False also when that is not known",
+            "type": "boolean"
+          },
+          "outcome": {
+            "description": "updated, rolled_back or failed",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the outcome is not updated; empty for updated. snapshot_failed, helper_unclaimed, server_stopped, stop_failed, create_failed, connect_failed, config_differs, start_failed, exited, restarted, unhealthy, ready_timeout, restore_failed, old_unhealthy, state_changed, or unknown for one that this version does not know",
+            "type": "string"
+          },
+          "startedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "startedBy": {
+            "description": "The user name of who started the update",
+            "type": "string"
+          },
+          "to": {
+            "description": "The version the update was to, with its v",
+            "type": "string"
+          },
+          "updateId": {
+            "description": "The update's ID",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updateId",
+          "outcome",
+          "nothingChanged",
+          "dataRestored",
+          "reason",
+          "from",
+          "to",
+          "startedBy",
+          "startedAt",
+          "finishedAt",
+          "exitCode",
+          "hasLog"
+        ],
+        "type": "object"
+      },
       "ServiceAccountBody": {
         "additionalProperties": false,
         "properties": {
@@ -63213,6 +63305,51 @@
           }
         ],
         "summary": "Skip one TierPlan release",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update": {
+      "get": {
+        "description": "The outcome of the last one-click update of this TierPlan: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. last is null when no update has ended here. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "operationId": "getSelfUpdate",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfUpdateBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get how the last update of TierPlan ended",
         "tags": [
           "settings"
         ],

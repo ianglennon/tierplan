@@ -42,6 +42,9 @@ func Open(dataDir string) *Folder {
 	return &Folder{dataDir: dataDir, dir: filepath.Join(dataDir, selfupdatewire.Dir)}
 }
 
+// Path is where the file name of the folder is.
+func (f *Folder) Path(name string) string { return filepath.Join(f.dir, filepath.Base(name)) }
+
 // ReadPlan reads plan.json.
 func (f *Folder) ReadPlan() (selfupdatewire.Plan, bool, error) {
 	return readFile(f, selfupdatewire.PlanFile, selfupdatewire.DecodePlan)

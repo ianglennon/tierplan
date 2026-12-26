@@ -52,6 +52,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -194,6 +195,9 @@ type Server struct {
 	ingressRecon *ingressrecon.Reconciler
 	// ingressHub holds the live ingress node sessions and serves /ingress/connect (Phase 22).
 	ingressHub *ingresshub.Hub
+
+	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
+	probation *probation
 
 	// unlock releases the data-directory lock; Close calls it last.
 	unlock func() error
@@ -1708,7 +1712,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		}),
 		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
 			return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
-		}, log), Log: log},
+		}, log), UpdateFiles: exchange.Open(info.Path), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1823,6 +1827,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressCertStore: certStore,
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
+		probation:        newProbation(info.Path, buildinfo.Get().Version, bo.self.ContainerID, log),
 	}
 
 	// The nightly audit.Prune runs in this process for as long as the server does.
@@ -2165,6 +2170,10 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 	// and reads the port the kernel assigned from this line (WR-07). ln.Addr is the
 	// bound address, so ":0" shows as the real port.
 	s.log.Info("tierplan listening", "addr", ln.Addr().String(), "scheme", scheme)
+	// A server that an update started says that it is up, now that it listens.
+	if s.probation != nil {
+		defer s.reportReady(ctx, ln.Addr().String())()
+	}
 
 	select {
 	case err := <-errc:

@@ -74,6 +74,7 @@ func newRoot() *cobra.Command {
 		newRestoreCmd(),
 		newKeyCmd(),
 		newPermissionsCmd(),
+		newUpdateHelperCmd(),
 		&cobra.Command{
 			Use:   "healthcheck",
 			Short: "Exit 0 if the local server answers /healthz, else 1 (for the container HEALTHCHECK)",

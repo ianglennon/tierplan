@@ -5,14 +5,18 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"math"
 	"net/http"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
 // problemSelfUpdateUnavailable is the 409 of a server that has nothing to read its own install with.
@@ -130,11 +134,78 @@ type ReadinessOutput struct {
 	Body         ReadinessBody
 }
 
-// RegisterSelfUpdateSettings registers GET /api/settings/install, how this TierPlan was installed (SELF-01), and
-// GET /api/settings/update-readiness, whether an update could start (SELF-02). Both need a global settings permission,
-// which no token ever holds (D-28), and both read only, so they write no audit entry (D-27). With no self-update service
-// in the dependencies the routes are there all the same, so that the document is complete, and answer 409.
+// SelfUpdateLastBody is how the last update of TierPlan itself ended, from its result. It has no text of a log.
+type SelfUpdateLastBody struct {
+	UpdateID       string    `json:"updateId" doc:"The update's ID"`
+	Outcome        string    `json:"outcome" doc:"updated, rolled_back or failed"`
+	NothingChanged bool      `json:"nothingChanged" doc:"True when the server, its container and its data are as before the update was started. False also when that is not known"`
+	DataRestored   bool      `json:"dataRestored" doc:"True when the database from just before the update was put back. False also when that is not known"`
+	Reason         string    `json:"reason" doc:"Why the outcome is not updated; empty for updated. snapshot_failed, helper_unclaimed, server_stopped, stop_failed, create_failed, connect_failed, config_differs, start_failed, exited, restarted, unhealthy, ready_timeout, restore_failed, old_unhealthy, state_changed, or unknown for one that this version does not know"`
+	From           string    `json:"from" doc:"The version before the update, with its v"`
+	To             string    `json:"to" doc:"The version the update was to, with its v"`
+	StartedBy      string    `json:"startedBy" doc:"The user name of who started the update"`
+	StartedAt      time.Time `json:"startedAt"`
+	FinishedAt     time.Time `json:"finishedAt"`
+	ExitCode       *int      `json:"exitCode" nullable:"true" doc:"The exit code of the version that failed; null when there is none"`
+	HasLog         bool      `json:"hasLog" doc:"True when lines of the log of the version that failed were kept"`
+}
+
+// SelfUpdateBody is the state of updates of TierPlan itself.
+type SelfUpdateBody struct {
+	Last Nullable[SelfUpdateLastBody] `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
+}
+
+// SelfUpdateOutput wraps SelfUpdateBody for huma.
+type SelfUpdateOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         SelfUpdateBody
+}
+
+// reasonUnknown is what is told of a reason that this version does not know.
+const reasonUnknown = "unknown"
+
+// knownReason is r as the API tells it.
+func knownReason(r selfupdatewire.Reason) string {
+	switch r {
+	case "", selfupdatewire.ReasonSnapshotFailed, selfupdatewire.ReasonHelperUnclaimed, selfupdatewire.ReasonServerStopped,
+		selfupdatewire.ReasonStopFailed, selfupdatewire.ReasonCreateFailed, selfupdatewire.ReasonConnectFailed,
+		selfupdatewire.ReasonConfigDiffers, selfupdatewire.ReasonStartFailed, selfupdatewire.ReasonExited,
+		selfupdatewire.ReasonRestarted, selfupdatewire.ReasonUnhealthy, selfupdatewire.ReasonReadyTimeout,
+		selfupdatewire.ReasonRestoreFailed, selfupdatewire.ReasonOldUnhealthy, selfupdatewire.ReasonStateChanged:
+		return string(r)
+	}
+	return reasonUnknown
+}
+
+// selfUpdateState reads the state from the exchange folder. A file that cannot be read is an error, so that it is never
+// told as "no update".
+func selfUpdateState(f *exchange.Folder) (SelfUpdateBody, error) {
+	var b SelfUpdateBody
+	res, there, err := f.ReadResult()
+	if err != nil || !there {
+		return b, err
+	}
+	log, _, err := f.ReadFailedLog()
+	if err != nil {
+		return b, err
+	}
+	b.Last = Some(SelfUpdateLastBody{
+		UpdateID: res.UpdateID, Outcome: string(res.Outcome), NothingChanged: res.NothingChanged, DataRestored: res.DataRestored,
+		Reason: knownReason(res.Reason), From: res.From.Version, To: res.To.Version, StartedBy: res.Actor.Name,
+		StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
+	})
+	return b, nil
+}
+
+// RegisterSelfUpdateSettings registers GET /api/settings/install, how this TierPlan was installed (SELF-01),
+// GET /api/settings/update-readiness, whether an update could start (SELF-02), and GET /api/settings/self-update, how
+// the last update ended (SELF-05). All need a global settings permission, which no token ever holds (D-28), and all
+// read only, so they write no audit entry (D-27). With no self-update service or folder in the dependencies the routes
+// are there all the same, so that the document is complete, and answer 409.
 func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
+	if d.Log == nil {
+		d.Log = slog.Default()
+	}
 	unavailable := func() error {
 		return httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
 	}
@@ -189,6 +260,27 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 			return nil, unavailable()
 		}
 		return &ReadinessOutput{CacheControl: "no-store", Body: readinessBody(d.SelfUpdate.Preflight(ctx))}, nil
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "getSelfUpdate",
+		Method:      http.MethodGet,
+		Path:        "/api/settings/self-update",
+		Summary:     "Get how the last update of TierPlan ended",
+		Description: "The outcome of the last one-click update of this TierPlan: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. " +
+			"last is null when no update has ended here. The answer holds no line of a log. The request reads only. " +
+			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
+		Tags: []string{"settings"},
+	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(_ context.Context, _ *struct{}) (*SelfUpdateOutput, error) {
+		if d.UpdateFiles == nil {
+			return nil, unavailable()
+		}
+		body, err := selfUpdateState(d.UpdateFiles)
+		if err != nil {
+			d.Log.Error("settings request failed", "step", "read how the last update ended", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		return &SelfUpdateOutput{CacheControl: "no-store", Body: body}, nil
 	})
 }
 

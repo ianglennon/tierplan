@@ -6466,6 +6466,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get how the last update of TierPlan ended
+         * @description The outcome of the last one-click update of this TierPlan: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. last is null when no update has ended here. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         */
+        get: operations["getSelfUpdate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -16048,6 +16068,39 @@ export interface components {
             name: string;
             /** @description The node's role in the swarm: manager or worker, or unknown when the node is not an active member */
             role: string;
+        };
+        SelfUpdateBody: {
+            /** @description How the last update ended; null when no update has ended on this server */
+            last: components["schemas"]["SelfUpdateLastBody"] | null;
+        };
+        SelfUpdateLastBody: {
+            /** @description True when the database from just before the update was put back. False also when that is not known */
+            dataRestored: boolean;
+            /**
+             * Format: int64
+             * @description The exit code of the version that failed; null when there is none
+             */
+            exitCode: number | null;
+            /** Format: date-time */
+            finishedAt: string;
+            /** @description The version before the update, with its v */
+            from: string;
+            /** @description True when lines of the log of the version that failed were kept */
+            hasLog: boolean;
+            /** @description True when the server, its container and its data are as before the update was started. False also when that is not known */
+            nothingChanged: boolean;
+            /** @description updated, rolled_back or failed */
+            outcome: string;
+            /** @description Why the outcome is not updated; empty for updated. snapshot_failed, helper_unclaimed, server_stopped, stop_failed, create_failed, connect_failed, config_differs, start_failed, exited, restarted, unhealthy, ready_timeout, restore_failed, old_unhealthy, state_changed, or unknown for one that this version does not know */
+            reason: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** @description The user name of who started the update */
+            startedBy: string;
+            /** @description The version the update was to, with its v */
+            to: string;
+            /** @description The update's ID */
+            updateId: string;
         };
         ServiceAccountBody: {
             /**
@@ -36502,6 +36555,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSelfUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdateBody"];
                 };
             };
             /** @description Error */
