@@ -193,6 +193,9 @@ func (f *Fake) serveInspect(w http.ResponseWriter, r *http.Request, p string, cf
 	if known && found.Inspect.Document != nil {
 		resp = found.Inspect.documentFor(resp)
 	}
+	if cfg.AlterInspect != nil {
+		cfg.AlterInspect(&resp)
+	}
 	writeJSON(w, http.StatusOK, resp)
 	return true
 }

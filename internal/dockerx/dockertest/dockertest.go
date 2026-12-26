@@ -309,6 +309,11 @@ type FakeConfig struct {
 	// prefix: true makes that read answer 403, as a socket proxy that allows no container reads does. It
 	// runs on the goroutine that serves the request and must not call the daemon's own client.
 	DenyRead func(path string) bool
+	// AlterInspect, when set, is given the document of every container inspect before it is sent, so that a test can
+	// stand for an engine that did not make what it was asked for. It runs on the goroutine that serves the request and
+	// must not call the daemon's own client. It may change the document's parts of a container made through the fake;
+	// those of a FakeInspect.Document are shared. Nil changes nothing.
+	AlterInspect func(doc *container.InspectResponse)
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
