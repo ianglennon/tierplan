@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,12 +38,14 @@ const (
 	backupsDir     = "backups"
 	snapshotPrefix = "tierplan-"
 	snapshotSuffix = ".db"
+	// partialSuffix ends the name of a snapshot that is still being written.
+	partialSuffix = ".partial"
 	// snapshotTimeLayout is the UTC timestamp in a snapshot's file name. It
 	// sorts lexically in time order.
 	snapshotTimeLayout = "20060102T150405Z"
 
 	metaAppVersion = "app_version"
-	// metaUpgradeSnapshot names the snapshot of an upgrade that has begun: see upgradeSnapshot.
+	// metaUpgradeSnapshot holds the upgradeRecord of an upgrade that has begun.
 	metaUpgradeSnapshot = "upgrade_snapshot"
 )
 
@@ -113,9 +116,9 @@ func TargetSchema() (int64, error) { return embeddedTarget() }
 //
 // Before applying pending migrations to an existing database it writes a
 // VACUUM INTO snapshot under <DataDir>/backups and keeps the newest three. When
-// the migrations fail and TierPlan is started again, it keeps that snapshot and
-// takes no other: a later one would hold a partly migrated database, and a few
-// of them would push out the only way back.
+// the migrations fail part way and TierPlan is started again, it keeps that
+// snapshot and takes no other: a later one would hold a partly migrated
+// database, and a few of them would push out the only way back.
 // A database newer than the binary is refused with ErrDowngrade.
 func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, error) {
 	if o.AppVersion == "" {
@@ -146,7 +149,15 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 	res := MigrateResult{From: current, To: current}
 
 	if current > target {
-		newest, _ := newestSnapshot(o.DataDir)
+		// After a failed upgrade the snapshot from before it is the one to
+		// restore, whatever else is there.
+		var newest string
+		if rec, ok, err := readUpgradeRecord(ctx, s); err == nil && ok {
+			newest = rec.path(o.DataDir)
+		}
+		if newest == "" {
+			newest, _ = newestSnapshot(o.DataDir)
+		}
 		if newest == "" {
 			newest = "none found in " + filepath.Join(o.DataDir, backupsDir)
 		}
@@ -158,8 +169,9 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 	if err != nil {
 		return res, fmt.Errorf("check pending migrations: %w", err)
 	}
-	if pending && current > 0 && !o.SkipBackup {
-		res.SnapshotPath, err = upgradeSnapshot(ctx, s, o)
+	described := describeSnapshot("")
+	if pending && current > 0 {
+		res.SnapshotPath, described, err = upgradeSnapshot(ctx, s, o, current)
 		if err != nil {
 			return res, err
 		}
@@ -167,7 +179,7 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 
 	if pending {
 		if _, err := p.Up(ctx); err != nil {
-			return res, fmt.Errorf("apply migrations (database snapshot: %s): %w", describeSnapshot(res.SnapshotPath), err)
+			return res, fmt.Errorf("apply migrations (database snapshot: %s): %w", described, err)
 		}
 	}
 	res.To = target
@@ -182,37 +194,70 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 	return res, nil
 }
 
-// upgradeSnapshot is the snapshot from before the upgrade: the one an earlier,
-// failed start took, or else a new one, which it records for the next start.
-func upgradeSnapshot(ctx context.Context, s *Store, o MigrateOptions) (string, error) {
+// upgradeRecord is what app_meta holds of an upgrade that has begun and not
+// ended: enough for the next start to tell the database from before it from one
+// that is partly migrated.
+type upgradeRecord struct {
+	// started is the lastStart word of the database the upgrade began on.
+	started string
+	// from is the schema version it began on.
+	from int64
+	// file is the base name of its snapshot, empty when none was taken.
+	file string
+}
+
+func (r upgradeRecord) String() string {
+	return fmt.Sprintf("%s %d %s", r.started, r.from, r.file)
+}
+
+// path is the recorded snapshot, or "" when there is none or its file is not
+// there any more. Only a name that listSnapshots finds is accepted.
+func (r upgradeRecord) path(dataDir string) string {
+	paths, err := listSnapshots(dataDir)
+	if err != nil || r.file == "" {
+		return ""
+	}
+	for _, path := range paths {
+		if filepath.Base(path) != r.file {
+			continue
+		}
+		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			return path
+		}
+	}
+	return ""
+}
+
+// readUpgradeRecord answers the record of the upgrade the database is in. It is
+// false when there is none, or when a version has started since it was written:
+// that upgrade is over.
+func readUpgradeRecord(ctx context.Context, s *Store) (upgradeRecord, bool, error) {
 	started, err := lastStart(ctx, s)
 	if err != nil {
-		return "", err
+		return upgradeRecord{}, false, err
 	}
-	if path := recordedSnapshot(ctx, s, o.DataDir, started); path != "" {
-		return path, nil
+	none := upgradeRecord{started: started}
+	v, err := s.Q.GetMeta(ctx, metaUpgradeSnapshot)
+	if errors.Is(err, sql.ErrNoRows) {
+		return none, false, nil
 	}
-	if err := checkFreeSpace(s, o); err != nil {
-		return "", err
-	}
-	path, err := snapshot(ctx, s, o)
 	if err != nil {
-		return path, err
+		return none, false, fmt.Errorf("read the snapshot of the upgrade: %w", err)
 	}
-	err = s.Q.UpsertMeta(ctx, sqlc.UpsertMetaParams{
-		Key: metaUpgradeSnapshot, Value: started + " " + filepath.Base(path), UpdatedAt: o.Now().UTC().UnixNano(),
-	})
+	parts := strings.SplitN(v, " ", 3)
+	if len(parts) != 3 || parts[0] != started {
+		return none, false, nil
+	}
+	from, err := strconv.ParseInt(parts[1], 10, 64)
 	if err != nil {
-		return path, fmt.Errorf("record the snapshot %s: %w", path, err)
+		return none, false, nil //nolint:nilerr // a record that cannot be read is no record
 	}
-	return path, nil
+	return upgradeRecord{started: started, from: from, file: parts[2]}, true, nil
 }
 
 // lastStart is when a TierPlan last brought this database to its own schema, as
 // a word to compare. Every version writes the row on every start that gets that
-// far, and no server writes anything but migrations before it. So a snapshot
-// recorded with the same word is still the database from before the upgrade, and
-// one with another word is not: a version ran since.
+// far, and no server writes anything but migrations before it.
 func lastStart(ctx context.Context, s *Store) (string, error) {
 	at, err := s.Q.GetMetaUpdatedAt(ctx, metaAppVersion)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -224,27 +269,51 @@ func lastStart(ctx context.Context, s *Store) (string, error) {
 	return strconv.FormatInt(at, 10), nil
 }
 
-// recordedSnapshot is the snapshot recorded since the start named by started,
-// or "" when there is none or its file is not there any more.
-func recordedSnapshot(ctx context.Context, s *Store, dataDir, started string) string {
-	v, err := s.Q.GetMeta(ctx, metaUpgradeSnapshot)
+// upgradeSnapshot answers the snapshot from before the upgrade, and what to say
+// of it when a migration fails.
+//
+// Once a migration was applied, only the snapshot that an earlier start recorded
+// is from before the upgrade, so none is taken, even when that one is missing.
+// Until then the database can still have changed since, by an offline command,
+// so a start takes a new snapshot and removes the one it replaces.
+func upgradeSnapshot(ctx context.Context, s *Store, o MigrateOptions, current int64) (path, described string, err error) {
+	rec, begun, err := readUpgradeRecord(ctx, s)
 	if err != nil {
-		return ""
+		return "", "", err
 	}
-	at, name, _ := strings.Cut(v, " ")
-	paths, err := listSnapshots(dataDir)
-	if at != started || err != nil {
-		return ""
+	var recorded string
+	if begun {
+		recorded = rec.path(o.DataDir)
 	}
-	for _, path := range paths {
-		if filepath.Base(path) != name {
-			continue
+	if begun && (current > rec.from || o.SkipBackup) {
+		if recorded == "" && rec.file != "" {
+			return "", fmt.Sprintf("%s was taken before the upgrade and is not there any more", rec.file), nil
 		}
-		if st, err := os.Stat(path); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-			return path
+		return recorded, describeSnapshot(recorded), nil
+	}
+
+	rec.from, rec.file = current, ""
+	if !o.SkipBackup {
+		if err := checkFreeSpace(s, o); err != nil {
+			return "", "", err
+		}
+		if path, err = snapshot(ctx, s, o, recorded); err != nil {
+			return path, "", err
+		}
+		rec.file = filepath.Base(path)
+	}
+	err = s.Q.UpsertMeta(ctx, sqlc.UpsertMetaParams{
+		Key: metaUpgradeSnapshot, Value: rec.String(), UpdatedAt: o.Now().UTC().UnixNano(),
+	})
+	if err != nil {
+		return path, "", fmt.Errorf("record the snapshot (%s): %w", describeSnapshot(path), err)
+	}
+	if recorded != "" {
+		if err := os.Remove(recorded); err != nil {
+			return path, "", fmt.Errorf("remove the snapshot that %s replaces: %w", path, err)
 		}
 	}
-	return ""
+	return path, describeSnapshot(path), nil
 }
 
 func describeSnapshot(path string) string {
@@ -274,37 +343,100 @@ func checkFreeSpace(s *Store, o MigrateOptions) error {
 }
 
 // snapshot writes VACUUM INTO <DataDir>/backups/tierplan-<oldver>-<ts>.db and
-// prunes older snapshots.
-func snapshot(ctx context.Context, s *Store, o MigrateOptions) (string, error) {
+// prunes older snapshots, but not the one named by keep. The file has its name
+// only once it is complete and on the disk.
+func snapshot(ctx context.Context, s *Store, o MigrateOptions, keep string) (string, error) {
 	dir := filepath.Join(o.DataDir, backupsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create backups directory %s: %w", dir, err)
 	}
-	path := filepath.Join(dir, snapshotPrefix+oldVersion(ctx, s)+"-"+o.Now().UTC().Format(snapshotTimeLayout)+snapshotSuffix)
+	if err := removePartialSnapshots(dir); err != nil {
+		return "", fmt.Errorf("remove unfinished snapshots in %s: %w", dir, err)
+	}
+	version := oldVersion(ctx, s)
+	path, err := freeSnapshotPath(dir, version, o.Now().UTC())
+	if err != nil {
+		return "", err
+	}
+	partial := path + partialSuffix
+	if err := vacuumInto(ctx, s, partial); err != nil {
+		_ = os.Remove(partial)
+		return "", fmt.Errorf("snapshot the database to %s: %w", path, err)
+	}
+	if err := os.Rename(partial, path); err != nil {
+		_ = os.Remove(partial)
+		return "", fmt.Errorf("snapshot the database to %s: %w", path, err)
+	}
+	if err := syncPath(dir); err != nil {
+		return path, fmt.Errorf("write %s to the disk: %w", dir, err)
+	}
+	if err := pruneSnapshots(dir, version, path, keep); err != nil {
+		return path, fmt.Errorf("prune old snapshots in %s: %w", dir, err)
+	}
+	return path, nil
+}
 
+// vacuumInto writes a private copy of the database to path and syncs it.
+func vacuumInto(ctx context.Context, s *Store, path string) error {
 	// VACUUM cannot run inside a transaction, so it gets a dedicated
 	// connection from the write pool. The path is a bound parameter.
 	conn, err := s.Write.Conn(ctx)
 	if err != nil {
-		return "", fmt.Errorf("snapshot the database: %w", err)
+		return err
 	}
 	_, err = conn.ExecContext(ctx, "VACUUM INTO ?", path)
 	// The write pool has one connection: release it before anything else
 	// (Up, Upsert) needs it.
-	closeErr := conn.Close()
-	if err != nil {
-		return "", fmt.Errorf("snapshot the database to %s: %w", path, err)
-	}
-	if closeErr != nil {
-		return "", fmt.Errorf("snapshot the database to %s: %w", path, closeErr)
+	if err := errors.Join(err, conn.Close()); err != nil {
+		return err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		return "", fmt.Errorf("restrict snapshot permissions on %s: %w", path, err)
+		return err
 	}
-	if err := pruneSnapshots(dir); err != nil {
-		return path, fmt.Errorf("prune old snapshots in %s: %w", dir, err)
+	// SQLite does not sync the file that VACUUM INTO writes.
+	return syncPath(path)
+}
+
+// syncPath flushes a file or a directory to the disk.
+func syncPath(path string) error {
+	f, err := os.Open(path) //nolint:gosec // a path inside the data directory
+	if err != nil {
+		return err
 	}
-	return path, nil
+	return errors.Join(f.Sync(), f.Close())
+}
+
+// freeSnapshotPath names a snapshot after the time at, or after the first second
+// from then that is not taken, so that a clock that stands still or went back
+// never has one snapshot written over another.
+func freeSnapshotPath(dir, version string, at time.Time) (string, error) {
+	for {
+		path := filepath.Join(dir, snapshotPrefix+version+"-"+at.Format(snapshotTimeLayout)+snapshotSuffix)
+		_, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return path, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("name the snapshot: %w", err)
+		}
+		at = at.Add(time.Second)
+	}
+}
+
+// removePartialSnapshots removes what a process that died while it wrote a
+// snapshot left behind.
+func removePartialSnapshots(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, e := range entries {
+		if name := e.Name(); strings.HasPrefix(name, snapshotPrefix) && strings.HasSuffix(name, snapshotSuffix+partialSuffix) {
+			errs = append(errs, os.Remove(filepath.Join(dir, name)))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // oldVersion is the app version recorded by the previous run, made safe for a
@@ -376,15 +508,33 @@ func newestSnapshot(dataDir string) (string, error) {
 	return paths[len(paths)-1], nil
 }
 
-func pruneSnapshots(dir string) error {
+// pruneSnapshots removes the oldest snapshots until three are left, but never one
+// of keep. It also spares the oldest one that names version, the version being
+// upgraded from: a TierPlan up to v0.4 that kept failing left several, and only
+// the first of those is from before the upgrade.
+func pruneSnapshots(dir, version string, keep ...string) error {
 	paths, err := listSnapshotsIn(dir)
 	if err != nil {
 		return err
 	}
+	for _, path := range paths {
+		stem := strings.TrimSuffix(filepath.Base(path), snapshotSuffix)
+		if stem[:len(stem)-len(snapshotTimeLayout)] == snapshotPrefix+version+"-" {
+			keep = append(keep, path)
+			break
+		}
+	}
 	var errs []error
-	for len(paths) > snapshotsKept {
-		errs = append(errs, os.Remove(paths[0]))
-		paths = paths[1:]
+	left := len(paths)
+	for _, path := range paths {
+		if left <= snapshotsKept {
+			break
+		}
+		if slices.Contains(keep, path) {
+			continue
+		}
+		errs = append(errs, os.Remove(path))
+		left--
 	}
 	return errors.Join(errs...)
 }

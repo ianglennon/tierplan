@@ -393,8 +393,13 @@ func TestFailedStartsKeepTheSnapshotFromBeforeTheUpgrade(t *testing.T) {
 			t.Fatalf("start %d: snapshots %v, error %q; want the one of the first start, %q, and its name", i, files, err, first)
 		}
 	}
-	if _, err := migrate("v2", brokenAt(t, 2), true); err == nil {
-		t.Fatal("a broken migration must fail")
+	// The switch takes no snapshot, and the one that is there is still the way back.
+	if _, err := migrate("v2", brokenAt(t, 2), true); err == nil || !strings.Contains(err.Error(), first) {
+		t.Fatalf("with the skip switch: error %v, want one that names %q", err, first)
+	}
+	// So does the older version, which refuses the partly migrated database.
+	if _, err := migrate("v1", plus(t, 0), false); !errors.Is(err, store.ErrDowngrade) || !strings.Contains(err.Error(), first) {
+		t.Fatalf("the older version: error %v, want ErrDowngrade and %q", err, first)
 	}
 
 	// It is the database of before the upgrade: the version gone back to opens it.
@@ -464,6 +469,171 @@ func TestFailedUpgradeSnapshotIsNotUsedWhenItIsNoLongerTrue(t *testing.T) {
 				t.Errorf("snapshot %q, %v; want a new one, not %q", res.SnapshotPath, err, old[0])
 			}
 		})
+	}
+}
+
+// upgradeStage is a database at schema 36 that v1 started, and starts of other versions on it.
+type upgradeStage struct {
+	t   *testing.T
+	dir string
+	s   *store.Store
+	now func() time.Time
+}
+
+func newUpgradeStage(t *testing.T) *upgradeStage {
+	t.Helper()
+	dir := t.TempDir()
+	st := &upgradeStage{t: t, dir: dir, s: open(t, dir), now: fixedClock(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC))}
+	if _, err := st.start("v1", plus(t, 0), false); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+func (st *upgradeStage) start(version string, fsys fstest.MapFS, skip bool) (store.MigrateResult, error) {
+	return store.Migrate(context.Background(), st.s, store.MigrateOptions{
+		AppVersion: version, DataDir: st.dir, Now: st.now, Migrations: fsys, SkipBackup: skip,
+	})
+}
+
+func (st *upgradeStage) fails(fsys fstest.MapFS, skip bool) error {
+	st.t.Helper()
+	_, err := st.start("v2", fsys, skip)
+	if err == nil {
+		st.t.Fatal("a broken migration must fail")
+	}
+	return err
+}
+
+// put writes a file that has the name of a snapshot.
+func (st *upgradeStage) put(name string) string {
+	st.t.Helper()
+	path := filepath.Join(st.dir, "backups", name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		st.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		st.t.Fatal(err)
+	}
+	return path
+}
+
+// Once a migration was applied, a new snapshot would be of a partly migrated database under the old version's name.
+func TestPartlyMigratedDatabaseIsNeverSnapshotted(t *testing.T) {
+	t.Run("the first start skipped it", func(t *testing.T) {
+		st := newUpgradeStage(t)
+		_ = st.fails(brokenAt(t, 2), true)
+		err := st.fails(brokenAt(t, 2), false)
+		if files := snapshots(t, st.dir); len(files) != 0 || !strings.Contains(err.Error(), "none was taken") {
+			t.Errorf("snapshots %v, error %q; want none, and an error that says so", files, err)
+		}
+	})
+	t.Run("the file is gone", func(t *testing.T) {
+		st := newUpgradeStage(t)
+		_ = st.fails(brokenAt(t, 2), false)
+		first := snapshots(t, st.dir)[0]
+		if err := os.Remove(first); err != nil {
+			t.Fatal(err)
+		}
+		err := st.fails(brokenAt(t, 2), false)
+		if files := snapshots(t, st.dir); len(files) != 0 || !strings.Contains(err.Error(), filepath.Base(first)+" was taken before the upgrade and is not there any more") {
+			t.Errorf("snapshots %v, error %q; want none, and an error that names the missing one", files, err)
+		}
+	})
+}
+
+// While nothing was applied an offline command can still write, so each start takes the database as it is now, and
+// leaves one snapshot.
+func TestFailedStartThatAppliedNothingTakesTheSnapshotAgain(t *testing.T) {
+	st := newUpgradeStage(t)
+	_ = st.fails(brokenAt(t, 1), false)
+	if err := st.s.Q.UpsertSetting(context.Background(), sqlc.UpsertSettingParams{Key: "between", Value: "yes", UpdatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	err := st.fails(brokenAt(t, 1), false)
+	files := snapshots(t, st.dir)
+	if len(files) != 1 || !strings.Contains(err.Error(), files[0]) {
+		t.Fatalf("snapshots %v, error %q; want one, named", files, err)
+	}
+	back := t.TempDir()
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(back, "tierplan.db"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := open(t, back).Q.GetSetting(context.Background(), "between"); err != nil || got != "yes" {
+		t.Errorf("the setting written between the starts = %q, %v; want it in the snapshot", got, err)
+	}
+}
+
+// A clock behind the snapshots that are there gives the new one the oldest name, which must not get it pruned.
+func TestSnapshotSurvivesAClockThatIsBehind(t *testing.T) {
+	st := newUpgradeStage(t)
+	for _, name := range []string{"tierplan-v0-20260901T000000Z.db", "tierplan-v0-20260902T000000Z.db", "tierplan-v0-20260903T000000Z.db"} {
+		st.put(name)
+	}
+	st.now = fixedClock(time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC))
+	res, err := st.start("v2", plus(t, 1), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(res.SnapshotPath); err != nil {
+		t.Errorf("the snapshot of the upgrade: %v", err)
+	}
+	if files := snapshots(t, st.dir); len(files) != 3 {
+		t.Errorf("snapshots = %v, want 3", files)
+	}
+}
+
+// A clock that stands still must not have one snapshot written over another.
+func TestSnapshotIsNotWrittenOverAnother(t *testing.T) {
+	st := newUpgradeStage(t)
+	at := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return at }
+	other := st.put("tierplan-v1-20261101T000000Z.db")
+	res, err := st.start("v2", plus(t, 1), false)
+	if err != nil || filepath.Base(res.SnapshotPath) != "tierplan-v1-20261101T000001Z.db" {
+		t.Errorf("snapshot %q, %v; want the next free second", res.SnapshotPath, err)
+	}
+	if data, err := os.ReadFile(other); err != nil || string(data) != "x" {
+		t.Errorf("the other snapshot = %q, %v; want it untouched", data, err)
+	}
+}
+
+// A TierPlan up to v0.4 that kept failing left three snapshots, and only the first is from before the upgrade. It
+// recorded nothing, so this version takes one of its own, and that must not push the first one out.
+func TestSnapshotsOfAnOlderFailedUpgradeKeepTheirFirst(t *testing.T) {
+	st := newUpgradeStage(t)
+	first := st.put("tierplan-v1-20260901T000000Z.db")
+	st.put("tierplan-v1-20260901T000100Z.db")
+	st.put("tierplan-v1-20260901T000200Z.db")
+	if _, err := st.start("v2", plus(t, 1), false); err != nil {
+		t.Fatal(err)
+	}
+	if files := snapshots(t, st.dir); len(files) != 3 || files[0] != first {
+		t.Errorf("snapshots = %v, want 3, %q the first", files, first)
+	}
+}
+
+// A start that cannot take its snapshot applies nothing, and removes what a process that died writing one left.
+func TestUnfinishedSnapshotIsNotLeftBehind(t *testing.T) {
+	st := newUpgradeStage(t)
+	st.put("tierplan-v1-20260901T000000Z.db.partial")
+	ctx, cancel := context.WithCancel(context.Background())
+	low := func(string) (uint64, error) { cancel(); return 1 << 60, nil }
+	if _, err := store.Migrate(ctx, st.s, store.MigrateOptions{
+		AppVersion: "v2", DataDir: st.dir, Now: st.now, Migrations: plus(t, 1), FreeBytes: low,
+	}); err == nil {
+		t.Fatal("a snapshot that cannot be written must stop the upgrade")
+	}
+	entries, err := os.ReadDir(filepath.Join(st.dir, "backups"))
+	if err != nil || len(entries) != 0 {
+		t.Errorf("backups holds %v, %v; want nothing", entries, err)
+	}
+	if v, err := st.s.SchemaVersion(context.Background()); err != nil || v != 36 {
+		t.Errorf("schema = %d, %v; want 36", v, err)
 	}
 }
 

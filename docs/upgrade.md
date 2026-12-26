@@ -459,10 +459,10 @@ check.
 When the new TierPlan finds a database from an older release it:
 
 - Writes a snapshot first, to `/data/backups/tierplan-<old version>-<UTC time>.db`, before it
-  changes anything. The newest three snapshots are kept. If the schema changes fail and TierPlan is
-  started again, it keeps this snapshot and takes no other.
-- Refuses to start if the volume has less than twice the database's size free, instead of
-  filling the volume.
+  changes anything. The newest three snapshots are kept. If the schema changes fail part way and
+  TierPlan is started again, it keeps this snapshot and takes no other.
+- Refuses to start if it has to write a snapshot and the volume has less than twice the database's
+  size free, instead of filling the volume.
 - Applies the schema changes, then starts.
 
 Set `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` to skip the snapshot and the free-space check. Only
@@ -598,9 +598,10 @@ To go back to the older version:
    `--volumes-from tierplan`.
 
 3. Choose the snapshot that names the version you go back to and whose time is that of your upgrade.
-   A new version that keeps failing to change the database names that snapshot in its log, and takes
-   no other. Up to v0.4 a new version took another one at each restart, and only the newest three are
-   kept: if there are several from such an upgrade, take the oldest.
+   A new version that keeps failing to change the database names that snapshot in its log, and keeps
+   only that one of the upgrade. Up to v0.4 a new version took another one at each restart, and only
+   the newest three are kept: if there are several from such an upgrade, take the oldest, even when
+   a later version names another one.
 4. Copy it over the database, with its name in place of `SNAPSHOT`, and delete the write-ahead log,
    so that SQLite does not replay the newer database's log over the restored file:
 
