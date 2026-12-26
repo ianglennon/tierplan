@@ -32,6 +32,17 @@ func (q *Queries) GetMeta(ctx context.Context, key string) (string, error) {
 	return value, err
 }
 
+const getMetaUpdatedAt = `-- name: GetMetaUpdatedAt :one
+SELECT updated_at FROM app_meta WHERE key = ?
+`
+
+func (q *Queries) GetMetaUpdatedAt(ctx context.Context, key string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getMetaUpdatedAt, key)
+	var updated_at int64
+	err := row.Scan(&updated_at)
+	return updated_at, err
+}
+
 const getSetting = `-- name: GetSetting :one
 SELECT value FROM settings WHERE key = ?
 `
