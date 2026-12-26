@@ -653,6 +653,20 @@ func TestEndLostNamesWhatIsLeft(t *testing.T) {
 			}
 		})
 	}
+	t.Run("what the helper wrote down while it was waited for", func(t *testing.T) {
+		s := lostScene(t, selfupdatewire.StepRenamed, "", stuck, oldServer("tierplan", "exited"), helperIn("running"))
+		s.journal(selfupdatewire.StepRenamed, "", created.Add(time.Second))
+		// While it is waited for, the helper records a new container that is gone again by the time of the look.
+		s.clock.onWait = func(n int) {
+			if n == 1 {
+				s.journal(selfupdatewire.StepNewRemoved, newID, created.Add(2*time.Second))
+			}
+		}
+		endLost(t, s)
+		if got, want := container(entry(t, s), "new_container"), (left{newID, "", "not there"}); got != want {
+			t.Errorf("new_container is %+v, want %+v", got, want)
+		}
+	})
 	t.Run("an engine that does not answer", func(t *testing.T) {
 		s := lostScene(t, selfupdatewire.StepConnected, newID, stuck, oldServer(marked, "exited"), newServer("created"))
 		s.fake.Stop()
