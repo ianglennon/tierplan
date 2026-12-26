@@ -295,10 +295,10 @@ func TestPutBackOnAFullDisk(t *testing.T) {
 		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("x"), 0o600); err == nil {
+		if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("x"), 0o600); err == nil { //nolint:gosec // the parent test's own directory
 			t.Fatal("a byte could be written, so this proves nothing")
 		}
-		if err := os.Remove(filepath.Join(dir, "probe")); err != nil {
+		if err := os.Remove(filepath.Join(dir, "probe")); err != nil { //nolint:gosec // the parent test's own directory
 			t.Fatal(err)
 		}
 		if err := backup.PutBack(dir, updateSnapshot, func(string) error { return nil }); err != nil {
