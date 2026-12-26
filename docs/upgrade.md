@@ -598,10 +598,10 @@ To go back to the older version:
    `--volumes-from tierplan`.
 
 3. Choose the snapshot that names the version you go back to and whose time is that of your upgrade.
-   A new version that keeps failing to change the database names that snapshot in its log, and keeps
-   only that one of the upgrade. Up to v0.4 a new version took another one at each restart, and only
-   the newest three are kept: if there are several from such an upgrade, take the oldest, even when
-   a later version names another one.
+   A new version that keeps failing to change the database names that snapshot in the log of its last
+   start, and keeps only that one of the upgrade. Up to v0.4 a new version took another one at each
+   restart, and only the newest three are kept: if there are several from such an upgrade, take the
+   oldest.
 4. Copy it over the database, with its name in place of `SNAPSHOT`, and delete the write-ahead log,
    so that SQLite does not replay the newer database's log over the restored file:
 
