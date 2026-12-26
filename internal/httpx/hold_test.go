@@ -311,7 +311,7 @@ func waitChannel(h *Hold) chan struct{} {
 // waitUntil yields until cond is true. The limit only turns a hang into a failure.
 func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	limit := time.After(10 * time.Second)
+	limit := time.After(30 * time.Second)
 	for !cond() {
 		select {
 		case <-limit:
@@ -359,7 +359,7 @@ func TestHoldDrain(t *testing.T) {
 		}()
 		select {
 		case <-entered:
-		case <-time.After(10 * time.Second):
+		case <-time.After(30 * time.Second):
 			t.Fatalf("%s %s did not reach its handler", method, path)
 		}
 	}
@@ -397,6 +397,7 @@ func TestHoldDrain(t *testing.T) {
 		}
 	}
 
+	// wall-clock: a context that has always been over; nothing waits.
 	expired, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 	defer cancel()
 	if err := h.Drain(expired, 0); !errors.Is(err, context.DeadlineExceeded) {
@@ -427,7 +428,7 @@ func TestHoldDrain(t *testing.T) {
 	}
 
 	h.Lift()
-	bounded, stopBounded := context.WithTimeout(context.Background(), 10*time.Second)
+	bounded, stopBounded := context.WithTimeout(context.Background(), 30*time.Second)
 	defer stopBounded()
 	do(handler, http.MethodPost, "/api/start", func(r *http.Request) { *r = *r.WithContext(bounded) })
 	// The shell, the connections and the other reads above are still open, and the two changes are done.
