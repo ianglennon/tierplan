@@ -461,30 +461,35 @@ func TestReplaceRemovesNoVolume(t *testing.T) {
 	anonymous := func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) {
 		doc := cfg.Containers[0].Inspect.Document
 		doc.HostConfig.Binds = doc.HostConfig.Binds[1:]
-		doc.Mounts[0].Name = "0123abcd"
+		doc.Mounts[0].Name, doc.Mounts[0].Source = "0123abcd", "/var/lib/docker/volumes/0123abcd/_data"
 	}
-	for name, change := range map[string]func(*dockertest.FakeConfig, *selfupdatewire.Plan){
-		"after an update": anonymous,
-		"after an update that failed": func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+	for name, c := range map[string]struct {
+		change func(*dockertest.FakeConfig, *selfupdatewire.Plan)
+		// removals are the old container's and the helper's own, or the helper's alone.
+		removals int
+	}{
+		"after an update": {anonymous, 2},
+		"after an update that failed": {func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
 			anonymous(cfg, plan)
 			onNew(cfg, func(d *container.InspectResponse) { d.HostConfig.Privileged = true })
-		},
+		}, 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := newScene(t, change)
+			s := newScene(t, c.change)
 			_ = s.run(testsupport.Context(t))
+			// The writes have their query, which is where a removal asks for the volumes (v=1).
 			removals := 0
-			for _, line := range s.fake.RequestLines() {
-				if !strings.HasPrefix(line, "DELETE ") {
+			for _, write := range s.writes() {
+				if !strings.HasPrefix(write, "DELETE ") {
 					continue
 				}
 				removals++
-				if strings.Contains(line, "v=1") || strings.Contains(line, "/volumes/") {
-					t.Errorf("a volume is removed: %s", line)
+				if strings.Contains(write, "v=1") || strings.Contains(write, "/volumes/") {
+					t.Errorf("a volume is removed: %s", write)
 				}
 			}
-			if removals == 0 {
-				t.Errorf("no removal at all: %q\n%s", s.writes(), s.logs)
+			if removals != c.removals {
+				t.Errorf("%d removals, want %d: %q\n%s", removals, c.removals, s.writes(), s.logs)
 			}
 		})
 	}

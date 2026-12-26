@@ -23,13 +23,17 @@ var errEnded = errors.New("a server has ended this update")
 // change makes one change of a container or of the data. In this order: a sign in the journal, a look whether the
 // update is still the helper's, the change. The sign comes before the look on purpose: a server that ends the update
 // writes its result first and reads the sign afterwards, so one of the two always sees the other.
-//
-// do gets a context that ends at limit, by the helper's clock. It does not end with ctx: a change that was begun is
-// finished. While do runs, the sign is repeated.
 func (r *run) change(ctx context.Context, limit time.Duration, do func(context.Context) error) error {
 	if err := r.look(ctx); err != nil {
 		return err
 	}
+	return r.wait(ctx, limit, do)
+}
+
+// wait runs do, a call of the engine, and repeats the sign until it returns. do gets a context that ends at limit, by
+// the helper's clock. It does not end with ctx: a change that was begun is finished. A change goes through change, not
+// straight here.
+func (r *run) wait(ctx context.Context, limit time.Duration, do func(context.Context) error) error {
 	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
 	// Both waits are armed before the call goes out.

@@ -12,7 +12,6 @@ package helper
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,12 +20,10 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
-	"github.com/moby/moby/api/types/network"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
-	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
@@ -185,147 +182,6 @@ func (r *run) carryOut(ctx context.Context) error {
 		}
 	}
 	return r.replace(ctx, old)
-}
-
-// replace swaps the server's container for one of the new image and waits for the new server.
-func (r *run) replace(ctx context.Context, old container.InspectResponse) error {
-	if err := r.step(ctx, selfupdatewire.StepClaim); err != nil {
-		return err
-	}
-	// Everything the new container is made from is read before the old server is touched (D-27).
-	cfg, host, first, more := updates.RecreateSpec(old, r.plan.To.ImageID)
-	image, err := r.imageConfig(ctx, old.Image)
-	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonCreateFailed, nil, true, err)
-	}
-	updates.ForgetImageDefaults(cfg, image)
-	if len(more) > 0 {
-		return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonConnectFailed, nil, true,
-			errors.New("the server's container has more than one network, which this helper does not carry over"))
-	}
-
-	if err := r.step(ctx, selfupdatewire.StepStopped); err != nil {
-		return err
-	}
-	if err := r.stopServer(ctx, old.ID, r.plan.Server.StopTimeoutSeconds); err != nil {
-		return r.fail(ctx, selfupdatewire.StepStopped, selfupdatewire.ReasonStopFailed, nil, false, err)
-	}
-
-	if err := r.step(ctx, selfupdatewire.StepRenamed); err != nil {
-		return err
-	}
-	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
-		return r.Engine.ContainerRename(ctx, old.ID, r.plan.Server.Name+"-"+r.plan.UpdateID)
-	})
-	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, nil, false, err)
-	}
-
-	if err := r.step(ctx, selfupdatewire.StepCreated); err != nil {
-		return err
-	}
-	id, err := r.create(ctx, cfg, host, first)
-	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, nil, false, err)
-	}
-	if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
-		return err
-	}
-
-	if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
-		return err
-	}
-	err = r.change(ctx, createTimeout, func(ctx context.Context) error {
-		return r.Engine.ContainerAction(ctx, id, dockerx.VerbStart, dockerx.ActionOptions{})
-	})
-	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, nil, false, err)
-	}
-
-	if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
-		return err
-	}
-	if v := r.observe(ctx, id); v != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return r.fail(ctx, selfupdatewire.StepObserving, v.reason, v.exitCode, false, v.cause)
-	}
-
-	if err := r.step(ctx, selfupdatewire.StepUpdated); err != nil {
-		return err
-	}
-	if err := r.look(ctx); err != nil {
-		return err
-	}
-	won, err := r.Folder.WriteFirstResult(r.result(selfupdatewire.OutcomeUpdated, selfupdatewire.StepUpdated, ""))
-	if err != nil {
-		return err
-	}
-	if !won {
-		r.Log.Warn("someone else has ended the update; the helper changes nothing more")
-		return r.removeSelf(ctx)
-	}
-	r.Log.Info("the update is final", "version", r.plan.To.Version)
-	return r.finish(ctx, true)
-}
-
-// oldContainer reads the container the plan names. errNotThePlans is that it is not there under its ID and name, or
-// runs another image.
-func (r *run) oldContainer(ctx context.Context) (container.InspectResponse, error) {
-	cctx, cancel := bounded(ctx, callTimeout)
-	defer cancel()
-	s := r.plan.Server
-	old, err := r.Engine.ContainerInspectFull(cctx, s.ContainerID)
-	switch {
-	case dockerx.IsNotFound(err):
-		return old, fmt.Errorf("%w: there is no container with its ID", errNotThePlans)
-	case err != nil:
-		return old, err
-	case old.ID != s.ContainerID:
-		return old, fmt.Errorf("%w: it has another ID", errNotThePlans)
-	case s.Name == "" || strings.TrimPrefix(old.Name, "/") != s.Name:
-		return old, fmt.Errorf("%w: it has another name", errNotThePlans)
-	case r.plan.From.ImageID == "" || old.Image != r.plan.From.ImageID:
-		return old, fmt.Errorf("%w: it runs another image", errNotThePlans)
-	}
-	return old, nil
-}
-
-// imageConfig is what the old image gives a container made from it.
-func (r *run) imageConfig(ctx context.Context, ref string) (*container.Config, error) {
-	cctx, cancel := bounded(ctx, callTimeout)
-	defer cancel()
-	_, raw, err := r.Engine.ImageDetail(cctx, ref)
-	if err != nil {
-		return nil, fmt.Errorf("read the configuration of the old image: %w", err)
-	}
-	var doc struct {
-		Config *container.Config `json:"Config"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("read the configuration of the old image: %w", err)
-	}
-	if doc.Config == nil {
-		return nil, errors.New("the old image has no configuration to read")
-	}
-	return doc.Config, nil
-}
-
-func (r *run) create(ctx context.Context, cfg *container.Config, host *container.HostConfig, first *network.NetworkingConfig) (string, error) {
-	var id string
-	var warnings []string
-	err := r.change(ctx, createTimeout, func(ctx context.Context) (err error) {
-		id, warnings, err = r.Engine.ContainerCreate(ctx, r.plan.Server.Name, cfg, host, first)
-		return err
-	})
-	if err != nil {
-		return "", err
-	}
-	for _, w := range warnings {
-		r.Log.Warn("the engine warned about the new container", "warning", w)
-	}
-	return id, nil
 }
 
 // verdict is why the new server did not pass.

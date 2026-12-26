@@ -50,7 +50,7 @@ var othersEnd = map[string]func(*scene){
 // own, what it is about to do: a write of the engine, or the writing of its result.
 func looks(t *testing.T) []string {
 	t.Helper()
-	s := newScene(t, nil)
+	s := newScene(t, threeNetworks)
 	var before []int
 	s.beforeLook = func() { before = append(before, len(s.writes())) }
 	if err := s.run(testsupport.Context(t)); err != nil {
@@ -77,7 +77,7 @@ func looks(t *testing.T) []string {
 	for i := range want {
 		want[i] = i
 	}
-	if !slices.Equal(changed, want) || all[len(all)-1] != removeOwn || len(all) < 6 {
+	if !slices.Equal(changed, want) || all[len(all)-1] != removeOwn || len(all) < 9 {
 		t.Fatalf("looks before the writes %v of %q", changed, all)
 	}
 	return names
@@ -87,7 +87,7 @@ func TestGuardLooksBeforeEveryChange(t *testing.T) {
 	for i, change := range looks(t) {
 		for name, end := range othersEnd {
 			t.Run(change+"/"+name, func(t *testing.T) {
-				s := newScene(t, nil)
+				s := newScene(t, threeNetworks)
 				seen := 0
 				var sent, left []string
 				s.beforeLook = func() {
@@ -318,7 +318,7 @@ func TestGuardLimitsACall(t *testing.T) {
 
 // reads are the methods of the engine's client that change nothing. Every other method counts as a write, one that is
 // added later included.
-var reads = []string{"Close", "ContainerInspectFull", "ContainerOwnership", "ImageDetail", "Probe"}
+var reads = []string{"Close", "ContainerInspectFull", "ContainerOwnership", "ImageDetail", "Networks", "Probe"}
 
 // outsideTheGuard lists, with file and line, what in src changes a container or the data without going through the
 // guard: a method of the engine's client that writes, backup.PutBack or backup.PrunePreUpdate outside a function that is

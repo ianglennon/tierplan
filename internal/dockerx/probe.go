@@ -271,6 +271,9 @@ func apiAtLeast(v, floor string) bool {
 	return vMaj > fMaj || (vMaj == fMaj && vMin >= fMin)
 }
 
+// NegotiatedAtLeast says whether the API version the client speaks with this engine is floor or newer.
+func (p ProbeResult) NegotiatedAtLeast(floor string) bool { return apiAtLeast(p.NegotiatedAPI, floor) }
+
 // Probe asks the engine who it is, in the order Pitfalls 2 and 3 require:
 //
 //  1. A raw ping with no negotiation, which works against any daemon and

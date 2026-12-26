@@ -80,7 +80,7 @@ var exemptSites = []gateSite{
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.replace", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.roll", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/ingressdeploy/vip_enable.go:vipRun.makeService", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
-	{"internal/selfupdate/helper/helper.go:run.create", "TierPlan's own server container, not a compose stack: its image is a TierPlan release whose signature was verified before the update began"},
+	{"internal/selfupdate/helper/replace.go:run.create", "TierPlan's own server container, not a compose stack: its image is a TierPlan release whose signature was verified before the update began"},
 }
 
 // rollbackSites are the only functions that build a deploy input with Rollback set (D-21): the exemption is the call
