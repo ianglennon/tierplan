@@ -51,7 +51,7 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 	if dataDir == "" {
 		return none
 	}
-	m, ok := documentDataMount(document, resolvedDir(dataDir))
+	m, ok := DocumentDataMount(document, resolvedDir(dataDir))
 	if !ok {
 		return none
 	}

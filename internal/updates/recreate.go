@@ -43,17 +43,17 @@ var (
 	readonlyDefault = []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
 )
 
-// isDefaultMasked reports whether paths are the masked paths some engine from 24 on gives a container
+// IsDefaultMaskedPaths reports whether paths are the masked paths some engine from 24 on gives a container
 // nobody chose any for. A default this does not know is taken as chosen and kept, so an agent refuses
 // it and nothing is loosened.
-func isDefaultMasked(paths []string) bool {
+func IsDefaultMaskedPaths(paths []string) bool {
 	return containsAll(paths, maskedAlways) && !slices.ContainsFunc(paths, func(p string) bool {
 		return !slices.Contains(maskedAlways, p) && !slices.Contains(maskedLater, p) && !maskedCPU.MatchString(p)
 	})
 }
 
-// isDefaultReadonly reports whether paths are the engine's default read-only paths.
-func isDefaultReadonly(paths []string) bool {
+// IsDefaultReadonlyPaths reports whether paths are the engine's default read-only paths.
+func IsDefaultReadonlyPaths(paths []string) bool {
 	return containsAll(paths, readonlyDefault) && containsAll(readonlyDefault, paths)
 }
 
@@ -115,10 +115,10 @@ func RecreateSpec(old container.InspectResponse, image string) (cfg *container.C
 		cfg.Hostname = ""
 	}
 
-	if isDefaultMasked(host.MaskedPaths) {
+	if IsDefaultMaskedPaths(host.MaskedPaths) {
 		host.MaskedPaths = nil
 	}
-	if isDefaultReadonly(host.ReadonlyPaths) {
+	if IsDefaultReadonlyPaths(host.ReadonlyPaths) {
 		host.ReadonlyPaths = nil
 	}
 

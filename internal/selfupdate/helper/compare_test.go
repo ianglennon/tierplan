@@ -44,7 +44,7 @@ var recordedEngines = []string{"24", "29"}
 
 func recorded(t *testing.T, engine string) map[string]recordedPair {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/inspect-" + engine + ".json")
+	raw, err := os.ReadFile("testdata/inspect-" + engine + ".json") //nolint:gosec // a file of the repository
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,6 +112,10 @@ func another(t *testing.T, v reflect.Value) {
 		v.Set(reflect.ValueOf(netip.AddrFrom4([4]byte{10, 9, 9, 9})))
 		return
 	}
+	if v.Type() == reflect.TypeFor[network.Port]() {
+		v.Set(reflect.ValueOf(network.MustParsePort("9/tcp")))
+		return
+	}
 	switch v.Kind() {
 	case reflect.String:
 		v.SetString(v.String() + "x")
@@ -159,7 +163,8 @@ func another(t *testing.T, v reflect.Value) {
 func everyField(t *testing.T, base recordedPair, typ reflect.Type, prefix, listed string, in func(*container.InspectResponse) reflect.Value) {
 	t.Helper()
 	for _, f := range reflect.VisibleFields(typ) {
-		if f.Anonymous || !f.IsExported() {
+		// The parts that are gone through field by field have a call of their own below.
+		if f.Anonymous || !f.IsExported() || slices.Contains([]string{"Config", "HostConfig", "NetworkSettings"}, prefix+f.Name) {
 			continue
 		}
 		p := base
@@ -172,7 +177,11 @@ func everyField(t *testing.T, base recordedPair, typ reflect.Type, prefix, liste
 			}
 			continue
 		}
-		if !named(got, strings.TrimSuffix(prefix+f.Name, ".")) {
+		want := prefix + f.Name
+		if want == "NetworkSettings.Networks" {
+			want = "Networks"
+		}
+		if !named(got, want) {
 			t.Errorf("a change of %s%s is not reported by its name: %v", prefix, f.Name, got)
 		}
 	}
@@ -199,6 +208,9 @@ func TestCompareEveryField(t *testing.T) {
 	})
 	everyField(t, base, reflect.TypeFor[container.HealthConfig](), "Config.Healthcheck.", "Config.Healthcheck.", func(d *container.InspectResponse) reflect.Value {
 		return reflect.ValueOf(d.Config.Healthcheck).Elem()
+	})
+	everyField(t, base, reflect.TypeFor[container.NetworkSettings](), "NetworkSettings.", "NetworkSettings.", func(d *container.InspectResponse) reflect.Value {
+		return reflect.ValueOf(d.NetworkSettings).Elem()
 	})
 	everyField(t, base, reflect.TypeFor[network.EndpointSettings](), "Networks[front].", "Endpoint.", func(d *container.InspectResponse) reflect.Value {
 		return reflect.ValueOf(d.NetworkSettings.Networks["front"]).Elem()
