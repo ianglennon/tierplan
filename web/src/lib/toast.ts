@@ -20,7 +20,7 @@ export function toastSuccess(message: string): void {
   });
 }
 
-export function toastError(message: string): void {
+export function toastError(message: string, _options?: { asIs?: boolean }): void {
   toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
     duration: ERROR_TOAST_MS,
   });

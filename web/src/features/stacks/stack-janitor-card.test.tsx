@@ -10,6 +10,7 @@ import { stackQuery } from "@/api/stacks";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { StackJanitorCard } from "@/features/stacks/stack-janitor-card";
 import "@/i18n";
+import { isPaused, resetUpdatingForTests } from "@/lib/updating";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 
@@ -81,6 +82,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   client.clear();
+  resetUpdatingForTests();
 });
 
 // The card as the Overview draws it: from the stack the page holds, which a change updates.
@@ -180,6 +182,33 @@ describe("the stack's Janitor card", () => {
     await waitFor(() => expect(toggle(c).getAttribute("aria-checked")).toBe("false"));
     expect(toggle(c).hasAttribute("disabled")).toBe(false);
     expect(toasts.success).not.toHaveBeenCalled();
+  });
+
+  it("shows the asked value only while the request is out when TierPlan refuses it for an update", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    putAnswer = async () => {
+      await gate;
+      return Response.json(
+        { type: "updating", title: "Service Unavailable", status: 503 },
+        { status: 503, headers: { "X-TierPlan-Updating": "1" } },
+      );
+    };
+    mount();
+    const c = await card();
+    fireEvent.click(toggle(c));
+
+    await waitFor(() => expect(sent).toEqual([{ excluded: true }]));
+    expect(toggle(c).getAttribute("aria-checked")).toBe("true");
+    release();
+
+    await waitFor(() => expect(toggle(c).getAttribute("aria-checked")).toBe("false"));
+    expect(toggle(c).hasAttribute("disabled")).toBe(false);
+    expect(within(c).queryByText("Excluded")).toBeNull();
+    expect(toasts.success).not.toHaveBeenCalled();
+    expect(isPaused()).toBe(true);
   });
 
   it("shows a compose file's exclusion as on and not to be changed here", async () => {
