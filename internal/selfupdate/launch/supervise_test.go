@@ -1,0 +1,740 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package launch
+
+import (
+	"encoding/json"
+	"log/slog"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/moby/moby/api/types/container"
+
+	"github.com/ianglennon/tierplan/internal/acme/acmetest"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
+)
+
+var (
+	oldID    = strings.Repeat("ab", 32)
+	newID    = strings.Repeat("ef", 32)
+	helperID = strings.Repeat("cd", 32)
+	// looksToLost and looksToRestart are how many looks after the first it takes.
+	looksToLost    = int(LostAfter / SuperviseEvery)
+	looksToRestart = int(BeatLimit / SuperviseEvery)
+)
+
+// walkClock is a clock a test moves, but for the waits of the code under test: each is over at once and the clock moves
+// by it.
+type walkClock struct {
+	*acmetest.Clock
+	waits  int
+	onWait func(n int)
+}
+
+func (c *walkClock) After(d time.Duration) <-chan time.Time {
+	ch := c.Quiet().After(d)
+	c.waits++
+	if c.onWait != nil {
+		c.onWait(c.waits)
+	}
+	c.Advance(d)
+	return ch
+}
+
+type logBuffer struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+// entries are the log lines whose message starts with msg.
+func (l *logBuffer) entries(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	var out []map[string]any
+	for line := range strings.Lines(l.String()) {
+		entry := map[string]any{}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if text, _ := entry["msg"].(string); strings.HasPrefix(text, msg) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// superScene is a server that waits for a helper.
+type superScene struct {
+	*launchScene
+	t      *testing.T
+	folder *exchange.Folder
+	clock  *walkClock
+	logs   *logBuffer
+	sup    *Supervisor
+}
+
+// oldServer is the server's container before the update, under the name and in the state given.
+func oldServer(name, state string) dockertest.FakeContainer {
+	return dockertest.FakeContainer{
+		ID: oldID, Names: []string{"/" + name}, Image: "registry.example/tierplan:0.5.0", ImageID: oldImageID, State: state,
+		Inspect: dockertest.FakeInspect{ImageID: oldImageID},
+	}
+}
+
+func newServer(state string) dockertest.FakeContainer {
+	return dockertest.FakeContainer{
+		ID: newID, Names: []string{"/tierplan"}, Image: "registry.example/tierplan:0.5.1", ImageID: newImageID, State: state,
+		Inspect: dockertest.FakeInspect{ImageID: newImageID},
+	}
+}
+
+func helperIn(state string) dockertest.FakeContainer {
+	return helperContainer(state, oldImageID, helperLabels())
+}
+
+// newSuperScene makes the scene, with a server that runs in the old container, and writes the plan.
+func newSuperScene(t *testing.T, change func(*dockertest.FakeConfig), containers ...dockertest.FakeContainer) *superScene {
+	t.Helper()
+	s := &superScene{
+		launchScene: newLaunchScene(t, change, containers...), t: t, folder: exchange.Open(t.TempDir()),
+		clock: &walkClock{Clock: acmetest.NewClock(created)}, logs: &logBuffer{},
+	}
+	s.self.ID = s.plan.Server.ContainerID
+	if err := s.folder.WritePlan(s.plan); err != nil {
+		t.Fatal(err)
+	}
+	s.sup = s.supervisor()
+	return s
+}
+
+func (s *superScene) supervisor() *Supervisor {
+	return &Supervisor{
+		Engine: s.client, Folder: s.folder, Plan: s.plan, Self: s.self, Clock: s.clock,
+		Log: slog.New(slog.NewJSONHandler(s.logs, nil)),
+	}
+}
+
+// check looks once and fails the test on an error.
+func (s *superScene) check() {
+	s.t.Helper()
+	if err := s.sup.Check(testsupport.Context(s.t)); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// look lets the time between two looks pass and looks, whatever comes of it.
+func (s *superScene) look() {
+	s.clock.Advance(SuperviseEvery)
+	_ = s.sup.Check(testsupport.Context(s.t))
+}
+
+// journal writes where the helper stands, with beat as its last sign.
+func (s *superScene) journal(step selfupdatewire.Step, newContainer string, beat time.Time) {
+	s.t.Helper()
+	j := selfupdatewire.Journal{UpdateID: s.plan.UpdateID, Step: step, NewContainerID: newContainer, BeatAt: beat}
+	if err := s.folder.WriteJournal(j); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *superScene) wantWrites(want ...string) {
+	s.t.Helper()
+	if got := s.fake.Writes(); !slices.Equal(got, want) {
+		s.t.Errorf("the writes are %q, want %q", got, want)
+	}
+}
+
+func (s *superScene) result() (selfupdatewire.Result, bool) {
+	s.t.Helper()
+	res, there, err := s.folder.ReadResult()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return res, there
+}
+
+var (
+	startHelper   = "POST /containers/" + helperID + "/start"
+	restartHelper = "POST /containers/" + helperID + "/restart"
+)
+
+func TestSuperviseStarts(t *testing.T) {
+	t.Parallel()
+	for _, state := range []string{"exited", "created"} {
+		t.Run(state, func(t *testing.T) {
+			s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn(state))
+			s.check()
+			s.wantWrites(startHelper)
+			s.look()
+			s.wantWrites(startHelper)
+		})
+	}
+}
+
+func TestSuperviseMakes(t *testing.T) {
+	t.Parallel()
+	s := newSuperScene(t, nil, oldServer("tierplan", "running"))
+	s.check()
+	creates := s.fake.ContainerCreates()
+	if len(creates) != 1 || creates[0].Name != helperName || creates[0].Config.Image != oldImageID {
+		t.Fatalf("the creates are %+v, want the helper from the old image", creates)
+	}
+	s.wantWrites("POST /containers/create?name="+helperName, "POST /containers/"+creates[0].ID+"/start")
+}
+
+func TestSuperviseRestarts(t *testing.T) {
+	t.Parallel()
+	t.Run("one that stands still", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn("running"))
+		s.journal(selfupdatewire.StepStopped, "", created)
+		s.check()
+		for range looksToRestart - 1 {
+			s.look()
+		}
+		s.wantWrites()
+		s.look()
+		s.wantWrites(restartHelper)
+		// It gets the same time again.
+		for range looksToRestart - 1 {
+			s.look()
+		}
+		s.wantWrites(restartHelper)
+		s.look()
+		s.wantWrites(restartHelper, restartHelper)
+	})
+	t.Run("one that beats is left alone, with a clock an hour off", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn("running"))
+		beat := created.Add(-time.Hour)
+		s.journal(selfupdatewire.StepStopped, "", beat)
+		s.check()
+		for range 30 {
+			beat = beat.Add(SuperviseEvery)
+			s.journal(selfupdatewire.StepStopped, "", beat)
+			s.look()
+		}
+		s.wantWrites()
+	})
+	t.Run("a clock that is set is not 60 seconds of looking", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn("running"))
+		s.journal(selfupdatewire.StepStopped, "", created)
+		s.check()
+		s.clock.Advance(time.Hour)
+		s.check()
+		s.wantWrites()
+	})
+}
+
+func TestSuperviseLeavesAStranger(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]dockertest.FakeContainer{
+		"another image": helperContainer("exited", newImageID, helperLabels()),
+		"no label":      helperContainer("running", oldImageID, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSuperScene(t, nil, oldServer("tierplan", "running"), c)
+			s.check()
+			for range looksToLost {
+				s.look()
+			}
+			s.wantWrites()
+			if n := len(s.logs.entries(t, "a container with the update helper's name")); n != 1 {
+				t.Errorf("logged %d times, want once: %s", n, s.logs)
+			}
+			if !s.sup.Lost() {
+				t.Error("the helper cannot be brought back, so it is lost")
+			}
+		})
+	}
+}
+
+func TestSuperviseStopsWithAResult(t *testing.T) {
+	t.Parallel()
+	s := newSuperScene(t, nil, oldServer("tierplan", "running"))
+	if _, err := s.folder.WriteFirstResult(selfupdatewire.Result{UpdateID: updateID, Outcome: selfupdatewire.OutcomeUpdated, By: selfupdatewire.PartyHelper}); err != nil {
+		t.Fatal(err)
+	}
+	s.check()
+	for range looksToLost {
+		s.look()
+	}
+	s.wantWrites()
+	if s.sup.Lost() {
+		t.Error("an update that has a result has no lost helper")
+	}
+}
+
+func TestSuperviseLost(t *testing.T) {
+	t.Parallel()
+	refusing := func(cfg *dockertest.FakeConfig) {
+		cfg.WriteFault = func(_, path string) dockertest.Fault {
+			if path == "/containers/create" {
+				return dockertest.FaultStatus(500)
+			}
+			return dockertest.FaultNone
+		}
+	}
+	// lostAfter looks until the helper is lost and says after how many looks that was.
+	lostAfter := func(s *superScene) int {
+		for n := range 3 * looksToLost {
+			if s.sup.Lost() {
+				return n
+			}
+			s.look()
+		}
+		return -1
+	}
+	want := func(t *testing.T, got, n int) {
+		t.Helper()
+		if got != n {
+			t.Errorf("lost after %d more looks, want %d", got, n)
+		}
+	}
+
+	t.Run("an engine that refuses the create", func(t *testing.T) {
+		s := newSuperScene(t, refusing, oldServer("tierplan", "running"))
+		if s.sup.Lost() {
+			t.Error("lost before the first look")
+		}
+		if err := s.sup.Check(testsupport.Context(t)); err == nil {
+			t.Error("a refused create is no error")
+		}
+		want(t, lostAfter(s), looksToLost)
+	})
+	t.Run("no socket", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"))
+		s.sup.Plan.Server.SocketPath += ".gone"
+		_ = s.sup.Check(testsupport.Context(t))
+		want(t, lostAfter(s), looksToLost)
+		s.wantWrites()
+	})
+	t.Run("an engine that does not answer", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"))
+		s.fake.Stop()
+		_ = s.sup.Check(testsupport.Context(t))
+		want(t, lostAfter(s), looksToLost)
+	})
+	t.Run("one beat starts the time again", func(t *testing.T) {
+		s := newSuperScene(t, refusing, oldServer("tierplan", "running"))
+		_ = s.sup.Check(testsupport.Context(t))
+		for range looksToLost / 2 {
+			s.look()
+		}
+		s.journal(selfupdatewire.StepStopped, "", created.Add(time.Minute))
+		s.look()
+		want(t, lostAfter(s), looksToLost)
+	})
+	t.Run("so does a new server's first look", func(t *testing.T) {
+		s := newSuperScene(t, refusing, oldServer("tierplan", "running"))
+		s.journal(selfupdatewire.StepStopped, "", created.Add(-time.Hour))
+		_ = s.sup.Check(testsupport.Context(t))
+		for range looksToLost - 1 {
+			s.look()
+		}
+		s.sup = s.supervisor()
+		_ = s.sup.Check(testsupport.Context(t))
+		want(t, lostAfter(s), looksToLost)
+	})
+	t.Run("a clock that is set, or a host that slept", func(t *testing.T) {
+		s := newSuperScene(t, refusing, oldServer("tierplan", "running"))
+		_ = s.sup.Check(testsupport.Context(t))
+		s.clock.Advance(24 * time.Hour)
+		_ = s.sup.Check(testsupport.Context(t))
+		if s.sup.Lost() {
+			t.Error("a jump of the clock made the helper lost")
+		}
+	})
+	t.Run("a helper that beats during a call of 20 minutes", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn("running"))
+		beat := created
+		s.journal(selfupdatewire.StepCreated, "", beat)
+		s.check()
+		for range 2 * looksToLost {
+			beat = beat.Add(SuperviseEvery)
+			s.journal(selfupdatewire.StepCreated, "", beat)
+			s.look()
+			if s.sup.Lost() {
+				t.Fatal("a helper that beats is lost")
+			}
+		}
+		s.clock.Advance(20 * time.Minute)
+		s.journal(selfupdatewire.StepCreated, "", beat.Add(20*time.Minute))
+		s.check()
+		if s.sup.Lost() {
+			t.Error("a helper that beat while the server did not look is lost")
+		}
+		s.wantWrites()
+	})
+	t.Run("a helper that can be started and never gives a sign", func(t *testing.T) {
+		s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn("exited"))
+		s.check()
+		n := 0
+		for ; n < 3*looksToLost && !s.sup.Lost(); n++ {
+			// It ends at once each time it is started.
+			s.fake.Exit(helperName, 1)
+			s.look()
+		}
+		want(t, n, looksToLost)
+		if starts := len(s.fake.Writes()); starts < 2 {
+			t.Errorf("started %d times, want it started again and again", starts)
+		}
+	})
+}
+
+// Two servers that look at the same time make one container: the engine gives a name once.
+func TestSuperviseAtOnce(t *testing.T) {
+	t.Parallel()
+	ctx := testsupport.Context(t)
+	held, release := make(chan struct{}), make(chan struct{})
+	var mu sync.Mutex
+	creates := 0
+	s := newSuperScene(t, func(cfg *dockertest.FakeConfig) {
+		cfg.WriteFault = func(_, path string) dockertest.Fault {
+			if path != "/containers/create" {
+				return dockertest.FaultNone
+			}
+			mu.Lock()
+			creates++
+			first := creates == 1
+			mu.Unlock()
+			if first {
+				close(held)
+				<-release
+			}
+			return dockertest.FaultNone
+		}
+	}, oldServer("tierplan", "running"))
+
+	other := s.supervisor()
+	done := make(chan error, 1)
+	go func() { done <- s.sup.Check(ctx) }()
+	// Both have found no helper: the first is in its create, the second makes it.
+	testsupport.Await(t, "the first create", held)
+	err := other.Check(ctx)
+	close(release)
+	if first := testsupport.Await(t, "the first look", done); first != nil || err != nil {
+		t.Errorf("the looks end with %v and %v, want no error", first, err)
+	}
+	if n := len(s.fake.ContainerCreates()); n != 1 {
+		t.Errorf("%d containers were made, want 1", n)
+	}
+}
+
+// lostScene is a scene whose supervisor has looked once: the journal stands at step, and the helper has beaten at
+// created.
+func lostScene(t *testing.T, step selfupdatewire.Step, newContainer string, change func(*dockertest.FakeConfig), containers ...dockertest.FakeContainer) *superScene {
+	t.Helper()
+	s := newSuperScene(t, change, containers...)
+	s.journal(step, newContainer, created)
+	_ = s.sup.Check(testsupport.Context(t))
+	return s
+}
+
+func endLost(t *testing.T, s *superScene) selfupdatewire.Result {
+	t.Helper()
+	res, err := s.sup.EndLost(testsupport.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func TestEndLost(t *testing.T) {
+	t.Parallel()
+	t.Run("the server's result", func(t *testing.T) {
+		s := lostScene(t, selfupdatewire.StepStopped, "", nil, oldServer("tierplan", "exited"))
+		s.clock.Advance(time.Minute)
+		res := endLost(t, s)
+		want := selfupdatewire.Result{
+			V: 1, UpdateID: updateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
+			Step: selfupdatewire.StepStopped, Reason: selfupdatewire.ReasonStateChanged, From: s.plan.From, To: s.plan.To,
+			NothingChanged: false, DataRestored: false, JobID: s.plan.JobID, Actor: s.plan.Actor, StartedAt: created,
+			FinishedAt: created.Add(time.Minute),
+		}
+		same(t, "the result", res, want)
+		stored, there := s.result()
+		if !there {
+			t.Fatal("no result")
+		}
+		same(t, "result.json", stored, want)
+		if s.sup.Lost() {
+			t.Error("an update that has ended has no lost helper")
+		}
+		// It stops, removes, renames and starts nothing but the helper that it looked after.
+		for _, w := range s.fake.Writes() {
+			if strings.Contains(w, "/stop") || strings.Contains(w, "DELETE ") || strings.Contains(w, "/rename") || strings.Contains(w, oldID+"/start") {
+				t.Errorf("EndLost made the write %s", w)
+			}
+		}
+	})
+	t.Run("the helper wrote one in the same moment", func(t *testing.T) {
+		s := lostScene(t, selfupdatewire.StepUpdated, newID, nil, oldServer("tierplan-"+updateID, "exited"), newServer("running"))
+		theirs := selfupdatewire.Result{UpdateID: updateID, Outcome: selfupdatewire.OutcomeUpdated, By: selfupdatewire.PartyHelper, FinishedAt: created}
+		if won, err := s.folder.WriteFirstResult(theirs); err != nil || !won {
+			t.Fatal(won, err)
+		}
+		res := endLost(t, s)
+		if res.By != selfupdatewire.PartyHelper || res.Outcome != selfupdatewire.OutcomeUpdated {
+			t.Errorf("EndLost returns %s by %s, want the helper's result", res.Outcome, res.By)
+		}
+		if stored, _ := s.result(); stored.By != selfupdatewire.PartyHelper {
+			t.Error("the helper's result was replaced")
+		}
+	})
+	t.Run("a result of another update", func(t *testing.T) {
+		s := lostScene(t, selfupdatewire.StepStopped, "", nil, oldServer("tierplan", "exited"))
+		if _, err := s.folder.WriteFirstResult(selfupdatewire.Result{UpdateID: "another", By: selfupdatewire.PartyHelper}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.sup.EndLost(testsupport.Context(t)); err == nil {
+			t.Error("another update's result was taken for this one's")
+		}
+	})
+}
+
+func TestEndLostBeatAfterTheResult(t *testing.T) {
+	t.Parallel()
+	quiet := int(BeatLimit / SuperviseEvery)
+	// scene has a helper that has given a sign since the last look.
+	scene := func(t *testing.T) *superScene {
+		t.Helper()
+		s := lostScene(t, selfupdatewire.StepStopped, "", nil, oldServer("tierplan", "running"), helperIn("running"))
+		s.journal(selfupdatewire.StepStopped, "", created.Add(time.Second))
+		return s
+	}
+	t.Run("no sign: nothing to wait for", func(t *testing.T) {
+		s := lostScene(t, selfupdatewire.StepStopped, "", nil, oldServer("tierplan", "running"), helperIn("running"))
+		endLost(t, s)
+		if s.clock.waits != 0 {
+			t.Errorf("waited %d times", s.clock.waits)
+		}
+	})
+	t.Run("until the helper does not run any more", func(t *testing.T) {
+		s := scene(t)
+		s.clock.onWait = func(n int) {
+			if _, there := s.result(); !there {
+				t.Error("waiting before the result is written")
+			}
+			if len(s.fake.ContainerUpdates()) != 0 {
+				t.Error("the policy was given back while the helper may still take it")
+			}
+			if n == 3 {
+				s.fake.Exit(helperName, 0)
+			}
+		}
+		endLost(t, s)
+		if s.clock.waits != 3 {
+			t.Errorf("waited %d times, want 3", s.clock.waits)
+		}
+	})
+	t.Run("until 60 seconds of looking bring no further beat", func(t *testing.T) {
+		s := scene(t)
+		endLost(t, s)
+		if s.clock.waits != quiet {
+			t.Errorf("waited %d times, want %d", s.clock.waits, quiet)
+		}
+	})
+	t.Run("a helper that goes on beating is waited for", func(t *testing.T) {
+		s := scene(t)
+		s.clock.onWait = func(n int) {
+			if n <= 10 {
+				s.journal(selfupdatewire.StepStopped, "", created.Add(time.Duration(n)*time.Minute))
+			}
+		}
+		endLost(t, s)
+		if want := 10 + quiet; s.clock.waits != want {
+			t.Errorf("waited %d times, want %d", s.clock.waits, want)
+		}
+	})
+}
+
+func TestEndLostNamesWhatIsLeft(t *testing.T) {
+	t.Parallel()
+	marked := "tierplan-" + updateID
+	type left struct{ id, name, state string }
+	none := left{"", "", "not there"}
+	helperStands := left{helperID, helperName, "stopped"}
+	// The helper of these scenes stands and cannot be started.
+	stuck := func(cfg *dockertest.FakeConfig) {
+		cfg.WriteFault = func(_, path string) dockertest.Fault {
+			if path != "/containers/"+oldID+"/update" {
+				return dockertest.FaultStatus(500)
+			}
+			return dockertest.FaultNone
+		}
+	}
+	cases := map[string]struct {
+		step       selfupdatewire.Step
+		newID      string
+		containers []dockertest.FakeContainer
+		old, new   left
+		helper     left
+	}{
+		"before the stop": {
+			step: selfupdatewire.StepRestartOff, containers: []dockertest.FakeContainer{oldServer("tierplan", "running"), helperIn("exited")},
+			old: left{oldID, "tierplan", "running"}, new: none, helper: helperStands,
+		},
+		"after the stop": {
+			step: selfupdatewire.StepStopped, containers: []dockertest.FakeContainer{oldServer("tierplan", "exited"), helperIn("exited")},
+			old: left{oldID, "tierplan", "stopped"}, new: none, helper: helperStands,
+		},
+		"after the rename": {
+			step: selfupdatewire.StepRenamed, containers: []dockertest.FakeContainer{oldServer(marked, "exited")},
+			old: left{oldID, marked, "stopped"}, new: none, helper: none,
+		},
+		"after the create, before its ID was written down": {
+			step: selfupdatewire.StepCreated, containers: []dockertest.FakeContainer{oldServer(marked, "exited"), newServer("created"), helperIn("exited")},
+			old: left{oldID, marked, "stopped"}, new: left{newID, "tierplan", "stopped"}, helper: helperStands,
+		},
+		"after the create": {
+			step: selfupdatewire.StepConnected, newID: newID, containers: []dockertest.FakeContainer{oldServer(marked, "exited"), newServer("created")},
+			old: left{oldID, marked, "stopped"}, new: left{newID, "tierplan", "stopped"}, helper: none,
+		},
+		"after the start": {
+			step: selfupdatewire.StepStarted, newID: newID, containers: []dockertest.FakeContainer{oldServer(marked, "exited"), newServer("running")},
+			old: left{oldID, marked, "stopped"}, new: left{newID, "tierplan", "running"}, helper: none,
+		},
+		"in the way back": {
+			step: selfupdatewire.StepOldRenamed, newID: newID, containers: []dockertest.FakeContainer{oldServer("tierplan", "exited"), helperIn("exited")},
+			old: left{oldID, "tierplan", "stopped"}, new: left{newID, "", "not there"}, helper: helperStands,
+		},
+	}
+	entry := func(t *testing.T, s *superScene) map[string]any {
+		t.Helper()
+		found := s.logs.entries(t, "the update helper is lost")
+		if len(found) != 1 {
+			t.Fatalf("%d entries of the lost helper: %s", len(found), s.logs)
+		}
+		if strings.Contains(s.logs.String(), "canary") {
+			t.Error("the log holds a value of the environment")
+		}
+		if got := found[0]["snapshot"]; got != "backups/"+s.plan.Snapshot {
+			t.Errorf("the snapshot is %v", got)
+		}
+		if got, _ := found[0]["guide"].(string); !strings.Contains(got, "docs/upgrade.md") || !strings.Contains(got, "If a one-click update does not finish") {
+			t.Errorf("the guide is %q", got)
+		}
+		return found[0]
+	}
+	container := func(e map[string]any, key string) left {
+		g, _ := e[key].(map[string]any)
+		id, _ := g["id"].(string)
+		name, _ := g["name"].(string)
+		state, _ := g["state"].(string)
+		return left{id, name, state}
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := lostScene(t, tc.step, tc.newID, stuck, tc.containers...)
+			endLost(t, s)
+			e := entry(t, s)
+			for key, want := range map[string]left{"old_container": tc.old, "new_container": tc.new, "helper_container": tc.helper} {
+				if got := container(e, key); got != want {
+					t.Errorf("%s is %+v, want %+v", key, got, want)
+				}
+			}
+		})
+	}
+	t.Run("an engine that does not answer", func(t *testing.T) {
+		s := lostScene(t, selfupdatewire.StepConnected, newID, stuck, oldServer(marked, "exited"), newServer("created"))
+		s.fake.Stop()
+		endLost(t, s)
+		e := entry(t, s)
+		const unseen = "nobody looked: the engine did not answer"
+		for key, want := range map[string]left{
+			"old_container": {oldID, marked, unseen}, "new_container": {newID, "tierplan", unseen},
+			"helper_container": {"", helperName, unseen},
+		} {
+			if got := container(e, key); got != want {
+				t.Errorf("%s is %+v, want %+v", key, got, want)
+			}
+		}
+	})
+}
+
+func TestEndLostGivesThePolicyBack(t *testing.T) {
+	t.Parallel()
+	updates := func(s *superScene) []string {
+		var out []string
+		for _, u := range s.fake.ContainerUpdates() {
+			p := u.Config.RestartPolicy
+			out = append(out, u.ID+" "+string(p.Name)+" "+strconv.Itoa(p.MaximumRetryCount))
+		}
+		return out
+	}
+	scene := func(t *testing.T, policy selfupdatewire.RestartPolicy, change func(*dockertest.FakeConfig)) *superScene {
+		t.Helper()
+		s := newSuperScene(t, change, oldServer("tierplan", "running"), helperIn("running"))
+		s.plan.Server.RestartPolicy = policy
+		s.sup.Plan = s.plan
+		s.journal(selfupdatewire.StepStopped, "", created)
+		s.check()
+		return s
+	}
+	unlessStopped := selfupdatewire.RestartPolicy{Name: "unless-stopped"}
+
+	t.Run("to the old container it runs in", func(t *testing.T) {
+		s := scene(t, unlessStopped, nil)
+		endLost(t, s)
+		if got, want := updates(s), []string{oldID + " unless-stopped 0"}; !slices.Equal(got, want) {
+			t.Errorf("the updates are %q, want %q", got, want)
+		}
+	})
+	t.Run("with its retries", func(t *testing.T) {
+		s := scene(t, selfupdatewire.RestartPolicy{Name: "on-failure", MaximumRetryCount: 3}, nil)
+		endLost(t, s)
+		if got, want := updates(s), []string{oldID + " on-failure 3"}; !slices.Equal(got, want) {
+			t.Errorf("the updates are %q, want %q", got, want)
+		}
+	})
+	t.Run("also beside a result of the helper", func(t *testing.T) {
+		s := scene(t, unlessStopped, nil)
+		if _, err := s.folder.WriteFirstResult(selfupdatewire.Result{UpdateID: updateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyHelper}); err != nil {
+			t.Fatal(err)
+		}
+		endLost(t, s)
+		if len(updates(s)) != 1 {
+			t.Errorf("the updates are %q", updates(s))
+		}
+	})
+	t.Run("not by the new server", func(t *testing.T) {
+		s := scene(t, unlessStopped, nil)
+		s.sup.Self = container.InspectResponse{ID: newID, Config: s.self.Config, HostConfig: s.self.HostConfig, Mounts: s.self.Mounts}
+		endLost(t, s)
+		if got := updates(s); got != nil {
+			t.Errorf("the updates are %q, want none", got)
+		}
+	})
+	t.Run("an engine that refuses", func(t *testing.T) {
+		s := scene(t, selfupdatewire.RestartPolicy{Name: "on-failure", MaximumRetryCount: 3}, func(cfg *dockertest.FakeConfig) {
+			cfg.WriteFault = func(_, path string) dockertest.Fault {
+				if strings.HasSuffix(path, "/update") {
+					return dockertest.FaultStatus(500)
+				}
+				return dockertest.FaultNone
+			}
+		})
+		endLost(t, s)
+		if want := `"command":"docker update --restart=on-failure:3 ` + oldID + `"`; !strings.Contains(s.logs.String(), want) {
+			t.Errorf("the log does not hold %s: %s", want, s.logs)
+		}
+	})
+}
