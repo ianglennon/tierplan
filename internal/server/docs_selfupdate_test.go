@@ -797,3 +797,37 @@ func TestDocsUpgradeScalesASwarmService(t *testing.T) {
 		t.Error("known bad: a task stopped by hand was accepted")
 	}
 }
+
+// checkSaysWhatRunCannot reports a docker run section that does not say what the command of About leaves to the
+// person, and what it gets wrong without naming it.
+func checkSaysWhatRunCannot(doc string) []string {
+	words := docWords(guideSection(doc, upgradeRunSection))
+	var bad []string
+	for _, phrase := range []string{
+		"`--mac-address`",
+		"`--log-driver json-file`",
+		"`--mount volume-subpath`",
+		"gets no line in the command",
+		"`--env`",
+		"`--network`",
+		"`docker network disconnect bridge tierplan`",
+		"`docker compose run`",
+	} {
+		if !strings.Contains(words, phrase) {
+			bad = append(bad, fmt.Sprintf("section %q does not say %q", upgradeRunSection, phrase))
+		}
+	}
+	return bad
+}
+
+// TestDocsUpgradeSaysWhatRunCannot: the page says it.
+func TestDocsUpgradeSaysWhatRunCannot(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSaysWhatRunCannot(doc) {
+		t.Error(p)
+	}
+	if len(checkSaysWhatRunCannot(strings.Replace(doc, "`--mount volume-subpath`", "", 1))) == 0 {
+		t.Error("known bad: a page that does not name the subpath was accepted")
+	}
+}

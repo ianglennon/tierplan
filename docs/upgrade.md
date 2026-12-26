@@ -148,7 +148,21 @@ stop until the new container starts.
 
    About writes this command from what it can read of your container, and lists what it could not
    write. It cannot tell that a MAC address was chosen by hand (`--mac-address`), so it does not name
-   one. With `--network host` it lists `--hostname` although you may not have set it.
+   one. With `--network host` it lists `--hostname` although you may not have set it. It does not
+   name `--log-driver json-file` on a daemon whose default is another driver: add it yourself.
+
+   What it lists is yours to add before you run the command. Three of the names need a word:
+
+   - `--mount volume-subpath`: a mount of one folder of a volume gets no line in the command, because
+     `-v` would mount the whole volume. Add it, as
+     `--mount type=volume,source=VOLUME,target=/data,volume-subpath=FOLDER` with your own names and
+     path. Without it the new container does not get what was there.
+   - `--env`: an `-e NAME` without `=`, which takes away a variable that the image sets.
+   - `--network`: the old container was taken off the default network, and the command attaches it
+     again. Undo that afterwards with `docker network disconnect bridge tierplan`.
+
+   A container that `docker compose run` made reads as a single container too, so About shows these
+   steps for it and not the compose ones.
 
 7. If the old container was on more than one network, connect each of the others, with its name in
    place of `NETWORK`:
