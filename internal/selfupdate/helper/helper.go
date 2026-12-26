@@ -42,6 +42,8 @@ type Options struct {
 	Timing Timing
 	// Log receives one line per step. Nil means slog.Default().
 	Log *slog.Logger
+	// beforeLook, when set, runs right before the helper asks whether a change is still its own. It is for the tests.
+	beforeLook func()
 }
 
 // Timing is the helper's intervals. A field that is zero has the value named with it.
