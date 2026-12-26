@@ -357,6 +357,27 @@ describe("update readiness: the five checks in words", () => {
         "1.5 GiB is free on the volume that holds /data, and 3 GiB is needed: three times the database. Free up space there, or make the volume larger.",
       ],
     ],
+    // Two sizes that are the same number at one decimal get as many as it takes to differ (IN-C2).
+    [
+      "space",
+      "failed",
+      "not_enough_space",
+      { free: 3_170_000_000, needed: 3_221_225_472, dir: "/data" },
+      "There isn't enough free space for a snapshot.",
+      [
+        "2.95 GiB is free on the volume that holds /data, and 3 GiB is needed: three times the database. Free up space there, or make the volume larger.",
+      ],
+    ],
+    [
+      "space",
+      "failed",
+      "not_enough_space",
+      { free: 1_073_741_000, needed: 1_073_741_824, dir: "/data" },
+      "There isn't enough free space for a snapshot.",
+      [
+        "1,023.999 MiB is free on the volume that holds /data, and 1 GiB is needed: three times the database. Free up space there, or make the volume larger.",
+      ],
+    ],
     ["space", "failed", "a_new_code", {}, "The free space check failed.", [CHECK_LOG]],
     [
       "space",

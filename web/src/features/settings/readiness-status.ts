@@ -119,13 +119,23 @@ function socketWords(check: Check): Words {
   );
 }
 
+// The two sizes of a failed space check, with one decimal, or with as many more as it takes for
+// them not to read as the same number.
+function sizeWords(free: number, needed: number) {
+  let decimals = 1;
+  while (decimals < 6 && formatBytes(free, decimals) === formatBytes(needed, decimals)) {
+    decimals++;
+  }
+  return { free: formatBytes(free, decimals), needed: formatBytes(needed, decimals) };
+}
+
 function spaceWords(check: Check): Words {
   if (check.state === "passed") return passed(line("checks.space.passed"));
   if (check.state !== "failed") return GENERAL.space();
   if (check.reason !== "not_enough_space") {
     return failed(line("checks.space.failed.other"), line("checks.space.unknownFix"));
   }
-  const sizes = { free: formatBytes(check.free), needed: formatBytes(check.needed) };
+  const sizes = sizeWords(check.free, check.needed);
   return failed(
     line("checks.space.failed.not_enough_space"),
     line("checks.space.fix.not_enough_space", sizes, { dir: check.dir }),
