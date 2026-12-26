@@ -715,6 +715,8 @@ func checkSaysHowToGoBack(doc string) []string {
 		"`tierplan-vX.Y.Z-<date>T<time>Z.db`",
 		"`*.tierplan`",
 		"`prerestore-*`",
+		"names that snapshot in the log of its last start, and keeps only that one of the upgrade",
+		"Up to v0.4 a new version took another one at each restart",
 		"take the oldest",
 		"only the newest three are kept",
 		"`TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true`",
@@ -752,7 +754,7 @@ func TestDocsUpgradeRollingBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fact := range []string{"snapshotsKept = 3", `snapshotPrefix = "tierplan-"`, `"20060102T150405Z"`} {
+	for _, fact := range []string{"snapshotsKept = 3", `metaUpgradeSnapshot = "upgrade_snapshot"`, `snapshotPrefix = "tierplan-"`, `"20060102T150405Z"`} {
 		if !strings.Contains(docWords(string(code)), fact) {
 			t.Errorf("the store no longer has %s: check what Rolling back says of the snapshots", fact)
 		}

@@ -459,9 +459,10 @@ check.
 When the new TierPlan finds a database from an older release it:
 
 - Writes a snapshot first, to `/data/backups/tierplan-<old version>-<UTC time>.db`, before it
-  changes anything. The newest three snapshots are kept.
-- Refuses to start if the volume has less than twice the database's size free, instead of
-  filling the volume.
+  changes anything. The newest three snapshots are kept. If the schema changes fail part way and
+  TierPlan is started again, it keeps this snapshot and takes no other.
+- Refuses to start if it has to write a snapshot and the volume has less than twice the database's
+  size free, instead of filling the volume.
 - Applies the schema changes, then starts.
 
 Set `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` to skip the snapshot and the free-space check. Only
@@ -597,8 +598,10 @@ To go back to the older version:
    `--volumes-from tierplan`.
 
 3. Choose the snapshot that names the version you go back to and whose time is that of your upgrade.
-   If there are several from your upgrade, take the oldest: a new version that fails to start writes
-   another one at each restart, and only the newest three are kept.
+   A new version that keeps failing to change the database names that snapshot in the log of its last
+   start, and keeps only that one of the upgrade. Up to v0.4 a new version took another one at each
+   restart, and only the newest three are kept: if there are several from such an upgrade, take the
+   oldest.
 4. Copy it over the database, with its name in place of `SNAPSHOT`, and delete the write-ahead log,
    so that SQLite does not replay the newer database's log over the restored file:
 
@@ -613,7 +616,8 @@ With `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` no snapshot is written. If your upg
 the older version on the database as it is. If the older version refuses to start, with a snapshot
 copied back or without one, start it on a new, empty volume and restore the backup you took before
 the upgrade. That is the case after an upgrade without a snapshot that changed the database, and
-where the new version failed so often that the snapshot from before it is no longer among the three.
+where a version up to v0.4 failed so often that the snapshot from before it is no longer among the
+three.
 
 With `TIERPLAN_DATA_DIR` set, use that folder in place of `/data`.
 
