@@ -36,6 +36,8 @@ type trustFunc func(context.Context) (root.TrustedMaterial, error)
 
 func (f trustFunc) Load(ctx context.Context) (root.TrustedMaterial, error) { return f(ctx) }
 
+func (f trustFunc) LoadLocal(ctx context.Context) (root.TrustedMaterial, error) { return f(ctx) }
+
 // roundRig is a v0.3.0 service over a fake source, a fake verifier and a database of its own. What
 // it sends is for the release notes only, and goes to github.
 type roundRig struct {

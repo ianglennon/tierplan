@@ -45,6 +45,9 @@ var ErrNoTrustRoot = errors.New("there is no usable trusted root")
 type Trust interface {
 	// Load reads the root. It is called when a round has something to verify, never at start.
 	Load(ctx context.Context) (root.TrustedMaterial, error)
+	// LoadLocal is Load for an update that is about to start, which must not wait for a mirror (D-62):
+	// it takes a root that is here already, and makes a request only when none is usable.
+	LoadLocal(ctx context.Context) (root.TrustedMaterial, error)
 }
 
 // tufTrust is the Trust of a server. Load takes the first of these that there is (D-14, D-39):
@@ -148,6 +151,11 @@ func (t *tufTrust) Load(ctx context.Context) (root.TrustedMaterial, error) {
 		return nil, fmt.Errorf("%w: the built-in one: %w", ErrNoTrustRoot, err)
 	}
 	return r, nil
+}
+
+// LoadLocal is Trust's.
+func (t *tufTrust) LoadLocal(ctx context.Context) (root.TrustedMaterial, error) {
+	return t.Load(ctx)
 }
 
 func (t *tufTrust) cacheDir() string { return filepath.Join(t.dataDir, trustCacheDir) }
