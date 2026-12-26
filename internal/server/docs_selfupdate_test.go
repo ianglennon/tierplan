@@ -865,7 +865,7 @@ func checkSaysHowTierPlanFindsItself(doc string) []string {
 	for _, phrase := range []string{
 		"`<name>/_data`",
 		"with a `HEAD` request",
-		"creates and changes nothing",
+		"is made again, empty and owned by root",
 		"the rule of the names applies",
 		"the same size and time reads as the same",
 		"**What counts as work in progress.**",

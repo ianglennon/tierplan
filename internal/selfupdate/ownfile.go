@@ -17,7 +17,8 @@ const ownFileTries = 3
 
 // sameOwnFile asks the engine whether the container it answered the own ID with holds the database that this process
 // holds, by the size and the time of change in full of the file in the data directory (D-40). The same two are the same
-// mount. Others, or no file, are another container's. It creates nothing.
+// mount. Others, or no file, are another container's. It writes nothing, but the engine makes the container's mounts to
+// answer it: see docs/threat-model.md.
 //
 // answered is false when the question cannot be answered: there is no database to compare, the engine does not answer
 // (a socket proxy), or the file was written while it was asked about, every time.

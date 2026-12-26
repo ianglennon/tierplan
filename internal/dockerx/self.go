@@ -35,8 +35,8 @@ type SelfFile struct {
 }
 
 // SelfFileStat asks for the size and the time of change of the file at path in the container id, which the engine
-// answered TierPlan's own ID with (internal/selfupdate). It reads a header and nothing of the file, and creates
-// nothing. A file the engine does not see is an error IsNotFound reports, which a file on a tmpfs also is.
+// answered TierPlan's own ID with (internal/selfupdate). It reads a header and nothing of the file. The engine makes the
+// container's mounts to answer, and with them a deleted folder of a -v mount. A file the engine does not see is an error IsNotFound reports, which a file on a tmpfs also is.
 func (c *Client) SelfFileStat(ctx context.Context, id, path string) (SelfFile, error) {
 	res, err := c.cur().ContainerStatPath(ctx, id, client.ContainerStatPathOptions{Path: path})
 	if err != nil {
