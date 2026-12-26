@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -857,6 +858,87 @@ func TestRecoveryOnlyRollsBack(t *testing.T) {
 		}
 		if got := r.runOf(t, run.ID); got.State != updates.RunFailed || got.Reason != updates.ReasonServerRestarted {
 			t.Errorf("run = %s %q, want failed by the restart", got.State, got.Reason)
+		}
+	})
+}
+
+// While job starts are held (D-10) recovery's rollback did not start and did not fail: the run is left as it is and tried
+// again, as when the environment's lock is held.
+func TestRecoveryWaitsWhileStartsAreHeld(t *testing.T) {
+	t.Parallel()
+	t.Run("a service's rollback", func(t *testing.T) {
+		t.Parallel()
+		r := newApplyRig(t, nil, swarmService("web", 'b'))
+		run := r.interrupted(t, "service", "web", "svc-web", "registry.test/team/web:1", dg('a'), dg('b'))
+		r.hub.HoldStarts()
+		r.clock.mu.Lock()
+		r.clock.hold = true
+		r.clock.mu.Unlock()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.recoverNow(t, nil)
+		}()
+		select {
+		case <-r.clock.armed:
+		case <-done:
+			t.Fatalf("recovery ended while starts were held, the run %s; want it to wait", r.runOf(t, run.ID).State)
+		case <-testsupport.Context(t).Done():
+			t.Fatal("recovery did not wait for the hold")
+		}
+		if n := len(r.fake.Writes()); n != 0 {
+			t.Errorf("the engine was written %d times while starts were held, want none", n)
+		}
+		if got := r.runOf(t, run.ID); got.State != updates.RunRunning {
+			t.Errorf("run = %s while starts were held, want it left running", got.State)
+		}
+		if held, ok := r.locks.Held(r.envID); ok {
+			t.Errorf("the environment's lock is held by %+v while the rollback waits", held)
+		}
+
+		r.hub.ReleaseStarts()
+		r.clock.mu.Lock()
+		r.clock.hold = false
+		r.clock.mu.Unlock()
+		r.clock.fire(updates.LockPoll)
+		select {
+		case <-done:
+		case <-testsupport.Context(t).Done():
+			t.Fatal("recovery did not go on once the starts were released")
+		}
+		if got := r.runOf(t, run.ID); got.State != updates.RunRolledBack {
+			t.Errorf("run = %s %q, want rolled_back", got.State, got.Reason)
+		}
+	})
+
+	t.Run("the stack seam", func(t *testing.T) {
+		t.Parallel()
+		r := newApplyRig(t, nil)
+		run := updates.Run{
+			ID: "run-stack-held", EnvID: r.envID, Kind: "stack", Workload: "shop", WorkloadID: "stack-1", StackID: "stack-1",
+			Items: []updates.RunItem{{Service: "shop_web", Image: "registry.test/team/web:1", FromDigest: dg('a'), ToDigest: dg('b')}},
+			State: updates.RunRunning, Actor: "user-1", RevisionSeq: 2, StartedAt: t0,
+		}
+		if err := r.runs.Insert(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		r.recoverNow(t, func(ctx context.Context, got updates.Run) error {
+			if calls++; calls == 1 {
+				return jobs.ErrHeld
+			}
+			_, err := r.runs.Finish(ctx, got.ID, updates.RunRolledBack, updates.ReasonServerRestarted, 2, 3)
+			return err
+		})
+		if calls != 2 {
+			t.Errorf("the seam was called %d times, want it asked again after the hold", calls)
+		}
+		if got := r.runOf(t, run.ID); got.State != updates.RunRolledBack {
+			t.Errorf("run = %s %q, want rolled_back", got.State, got.Reason)
+		}
+		if rows := r.audits(t, "image.update_rolled_back"); len(rows) != 0 {
+			t.Errorf("rollback audit rows = %+v, want none for a rollback that did not start", rows)
 		}
 	})
 }
