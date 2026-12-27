@@ -862,6 +862,8 @@ order. The database is touched only after nothing of TierPlan runs any more.
    docker ps --format '{{.Names}}' | grep -E "^($NAME|$NAME-$ID|tierplan-update-helper-$ID)\$"
    ```
 
+   If it prints a name, stop that container and run this again. Don't go on while it prints anything.
+
 3. Put the database back, **only** when `result.json` said `"reason":"restore_failed"` or there was no
    result. In every other case leave the database as it is, and go on with step 4.
 
