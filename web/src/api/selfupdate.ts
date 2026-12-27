@@ -42,3 +42,10 @@ export const readinessQuery = queryOptions({
   refetchOnReconnect: false,
   gcTime: 0,
 });
+
+export const selfUpdateQuery = queryOptions({
+  queryKey: [...SELF_UPDATE_KEY, "state"],
+  queryFn: async (): Promise<components["schemas"]["SelfUpdateBody"]> => {
+    throw new Error("not written yet");
+  },
+});
