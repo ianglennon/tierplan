@@ -152,7 +152,7 @@ let startAnswer: () => Response | Promise<Response>;
 let probes: string[];
 let calls: string[];
 let reload: ReturnType<typeof vi.fn>;
-let replaced: ReturnType<typeof vi.fn>;
+let replaced: ReturnType<typeof vi.fn<(...args: unknown[]) => void>>;
 // Whether the browser would still have asked before leaving, at the moment of the reload.
 let askedAtReload: boolean[];
 
@@ -185,7 +185,10 @@ async function serve(input: Request | string): Promise<Response> {
   if (path === "/api/settings/self-update") {
     return typeof server.state === "number" ? problem(server.state) : json(server.state);
   }
-  if (path === "/api/auth/logout") return new Response(null, { status: 204 });
+  if (path === "/api/auth/logout") {
+    server = { ...server, state: 401 };
+    return new Response(null, { status: 204 });
+  }
   if (path === "/api/settings/releases") return json(RELEASES);
   if (path === "/api/settings/releases/notes") return json({ releases: [], olderOmitted: false });
   if (path === "/api/settings/update-readiness") return json(READY);
@@ -206,7 +209,7 @@ beforeEach(() => {
   reload = vi.fn(() => {
     askedAtReload.push(unloadAsked());
   });
-  replaced = vi.fn();
+  replaced = vi.fn<(...args: unknown[]) => void>();
   watchUpdate(null);
   tellUpdateNotStarted(null);
   setCsrfToken("csrf");
@@ -223,7 +226,7 @@ beforeEach(() => {
     assign: vi.fn(),
     reload,
   });
-  vi.spyOn(window.history, "replaceState").mockImplementation(replaced);
+  vi.spyOn(window.history, "replaceState").mockImplementation((...args) => replaced(...args));
 });
 
 afterEach(() => {
@@ -284,7 +287,7 @@ const lines = () =>
   Array.from(drawn().querySelectorAll('[data-slot="updating-lines"] > p'), (p) => p.textContent);
 const notes = () =>
   Array.from(drawn().querySelectorAll('[data-slot="updating-note"]'), (p) => p.textContent);
-const said = () => drawn().querySelector('[role="status"]')?.textContent;
+const said = () => drawn().querySelector('[aria-live="polite"]')?.textContent;
 const buttons = () => Array.from(drawn().querySelectorAll("button"), (b) => b.textContent);
 const press = async (name: string) => {
   const button = Array.from(drawn().querySelectorAll("button")).find((b) => b.textContent === name);
@@ -351,6 +354,21 @@ describe("the waiting screen", () => {
       await tick();
       expect(card()).toBe(first);
     }
+  });
+
+  it("makes inert what is added to the page later, and gives it back", async () => {
+    const router = await open();
+    await watch();
+    const late = document.createElement("div");
+    await act(async () => {
+      document.body.append(late);
+    });
+    expect(late.hasAttribute("inert")).toBe(true);
+    await then(oldWith(ROLLED_BACK));
+    await press("See what happened");
+    expect(late.hasAttribute("inert")).toBe(false);
+    late.remove();
+    await released(router);
   });
 
   it("keeps the banner away and holds the session reactions off", async () => {
@@ -517,21 +535,22 @@ describe("the waiting screen", () => {
   });
 
   it("reloads once when the session is gone and another version runs", async () => {
-    await open();
+    const router = await open();
     await watch();
     await then({ version: NEW, held: false, state: 401 });
     expect(reload).toHaveBeenCalledTimes(1);
     expect(card()).toBeNull();
     await tick(60_000);
     expect(reload).toHaveBeenCalledTimes(1);
+    await released(router);
   });
 
   it("reloads when this person may not read the state any more", async () => {
-    await open();
+    const router = await open();
     await watch();
     await then({ version: OLD, held: false, state: 403 });
     expect(reload).toHaveBeenCalledTimes(1);
-    expect(card()).toBeNull();
+    await released(router);
   });
 
   it("says after 2 minutes that this takes longer than usual", async () => {
@@ -621,7 +640,9 @@ describe("the waiting screen, from the dialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Update to v0.5.1" }));
     await screen.findByLabelText("Your password");
     await act(() => settled(queryClient));
-    fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "not-a-real-one" } });
+    fireEvent.change(screen.getByLabelText("Your password"), {
+      target: { value: "not-a-real-one" },
+    });
     vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Update now" }));
     await tick();
@@ -657,6 +678,13 @@ describe("the waiting screen, from the dialog", () => {
     expect(document.activeElement).toBe(dialog);
     expect(dialog.closest("[inert]")).toBeNull();
     expect(reload).not.toHaveBeenCalled();
+
+    // Another press takes the sentence away.
+    startAnswer = () => new Promise<Response>(() => {});
+    fireEvent.change(screen.getByLabelText("Your password"), { target: { value: "another-one" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update now" }));
+    await tick();
+    expect(dialog.textContent).not.toContain(NOT_STARTED);
   });
 
   it("follows an update that began although no answer came", async () => {
@@ -684,5 +712,6 @@ describe("the waiting screen, from the dialog", () => {
     await tick(10);
     expect(router.state.location.pathname).toBe("/settings/about");
     expect(screen.getByRole("dialog").textContent).toContain(NOT_STARTED);
+    await released(router);
   });
 });

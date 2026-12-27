@@ -38,6 +38,7 @@ import {
 } from "@/features/settings/update-readiness";
 import { UpdateStart, useUpdateStart } from "@/features/settings/update-start";
 import { reasonKey, refusalKey } from "@/features/settings/update-words";
+import { focusUpdatingCard } from "@/features/settings/updating-overlay";
 import { useT } from "@/i18n/use-t";
 import { formatAbsolute } from "@/lib/format";
 
@@ -274,6 +275,8 @@ interface FlowProps {
   from: string;
   // A release check is running, so notes may be on their way.
   checking: boolean;
+  // The dialog was shown again because the start that was pressed did not begin.
+  notStarted?: boolean;
   onClose: () => void;
   // Set while the request that starts the update is out.
   sending: RefObject<boolean>;
@@ -282,9 +285,11 @@ interface FlowProps {
 }
 
 // Everything inside the dialog. It is mounted when the dialog opens and dropped when it closes.
-function Flow({ pressed, from, checking, onClose, sending, content }: FlowProps) {
+function Flow({ pressed, from, checking, notStarted, onClose, sending, content }: FlowProps) {
   const t = useT();
   const client = useQueryClient();
+  // Said until the person does something about it.
+  const [untold, setUntold] = useState(notStarted ?? false);
   // A download can have begun on another page since the state was read.
   useEffect(() => {
     void client.invalidateQueries({ queryKey: selfUpdateQuery.queryKey });
@@ -366,6 +371,7 @@ function Flow({ pressed, from, checking, onClose, sending, content }: FlowProps)
 
   const again = () => {
     if (pending) return;
+    setUntold(false);
     start.forget();
     download.forget();
     setSaid("");
@@ -378,7 +384,9 @@ function Flow({ pressed, from, checking, onClose, sending, content }: FlowProps)
       ? refusal.key
       : changed
         ? refusalKey("offer_changed")
-        : null;
+        : untold
+          ? "settings.about.update.waiting.notStarted"
+          : null;
 
   let block: ReactNode = null;
   if (stage === "failed") {
@@ -404,6 +412,7 @@ function Flow({ pressed, from, checking, onClose, sending, content }: FlowProps)
         error={refusal?.at === "field" ? refusal.key : undefined}
         onSubmit={(event) => {
           seen();
+          setUntold(false);
           start.submit(event, version);
         }}
       />
@@ -553,7 +562,8 @@ export function UpdateDialog({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          returnFocus();
+          // The waiting screen takes it when the dialog closes for a start.
+          if (!focusUpdatingCard()) returnFocus();
         }}
       >
         <Flow {...flow} onClose={onClose} sending={sending} content={content} />

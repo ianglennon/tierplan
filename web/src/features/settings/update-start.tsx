@@ -92,7 +92,7 @@ export function useUpdateStart({
   useBlockUnload(pending);
 
   // Everything here happens also when the page was left while the request was out.
-  const answered = (version: string, answer: StartAnswer) => {
+  const answered = (version: string, previous: string | undefined, answer: StartAnswer) => {
     sending.current = false;
     if (field.current) field.current.value = "";
     setSentWith(null);
@@ -106,7 +106,7 @@ export function useUpdateStart({
               version,
               giveUpAfterSeconds: answer.giveUpAfterSeconds,
             }
-          : { unknown: true, version },
+          : { unknown: true, version, previous },
       );
       onStarted();
     }
@@ -135,8 +135,10 @@ export function useUpdateStart({
     sending.current = true;
     setSentWith(confirmation);
     setRefusal(null);
+    // What the page knew of before the press. A start that gets no answer goes by it.
+    const previous = client.getQueryData(selfUpdateQuery.queryKey)?.last?.updateId;
     void startSelfUpdate({ currentPassword, confirmation }).then((answer) =>
-      answered(version, answer),
+      answered(version, previous, answer),
     );
   };
 

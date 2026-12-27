@@ -23,6 +23,7 @@ import {
   skipRelease,
   undoSkip,
 } from "@/api/releases";
+import { tellUpdateNotStarted, useUpdateNotStarted } from "@/api/selfupdate";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -517,7 +518,14 @@ export function TierPlanUpdates() {
   const releases = useQuery(releasesQuery);
   const updateButton = useRef<HTMLButtonElement>(null);
   // The version stays after the dialog closed, for the moment it takes to leave the page.
-  const [dialog, setDialog] = useState({ open: false, version: "" });
+  const [dialog, setDialog] = useState({ open: false, version: "", notStarted: false });
+  // A start that got no answer and did not begin brings the dialog back, which says so.
+  const notStarted = useUpdateNotStarted();
+  useEffect(() => {
+    if (notStarted === null) return;
+    setDialog({ open: true, version: notStarted, notStarted: true });
+    tellUpdateNotStarted(null);
+  }, [notStarted]);
   const check = useCheckAnnouncements(releases.data);
   return (
     <section
@@ -546,11 +554,12 @@ export function TierPlanUpdates() {
         onCheckPress={check.onPress}
         onCheckAnswer={check.onAnswer}
         updateButton={updateButton}
-        onUpdate={(version) => setDialog({ open: true, version })}
+        onUpdate={(version) => setDialog({ open: true, version, notStarted: false })}
       />
       <UpdateDialog
         open={dialog.open}
         pressed={dialog.version}
+        notStarted={dialog.notStarted}
         from={releases.data?.running ?? ""}
         checking={releases.data?.checking ?? false}
         onClose={() => setDialog((last) => ({ ...last, open: false }))}

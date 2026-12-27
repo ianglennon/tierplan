@@ -349,6 +349,35 @@
           "restored": "Your data is as it was before the update.",
           "unchanged": "Nothing was changed.",
           "unsure": "TierPlan can't say that everything is as it was. Check your environments and stacks."
+        },
+        "waiting": {
+          "title": "Updating TierPlan to {{version}}",
+          "stage": {
+            "starting": "Saving a copy of the database and starting the update.",
+            "restarting": "TierPlan is restarting. That's expected. This page keeps checking.",
+            "proving": "{{version}} is running. TierPlan is checking that it stays healthy. Changes are still paused.",
+            "back": "TierPlan is answering again. Waiting to hear how the update ended.",
+            "checking": "TierPlan didn't answer. Checking whether the update started…"
+          },
+          "note": "This usually takes about a minute. Stacks, containers and proxies keep running.",
+          "slow": "This is taking longer than usual. A large database takes longer to prepare.",
+          "rolledBack": "TierPlan went back to {{from}}",
+          "didntWork": "The update to {{to}} didn't work. {{reason}}",
+          "unchanged": "TierPlan wasn't updated",
+          "failed": "The update to {{to}} failed",
+          "noRecord": {
+            "title": "The update's result isn't known",
+            "body": "TierPlan is running {{version}}, but it has no record of how this update ended."
+          },
+          "signedOut": "Sign in to see how the update ended.",
+          "late": {
+            "silent": "TierPlan hasn't come back",
+            "answering": "The update is taking too long",
+            "body": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers first. This page keeps checking."
+          },
+          "see": "See what happened",
+          "signIn": "Sign in",
+          "notStarted": "The update didn't start. Nothing was changed."
         }
       },
       "install": {

@@ -5,6 +5,7 @@ import { useRouter } from "@tanstack/react-router";
 
 import { api, getUnauthorizedHandler, setCsrfToken, setUnauthorizedHandler } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import { tellUpdateNotStarted, watchUpdate } from "@/api/selfupdate";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastUpdating } from "@/lib/toast";
 import { isPaused } from "@/lib/updating";
@@ -49,6 +50,9 @@ export function useSignOut(): () => Promise<void> {
 
     if (status === 204 || status === 401) {
       setCsrfToken(null);
+      // Nor is the next person shown an update that this one was waiting for.
+      watchUpdate(null);
+      tellUpdateNotStarted(null);
       await router.navigate({ to: "/login", replace: true });
       // Only now that the signed-in pages are gone: nothing they fetched stays
       // behind for the next person at this browser.

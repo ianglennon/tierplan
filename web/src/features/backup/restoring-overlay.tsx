@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useEffect, useRef } from "react";
+import { type RefObject, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -24,6 +24,34 @@ export function useBlockUnload(active: boolean): void {
   }, [active]);
 }
 
+// useModalCover makes a full-window cover modal in fact, since it only looks it. Everything else on
+// the page is made inert, so the keyboard cannot reach the sidebar behind it, and focus moves onto
+// the card so a screen reader lands on it. The waiting screen of an update uses it too.
+export function useModalCover(
+  host: RefObject<HTMLElement | null>,
+  card: RefObject<HTMLElement | null>,
+): void {
+  useEffect(() => {
+    const behind: Element[] = [];
+    const hide = (el: Node) => {
+      if (!(el instanceof Element) || el === host.current || el.hasAttribute("inert")) return;
+      el.setAttribute("inert", "");
+      behind.push(el);
+    };
+    for (const el of Array.from(document.body.children)) hide(el);
+    // And what is added later, such as a palette opened by its keys.
+    const added = new MutationObserver((records) => {
+      for (const record of records) record.addedNodes.forEach(hide);
+    });
+    added.observe(document.body, { childList: true });
+    card.current?.focus();
+    return () => {
+      added.disconnect();
+      for (const el of behind) el.removeAttribute("inert");
+    };
+  }, [host, card]);
+}
+
 // RestoringOverlay covers the page while TierPlan restarts into the backup. It is
 // a status, not an alert: nothing has gone wrong. It holds the beforeunload
 // prompt for as long as it is mounted.
@@ -32,19 +60,7 @@ export function RestoringOverlay() {
   useBlockUnload(true);
   const host = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
-  // The overlay only looks modal. Everything else on the page is made inert, so
-  // the keyboard cannot reach the sidebar behind it, and focus moves onto the
-  // status so a screen reader lands on it.
-  useEffect(() => {
-    const behind = Array.from(document.body.children).filter(
-      (el) => el !== host.current && !el.hasAttribute("inert"),
-    );
-    for (const el of behind) el.setAttribute("inert", "");
-    card.current?.focus();
-    return () => {
-      for (const el of behind) el.removeAttribute("inert");
-    };
-  }, []);
+  useModalCover(host, card);
   return createPortal(
     <div
       ref={host}

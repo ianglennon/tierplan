@@ -217,5 +217,15 @@ export function useWatchedUpdate(): WatchedUpdate | null {
   return useSyncExternalStore(watch, () => watched);
 }
 
-// The version of a start that did not begin, for the dialog that says so.
-export function tellUpdateNotStarted(_version: string | null): void {}
+// The version of a start that got no answer and then showed no sign of having begun, for the dialog
+// that says so. Null once it has.
+let notStarted: string | null = null;
+
+export function tellUpdateNotStarted(version: string | null): void {
+  notStarted = version;
+  for (const watcher of watchers) watcher();
+}
+
+export function useUpdateNotStarted(): string | null {
+  return useSyncExternalStore(watch, () => notStarted);
+}
