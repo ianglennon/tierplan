@@ -772,3 +772,26 @@ func TestSelfUpdateStateWhileHeld(t *testing.T) {
 		t.Errorf("the readiness: %d %s, want 503 updating", a.code, a.body)
 	}
 }
+
+// While changes are held the log is read like anything else, and a dismissal is refused like any change (D-12, D-63).
+func TestSelfUpdateNoticeWhileHeld(t *testing.T) {
+	srv, ts, admin := installServer(t, slog.New(slog.DiscardHandler))
+	f := exchange.Open(srv.DataDir().Path)
+	plan := probationPlan()
+	check(t, f.WritePlan(plan))
+	check(t, f.WriteResult(selfupdatewire.Result{
+		UpdateID: plan.UpdateID, Outcome: selfupdatewire.OutcomeRolledBack, By: selfupdatewire.PartyHelper, From: plan.From, To: plan.To,
+	}))
+	check(t, f.WriteFailedLog([]byte("a line\n")))
+	srv.hold.Begin()
+	t.Cleanup(srv.hold.Lift)
+
+	a := send(t, ts.Client(), http.MethodGet, ts.URL+selfUpdatePath+"/log", caller{cookie: admin}, "")
+	if a.code != http.StatusOK || a.header.Get(httpx.UpdatingHeader) != "1" {
+		t.Errorf("the log: %d %v", a.code, a.header)
+	}
+	a = send(t, ts.Client(), http.MethodPost, ts.URL+selfUpdatePath+"/dismiss", caller{cookie: admin}, `{"updateId":"`+plan.UpdateID+`"}`)
+	if typ, _ := a.problem(t); a.code != http.StatusServiceUnavailable || typ != httpx.ProblemUpdating {
+		t.Errorf("the dismissal: %d %s, want 503 updating", a.code, a.body)
+	}
+}

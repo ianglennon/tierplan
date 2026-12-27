@@ -231,3 +231,10 @@ func TestStartRouteRefusals(t *testing.T) {
 		refusedCheck(t, f.start(t, selfUpdateStartBody(goodPassword, "update-abc")), "self_update_unavailable")
 	})
 }
+
+// pendingUpdate is a starter whose process has begun an update that no file says yet.
+type pendingUpdate struct{ fakeUpdateStarter }
+
+func (*pendingUpdate) Pending() (selfupdatewire.Plan, bool) {
+	return selfupdatewire.Plan{UpdateID: "up-2"}, true
+}
