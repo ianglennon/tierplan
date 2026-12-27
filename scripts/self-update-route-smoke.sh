@@ -479,11 +479,34 @@ readiness_warns_of_rollback() {
   return 1
 }
 
+# dismiss OUTCOME dismisses this update's warning as the bell does: by the update and the outcome shown.
+dismiss() {
+  api POST /api/settings/self-update/dismiss "$(jq -cn --arg u "${UPDATE_ID}" --arg o "$1" '{updateId: $u, outcome: $o}')"
+}
+
+# A dismissal that names another outcome than the one the warning stands for takes nothing away.
+wrong_dismissal_is_refused() {
+  dismiss updated
+  if [ "${CODE}" != 409 ] || [[ "$(answer .type)" != *update_outcome_changed ]]; then
+    echo "  status ${CODE} $(answer '.type // .title')"
+    return 1
+  fi
+  bell_says rolled_back
+}
+
 dismisses() {
-  api POST /api/settings/self-update/dismiss "{\"updateId\":\"${UPDATE_ID}\"}"
-  [ "${CODE}" = 204 ] || return 1
+  dismiss rolled_back
+  [ "${CODE}" = 204 ] || { echo "  status ${CODE} $(answer '.type // .title')"; return 1; }
   api GET /api/warnings
   [ "${CODE}" = 200 ] && jq -e 'all(.items[]; .id != "update_outcome")' "${WORK}/api.out" >/dev/null
+}
+
+# still_signed_in asks with the cookie from before the update, which sign_in would replace.
+still_signed_in() {
+  api GET /api/me
+  [ "${CODE}" = 200 ] && return 0
+  echo "  status ${CODE} $(answer '.type // .title')"
+  return 1
 }
 
 # the_fault_left_nothing stops the server and looks at its database: not the schema of the failed
@@ -510,7 +533,8 @@ end_checks() {
   check "the restart policy is unless-stopped" policy_kept "${doc}"
   check "the settings and the port are those from before" same_settings "${NAME}"
   check "the same volume is at /data" data_mounted "${doc}"
-  check "the admin's session is still signed in, and signs in again" sign_in
+  check "the admin's session from before the update is still signed in" still_signed_in
+  check "the admin signs in again" sign_in
   check "the environment from before is there" has_environment
   check "the stack from before is there" has_stack kept-stack
   check "the job from before is there" has_job
@@ -588,6 +612,7 @@ second_run() {
   check "the log route gives lines of the failed version, which had migrated" log_is_shown
   check "the readiness says that ${BAD_VERSION} was rolled back" readiness_warns_of_rollback "${BAD_VERSION}"
   check "the bell warns of the rollback" bell_says rolled_back
+  check "a dismissal that names another outcome is refused, and the warning stays" wrong_dismissal_is_refused
   check "the warning is dismissed" dismisses
   check "the job of the update has failed" job_says failed
   check "the audit log has update.rolled_back for ${BAD_VERSION}" audit_says update.rolled_back "${BAD_VERSION}"
