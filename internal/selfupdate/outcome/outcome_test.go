@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -738,4 +739,141 @@ func TestDeliverDetails(t *testing.T) {
 			t.Errorf("deliveredAt = %v, want it set", got.DeliveredAt)
 		}
 	})
+}
+
+// last is what waits for an admin, and false when nothing does.
+func (f *fixture) last(t *testing.T) (outcome.Summary, bool) {
+	t.Helper()
+	s, there, err := outcome.Last(context.Background(), f.deps)
+	if err != nil {
+		t.Fatalf("Last: %v", err)
+	}
+	return s, there
+}
+
+func (f *fixture) dismiss(t *testing.T, updateID string) error {
+	t.Helper()
+	return outcome.Dismiss(context.Background(), f.deps, updateID, audit.Entry{
+		Actor: audit.Actor{Type: audit.ActorUser, ID: "u-2", Name: "bob"}, Action: audit.ActionWarningAcknowledged,
+		TargetType: "update_outcome", TargetID: updateID, Result: audit.ResultSuccess,
+	})
+}
+
+// What the bell says is written with the outcome's audit row, so that there is never one without the other.
+func TestDeliverKeepsTheLast(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name   string
+		change func(*selfupdatewire.Result)
+		want   outcome.Summary
+	}{
+		{"updated", func(r *selfupdatewire.Result) { r.Outcome, r.Reason = selfupdatewire.OutcomeUpdated, "" },
+			outcome.Summary{Outcome: selfupdatewire.OutcomeUpdated, StartedBy: "alice"}},
+		{"rolled back", func(r *selfupdatewire.Result) { r.DataRestored = true },
+			outcome.Summary{Outcome: selfupdatewire.OutcomeRolledBack, DataRestored: true, StartedBy: "alice"}},
+		{"nothing changed, by nobody known", func(r *selfupdatewire.Result) {
+			r.Outcome, r.NothingChanged, r.Actor = selfupdatewire.OutcomeFailed, true, selfupdatewire.Actor{}
+		}, outcome.Summary{Outcome: selfupdatewire.OutcomeFailed, NothingChanged: true}},
+		{"an outcome that is not the format's", func(r *selfupdatewire.Result) { r.Outcome = "of_a_later_format" },
+			outcome.Summary{Outcome: selfupdatewire.OutcomeFailed, StartedBy: "alice"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if s, there := f.last(t); there {
+				t.Fatalf("Last before any update = %+v", s)
+			}
+			res := result("up-1", selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
+			tc.change(&res)
+			f.begin(t, "up-1")
+			f.deliver(t, res)
+			want := tc.want
+			want.UpdateID, want.From, want.To, want.FinishedAt = "up-1", "v0.5.0", "v0.5.1", finishedAt
+			if got, there := f.last(t); !there || got != want {
+				t.Errorf("Last = %+v, %v; want %+v", got, there, want)
+			}
+		})
+	}
+
+	for name, trigger := range map[string]string{
+		"no entry for the bell": `CREATE TRIGGER t BEFORE INSERT ON app_meta WHEN NEW.key = 'selfupdate_last' BEGIN SELECT RAISE(ABORT, 'test'); END`,
+		"no audit row":          `CREATE TRIGGER t BEFORE INSERT ON audit_log BEGIN SELECT RAISE(ABORT, 'test'); END`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.begin(t, "up-1")
+			f.exec(t, trigger)
+			if err := outcome.Deliver(context.Background(), f.deps, result("up-1", selfupdatewire.OutcomeUpdated, "")); err == nil {
+				t.Fatal("Deliver = nil, want the database's error")
+			}
+			f.wantActions(t, audit.ActionUpdateStarted)
+			f.wantPending(t, "up-1")
+			f.wantJob(t, "up-1", jobs.JobRunning, "")
+			if v, there := f.meta(t)["selfupdate_last"]; there {
+				t.Errorf("selfupdate_last = %q, want none", v)
+			}
+		})
+	}
+}
+
+// One admin's dismissal is the install's, lasts, and never takes away a newer outcome (D-63, D-71).
+func TestDismiss(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	if err := f.dismiss(t, "up-1"); !errors.Is(err, outcome.ErrNotLast) {
+		t.Errorf("with no outcome: %v, want ErrNotLast", err)
+	}
+	f.begin(t, "up-1")
+	res := result("up-1", selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
+	f.write(t, res)
+	f.deliver(t, res)
+	for _, id := range []string{"", "up-0"} {
+		if err := f.dismiss(t, id); !errors.Is(err, outcome.ErrNotLast) {
+			t.Errorf("dismiss %q: %v, want ErrNotLast", id, err)
+		}
+	}
+	f.wantActions(t, audit.ActionUpdateStarted, audit.ActionUpdateRolledBack)
+
+	if err := f.dismiss(t, "up-1"); err != nil {
+		t.Fatalf("dismiss: %v", err)
+	}
+	if s, there := f.last(t); there {
+		t.Errorf("Last after the dismissal = %+v", s)
+	}
+	if err := f.dismiss(t, "up-1"); err != nil {
+		t.Errorf("a second dismissal: %v", err)
+	}
+	// A start of the server tells the same result again, which brings nothing back.
+	f.deliver(t, f.file(t))
+	if s, there := f.last(t); there {
+		t.Errorf("Last after the same result again = %+v", s)
+	}
+	if got := f.actions(t); len(got) < 3 || !slices.Equal(got[:3], []string{audit.ActionUpdateStarted, audit.ActionUpdateRolledBack, audit.ActionWarningAcknowledged}) {
+		t.Errorf("audit actions = %q", got)
+	}
+
+	// The second word of the same update is news.
+	second := f.file(t)
+	second.Outcome, second.Reason = selfupdatewire.OutcomeFailed, selfupdatewire.ReasonOldUnhealthy
+	f.write(t, second)
+	f.deliver(t, second)
+	if s, there := f.last(t); !there || s.Outcome != selfupdatewire.OutcomeFailed {
+		t.Errorf("Last after the second outcome = %+v, %v", s, there)
+	}
+
+	// So is the next update, and nothing is said while it runs.
+	if err := f.dismiss(t, "up-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.begin(t, "up-2")
+	if s, there := f.last(t); there {
+		t.Errorf("Last while an update runs = %+v", s)
+	}
+	f.deliver(t, result("up-2", selfupdatewire.OutcomeUpdated, ""))
+	if s, there := f.last(t); !there || s.UpdateID != "up-2" {
+		t.Errorf("Last after the next update = %+v, %v", s, there)
+	}
+	f.verify(t)
 }

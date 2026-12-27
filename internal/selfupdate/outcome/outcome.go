@@ -368,3 +368,23 @@ func knownStep(s selfupdatewire.Step) selfupdatewire.Step {
 	}
 	return "unknown"
 }
+
+// Summary is how an update ended, as the bell says it.
+type Summary struct {
+	UpdateID       string
+	Outcome        selfupdatewire.Outcome
+	NothingChanged bool
+	DataRestored   bool
+	From, To       string
+	StartedBy      string
+	FinishedAt     time.Time
+}
+
+// ErrNotLast is a dismissal of an update whose outcome is not the last one.
+var ErrNotLast = errors.New("the update is not the last one")
+
+// Last is not written yet.
+func Last(context.Context, Deps) (Summary, bool, error) { return Summary{}, false, nil }
+
+// Dismiss is not written yet.
+func Dismiss(context.Context, Deps, string, audit.Entry) error { return nil }
