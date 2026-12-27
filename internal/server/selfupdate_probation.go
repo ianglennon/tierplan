@@ -115,6 +115,8 @@ type updateWatch struct {
 	settled chan struct{}
 	// lifted is closed once a held server has started its workers and lifted the hold.
 	lifted chan struct{}
+	// followed is closed once the result of a rolled back update is not followed any more.
+	followed chan struct{}
 
 	// mu guards closed and engine.
 	mu     sync.Mutex

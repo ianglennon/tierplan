@@ -282,7 +282,7 @@ func loopsOf(t *testing.T, files []*ast.File, fn string) []string {
 func TestBackgroundLists(t *testing.T) {
 	observers := []string{
 		"addressSpaces.Run", "agentAudit.Run", "anonAudit.Run", "broker.Run", "clusters.Run", "envs.StartAll",
-		"ingressAudit.Run", "refusals.Run", "tokenUsage.Run", "watcher.Run",
+		"ingressAudit.Run", "refusals.Run", "tokenUsage.Run", "update.follow", "watcher.Run",
 	}
 	workers := []string{
 		"acme.Run", "audit.RunNightly", "auth.RunSessionCleanup", "backups.Run", "drift.Start", "gitSync.RunMirrorGC",
@@ -295,7 +295,7 @@ func TestBackgroundLists(t *testing.T) {
 		"v.holderWatch.Run", "v.periodic.Run", "v.reconciler.Run", "v.rematch.Run", "v.revoker.Run", "v.service.Run",
 		"vulnscan.RunAlertSweep", "vulnscan.RunGC",
 	}
-	held := []string{"startWorkers", "update.await"}
+	held := []string{"startWorkers", "update.await", "update.follow"}
 	_, files := parseSources(t, serverSources(t))
 	for _, tc := range []struct {
 		fn   string

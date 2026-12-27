@@ -109,6 +109,10 @@ type Options struct {
 	// version it reports and whatever Env says (D-04). When Release is nil, ReleaseRounds says what
 	// each round came to. It is kept across Restart.
 	Release *server.ReleaseCheckOptions
+	// UpdateFiles are files of the update folder of the data directory (selfupdate/). They are put there once the admin
+	// has signed in, and the server is then started again, so that it starts beside them; the session stays. A plan that
+	// a helper has claimed makes it a server that holds every change.
+	UpdateFiles map[string][]byte
 	// ReleaseSchedule lets the scheduler of the release check run, on Release.Clock when that is
 	// set. By default it does not, so that a round is made only when a test asks for one
 	// (server.WithoutReleaseScheduler).

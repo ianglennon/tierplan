@@ -7,10 +7,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
+	"github.com/ianglennon/tierplan/proto/scanwire"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +160,34 @@ func TestServerReportsReadyForItsPlan(t *testing.T) {
 		})
 	}
 
+	// The helper watches the old server too, after it has rolled the update back (D-37).
+	t.Run("writes it after a rollback", func(t *testing.T) {
+		setServerVersion(t, "v0.5.0")
+		dir, f := probationFolder(t, func(f *exchange.Folder) {
+			planAndClaim(t, selfupdatewire.PartyHelper)(f)
+			writeResult(t, f, helperResult(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited))
+		})
+		p := newProbation(dir, startRole(f, "v0.5.0"), "v0.5.0", selfID, slog.New(slog.DiscardHandler))
+		if p == nil {
+			t.Fatal("the server does not know that it is being watched")
+		}
+		p.after = func(time.Duration) <-chan time.Time {
+			c := make(chan time.Time, 1)
+			c <- time.Time{}
+			return c
+		}
+		asked := 0
+		p.run(testsupport.Context(t), func(context.Context) error {
+			if asked++; asked < 2 {
+				return errors.New("not yet")
+			}
+			return nil
+		})
+		if got, there, err := f.ReadReady(); !there || err != nil || got.Version != "v0.5.0" {
+			t.Fatalf("ready.json %v %v %+v after %d questions", there, err, got, asked)
+		}
+	})
+
 	// A failure is tried again every second, for as long as the update is unfinished.
 	t.Run("asks again after a failure", func(t *testing.T) {
 		dir, f := probationFolder(t, planAndClaim(t, selfupdatewire.PartyHelper))
@@ -269,4 +305,406 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 // How an update ended is told to a session that may read settings, and to no one else (D-01).
 func TestSelfUpdateStatePermissions(t *testing.T) {
 	onlyASessionThatReadsSettings(t, selfUpdatePath)
+}
+
+// heldSteps makes a held server say each step of its end, and wait until the test lets it go on.
+// letGo ends every wait there is and will be. A test registers it after the server's own cleanup, so that it runs
+// before it and a test that fails in the middle leaves no step waiting.
+func heldSteps() (opt Option, steps <-chan string, resume, letGo func()) {
+	at, on := make(chan string), make(chan struct{})
+	ended := make(chan struct{})
+	letGo = func() { close(ended) }
+	opt = func(o *buildOptions) {
+		o.heldStep = func(step string) {
+			select {
+			case at <- step:
+			case <-ended:
+				return
+			}
+			select {
+			case <-on:
+			case <-ended:
+			}
+		}
+	}
+	return opt, at, func() { on <- struct{}{} }, letGo
+}
+
+func wantStep(t *testing.T, steps <-chan string, want string) {
+	t.Helper()
+	select {
+	case got := <-steps:
+		if got != want {
+			t.Fatalf("step %q, want %q", got, want)
+		}
+	case <-testsupport.Context(t).Done():
+		t.Fatalf("the held server did not come to the step %q", want)
+	}
+}
+
+// next lets one pass of a held server's loop go by.
+func (s *heldScene) next(t *testing.T, d time.Duration) {
+	t.Helper()
+	s.clock.AwaitTimer(t, updatePass)
+	s.clock.Advance(d)
+}
+
+// workersStarted is whether a worker has waited on the clock of the certificate refresh.
+func (s *heldScene) workersStarted() bool { return len(s.workers.armed) != 0 }
+
+// The outcome is in the database, then the workers run, then the hold is lifted, in this order (D-34, D-39).
+func TestHeldServerFinal(t *testing.T) {
+	for _, c := range []struct {
+		outcome selfupdatewire.Outcome
+		reason  selfupdatewire.Reason
+		action  string
+	}{
+		{selfupdatewire.OutcomeUpdated, "", audit.ActionUpdateCompleted},
+		{selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited, audit.ActionUpdateRolledBack},
+		{selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStopFailed, audit.ActionUpdateFailed},
+	} {
+		t.Run(string(c.outcome), func(t *testing.T) {
+			s := newScene(t, "v0.5.1", nil)
+			hook, steps, resume, letGo := heldSteps()
+			srv := s.start(t, hook)
+			t.Cleanup(letGo)
+			ts := serve(t, srv)
+			want := []string{audit.ActionUpdateStarted, c.action}
+
+			s.clock.AwaitTimer(t, updatePass)
+			if got := updateRows(t, srv); !slices.Equal(got, want[:1]) || !srv.hold.Held() {
+				t.Fatalf("before the result: %q, held %v", got, srv.hold.Held())
+			}
+			writeResult(t, s.folder, helperResult(c.outcome, c.reason))
+			s.clock.Advance(updatePass)
+
+			wantStep(t, steps, "told")
+			if got := updateRows(t, srv); !slices.Equal(got, want) || !srv.hold.Held() || s.workersStarted() {
+				t.Errorf("told: %q, held %v, workers %v", got, srv.hold.Held(), s.workersStarted())
+			}
+			resume()
+			wantStep(t, steps, "workers")
+			testsupport.Await(t, "the workers", s.workers.armed)
+			if !srv.hold.Held() {
+				t.Error("the hold is lifted before the workers run")
+			}
+			if code, _ := s.ask(t, ts, http.MethodPost, "/api/env/"+s.envID+"/containers/c-web/stop", nil); code != http.StatusServiceUnavailable {
+				t.Errorf("a change while the workers start: %d, want 503", code)
+			}
+			resume()
+			wantStep(t, steps, "lifted")
+			code, header := s.ask(t, ts, http.MethodGet, "/api/me", nil)
+			if srv.hold.Held() || code != http.StatusOK || header.Get(httpx.UpdatingHeader) != "" {
+				t.Errorf("lifted: held %v, GET /api/me %d, header %q", srv.hold.Held(), code, header.Get(httpx.UpdatingHeader))
+			}
+			resume()
+			testsupport.Await(t, "the end of the hold", srv.update.lifted)
+		})
+	}
+}
+
+// A result that was written while the server was not looking is found, with nothing to announce it.
+func TestHeldServerPollsNotEvents(t *testing.T) {
+	s := newScene(t, "v0.5.1", nil)
+	srv := s.start(t)
+	s.clock.AwaitTimer(t, updatePass)
+	writeResult(t, s.folder, helperResult(selfupdatewire.OutcomeUpdated, ""))
+	s.clock.Advance(updatePass)
+	testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+	if res, _ := readResult(t, s.folder); res.DeliveredAt.IsZero() {
+		t.Error("the result is not marked as told")
+	}
+}
+
+// refusesCreates is an engine that makes no helper.
+func refusesCreates(s *heldScene) {
+	s.cfg.WriteFault = func(_, path string) dockertest.Fault {
+		if path == "/containers/create" {
+			return dockertest.FaultStatus(http.StatusInternalServerError)
+		}
+		return dockertest.FaultNone
+	}
+}
+
+// looksUntilLost is how many looks after the first find a helper lost.
+const looksUntilLost = int(launch.LostAfter / launch.SuperviseEvery)
+
+// When the helper cannot be brought back for LostAfter, the server that runs ends the update without a rollback: it
+// writes and tells the result, starts its workers and accepts changes, and touches no container or database file (D-74).
+func TestHeldServerLosesTheHelper(t *testing.T) {
+	for _, c := range []struct{ name, version string }{{"the new server runs", "v0.5.1"}, {"the old server runs", "v0.5.0"}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newScene(t, c.version, refusesCreates)
+			database := filepath.Join(s.dir, "tierplan.db")
+			file, err := os.Stat(database)
+			check(t, err)
+			srv := s.start(t)
+
+			for range looksUntilLost - 1 {
+				s.next(t, launch.SuperviseEvery)
+			}
+			s.clock.AwaitTimer(t, updatePass)
+			if _, there := readResult(t, s.folder); there || !srv.hold.Held() || s.workersStarted() {
+				t.Fatalf("before the helper is lost: result %v, held %v, workers %v", there, srv.hold.Held(), s.workersStarted())
+			}
+			s.clock.Advance(launch.SuperviseEvery)
+			s.next(t, updatePass)
+			testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+
+			res, _ := readResult(t, s.folder)
+			if res.Outcome != selfupdatewire.OutcomeFailed || res.Reason != selfupdatewire.ReasonStateChanged ||
+				res.By != selfupdatewire.PartyServer || res.NothingChanged || res.DataRestored || res.DeliveredAt.IsZero() {
+				t.Errorf("result.json: %+v, want failed state_changed by the server, told, nothing said to be unchanged", res)
+			}
+			if got, want := updateRows(t, srv), []string{audit.ActionUpdateStarted, audit.ActionUpdateFailed}; !slices.Equal(got, want) {
+				t.Errorf("the audit log holds %q, want %q", got, want)
+			}
+			testsupport.Await(t, "the workers", s.workers.armed)
+			if srv.hold.Held() {
+				t.Error("changes are still held")
+			}
+			now, err := os.Stat(database)
+			check(t, err)
+			if !os.SameFile(file, now) {
+				t.Error("the database file was moved")
+			}
+			for _, write := range s.fake.Writes() {
+				if strings.Contains(write, "/stop") || strings.Contains(write, "/rename") || strings.HasPrefix(write, "DELETE ") {
+					t.Errorf("the server sent %q", write)
+				}
+			}
+			given := slices.Contains(s.fake.Writes(), "POST /containers/"+oldServerID+"/update")
+			if want := c.version == "v0.5.0"; given != want {
+				t.Errorf("restart policy given back = %v, want %v", given, want)
+			}
+		})
+	}
+
+	// A helper that writes its result just before the server would end the update is the one that is told, whole.
+	t.Run("the helper's result comes first", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", refusesCreates)
+		srv := s.start(t)
+		for range looksUntilLost - 1 {
+			s.next(t, launch.SuperviseEvery)
+		}
+		s.clock.AwaitTimer(t, updatePass)
+		writeResult(t, s.folder, helperResult(selfupdatewire.OutcomeUpdated, ""))
+		s.clock.Advance(launch.SuperviseEvery)
+		testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+		res, _ := readResult(t, s.folder)
+		if res.Outcome != selfupdatewire.OutcomeUpdated || res.By != selfupdatewire.PartyHelper || res.Reason != "" {
+			t.Errorf("result.json: %+v, want the helper's", res)
+		}
+		if got, want := updateRows(t, srv), []string{audit.ActionUpdateStarted, audit.ActionUpdateCompleted}; !slices.Equal(got, want) {
+			t.Errorf("the audit log holds %q, want %q", got, want)
+		}
+	})
+}
+
+// After an update ended without its helper, the log names the containers and the snapshot that are left (D-74).
+func TestHeldServerNamesWhatIsLeft(t *testing.T) {
+	s := newScene(t, "v0.5.1", func(s *heldScene) {
+		s.cfg.Containers = append(s.cfg.Containers, dockertest.FakeContainer{
+			ID: strings.Repeat("cd", 32), Names: []string{"/" + helperName}, Image: oldImage, ImageID: oldImage, State: "exited",
+			Labels: map[string]string{scanwire.RoleLabel: updatehelper.Role}, Inspect: dockertest.FakeInspect{ImageID: oldImage},
+		})
+		// The helper is there and cannot be started.
+		s.cfg.WriteFault = func(_, path string) dockertest.Fault {
+			if strings.HasSuffix(path, "/start") {
+				return dockertest.FaultStatus(http.StatusInternalServerError)
+			}
+			return dockertest.FaultNone
+		}
+	})
+	check(t, s.folder.WriteJournal(selfupdatewire.Journal{UpdateID: probationID, Step: selfupdatewire.StepStarted, NewContainerID: newServerID}))
+	srv := s.start(t)
+	for range looksUntilLost {
+		s.next(t, launch.SuperviseEvery)
+	}
+	s.next(t, updatePass)
+	testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+
+	var entry string
+	for line := range strings.Lines(s.log.String()) {
+		if strings.Contains(line, "the update helper is lost") {
+			entry = line
+		}
+	}
+	for _, want := range []string{
+		"tierplan-" + probationID, `"name":"tierplan"`, helperName, "backups/" + s.plan.Snapshot, oldServerID, newServerID,
+	} {
+		if !strings.Contains(entry, want) {
+			t.Errorf("the log does not name %q: %s", want, entry)
+		}
+	}
+}
+
+// A helper that waits for a slow engine is not taken for lost: as long as it gives its sign, the server waits (D-74).
+func TestHeldServerWaitsForASlowHelper(t *testing.T) {
+	s := newScene(t, "v0.5.1", func(s *heldScene) {
+		s.cfg.Containers = append(s.cfg.Containers, dockertest.FakeContainer{
+			ID: strings.Repeat("cd", 32), Names: []string{"/" + helperName}, Image: oldImage, ImageID: oldImage, State: "running",
+			Labels: map[string]string{scanwire.RoleLabel: updatehelper.Role}, Inspect: dockertest.FakeInspect{ImageID: oldImage},
+		})
+	})
+	beat := func(n int) {
+		check(t, s.folder.WriteJournal(selfupdatewire.Journal{
+			UpdateID: probationID, Step: selfupdatewire.StepStopped, BeatAt: updateStartedAt.Add(time.Duration(n) * time.Second),
+		}))
+	}
+	beat(0)
+	srv := s.start(t)
+	for n := range 150 { // 25 minutes
+		s.clock.AwaitTimer(t, updatePass)
+		beat(n + 1)
+		s.clock.Advance(launch.SuperviseEvery)
+	}
+	s.clock.AwaitTimer(t, updatePass)
+	if _, there := readResult(t, s.folder); there || !srv.hold.Held() {
+		t.Errorf("after 25 minutes with a sign: result %v, held %v", there, srv.hold.Held())
+	}
+	if writes := s.fake.Writes(); len(writes) != 0 {
+		t.Errorf("the server sent %q", writes)
+	}
+}
+
+// A held server ends at its stop signal as any other does.
+func TestHeldServerStops(t *testing.T) {
+	s := newScene(t, "v0.5.1", nil)
+	srv := s.start(t)
+	ctx, cancel := context.WithCancel(testsupport.Context(t))
+	done := make(chan error, 1)
+	go func() { done <- srv.Run(ctx) }()
+	testsupport.Await(t, "ready.json", srv.probation.reported)
+	s.clock.AwaitTimer(t, updatePass)
+	cancel()
+	select {
+	case err := <-done:
+		check(t, err)
+	case <-testsupport.Context(t).Done():
+		t.Fatal("the held server did not stop")
+	}
+	select {
+	case <-srv.update.lifted:
+		t.Error("the hold was lifted")
+	default:
+	}
+	if _, there := readResult(t, s.folder); there || s.workersStarted() {
+		t.Errorf("after the stop: result %v, workers %v", there, s.workersStarted())
+	}
+}
+
+// What a held server cannot read is put aside once nothing else can end the update, so that no server stays held for
+// good and no start fails.
+func TestHeldServerSetsAsideWhatItCannotRead(t *testing.T) {
+	aside := func(t *testing.T, s *heldScene, name string) {
+		t.Helper()
+		if _, err := os.Stat(s.folder.Path(name) + ".unreadable"); err != nil {
+			t.Errorf("%s was not put aside: %v", name, err)
+		}
+	}
+	lost := func(t *testing.T, s *heldScene, srv *Server, name string) {
+		t.Helper()
+		for range looksUntilLost - 1 {
+			s.next(t, launch.SuperviseEvery)
+		}
+		s.clock.AwaitTimer(t, updatePass)
+		if !srv.hold.Held() {
+			t.Fatalf("the hold is lifted before LostAfter")
+		}
+		s.clock.Advance(launch.SuperviseEvery)
+		s.next(t, updatePass)
+		testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+		res, there := readResult(t, s.folder)
+		if !there || res.UpdateID != probationID || res.Outcome != selfupdatewire.OutcomeFailed ||
+			res.Reason != selfupdatewire.ReasonStateChanged || res.By != selfupdatewire.PartyServer || res.NothingChanged {
+			t.Errorf("result.json: %v %+v, want failed state_changed by the server", there, res)
+		}
+		aside(t, s, name)
+		if got, want := updateRows(t, srv), []string{audit.ActionUpdateStarted, audit.ActionUpdateFailed}; !slices.Equal(got, want) {
+			t.Errorf("the audit log holds %q, want %q", got, want)
+		}
+		if unfinished, err := exchange.Unfinished(s.dir); unfinished || err != nil {
+			t.Errorf("unfinished = %v %v", unfinished, err)
+		}
+	}
+
+	t.Run("the plan", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", nil)
+		damage(t, s.folder, selfupdatewire.PlanFile)
+		lost(t, s, s.start(t), selfupdatewire.PlanFile)
+		for _, told := range []string{`"claimed_by":"helper"`, s.plan.UpdateID} {
+			if !strings.Contains(s.log.String(), told) {
+				t.Errorf("the log does not say %s", told)
+			}
+		}
+	})
+
+	t.Run("the result", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", refusesCreates)
+		damage(t, s.folder, selfupdatewire.ResultFile)
+		lost(t, s, s.start(t), selfupdatewire.ResultFile)
+	})
+
+	// The helper had read the plan and has ended the update: its result is told without a wait.
+	t.Run("the plan, beside the helper's result", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", nil)
+		damage(t, s.folder, selfupdatewire.PlanFile)
+		srv := s.start(t)
+		s.clock.AwaitTimer(t, updatePass)
+		writeResult(t, s.folder, helperResult(selfupdatewire.OutcomeUpdated, ""))
+		s.clock.Advance(launch.SuperviseEvery)
+		s.next(t, updatePass)
+		testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+		aside(t, s, selfupdatewire.PlanFile)
+		if got, want := updateRows(t, srv), []string{audit.ActionUpdateStarted, audit.ActionUpdateCompleted}; !slices.Equal(got, want) {
+			t.Errorf("the audit log holds %q, want %q", got, want)
+		}
+	})
+}
+
+// After a rollback the helper can still turn the result into failed, and the server tells that too, for as long as the
+// helper is there (D-36).
+func TestServerFollowsARollback(t *testing.T) {
+	rolledBack := func(t *testing.T, change func(*heldScene)) (*heldScene, *Server) {
+		t.Helper()
+		s := newScene(t, "v0.5.0", change)
+		writeResult(t, s.folder, helperResult(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited))
+		srv := s.start(t)
+		if srv.hold.Held() {
+			t.Fatal("the server holds changes beside a result")
+		}
+		return s, srv
+	}
+	want := []string{audit.ActionUpdateStarted, audit.ActionUpdateRolledBack}
+
+	t.Run("the helper's second word", func(t *testing.T) {
+		s, srv := rolledBack(t, func(s *heldScene) {
+			s.cfg.Containers = append(s.cfg.Containers, dockertest.FakeContainer{
+				ID: strings.Repeat("cd", 32), Names: []string{"/" + helperName}, Image: oldImage, ImageID: oldImage, State: "running",
+				Labels: map[string]string{scanwire.RoleLabel: updatehelper.Role}, Inspect: dockertest.FakeInspect{ImageID: oldImage},
+			})
+		})
+		s.clock.AwaitTimer(t, updatePass)
+		if got := updateRows(t, srv); !slices.Equal(got, want) {
+			t.Fatalf("the audit log holds %q, want %q", got, want)
+		}
+		second := helperResult(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStartFailed)
+		first, _ := readResult(t, s.folder)
+		second.DeliveredAt = first.DeliveredAt
+		writeResult(t, s.folder, second)
+		s.clock.Advance(updatePass)
+		testsupport.Await(t, "the end of the following", srv.update.followed)
+		if got := updateRows(t, srv); !slices.Equal(got, append(slices.Clone(want), audit.ActionUpdateFailed)) {
+			t.Errorf("the audit log holds %q after the second word", got)
+		}
+	})
+
+	t.Run("the helper is gone", func(t *testing.T) {
+		_, srv := rolledBack(t, nil)
+		testsupport.Await(t, "the end of the following", srv.update.followed)
+		if got := updateRows(t, srv); !slices.Equal(got, want) {
+			t.Errorf("the audit log holds %q, want %q", got, want)
+		}
+	})
 }

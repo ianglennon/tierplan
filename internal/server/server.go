@@ -427,6 +427,8 @@ type buildOptions struct {
 	freeBytes func(string) (uint64, error)
 	// updateClock replaces the clock a held server waits and counts by. Only a test of this package sets it.
 	updateClock stackops.Clock
+	// heldStep is called at each step of the end of a hold. Only a test of this package sets it.
+	heldStep func(string)
 	// updateStart is what Build found in the update folder.
 	updateStart updateStart
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
@@ -1874,7 +1876,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
 			socketPath: socketPath, containerID: selfID, clock: updateClock, log: log,
 			deps:    outcome.Deps{Store: st, Audit: aud, Jobs: jobStore, Folder: exchange.Open(info.Path), Log: log},
-			settled: make(chan struct{}), lifted: make(chan struct{}),
+			settled: make(chan struct{}), lifted: make(chan struct{}), followed: make(chan struct{}),
 		},
 		probation: newProbation(info.Path, bo.updateStart, buildinfo.Get().Version, bo.self.ContainerID, log),
 	}

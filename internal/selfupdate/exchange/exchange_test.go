@@ -365,6 +365,33 @@ func TestUnfinished(t *testing.T) {
 	unfinished(t, dir, true, true)
 }
 
+// A file that cannot be read is put aside under another name, where it can still be looked at.
+func TestSetAside(t *testing.T) {
+	dir := t.TempDir()
+	f := exchange.Open(dir)
+	// Nothing to put aside, and no folder.
+	must(t, f.SetAside(selfupdatewire.PlanFile))
+
+	must(t, f.WritePlan(plan("a")))
+	for _, half := range []string{"{", "["} { // the second one takes the first one's place
+		must(t, os.WriteFile(folderPath(dir, selfupdatewire.PlanFile), []byte(half), 0o600))
+		must(t, f.SetAside(selfupdatewire.PlanFile))
+		if _, there, err := f.ReadPlan(); there || err != nil {
+			t.Fatalf("the plan is still there: %v %v", there, err)
+		}
+		kept, err := os.ReadFile(folderPath(dir, selfupdatewire.PlanFile+".unreadable"))
+		must(t, err)
+		if string(kept) != half {
+			t.Errorf("kept %q, want %q", kept, half)
+		}
+	}
+	must(t, f.SetAside(selfupdatewire.PlanFile))
+	must(t, f.Clear())
+	if got := names(t, folderPath(dir)); len(got) != 0 {
+		t.Errorf("after Clear the folder holds %q", got)
+	}
+}
+
 // The names that are frozen are the ones this program uses for its lock, its database and its snapshots (D-66).
 func TestFrozenNamesAreThisProgramsOwn(t *testing.T) {
 	if datadir.LockFile != selfupdatewire.LockFile {

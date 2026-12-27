@@ -187,6 +187,9 @@ func (f *Folder) Clear() error {
 	return nil
 }
 
+// SetAside moves name out of the way.
+func (f *Folder) SetAside(name string) error { return nil }
+
 // Unfinished says whether dataDir holds an update that has not ended: a plan without its result. What cannot be read
 // counts as unfinished and is returned with the error.
 func Unfinished(dataDir string) (bool, error) {
