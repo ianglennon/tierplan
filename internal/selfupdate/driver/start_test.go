@@ -92,12 +92,12 @@ func (g *fakeGate) Drain(ctx context.Context, own int) error {
 }
 
 type fakeJobs struct {
-	r   *recorder
-	hub *jobs.Hub
+	r *recorder
+	*jobs.Hub
 }
 
-func (j fakeJobs) HoldStarts()    { j.r.add("holdstarts"); j.hub.HoldStarts() }
-func (j fakeJobs) ReleaseStarts() { j.r.add("releasestarts"); j.hub.ReleaseStarts() }
+func (j fakeJobs) HoldStarts()    { j.r.add("holdstarts"); j.Hub.HoldStarts() }
+func (j fakeJobs) ReleaseStarts() { j.r.add("releasestarts"); j.Hub.ReleaseStarts() }
 
 type fakeGit struct {
 	r     *recorder
@@ -120,6 +120,8 @@ type fakeReleases struct {
 	targetErr           error
 	verifyErr, fetchErr error
 	verified, fetched   []release.Evidence
+	// onFetch runs while the signatures are read from the registry; an error of it is the registry's.
+	onFetch func(context.Context) error
 }
 
 func (f *fakeReleases) Target(context.Context) (release.Target, error) {
@@ -137,8 +139,16 @@ func (f *fakeReleases) VerifyEvidence(_ context.Context, e release.Evidence) err
 	return f.verifyErr
 }
 
-func (f *fakeReleases) FetchEvidence(_ context.Context, version, digest string) (release.Evidence, error) {
+func (f *fakeReleases) FetchEvidence(ctx context.Context, version, digest string) (release.Evidence, error) {
 	f.r.add("fetch")
+	f.mu.Lock()
+	on := f.onFetch
+	f.mu.Unlock()
+	if on != nil {
+		if err := on(ctx); err != nil {
+			return release.Evidence{}, err
+		}
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	e := release.Evidence{Version: version, Digest: digest, Bundles: [][]byte{[]byte("fetched")}}
@@ -600,7 +610,7 @@ func TestStartVerifiesAgain(t *testing.T) {
 	}
 	save := func(t *testing.T, version, digest string) func(*scene) {
 		return func(s *scene) {
-			if err := exchange.Open(s.dir).SaveSignatures(version, digest, kept); err != nil {
+			if err := exchange.Open(s.dir).SaveSignatures(version, digest, kept, exchange.RunningImage{}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -648,6 +658,35 @@ func TestStartVerifiesAgain(t *testing.T) {
 		}
 		s.nothingChanged(exchange.SignaturesFile)
 	})
+}
+
+// An engine can drop the digest of the running image when its tag moves to a newer one. The download recorded it
+// before it pulled anything, and the start takes it from there.
+func TestStartUsesTheRecordedDigest(t *testing.T) {
+	for _, c := range []struct {
+		name, recordedFor, want string
+	}{
+		{"of the running image", oldImageID, oldDigest},
+		{"of another image", newImageID, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newScene(t)
+			s.engine.Images = images()
+			s.engine.Images[0].RepoDigests = nil
+			s.fake.Reconfigure(s.engine)
+			running := exchange.RunningImage{ID: c.recordedFor, Digest: oldDigest}
+			if err := exchange.Open(s.dir).SaveSignatures("v0.5.1", newDigest, [][]byte{[]byte("kept")}, running); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.driver().Start(context.Background(), s.request()); err != nil {
+				t.Fatal(err)
+			}
+			note, there, err := outcome.Pending(context.Background(), outcome.Deps{Store: s.st})
+			if err != nil || !there || note.From.Digest != c.want {
+				t.Errorf("the note's old digest is %q (%t, %v), want %q", note.From.Digest, there, err, c.want)
+			}
+		})
+	}
 }
 
 func TestStartRequestNamesNoImage(t *testing.T) {

@@ -357,6 +357,15 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	}
 	for _, l := range layers {
 		send(map[string]any{"status": "Downloading", "id": l, "progressDetail": map[string]any{"current": 512, "total": 1024}, "progress": "[=====>]"})
+	}
+	if cfg.PullHalfway != nil {
+		select {
+		case <-cfg.PullHalfway:
+		case <-r.Context().Done():
+			return true
+		}
+	}
+	for _, l := range layers {
 		send(map[string]any{"status": "Downloading", "id": l, "progressDetail": map[string]any{"current": 1024, "total": 1024}, "progress": "[=========>]"})
 		send(map[string]any{"status": "Download complete", "id": l, "progressDetail": map[string]any{"hidecounts": true}})
 		send(map[string]any{"status": "Extracting", "id": l, "progressDetail": map[string]any{"current": 1, "total": 1, "units": "s"}})
@@ -368,11 +377,13 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	}
 	send(map[string]any{"status": "Digest: " + digest})
 	send(map[string]any{"status": "Status: Downloaded newer image for " + full})
+	image := FakeImage{ID: fakeDigest("image:" + full), RepoTags: []string{full}, Size: 2048, Created: time.Now().Unix()}
+	if sep == "@" {
+		// An engine that pulled by a digest knows the image under that digest.
+		image.RepoDigests = []string{full}
+	}
 	f.mu.Lock()
-	f.pulled = append(f.pulled, FakeImage{
-		ID: fakeDigest("image:" + full), RepoTags: []string{full},
-		Size: 2048, Created: time.Now().Unix(),
-	})
+	f.pulled = append(f.pulled, image)
 	f.mu.Unlock()
 	return true
 }

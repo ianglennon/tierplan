@@ -16,6 +16,11 @@ import (
 
 const digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
 
+var running = exchange.RunningImage{
+	ID:     "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+	Digest: "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+}
+
 func TestSignaturesFile(t *testing.T) {
 	// Bytes that are no text: they come back as they went in.
 	bundles := [][]byte{[]byte(`{"mediaType":"x"}`), {0x00, 0xff, 0x0a}}
@@ -26,7 +31,7 @@ func TestSignaturesFile(t *testing.T) {
 		log := &bytes.Buffer{}
 		f := exchange.Open(dir)
 		f.Log = slog.New(slog.NewTextHandler(log, nil))
-		must(t, f.SaveSignatures("v0.5.1", digest, bundles))
+		must(t, f.SaveSignatures("v0.5.1", digest, bundles, running))
 		return dir, f, log
 	}
 	// none holds f to have no signatures for that release, and to say why.
@@ -48,7 +53,7 @@ func TestSignaturesFile(t *testing.T) {
 			if !ok || !slices.EqualFunc(got, bundles, bytes.Equal) {
 				t.Fatalf("read %v (%v), want what was kept", got, ok)
 			}
-			must(t, f.SaveSignatures("v0.5.1", digest, bundles))
+			must(t, f.SaveSignatures("v0.5.1", digest, bundles, running))
 		}
 		if got := mode(t, folderPath(dir, exchange.SignaturesFile)); got != 0o600 {
 			t.Errorf("file mode %o, want 600", got)
@@ -104,7 +109,7 @@ func TestSignaturesFile(t *testing.T) {
 	// What would not be read back is not written.
 	t.Run("too much to keep", func(t *testing.T) {
 		_, f, _ := kept(t)
-		if err := f.SaveSignatures("v0.5.1", digest, [][]byte{make([]byte, 4<<20)}); err == nil {
+		if err := f.SaveSignatures("v0.5.1", digest, [][]byte{make([]byte, 4<<20)}, running); err == nil {
 			t.Error("bundles of more than the limit were written")
 		}
 		if got, ok := f.Signatures("v0.5.1", digest); !ok || !slices.EqualFunc(got, bundles, bytes.Equal) {
@@ -115,9 +120,38 @@ func TestSignaturesFile(t *testing.T) {
 	t.Run("more than the other files may hold", func(t *testing.T) {
 		_, f, _ := kept(t)
 		large := [][]byte{bytes.Repeat([]byte("a"), 2*exchange.MaxFileSize)}
-		must(t, f.SaveSignatures("v0.5.1", digest, large))
+		must(t, f.SaveSignatures("v0.5.1", digest, large, running))
 		if got, ok := f.Signatures("v0.5.1", digest); !ok || !slices.EqualFunc(got, large, bytes.Equal) {
 			t.Errorf("%d bundles read (%v), want the large one", len(got), ok)
 		}
 	})
+}
+
+// The file also keeps the image that ran when the release was downloaded, under the two names a reader of the file
+// knows it by.
+func TestSignaturesRunningImage(t *testing.T) {
+	dir := t.TempDir()
+	f := exchange.Open(dir)
+	f.Log = slog.New(slog.DiscardHandler)
+	if got := f.RunningDigest(running.ID); got != "" {
+		t.Errorf("with no file the digest is %q", got)
+	}
+	must(t, f.SaveSignatures("v0.5.1", digest, [][]byte{[]byte("x")}, running))
+
+	if got := f.RunningDigest(running.ID); got != running.Digest {
+		t.Errorf("RunningDigest = %q, want %q", got, running.Digest)
+	}
+	if got := f.RunningDigest("sha256:" + strings.Repeat("5", 64)); got != "" {
+		t.Errorf("the digest of another image is %q", got)
+	}
+	if got := f.RunningDigest(""); got != "" {
+		t.Errorf("the digest of no image is %q", got)
+	}
+	raw, err := os.ReadFile(folderPath(dir, exchange.SignaturesFile))
+	must(t, err)
+	for _, want := range []string{`"oldImageId":"` + running.ID + `"`, `"oldDigest":"` + running.Digest + `"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("the file holds no %s: %s", want, raw)
+		}
+	}
 }

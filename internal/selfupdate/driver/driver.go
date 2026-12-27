@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
@@ -42,10 +43,15 @@ type Gate interface {
 	Lift()
 }
 
-// Jobs is the part of the job hub that stops new work (jobs.Hub).
+// Jobs is the part of the job hub that stops new work and that runs the download (jobs.Hub).
 type Jobs interface {
 	HoldStarts()
 	ReleaseStarts()
+	StartFor(ctx context.Context, spec jobs.Spec, run func(context.Context, *jobs.Reporter)) (jobs.Job, error)
+	Get(id string) (jobs.Job, bool)
+	List(keep func(jobs.Job) bool) []jobs.Job
+	Cancel(id string) error
+	Wait(ctx context.Context, id string) (jobs.Job, error)
 }
 
 // Git is the part of the git service that says when no check of a repository runs any more (gitsync.Service).

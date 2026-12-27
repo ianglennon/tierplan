@@ -23,9 +23,18 @@ type signatures struct {
 	Bundles [][]byte `json:"bundles"`
 }
 
+// RunningImage is the image TierPlan ran when a release was downloaded: its ID and, when the engine had one, its
+// digest.
+type RunningImage struct {
+	ID, Digest string
+}
+
+// RunningDigest is the digest kept for the running image with the ID imageID, empty when none is.
+func (f *Folder) RunningDigest(string) string { return "" }
+
 // SaveSignatures keeps the bundles of the server image of version (v0.5.1) with digest, over what
 // is there.
-func (f *Folder) SaveSignatures(version, digest string, bundles [][]byte) error {
+func (f *Folder) SaveSignatures(version, digest string, bundles [][]byte, running RunningImage) error {
 	raw, err := json.Marshal(signatures{Version: version, Digest: digest, Bundles: bundles})
 	if err != nil {
 		return fmt.Errorf("write %s: %w", SignaturesFile, err)

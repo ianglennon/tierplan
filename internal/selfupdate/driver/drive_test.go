@@ -201,7 +201,7 @@ func TestDriveHandsOver(t *testing.T) {
 		old.WriteResult(selfupdatewire.Result{UpdateID: "u-old", Outcome: selfupdatewire.OutcomeUpdated}),
 		old.WriteReady(selfupdatewire.Ready{UpdateID: "u-old"}),
 		old.WriteRolledBack(selfupdatewire.RolledBack{UpdateID: "u-old"}),
-		old.SaveSignatures("v0.5.1", newDigest, [][]byte{[]byte("kept")}),
+		old.SaveSignatures("v0.5.1", newDigest, [][]byte{[]byte("kept")}, exchange.RunningImage{}),
 	} {
 		if err != nil {
 			t.Fatal(err)

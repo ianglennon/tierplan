@@ -378,6 +378,9 @@ type FakeConfig struct {
 	// PullHold holds every pull, after it is recorded and before it answers, until the
 	// channel is closed or the caller gives up, so a test can look at a pull in progress.
 	PullHold <-chan struct{}
+	// PullHalfway holds every pull that streams layers in its middle, once each layer has said how far half of its
+	// download is, until the channel is closed or the client gives up. A test uses it to look at a pull that runs.
+	PullHalfway <-chan struct{}
 	// ProbeHold holds every /_ping, after it is recorded and before it answers, until the
 	// channel is closed or the request's context ends, so a test can show a target whose first
 	// probe has not finished (an environment that reads online from another target while this
