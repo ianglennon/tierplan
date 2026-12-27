@@ -347,6 +347,30 @@ describe("LastUpdate", () => {
     expect(facts()).toEqual([...ALL, ["Exit code", "1"]]);
   });
 
+  it("tells a person who may not update that the log is for instance admins, and asks for none", async () => {
+    me = READER;
+    await shows(
+      has(result({ outcome: "rolled_back", reason: "exited", dataRestored: true, hasLog: true })),
+    );
+    expect(section().getByText("Only instance admins can see the log.")).toBeTruthy();
+    expect(section().queryByRole("button", { name: "Show the log" })).toBeNull();
+    expect(section().getByText(RESTORED)).toBeTruthy();
+    expect(calls.filter((c) => c.includes("/self-update/log"))).toEqual([]);
+  });
+
+  it("has no log for a good update, and the log under the rest for another end", async () => {
+    await shows(has(result({ hasLog: true })));
+    expect(section().queryByRole("heading", { level: 3 })).toBeNull();
+    stateAnswer = has(result({ outcome: "failed", reason: "exited", hasLog: true }));
+    await act(() => queryClient.invalidateQueries());
+    const h3 = await section().findByRole("heading", { level: 3 });
+    expect(h3.textContent).toBe("Log of the version that failed");
+    const link = section().getByRole("link", { name: GUIDE_TEXT });
+    expect(link.compareDocumentPosition(h3) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(section().getByRole("button", { name: "Show the log" })).toBeTruthy();
+    expect(calls.filter((c) => c.includes("/self-update/log"))).toEqual([]);
+  });
+
   it("wraps a long name, and has a sentence for a reason it does not know", async () => {
     const name = "a".repeat(200);
     await shows(
