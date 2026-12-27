@@ -90,6 +90,25 @@ func (s *scene) item(id string) jobs.Item {
 	return job.Items[0]
 }
 
+// reportsBytes waits until the pull of the job reports bytes, by the events of the job.
+func (s *scene) reportsBytes(id string) {
+	s.t.Helper()
+	job, events, cancel, err := s.hub.Subscribe(testsupport.Context(s.t), id, 0)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer cancel()
+	if job.Items[0].Total > 0 {
+		return
+	}
+	for ev := range events {
+		if ev.Item != nil && ev.Item.Total > 0 {
+			return
+		}
+	}
+	s.t.Fatalf("the events of the job ended with no bytes reported: %+v", s.item(id))
+}
+
 // pulls are the writes the engine got.
 func (s *scene) pulls() []string { return s.fake.Writes() }
 
@@ -151,7 +170,10 @@ func TestDownload(t *testing.T) {
 	fetch := make(chan struct{})
 	fetched := sync.OnceFunc(func() { close(fetch) })
 	defer fetched()
+	asked := make(chan struct{})
+	ask := sync.OnceFunc(func() { close(asked) })
 	s.releases.onFetch = func(ctx context.Context) error {
+		ask()
 		select {
 		case <-fetch:
 			return nil
@@ -162,7 +184,7 @@ func TestDownload(t *testing.T) {
 	d := s.driver()
 
 	id := s.download(d)
-	testsupport.WaitFor(t, "the signature to be asked for", func() bool { return slices.Contains(s.r.list(), "fetch") })
+	testsupport.Await(t, "the signature to be asked for", asked)
 	if it := s.item(id); !reflect.DeepEqual(it.Result, map[string]string{ResultPhase: PhaseSignature}) || it.State != jobs.ItemRunning {
 		t.Errorf("while the signature is checked the item is %+v", it)
 	}
@@ -190,7 +212,7 @@ func TestDownload(t *testing.T) {
 	}()
 	fetched()
 
-	testsupport.WaitFor(t, "the pull to report bytes", func() bool { return s.item(id).Total > 0 })
+	s.reportsBytes(id)
 	if it := s.item(id); it.Result[ResultPhase] != PhaseDownload || it.Current != 1024 || it.Total != 2048 || it.Unit != "bytes" {
 		t.Errorf("while the image is downloaded the item is %+v, want download with 1024 of 2048 bytes", it)
 	}
@@ -336,7 +358,12 @@ func TestDownloadOnce(t *testing.T) {
 	hold := make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
 	defer release()
-	s := downloadScene(t, func(c *dockertest.FakeConfig) { c.PullHold = hold })
+	reached := make(chan struct{})
+	reach := sync.OnceFunc(func() { close(reached) })
+	s := downloadScene(t, func(c *dockertest.FakeConfig) {
+		c.PullHold = hold
+		c.OnWrite = func(string) { reach() }
+	})
 	d := s.driver()
 
 	var wg sync.WaitGroup
@@ -355,7 +382,7 @@ func TestDownloadOnce(t *testing.T) {
 	if err != nil || another != ids[0] {
 		t.Errorf("another admin: %q, %v, want the running job %q", another, err, ids[0])
 	}
-	testsupport.WaitFor(t, "the pull to reach the engine", func() bool { return len(s.pulls()) > 0 })
+	testsupport.Await(t, "the pull to reach the engine", reached)
 	release()
 	if job := s.ended(ids[0]); job.State != jobs.JobDone {
 		t.Errorf("job = %+v", job)
@@ -430,7 +457,7 @@ func TestDownloadCancelled(t *testing.T) {
 		s := downloadScene(t, func(c *dockertest.FakeConfig) { c.PullHalfway = hold })
 		d := s.driver()
 		id := s.download(d)
-		testsupport.WaitFor(t, "the pull to run", func() bool { return s.item(id).Total > 0 })
+		s.reportsBytes(id)
 		cancelled(t, s, d, id)
 		s.reconfigure(func(c *dockertest.FakeConfig) { c.PullHalfway = nil })
 		again(t, s, d, id)
@@ -438,13 +465,15 @@ func TestDownloadCancelled(t *testing.T) {
 
 	t.Run("while the signature is checked", func(t *testing.T) {
 		s := downloadScene(t)
+		asked := make(chan struct{})
 		s.releases.onFetch = func(ctx context.Context) error {
+			close(asked)
 			<-ctx.Done()
 			return ctx.Err()
 		}
 		d := s.driver()
 		id := s.download(d)
-		testsupport.WaitFor(t, "the signature to be asked for", func() bool { return slices.Contains(s.r.list(), "fetch") })
+		testsupport.Await(t, "the signature to be asked for", asked)
 		cancelled(t, s, d, id)
 		if got := s.pulls(); len(got) != 0 {
 			t.Errorf("writes %v, want none", got)
@@ -650,7 +679,7 @@ func TestDownloadInterrupted(t *testing.T) {
 	s.hub = jobs.New(jobs.Options{Store: record})
 	d := s.driver()
 	id := s.download(d)
-	testsupport.WaitFor(t, "the pull to run", func() bool { return s.item(id).Total > 0 })
+	s.reportsBytes(id)
 
 	s.hub.BeginStop()
 	s.hub.Close()

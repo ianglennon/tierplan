@@ -93,13 +93,21 @@ func (u *updatable) downloading(who caller) string {
 	return got.JobID
 }
 
-// pulling waits until the pull of the job reports bytes.
+// pulling waits until the pull of the job reports bytes, by the events of the job.
 func (u *updatable) pulling(id string) {
 	u.t.Helper()
-	testsupport.WaitFor(u.t, "the pull to report bytes", func() bool {
-		job, ok := u.srv.jobs.Get(id)
-		return ok && job.Items[0].Total > 0
-	})
+	job, events, cancel, err := u.srv.jobs.Subscribe(testsupport.Context(u.t), id, 0)
+	check(u.t, err)
+	defer cancel()
+	if job.Items[0].Total > 0 {
+		return
+	}
+	for ev := range events {
+		if ev.Item != nil && ev.Item.Total > 0 {
+			return
+		}
+	}
+	u.t.Fatalf("the events of the job %s ended with no bytes reported", id)
 }
 
 // anotherAdmin makes a second instance admin and signs them in.
