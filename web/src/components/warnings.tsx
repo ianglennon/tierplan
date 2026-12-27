@@ -1997,7 +1997,9 @@ export function HealthBell() {
     else if (release) bellName = t("shell.warnings.noticeUpdateAndRelease");
     else bellName = t("shell.warnings.noticeUpdate");
   } else if (faults > 0) {
-    if (updated) bellName = t("shell.warnings.bellCountAndUpdate", { count: faults });
+    if (updated && release) {
+      bellName = t("shell.warnings.bellCountAndUpdateAndRelease", { count: faults });
+    } else if (updated) bellName = t("shell.warnings.bellCountAndUpdate", { count: faults });
     else if (release) bellName = t("shell.warnings.bellCountAndRelease", { count: faults });
     else bellName = t("shell.warnings.bellCount", { count: faults });
   }

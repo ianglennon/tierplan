@@ -3885,7 +3885,7 @@ describe("HealthBell update outcome", () => {
   it("draws it in its place", async () => {
     items = [release("v0.6.0"), outcome(), { id: "unknown_agents", count: 1 }];
     renderWarnings();
-    await openBell("Warnings, 1 item, and a TierPlan update notice");
+    await openBell("Warnings, 1 item, a TierPlan update notice and a new TierPlan release");
     expect(listed().map(([id]) => id)).toEqual([
       "unknown_agents",
       "update_outcome",
@@ -3923,7 +3923,8 @@ describe("HealthBell update outcome", () => {
     {
       listed: "two warnings, a success and the release",
       list: [...faults(2), outcome(), release("v0.6.0")],
-      name: "Warnings, 2 items, and a TierPlan update notice",
+      // D-IN-03: the new release is named too.
+      name: "Warnings, 2 items, a TierPlan update notice and a new TierPlan release",
       title: "Warnings",
       number: "2",
       colour: AMBER,
