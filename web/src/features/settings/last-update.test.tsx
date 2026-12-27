@@ -13,7 +13,7 @@ import { LastUpdate } from "@/features/settings/last-update";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
-import { settled } from "@/test-settle";
+import { settled, waitUnderFakeClock } from "@/test-settle";
 
 // The "Last update" section of Settings > About (SELF-09; D-41, D-43, D-72; the UI spec's screen 6).
 // The sentences are the UI spec's, written out in full.
@@ -126,7 +126,7 @@ async function serve(input: Request | string): Promise<Response> {
   }
   if (path === "/api/settings/releases") return Response.json(RELEASES);
   if (path === "/api/environments") return Response.json({ items: [] });
-  if (path === "/api/warnings") return Response.json(warnings);
+  if (path === "/api/warnings") return Response.json({ items: warnings });
   if (path === "/third-party-notices.json") return Response.json([]);
   return Response.json({}, { status: 404 });
 }
@@ -312,12 +312,15 @@ describe("LastUpdate", () => {
     { outcome: "failed", reason: "helper_unclaimed" },
     { outcome: "rolled_back", reason: "snapshot_failed" },
     { outcome: "rolled_back", reason: "exited" },
-  ])("never says the data is as before without the server's word ($outcome, $reason)", async (over) => {
-    await shows(has(result(over)));
-    expect(section().getByText(UNSURE)).toBeTruthy();
-    expect(region().textContent).not.toContain(UNCHANGED);
-    expect(region().textContent).not.toContain(RESTORED);
-  });
+  ])(
+    "never says the data is as before without the server's word ($outcome, $reason)",
+    async (over) => {
+      await shows(has(result(over)));
+      expect(section().getByText(UNSURE)).toBeTruthy();
+      expect(region().textContent).not.toContain(UNCHANGED);
+      expect(region().textContent).not.toContain(RESTORED);
+    },
+  );
 
   it("says that the data was put back when the server says so", async () => {
     await shows(has(result({ outcome: "failed", reason: "old_unhealthy", dataRestored: true })));
@@ -326,9 +329,7 @@ describe("LastUpdate", () => {
   });
 
   it("leaves out the rows of facts that the server does not have", async () => {
-    await shows(
-      has(result({ outcome: "failed", reason: "server_stopped", startedBy: null })),
-    );
+    await shows(has(result({ outcome: "failed", reason: "server_stopped", startedBy: null })));
     expect(facts().map(([name]) => name)).toEqual(["From", "To", "Started", "Finished"]);
   });
 
@@ -355,7 +356,9 @@ describe("LastUpdate", () => {
     expect(value.tagName).toBe("DD");
     expect(value.className).toContain("wrap-anywhere");
     expect(value.className).toContain("min-w-0");
-    expect(section().getByText("The update to v0.5.1 failed.").className).toContain("wrap-anywhere");
+    expect(section().getByText("The update to v0.5.1 failed.").className).toContain(
+      "wrap-anywhere",
+    );
     expect(section().getByText(OTHER)).toBeTruthy();
   });
 
@@ -383,7 +386,9 @@ describe("LastUpdate", () => {
     stateAnswer = has(result({ updateId: "up-2" }));
     await tick(5000);
     expect(reads()).toBe(3);
-    expect(section().getByText("TierPlan was updated to v0.5.1.")).toBeTruthy();
+    await waitUnderFakeClock(() =>
+      expect(section().getByText("TierPlan was updated to v0.5.1.")).toBeTruthy(),
+    );
     await tick(60_000);
     expect(reads()).toBe(3);
   });

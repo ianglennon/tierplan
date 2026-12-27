@@ -19,7 +19,8 @@ type Warning = components["schemas"]["WarningBody"];
 
 const KEY = "bell.update";
 
-const LOOKS: Record<OutcomeKind, [typeof CircleCheck, string]> = {
+// The icon of each end and its colour, here and in Last update on About.
+export const OUTCOME_LOOKS: Record<OutcomeKind, [typeof CircleCheck, string]> = {
   updated: [CircleCheck, "text-muted-foreground"],
   rolledBack: [Undo2, "text-status-warning-text"],
   unchanged: [TriangleAlert, "text-status-warning-text"],
@@ -53,7 +54,7 @@ export function UpdateOutcomeItem({
   const sending = useRef(false);
   const [busy, setBusy] = useState(false);
   const kind = outcomeKind(update);
-  const [Icon, colour] = LOOKS[kind];
+  const [Icon, colour] = OUTCOME_LOOKS[kind];
   const versions = { from: update.from, to: update.to };
   const data = dataKey(update);
   // A good update has one thing to add, who started it, and nothing when that is not known.

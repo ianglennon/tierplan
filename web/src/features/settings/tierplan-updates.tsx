@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "@tanstack/react-router";
 import {
   type ReactNode,
   type RefObject,
@@ -39,6 +38,7 @@ import { ReleaseNotes } from "@/features/settings/release-notes";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
 import { UpdateButton, UpdateLine, useUpdateButtonView } from "@/features/settings/update-button";
 import { UpdateDialog } from "@/features/settings/update-dialog";
+import { useArrival } from "@/features/settings/use-arrival";
 import { useLeaving } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -479,33 +479,6 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   };
 }
 
-// A person who arrives at #tierplan-updates, from the bell or a link, is put on this section: it
-// comes into view and its heading takes the focus. The router tells of every navigation that ended,
-// one to the same address again included. The state is read then, since the bell can know of a
-// release before a page that was open already does. Outside a router there is no address to arrive by.
-function useArrival(
-  section: RefObject<HTMLElement | null>,
-  heading: RefObject<HTMLHeadingElement | null>,
-) {
-  const router = useRouter({ warn: false });
-  const client = useQueryClient();
-  useEffect(() => {
-    if (!router) return;
-    const arrive = () => {
-      if (router.state.location.hash !== ANCHOR) return;
-      section.current?.scrollIntoView({ block: "start" });
-      heading.current?.focus({ preventScroll: true });
-      // A read that is out already, as on a first load, is not sent twice.
-      void client.invalidateQueries(
-        { queryKey: releasesQuery.queryKey, exact: true },
-        { cancelRefetch: false },
-      );
-    };
-    arrive();
-    return router.subscribe("onResolved", arrive);
-  }, [router, client, section, heading]);
-}
-
 // The "TierPlan updates" section of Settings > About (REL-04, D-22): whether a newer TierPlan is on
 // offer, and what an instance admin can do about it (D-25). The heading and the description depend
 // on no request, so a hash link lands on them on first paint.
@@ -514,7 +487,7 @@ export function TierPlanUpdates() {
   const canWrite = usePermission("settings.write");
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  useArrival(section, heading);
+  useArrival(ANCHOR, releasesQuery.queryKey, section, heading);
   const releases = useQuery(releasesQuery);
   const updateButton = useRef<HTMLButtonElement>(null);
   // The version stays after the dialog closed, for the moment it takes to leave the page.

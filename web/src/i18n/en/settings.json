@@ -380,6 +380,21 @@
           "notStarted": "The update didn't start. Nothing was changed."
         }
       },
+      "lastUpdate": {
+        "heading": "Last update",
+        "description": "How the most recent one-click update ended.",
+        "loading": "Loading the last update…",
+        "loadFailed": "Couldn't load the last update.",
+        "retry": "Try again",
+        "running": "An update to {{to}} is in progress.",
+        "never": "No one-click update has run on this server yet.",
+        "from": "From",
+        "to": "To",
+        "startedBy": "Started by",
+        "started": "Started",
+        "finished": "Finished",
+        "exitCode": "Exit code"
+      },
       "install": {
         "heading": "How TierPlan was installed",
         "description": "Read from TierPlan's own container. Nothing on the host is changed.",

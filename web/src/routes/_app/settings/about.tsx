@@ -18,6 +18,7 @@ import {
 import { fetchVersion } from "@/components/version-footer";
 import { LoadFailed, linkClass } from "@/features/settings/about-shared";
 import { InstallShape } from "@/features/settings/install-shape";
+import { LastUpdate } from "@/features/settings/last-update";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import { UpdateReadiness } from "@/features/settings/update-readiness";
 import { useSelfUpdateRefresh } from "@/features/settings/use-self-update-refresh";
@@ -258,8 +259,8 @@ function VulnerabilityData() {
 }
 
 // Settings > About (D-60, D-61, PLAT-05): the exact build, its licence, where the
-// source is, whether a newer TierPlan is on offer, how this TierPlan was installed
-// and what would stop an update now (D-24), and every third-party notice. Anyone with
+// source is, whether a newer TierPlan is on offer, how the last update ended (D-41),
+// how this TierPlan was installed and what would stop an update now (D-24), and every third-party notice. Anyone with
 // settings access can read it.
 function AboutTab() {
   const t = useT();
@@ -272,6 +273,7 @@ function AboutTab() {
     <div className="flex flex-col gap-8">
       <Build />
       <TierPlanUpdates />
+      <LastUpdate />
       <InstallShape />
       <UpdateReadiness />
       <VulnerabilityData />

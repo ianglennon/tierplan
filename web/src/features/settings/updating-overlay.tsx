@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Spinner } from "@/components/ui/spinner";
 import { hideUpdatingBanner } from "@/components/updating-banner";
 import { useBlockUnload, useModalCover } from "@/features/backup/restoring-overlay";
+import { UNFINISHED_GUIDE } from "@/features/settings/about-shared";
 import {
   nextWatch,
   PROBE_EVERY_MS,
@@ -39,11 +40,6 @@ import { usePauseState } from "@/lib/updating";
 const KEY = "settings.about.update.waiting";
 
 const LAST_UPDATE = "/settings/about#last-update";
-
-declare const __TIERPLAN_SOURCE_URL__: string;
-
-// The heading that the project's upgrade guide has for this. The link works with TierPlan down.
-const GUIDE = `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md#if-a-one-click-update-does-not-finish`;
 
 // focusUpdatingCard puts the focus on the waiting screen, if it is drawn, and says whether it did.
 // The dialog that closes as the screen appears gives the focus to it. Something in the screen that
@@ -298,7 +294,7 @@ function Waiting({ watched }: { watched: WatchedUpdate }) {
             )}
             {words.guide ? (
               <a
-                href={GUIDE}
+                href={UNFINISHED_GUIDE}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="self-start rounded-sm text-sm underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
