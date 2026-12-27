@@ -112,7 +112,7 @@ type ReadinessRolledBackBody struct {
 // ReadinessBusyBody is how much of one kind of work is in progress. It has no field for the name of an environment, a
 // stack or a person, and gets none: who may read this may not be allowed to see them (D-20).
 type ReadinessBusyBody struct {
-	Kind  string `json:"kind" doc:"job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock"`
+	Kind  string `json:"kind" doc:"job, operation_lock, restore, backup, acme_order or agent_update. One task can be counted as a job and as an operation_lock"`
 	Count int    `json:"count" doc:"How many of the kind are in progress, at least 1; a pending restore is one"`
 }
 

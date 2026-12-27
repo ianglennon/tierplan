@@ -138,7 +138,9 @@ time you choose (UTC) and keeps the newest N, 7 by default.
   the backups. That is a risk you accept by turning the schedule on. Use a passphrase that you do
   not use anywhere else.
 - A failed scheduled backup raises an item in the header bell for instance admins ("The scheduled
-  backup failed"), with the reason and when the last good one was.
+  backup failed"), with the reason and when the last good one was. A backup that was cut off because
+  TierPlan stopped counts as failed too, from the next start on. It is not made again before its next
+  time.
 
 ## Restoring
 

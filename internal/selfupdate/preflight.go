@@ -84,6 +84,7 @@ const (
 	BusyJob           BusyKind = "job"
 	BusyOperationLock BusyKind = "operation_lock"
 	BusyRestore       BusyKind = "restore"
+	BusyBackup        BusyKind = "backup"
 	BusyACMEOrder     BusyKind = "acme_order"
 	BusyAgentUpdate   BusyKind = "agent_update"
 )

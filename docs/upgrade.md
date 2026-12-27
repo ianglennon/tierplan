@@ -521,7 +521,7 @@ Reading them changes nothing on the host
 | --- | --- | --- |
 | `socket` | TierPlan can write to the Docker socket, the engine answers, and every kind of call an update makes gets through | Give TierPlan's user the socket's group (`TIERPLAN_DOCKER_GID`), mount the socket or set `DOCKER_HOST`, or check that Docker runs. A socket proxy has to let through creating, starting, stopping, restarting, renaming, updating and removing containers, running a command in one, and connecting one to a network |
 | `space` | The volume of the data directory has enough room free | Free up space there, or make the volume larger |
-| `idle` | No job, change to a stack or environment, restore, certificate order or agent update is in progress | Wait for it to finish. Starting or stopping a container is not counted |
+| `idle` | No job, change to a stack or environment, restore, scheduled backup, certificate order or agent update is in progress | Wait for it to finish. Starting or stopping a container is not counted |
 | `verified` | The offered release is verified | Choose **Check now** under **TierPlan updates**. With no release on offer it cannot be checked |
 | `pulled` | The host TierPlan runs on has the image with exactly the verified digest. A tag alone does not count | Choose **Download** in the update dialog. For an install the button does not work with, run the `docker pull` command About shows, on that host (on a swarm, on TierPlan's node) |
 

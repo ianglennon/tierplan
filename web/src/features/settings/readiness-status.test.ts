@@ -516,6 +516,7 @@ describe("update readiness: work in progress", () => {
     ["operation_lock", 3, "3 changes to stacks or environments"],
     ["restore", 1, "A restore"],
     ["restore", 2, "A restore"],
+    ["backup", 1, "A scheduled backup"],
     ["acme_order", 1, "1 certificate order"],
     ["acme_order", 2, "2 certificate orders"],
     ["agent_update", 1, "1 agent update"],

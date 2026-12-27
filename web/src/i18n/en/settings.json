@@ -722,6 +722,7 @@
               "operation_lock_one": "1 change to a stack or environment",
               "operation_lock_other": "{{count}} changes to stacks or environments",
               "restore": "A restore",
+              "backup": "A scheduled backup",
               "acme_order_one": "1 certificate order",
               "acme_order_other": "{{count}} certificate orders",
               "agent_update_one": "1 agent update",

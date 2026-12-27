@@ -1648,7 +1648,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		log.Warn("release check: the skip of an installed release was not removed", "error", err)
 	}
 	selfUpdate := buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
-		return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
+		return busyNow(jobHub, stackLocks, inflight, updater, backups, restart, &restoreApplying, info.Path, log)
 	}, log)
 	// What starts a one-click update of this server, and carries it on once the server has closed.
 	updateDriver := buildUpdateDriver(driver.Options{

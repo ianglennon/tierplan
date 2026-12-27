@@ -45,6 +45,7 @@ func WithFreeBytes(f func(string) (uint64, error)) Option {
 //   - A held operation lock is operation_lock, and an agent update or removal that is not answered is agent_update.
 //   - A change of several steps that takes no lock and is no job counts as operation_lock too: a rotation, a service
 //     created or changed with its objects, and a drain that moves the virtual IP first (inflight).
+//   - A scheduled backup that is being made is backup: it is neither a job nor under a lock, and is not made up for.
 //   - A restore being applied, a running restore job, a requested restart and a restore marker are one restore, not
 //     four. A marker that cannot be read is still a pending restore.
 //
@@ -52,7 +53,7 @@ func WithFreeBytes(f func(string) (uint64, error)) Option {
 // checks, open shells and logs, and the periodic vulnerability scans (D-47; a scan that a person started is a job). A
 // run across environments is counted by the jobs it starts. A change that is one request to an engine, such as a scale,
 // a restart of a container or the removal of a secret, is not counted either: the engine sees it through.
-func busyNow(jobHub *jobs.Hub, locks *stackops.Locks, inflight *stackops.Inflight, updater *agents.Updater, restart *restarter, applying *atomic.Bool, dataDir string, log *slog.Logger) []selfupdate.Busy {
+func busyNow(jobHub *jobs.Hub, locks *stackops.Locks, inflight *stackops.Inflight, updater *agents.Updater, backups *backup.Scheduler, restart *restarter, applying *atomic.Bool, dataDir string, log *slog.Logger) []selfupdate.Busy {
 	running, orders, restoring := 0, 0, applying.Load() || restart.pending()
 	for _, j := range jobHub.List(func(j jobs.Job) bool { return !j.Finished() }) {
 		switch j.Kind {
@@ -73,11 +74,17 @@ func busyNow(jobHub *jobs.Hub, locks *stackops.Locks, inflight *stackops.Infligh
 		restores = 1
 	}
 
+	scheduled := 0
+	if backups.Running() {
+		scheduled = 1
+	}
+
 	var busy []selfupdate.Busy
 	for _, b := range []selfupdate.Busy{
 		{Kind: selfupdate.BusyJob, Count: running},
 		{Kind: selfupdate.BusyOperationLock, Count: locks.Count() + inflight.Count()},
 		{Kind: selfupdate.BusyRestore, Count: restores},
+		{Kind: selfupdate.BusyBackup, Count: scheduled},
 		{Kind: selfupdate.BusyACMEOrder, Count: orders},
 		{Kind: selfupdate.BusyAgentUpdate, Count: updater.Pending()},
 	} {

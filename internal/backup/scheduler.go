@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,7 +80,13 @@ type Scheduler struct {
 
 	once    sync.Once
 	changed chan struct{}
+	// running is whether a run has begun and not ended, the pause before its second try included.
+	running atomic.Bool
 }
+
+// Running says whether a scheduled backup is being made, or is waiting to try again: one that a stop of the server would
+// cut off.
+func (s *Scheduler) Running() bool { return s.running.Load() }
 
 func (s *Scheduler) init() {
 	s.once.Do(func() {
@@ -123,6 +130,8 @@ type run struct {
 // names. Start it in a goroutine.
 func (s *Scheduler) Run(ctx context.Context) {
 	s.init()
+	defer s.running.Store(false)
+	s.closeCutOff(ctx)
 	var last time.Time // the newest instant a backup was made for
 	var again *run     // a run that found the export slot busy and tries once more
 	for {
@@ -144,10 +153,12 @@ func (s *Scheduler) Run(ctx context.Context) {
 				// The schedule could not be read a minute ago; look again.
 			default:
 				last = due
+				s.running.Store(true)
 				if r := s.begin(ctx, due); r != nil && s.execute(ctx, r, true) {
 					again = r
 				}
 			}
+			s.running.Store(again != nil)
 		}
 	}
 }
@@ -244,6 +255,26 @@ func (s *Scheduler) begin(ctx context.Context, due time.Time) *run {
 	return &run{id: id.String(), due: due}
 }
 
+// cutOff is the reason of a run that ended with the server.
+const cutOff = "TierPlan stopped while the backup was being made"
+
+// closeCutOff records as failed the runs that a server left open when it stopped: their backups are missing, and only a
+// finished run shows on the Backup page and in the bell. Each ends at the time it began, so that one from before a later
+// good run does not take its place as the last.
+func (s *Scheduler) closeCutOff(ctx context.Context) {
+	open, err := s.Store.RQ.ListOpenScheduleRuns(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.Log.Error("scheduled backups: cannot look for runs that were cut off", "error", err)
+		}
+		return
+	}
+	for _, o := range open {
+		began := time.Unix(0, o.StartedAt)
+		s.failed(ctx, &run{id: o.ID, due: began}, fail(stageExport, errors.New(cutOff)), began)
+	}
+}
+
 // execute makes the backup of r and records how it went. With mayRetry, finding
 // the export slot busy records nothing and reports that the run should be tried
 // again; the second time it is a failure like any other.
@@ -251,25 +282,25 @@ func (s *Scheduler) execute(ctx context.Context, r *run, mayRetry bool) (retry b
 	name, size, err := s.backupTo(ctx, r.due)
 	switch {
 	case ctx.Err() != nil:
-		return false // shutting down: the run stays open, as a killed one would
+		return false // shutting down: the run stays open, as a killed one would, and the next start closes it
 	case errors.Is(err, ErrBusy) && mayRetry:
 		s.Log.Warn("scheduled backup: another backup is being prepared, trying again in a minute")
 		return true
 	case err != nil:
-		s.failed(ctx, r, err)
+		s.failed(ctx, r, err, s.Now())
 		return false
 	}
 	s.succeeded(ctx, r, name, size)
 	return false
 }
 
-func (s *Scheduler) finish(ctx context.Context, r *run, ok bool, name string, size int64, reason string) {
+func (s *Scheduler) finish(ctx context.Context, r *run, at time.Time, ok bool, name string, size int64, reason string) {
 	okInt := int64(0)
 	if ok {
 		okInt = 1
 	}
 	if err := s.Store.Q.FinishBackupRun(ctx, sqlc.FinishBackupRunParams{
-		FinishedAt: sql.NullInt64{Int64: s.Now().UTC().UnixNano(), Valid: true},
+		FinishedAt: sql.NullInt64{Int64: at.UTC().UnixNano(), Valid: true},
 		Ok:         okInt, FileName: name, SizeBytes: size, Error: reason, ID: r.id,
 	}); err != nil {
 		s.Log.Error("scheduled backup: cannot record the run's end", "error", err)
@@ -298,10 +329,11 @@ func (s *Scheduler) succeeded(ctx context.Context, r *run, name string, size int
 	if err != nil {
 		s.Log.Error("scheduled backup: cannot remove the oldest backups", "error", err)
 	}
-	s.finish(ctx, r, true, name, size, "")
+	s.finish(ctx, r, s.Now(), true, name, size, "")
 }
 
-func (s *Scheduler) failed(ctx context.Context, r *run, err error) {
+// failed logs, audits and records a run that failed, as ended at the time at.
+func (s *Scheduler) failed(ctx context.Context, r *run, err error, at time.Time) {
 	reason := reasonOf(err)
 	stage := stageExport
 	var se *stageError
@@ -320,7 +352,7 @@ func (s *Scheduler) failed(ctx context.Context, r *run, err error) {
 	}); aerr != nil {
 		s.Log.Error("scheduled backup: cannot audit the failure", "error", aerr)
 	}
-	s.finish(ctx, r, false, "", 0, reason)
+	s.finish(ctx, r, at, false, "", 0, reason)
 }
 
 // targetBackup is the audit target of a backup.

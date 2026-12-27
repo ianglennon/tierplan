@@ -70,6 +70,7 @@ const BUSY_KINDS: readonly string[] = [
   "job",
   "operation_lock",
   "restore",
+  "backup",
   "acme_order",
   "agent_update",
 ];

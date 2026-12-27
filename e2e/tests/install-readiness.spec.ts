@@ -262,6 +262,7 @@ const FAILED = readiness([
       { kind: "job", count: 12 },
       { kind: "operation_lock", count: 3 },
       { kind: "restore", count: 1 },
+      { kind: "backup", count: 1 },
       { kind: "acme_order", count: 2 },
       { kind: "agent_update", count: 40 },
     ],
@@ -556,7 +557,7 @@ test("readiness with every check failed, then all passed, fits", async ({ page }
   const section = readinessSection(page);
   await expect(section).toContainText("Not ready. 5 checks failed.");
   await expect(section.getByRole("listitem").filter({ hasText: /^Failed:/ })).toHaveCount(5);
-  for (const busy of ["12 running jobs", "3 changes to stacks or environments", "A restore"]) {
+  for (const busy of ["12 running jobs", "3 changes to stacks or environments", "A restore", "A scheduled backup"]) {
     await expect(section).toContainText(busy);
   }
   await expect(section).toContainText("2 certificate orders");

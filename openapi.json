@@ -18815,7 +18815,7 @@
             "type": "integer"
           },
           "kind": {
-            "description": "job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock",
+            "description": "job, operation_lock, restore, backup, acme_order or agent_update. One task can be counted as a job and as an operation_lock",
             "type": "string"
           }
         },

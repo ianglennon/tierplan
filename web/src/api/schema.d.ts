@@ -15241,7 +15241,7 @@ export interface components {
              * @description How many of the kind are in progress, at least 1; a pending restore is one
              */
             count: number;
-            /** @description job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock */
+            /** @description job, operation_lock, restore, backup, acme_order or agent_update. One task can be counted as a job and as an operation_lock */
             kind: string;
         };
         ReadinessCheckBody: {
