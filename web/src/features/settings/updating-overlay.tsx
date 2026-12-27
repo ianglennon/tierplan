@@ -46,10 +46,11 @@ declare const __TIERPLAN_SOURCE_URL__: string;
 const GUIDE = `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md#if-a-one-click-update-does-not-finish`;
 
 // focusUpdatingCard puts the focus on the waiting screen, if it is drawn, and says whether it did.
-// The dialog that closes as the screen appears gives the focus to it.
+// The dialog that closes as the screen appears gives the focus to it. Something in the screen that
+// has the focus by then, such as the button of an end that came at once, keeps it.
 export function focusUpdatingCard(): boolean {
   const card = document.querySelector<HTMLElement>("[data-updating-card]");
-  card?.focus();
+  if (card && !card.contains(document.activeElement)) card.focus();
   return card !== null;
 }
 

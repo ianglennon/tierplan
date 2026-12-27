@@ -14,6 +14,7 @@ import {
   type WatchedUpdate,
   watchUpdate,
 } from "@/api/selfupdate";
+import { focusUpdatingCard } from "@/features/settings/updating-overlay";
 import { resetBasePathForTests } from "@/lib/base-path";
 import { resetUpdatingForTests } from "@/lib/updating";
 import { routeTree } from "@/routeTree.gen";
@@ -428,6 +429,9 @@ describe("the waiting screen", () => {
     expect(lines()).toEqual(sentences);
     expect(notes()).toEqual([]);
     expect(buttons()).toEqual(["See what happened"]);
+    expect(document.activeElement?.textContent).toBe("See what happened");
+    // A dialog that closes only now does not take the focus back to the card.
+    expect(focusUpdatingCard()).toBe(true);
     expect(document.activeElement?.textContent).toBe("See what happened");
     expect(said()).toBe(["TierPlan went back to v0.5.0", ...sentences].join(" "));
     expect(guide()).toBeNull();
