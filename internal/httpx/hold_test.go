@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -505,5 +507,41 @@ func TestHoldBeginAtOnce(t *testing.T) {
 		if got := served.Load() + refused.Load(); got != requests {
 			t.Fatalf("round %d: served %d + refused %d, want %d", round, served.Load(), refused.Load(), requests)
 		}
+	}
+}
+
+// A read that a held server refuses says so where the API is described, as every change does in the guide.
+func TestHeldReadsAreDescribedAsHeld(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "openapi.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	described := 0
+	for _, read := range heldReads {
+		get, there := doc.Paths[read.path]["get"]
+		if !there {
+			// A connection of an agent or a shell is not in the description of the API.
+			continue
+		}
+		described++
+		var op struct {
+			Description string `json:"description"`
+		}
+		if err := json.Unmarshal(get, &op); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(op.Description, "503 "+ProblemUpdating) {
+			t.Errorf("GET %s does not say that it answers 503 %s while changes are held", read.path, ProblemUpdating)
+		}
+	}
+	if described < 3 {
+		t.Errorf("%d held reads were looked at, want at least 3", described)
 	}
 }

@@ -409,7 +409,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 			"A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. " +
 			"With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. " +
 			"An answer is true for the moment it was read only. The request changes nothing on a host. " +
-			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
+			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
 	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*ReadinessOutput, error) {
 		if d.SelfUpdate == nil {
