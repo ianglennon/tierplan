@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { api } from "@/api/client";
 import type { GitTreeEntry } from "@/api/git";
+import { UpdatingBanner } from "@/components/updating-banner";
 import { FolderBrowser } from "@/features/git-source/folder-browser";
 import {
   dir,
@@ -21,6 +23,7 @@ import {
   treeOf,
   type World,
 } from "@/features/git-source/test-fixture";
+import { resetUpdatingForTests } from "@/lib/updating";
 
 let world: World;
 let client: ReturnType<typeof newClient>;
@@ -44,6 +47,7 @@ beforeEach(() => {
   };
   client = newClient();
   used = [];
+  resetUpdatingForTests();
   stubFetch(world);
 });
 
@@ -75,6 +79,42 @@ function mount(initial: string | null = null) {
   renderUi(<Harness initial={initial} />, client);
 }
 
+const PAUSED = "Paused while TierPlan is updated.";
+const HEADER = { "X-TierPlan-Updating": "1" };
+const held = () =>
+  Response.json({ type: "updating", status: 503 }, { status: 503, headers: HEADER });
+
+// mountWhileHeld mounts beside the banner of the root layout, which reads everything again when the
+// pause is over. Every answer carries the header until lift is called.
+function mountWhileHeld() {
+  let holding = true;
+  const answer = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) =>
+      new URL(req.url).pathname === "/api/version"
+        ? Response.json(
+            { version: "v0.5.0", display: "v0.5.0" },
+            { headers: holding ? HEADER : {} },
+          )
+        : answer(req),
+    ),
+  );
+  renderUi(
+    <>
+      <UpdatingBanner />
+      <Harness />
+    </>,
+    client,
+  );
+  return async function lift() {
+    holding = false;
+    await act(async () => {
+      await api.GET("/api/version");
+    });
+  };
+}
+
 const open = async (name: string) => {
   fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${name}`) }));
 };
@@ -102,6 +142,22 @@ describe("FolderBrowser", () => {
     fireEvent.click(within(alert).getByRole("button", { name: "Retry loading folders" }));
     expect(await screen.findByRole("button", { name: /^stacks/ })).toBeTruthy();
     expect(calls).toBe(2);
+  });
+
+  it("says that a held folder is paused, and reads it again when the pause is over", async () => {
+    const answer = world.tree;
+    world.tree = held;
+    const lift = mountWhileHeld();
+    expect(await screen.findByText(PAUSED)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Couldn't read homelab at main.")).toBeNull();
+    expect(screen.queryByText("Reading homelab at main…")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+
+    world.tree = answer;
+    await lift();
+    expect(await screen.findByRole("button", { name: /^stacks/ })).toBeTruthy();
+    expect(screen.queryByText(PAUSED)).toBeNull();
   });
 
   it("lists folders first with Has compose file, then files, Submodule and Link rows", async () => {

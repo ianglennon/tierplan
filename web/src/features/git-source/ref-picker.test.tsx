@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { api } from "@/api/client";
 import type { GitRefKind } from "@/api/git";
+import { UpdatingBanner } from "@/components/updating-banner";
 import { RefPicker } from "@/features/git-source/ref-picker";
 import {
   ENV,
@@ -18,6 +20,7 @@ import {
   treeOf,
   type World,
 } from "@/features/git-source/test-fixture";
+import { resetUpdatingForTests } from "@/lib/updating";
 
 let world: World;
 let client: ReturnType<typeof newClient>;
@@ -30,6 +33,7 @@ beforeEach(() => {
   client = newClient();
   changes = [];
   kinds = [];
+  resetUpdatingForTests();
   stubFetch(world);
 });
 
@@ -68,6 +72,42 @@ function mount(props: { kind?: GitRefKind; value?: string } = {}) {
 }
 
 const trigger = (name: string) => screen.findByRole("combobox", { name });
+
+const PAUSED = "Paused while TierPlan is updated.";
+const HEADER = { "X-TierPlan-Updating": "1" };
+const held = () =>
+  Response.json({ type: "updating", status: 503 }, { status: 503, headers: HEADER });
+
+// mountWhileHeld mounts beside the banner of the root layout, which reads everything again when the
+// pause is over. Every answer carries the header until lift is called.
+function mountWhileHeld(props: { kind?: GitRefKind; value?: string } = {}) {
+  let holding = true;
+  const answer = globalThis.fetch;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (req: Request) =>
+      new URL(req.url).pathname === "/api/version"
+        ? Response.json(
+            { version: "v0.5.0", display: "v0.5.0" },
+            { headers: holding ? HEADER : {} },
+          )
+        : answer(req),
+    ),
+  );
+  renderUi(
+    <>
+      <UpdatingBanner />
+      <Harness {...props} />
+    </>,
+    client,
+  );
+  return async function lift() {
+    holding = false;
+    await act(async () => {
+      await api.GET("/api/version");
+    });
+  };
+}
 
 describe("RefPicker", () => {
   it("preselects the default branch and marks it Default in the list", async () => {
@@ -252,6 +292,39 @@ describe("RefPicker", () => {
       expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Tag" })),
     );
     expect(kinds).toEqual(["commit", "tag"]);
+  });
+
+  it("says that a held list of branches is paused, and reads it again when the pause is over", async () => {
+    const answer = world.refs;
+    world.refs = held;
+    const lift = mountWhileHeld();
+    expect(await screen.findByText(PAUSED)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText("Couldn't read branches and tags of homelab.")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+
+    world.refs = answer;
+    await lift();
+    expect(await trigger("Branch")).toBeTruthy();
+    expect(screen.queryByText(PAUSED)).toBeNull();
+  });
+
+  it("says it once when the list and the ref's place are both held", async () => {
+    world.refs = held;
+    world.tree = held;
+    mountWhileHeld({ value: "main" });
+    await waitFor(() => expect(world.sent.some((s) => s.path.endsWith("/tree"))).toBe(true));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.getAllByText(PAUSED)).toHaveLength(1);
+  });
+
+  it("says that a held lookup of a commit is paused", async () => {
+    world.tree = held;
+    const lift = mountWhileHeld({ kind: "commit", value: "abc1234" });
+    expect(await screen.findByText(PAUSED)).toBeTruthy();
+    world.tree = (q) => Response.json(treeOf(q.get("path") ?? "", []));
+    await lift();
+    expect(await screen.findByText(/abc1234 is at/)).toBeTruthy();
   });
 
   it("wraps a long ref name in the trigger and truncates it in the rows", async () => {
