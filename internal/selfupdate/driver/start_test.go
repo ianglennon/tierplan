@@ -494,9 +494,13 @@ func TestStartRefuses(t *testing.T) {
 func TestStartRestartTaken(t *testing.T) {
 	s := newScene(t)
 	s.refuseRestart = true
-	_, err := s.driver().Start(context.Background(), s.request())
+	d := s.driver()
+	_, err := d.Start(context.Background(), s.request())
 	if err == nil {
 		t.Fatal("Start succeeded though no restart follows")
+	}
+	if plan, there := d.Pending(); there {
+		t.Errorf("an update is pending though none follows: %s", plan.UpdateID)
 	}
 	res, there, err := exchange.Open(s.dir).ReadResult()
 	if err != nil || !there || res.Outcome != selfupdatewire.OutcomeFailed ||

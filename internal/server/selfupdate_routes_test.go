@@ -12,21 +12,30 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/release/releasetest"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -417,5 +426,349 @@ func TestStartRoutePasswordStaysOut(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), canary) {
 		t.Error("the log holds the password")
+	}
+}
+
+// recordedServer is a server whose own container answers its inspect as the recorded one of name did, with the data
+// directory of the test in place of the recorded one. A recording of a swarm has its service, with one replica pinned
+// to its manager, and both nodes. change may alter the document or the engine before the server reads them.
+func recordedServer(t *testing.T, name string, change func(*container.InspectResponse, *dockertest.FakeConfig)) (*httptest.Server, *http.Cookie) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "selfupdate", "testdata", name)) //nolint:gosec // G304: a recording of this repository
+	check(t, err)
+	var doc container.InspectResponse
+	check(t, json.Unmarshal(raw, &doc))
+	dir := dataDir(t)
+	cfg := dockertest.FakeConfig{Hostname: "node-1", Version: "29.1.0"}
+	for i := range doc.Mounts {
+		if doc.Mounts[i].Destination == "/data" {
+			doc.Mounts[i].Destination = dir
+		}
+		if doc.Mounts[i].Name != "" {
+			cfg.Volumes = append(cfg.Volumes, dockertest.FakeVolume{Name: doc.Mounts[i].Name, Driver: "local"})
+		}
+	}
+	if id := doc.Config.Labels["com.docker.swarm.service.id"]; id != "" {
+		const manager, worker = "gxi0n6rfp7cfif5ng6jt9efqa", "t3kd346h4klqg4fnqgi3cfj84"
+		cfg.SwarmState, cfg.SwarmControl, cfg.SwarmNodeID = "active", true, manager
+		if doc.Config.Labels["com.docker.swarm.node.id"] == worker {
+			cfg.Hostname, cfg.SwarmControl, cfg.SwarmNodeID = "node-2", false, worker
+		} else {
+			cfg.ServiceRows = []dockertest.FakeService{{
+				ID: id, Name: doc.Config.Labels["com.docker.swarm.service.name"], Replicas: 1, Desired: 1,
+				Constraints: []string{"node.hostname == node-1"},
+			}}
+			cfg.NodeRows = []dockertest.FakeNode{
+				{ID: manager, Hostname: "node-1", Role: "manager"},
+				{ID: worker, Hostname: "node-2", Role: "worker"},
+			}
+		}
+	}
+	if change != nil {
+		change(&doc, &cfg)
+	}
+	cfg.Containers = []dockertest.FakeContainer{{
+		ID: doc.ID, Names: []string{doc.Name}, Image: doc.Config.Image, State: "running",
+		Inspect: dockertest.FakeInspect{Document: &doc},
+	}}
+	fake := dockertest.NewFake(t, cfg)
+	srv, err := Build(t.Context(), testConfig(t, engineEnv(dir, fake)), slog.New(slog.DiscardHandler),
+		append([]Option{WithSelfContainerID(doc.ID)}, noSchedules()...)...)
+	check(t, err)
+	ts := httptest.NewTLSServer(srv.Handler())
+	t.Cleanup(func() {
+		ts.Close()
+		_ = srv.Close()
+	})
+	cookie, _ := signInAdmin(t, srv, ts)
+	return ts, cookie
+}
+
+// selfUpdateNow is the answer of the state route.
+type selfUpdateNow struct {
+	Button     string         `json:"button"`
+	InProgress map[string]any `json:"inProgress"`
+	Last       map[string]any `json:"last"`
+}
+
+func stateOf(t *testing.T, ts *httptest.Server, cookie *http.Cookie) selfUpdateNow {
+	t.Helper()
+	a := send(t, ts.Client(), http.MethodGet, ts.URL+selfUpdatePath, caller{cookie: cookie}, "")
+	var got selfUpdateNow
+	if a.code != http.StatusOK {
+		t.Fatalf("GET %s: %d %s", selfUpdatePath, a.code, a.body)
+	}
+	check(t, json.Unmarshal(a.body, &got))
+	return got
+}
+
+// The server says whether there is a button, so that the page reads no shape and no verdict for itself (D-06, D-09).
+func TestSelfUpdateButton(t *testing.T) {
+	for _, c := range []struct {
+		name, recording, want string
+		change                func(*container.InspectResponse, *dockertest.FakeConfig)
+	}{
+		{"docker run", "docker-run.json", "show", nil},
+		{"compose", "compose.json", "unsupported_shape", nil},
+		{"a swarm service", "swarm-service.json", "unsupported_shape", nil},
+		{"a swarm stack", "swarm-stack.json", "unsupported_shape", nil},
+		{"a swarm worker, which cannot be updated", "swarm-worker.json", "hidden", nil},
+		{"data that is not mounted", "docker-run.json", "hidden", func(doc *container.InspectResponse, _ *dockertest.FakeConfig) {
+			doc.Mounts = nil
+		}},
+		{"a container that cannot be read", "docker-run.json", "hidden", func(_ *container.InspectResponse, cfg *dockertest.FakeConfig) {
+			cfg.FailRead = func(path string) string {
+				if strings.HasPrefix(path, "/containers") {
+					return "the daemon is unwell"
+				}
+				return ""
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			ts, cookie := recordedServer(t, c.recording, c.change)
+			if got := stateOf(t, ts, cookie); got.Button != c.want || got.InProgress != nil || got.Last != nil {
+				t.Errorf("state = %+v, want button %s and nothing else", got, c.want)
+			}
+		})
+	}
+}
+
+// What runs is told from the start of an update to its end: by the old server before it closes, from the plan's file by
+// whichever server answers while there is no result, and not after that.
+func TestSelfUpdateInProgress(t *testing.T) {
+	t.Run("on the old server before it closes", func(t *testing.T) {
+		u := newUpdatable(t)
+		if got := stateOf(t, u.ts, u.cookie); got.InProgress != nil || got.Button != "show" {
+			t.Fatalf("before the start: %+v", got)
+		}
+		a := u.startAs(u.admin(), ownPassword, u.confirmation())
+		var started struct {
+			UpdateID string `json:"updateId"`
+		}
+		check(t, json.Unmarshal(a.body, &started))
+		if a.code != http.StatusAccepted {
+			t.Fatalf("the start: %d %s", a.code, a.body)
+		}
+		if _, there, err := u.folder.ReadPlan(); there || err != nil {
+			t.Fatalf("plan.json %v %v before the server has closed", there, err)
+		}
+		got := stateOf(t, u.ts, u.cookie)
+		if got.Button != "hidden" || got.InProgress["updateId"] != started.UpdateID || got.InProgress["from"] != "v0.3.0" ||
+			got.InProgress["to"] != "v0.4.0" || got.InProgress["startedBy"] != "admin" || got.InProgress["startedAt"] == "" {
+			t.Errorf("after the start: %+v", got)
+		}
+	})
+
+	t.Run("from the files", func(t *testing.T) {
+		srv, ts, admin := installServer(t, slog.New(slog.DiscardHandler))
+		f := exchange.Open(srv.DataDir().Path)
+		plan := probationPlan()
+		check(t, f.WritePlan(plan))
+		want := map[string]any{
+			"updateId": probationID, "from": "v0.5.0", "to": "v0.5.1", "startedAt": "2027-01-02T10:00:00Z", "startedBy": "admin",
+		}
+		if got := stateOf(t, ts, admin); !reflect.DeepEqual(got.InProgress, want) || got.Button != "hidden" || got.Last != nil {
+			t.Errorf("a plan without a result: %+v", got)
+		}
+		// Held, as the new server is until the update has ended.
+		srv.hold.Begin()
+		if got := stateOf(t, ts, admin); !reflect.DeepEqual(got.InProgress, want) {
+			t.Errorf("while held: %+v", got)
+		}
+		srv.hold.Lift()
+
+		// A result of an earlier update does not end this one.
+		res := selfupdatewire.Result{
+			UpdateID: "0199b7c2-1111-7000-8000-00000000ffff", Outcome: selfupdatewire.OutcomeUpdated,
+			By: selfupdatewire.PartyHelper, Step: selfupdatewire.StepUpdated, From: plan.From, To: plan.To, Actor: plan.Actor,
+		}
+		check(t, f.WriteResult(res))
+		if got := stateOf(t, ts, admin); !reflect.DeepEqual(got.InProgress, want) || got.Last == nil {
+			t.Errorf("with an earlier result: %+v", got)
+		}
+		res.UpdateID = probationID
+		check(t, f.WriteResult(res))
+		if got := stateOf(t, ts, admin); got.InProgress != nil || got.Last["updateId"] != probationID {
+			t.Errorf("with its result: %+v", got)
+		}
+
+		// A person that the plan does not name is nobody, not an empty name.
+		plan.UpdateID, plan.Actor = "0199b7c2-1111-7000-8000-00000000eeee", selfupdatewire.Actor{}
+		check(t, f.WritePlan(plan))
+		if got := stateOf(t, ts, admin); got.InProgress["updateId"] != plan.UpdateID || got.InProgress["startedBy"] != nil {
+			t.Errorf("a plan without a person: %+v", got)
+		} else if _, there := got.InProgress["startedBy"]; !there {
+			t.Error("startedBy is left out")
+		}
+
+		// What cannot be read is never "no update".
+		check(t, os.WriteFile(f.Path(selfupdatewire.PlanFile), []byte(`{`), 0o600))
+		if a := send(t, ts.Client(), http.MethodGet, ts.URL+selfUpdatePath, caller{cookie: admin}, ""); a.code != http.StatusInternalServerError {
+			t.Errorf("a plan that cannot be read: %d %s, want 500", a.code, a.body)
+		}
+	})
+}
+
+// Every outcome is told with everything the page needs, and nothing that the file does not know is made up (D-42, D-74).
+func TestSelfUpdateLast(t *testing.T) {
+	srv, ts, admin := installServer(t, slog.New(slog.DiscardHandler))
+	f := exchange.Open(srv.DataDir().Path)
+	started, finished := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC), time.Date(2027, 1, 2, 10, 2, 0, 0, time.UTC)
+	code := 3
+	base := selfupdatewire.Result{
+		UpdateID: probationID, By: selfupdatewire.PartyHelper, From: probationPlan().From, To: probationPlan().To,
+		StartedAt: started, FinishedAt: finished,
+	}
+	for _, c := range []struct {
+		name   string
+		change func(*selfupdatewire.Result)
+		want   map[string]any
+	}{
+		{"updated", func(r *selfupdatewire.Result) {
+			r.Outcome, r.Step, r.Actor = selfupdatewire.OutcomeUpdated, selfupdatewire.StepUpdated, probationPlan().Actor
+		}, map[string]any{"outcome": "updated", "reason": "", "startedBy": "admin", "nothingChanged": false, "dataRestored": false, "exitCode": nil}},
+		{"rolled back", func(r *selfupdatewire.Result) {
+			r.Outcome, r.Reason, r.DataRestored, r.ExitCode = selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited, true, &code
+			r.Actor = probationPlan().Actor
+		}, map[string]any{"outcome": "rolled_back", "reason": "exited", "startedBy": "admin", "nothingChanged": false, "dataRestored": true, "exitCode": float64(3)}},
+		{"a state that changed, of which nothing is known", func(r *selfupdatewire.Result) {
+			r.Outcome, r.Reason, r.By = selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStateChanged, selfupdatewire.PartyServer
+		}, map[string]any{"outcome": "failed", "reason": "state_changed", "startedBy": nil, "nothingChanged": false, "dataRestored": false, "exitCode": nil}},
+	} {
+		res := base
+		c.change(&res)
+		check(t, f.WriteResult(res))
+		for k, v := range map[string]any{
+			"updateId": probationID, "from": "v0.5.0", "to": "v0.5.1",
+			"startedAt": "2027-01-02T10:00:00Z", "finishedAt": "2027-01-02T10:02:00Z", "hasLog": false,
+		} {
+			c.want[k] = v
+		}
+		if got := stateOf(t, ts, admin); !reflect.DeepEqual(got.Last, c.want) || got.InProgress != nil {
+			t.Errorf("%s: last = %v, want %v", c.name, got.Last, c.want)
+		}
+	}
+}
+
+// readinessNow is what the page starts an update with.
+type readinessNow struct {
+	Confirmation *string `json:"confirmation"`
+	NoTarget     string  `json:"noTarget"`
+	Target       *struct {
+		Version    string          `json:"version"`
+		Image      string          `json:"image"`
+		RolledBack json.RawMessage `json:"rolledBack"`
+	} `json:"target"`
+}
+
+// confirmed is the confirmation of the answer.
+func (r readinessNow) confirmed() string { return *r.Confirmation }
+
+func (u *updatable) readiness() readinessNow {
+	u.t.Helper()
+	a := send(u.t, u.ts.Client(), http.MethodGet, u.ts.URL+readinessPath, u.admin(), "")
+	var got readinessNow
+	if a.code != http.StatusOK {
+		u.t.Fatalf("GET %s: %d %s", readinessPath, a.code, a.body)
+	}
+	check(u.t, json.Unmarshal(a.body, &got))
+	if got.Confirmation == nil {
+		u.t.Fatalf("GET %s has no confirmation: %s", readinessPath, a.body)
+	}
+	return got
+}
+
+// The readiness answer gives out the value the start is confirmed with, for the release it names (D-02, D-05).
+func TestReadinessConfirmation(t *testing.T) {
+	u := newUpdatable(t)
+	digest := releasetest.Refs()[release.ServerRepository]["0.4.0"]
+	first := u.readiness()
+	if first.Target == nil || first.Target.Version != "v0.4.0" || first.Target.Image != release.ServerRepository+":0.4.0@"+digest {
+		t.Fatalf("target = %+v", first.Target)
+	}
+	if *first.Confirmation == "" || *first.Confirmation != u.confirmation() || u.readiness().confirmed() != *first.Confirmation {
+		t.Errorf("confirmation = %q", *first.Confirmation)
+	}
+	if string(first.Target.RolledBack) != "null" {
+		t.Errorf("rolledBack = %s, want null", first.Target.RolledBack)
+	}
+
+	at := time.Date(2027, 1, 1, 9, 30, 0, 0, time.UTC)
+	rolledBack := func(version string, reason selfupdatewire.Reason) string {
+		t.Helper()
+		check(t, u.folder.WriteRolledBack(selfupdatewire.RolledBack{UpdateID: probationID, Versions: []selfupdatewire.RolledBackVersion{
+			{Version: version, Digest: digest, At: at, Reason: reason},
+		}}))
+		return string(u.readiness().Target.RolledBack)
+	}
+	for _, c := range []struct {
+		version string
+		reason  selfupdatewire.Reason
+		want    string
+	}{
+		{"v0.4.0", selfupdatewire.ReasonUnhealthy, `{"at":"2027-01-01T09:30:00Z","reason":"unhealthy"}`},
+		{"v0.4.0", "of_a_later_version", `{"at":"2027-01-01T09:30:00Z","reason":"unknown"}`},
+		{"v0.3.9", selfupdatewire.ReasonUnhealthy, `null`},
+	} {
+		if got := rolledBack(c.version, c.reason); got != c.want {
+			t.Errorf("rolled-back.json with %s %s: rolledBack = %s, want %s", c.version, c.reason, got, c.want)
+		}
+	}
+	// A list that cannot be read takes no answer away: it is a warning on the page, not a check.
+	check(t, os.WriteFile(u.folder.Path(selfupdatewire.RolledBackFile), []byte(`{`), 0o600))
+	if got := u.readiness(); string(got.Target.RolledBack) != "null" || got.confirmed() != *first.Confirmation {
+		t.Errorf("an unreadable list: %+v", got.Target)
+	}
+	check(t, os.Remove(u.folder.Path(selfupdatewire.RolledBackFile)))
+
+	// Another digest under the same version is another offer: the value of the old one starts nothing.
+	other := "sha256:" + strings.Repeat("5", 64)
+	_, err := u.srv.Store().Write.ExecContext(t.Context(), `UPDATE release_versions SET server_digest = ? WHERE version = 'v0.4.0'`, other)
+	check(t, err)
+	changed := u.readiness()
+	if changed.confirmed() == *first.Confirmation || changed.Target.Image != release.ServerRepository+":0.4.0@"+other {
+		t.Errorf("after the digest changed: %+v", changed.Target)
+	}
+	a := u.startAs(u.admin(), ownPassword, *first.Confirmation)
+	if typ, _ := a.problem(t); a.code != http.StatusConflict || typ != "offer_changed" {
+		t.Errorf("the old value: %d %s, want 409 offer_changed", a.code, a.body)
+	}
+	_, err = u.srv.Store().Write.ExecContext(t.Context(), `UPDATE release_versions SET server_digest = ? WHERE version = 'v0.4.0'`, digest)
+	check(t, err)
+
+	// The start takes what the answer gave.
+	if a := u.startAs(u.admin(), ownPassword, u.readiness().confirmed()); a.code != http.StatusAccepted {
+		t.Errorf("the start with the value of the answer: %d %s", a.code, a.body)
+	}
+
+	t.Run("with nothing on offer", func(t *testing.T) {
+		_, ts, admin := installServer(t, slog.New(slog.DiscardHandler))
+		a := send(t, ts.Client(), http.MethodGet, ts.URL+readinessPath, caller{cookie: admin}, "")
+		var got readinessNow
+		check(t, json.Unmarshal(a.body, &got))
+		if a.code != http.StatusOK || got.Target != nil || got.Confirmation == nil || *got.Confirmation != "" {
+			t.Errorf("GET %s: %d %s, want no target and an empty confirmation", readinessPath, a.code, a.body)
+		}
+	})
+}
+
+// A page that waits for an update reads the state from a server that holds every change. The readiness checks ask the
+// engine to create something, so a held server does not make them.
+func TestSelfUpdateStateWhileHeld(t *testing.T) {
+	srv, ts, admin := installServer(t, slog.New(slog.DiscardHandler))
+	check(t, exchange.Open(srv.DataDir().Path).WritePlan(probationPlan()))
+	srv.hold.Begin()
+	t.Cleanup(srv.hold.Lift)
+
+	a := send(t, ts.Client(), http.MethodGet, ts.URL+selfUpdatePath, caller{cookie: admin}, "")
+	var got selfUpdateNow
+	check(t, json.Unmarshal(a.body, &got))
+	if a.code != http.StatusOK || a.header.Get(httpx.UpdatingHeader) != "1" || got.InProgress["updateId"] != probationID || got.Button != "hidden" {
+		t.Errorf("the state: %d %v %s", a.code, a.header, a.body)
+	}
+	a = send(t, ts.Client(), http.MethodGet, ts.URL+readinessPath, caller{cookie: admin}, "")
+	if typ, _ := a.problem(t); a.code != http.StatusServiceUnavailable || typ != httpx.ProblemUpdating {
+		t.Errorf("the readiness: %d %s, want 503 updating", a.code, a.body)
 	}
 }

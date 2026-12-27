@@ -43,6 +43,10 @@ func (s *fakeUpdateStarter) Start(_ context.Context, req driver.Request) (driver
 	return s.started, nil
 }
 
+func (s *fakeUpdateStarter) Pending() (selfupdatewire.Plan, bool) {
+	return selfupdatewire.Plan{}, false
+}
+
 func (s *fakeUpdateStarter) requests() []driver.Request {
 	s.mu.Lock()
 	defer s.mu.Unlock()

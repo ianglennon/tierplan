@@ -21,6 +21,8 @@ import (
 // UpdateStarter is what starts a one-click update of TierPlan (driver.Driver).
 type UpdateStarter interface {
 	Start(ctx context.Context, req driver.Request) (driver.Started, error)
+	// Pending is the plan of an update that has begun in this process. Until the server has closed, no file says it.
+	Pending() (selfupdatewire.Plan, bool)
 }
 
 // StartSelfUpdateBody is all a caller says to start an update. It names no version and no image: what runs is what is

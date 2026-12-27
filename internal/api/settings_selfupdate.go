@@ -97,6 +97,15 @@ type SelfInstallOutput struct {
 type ReadinessTargetBody struct {
 	Version string `json:"version" doc:"The release to move to, with its v"`
 	Skipped bool   `json:"skipped" doc:"True when an admin skipped this version"`
+	Image   string `json:"image" doc:"The reference of the release's server image, with its tag and verified digest; empty while the release is not verified"`
+	// RolledBack is a warning and not a check: the same release can be started again.
+	RolledBack Nullable[ReadinessRolledBackBody] `json:"rolledBack" doc:"That an update to this version was rolled back here before, when and why; null when none was, and when that cannot be read"`
+}
+
+// ReadinessRolledBackBody is that a version was rolled back.
+type ReadinessRolledBackBody struct {
+	At     time.Time `json:"at"`
+	Reason string    `json:"reason" doc:"As reason of the last update, or unknown for one that this version does not know"`
 }
 
 // ReadinessBusyBody is how much of one kind of work is in progress. It has no field for the name of an environment, a
@@ -126,6 +135,8 @@ type ReadinessBody struct {
 	Target     Nullable[ReadinessTargetBody] `json:"target" doc:"The release the checks are about; null when there is none to move to or it could not be read"`
 	NoTarget   string                        `json:"noTarget" doc:"Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable"`
 	Checks     []ReadinessCheckBody          `json:"checks" nullable:"false" doc:"All five checks, the passed ones too, in the order socket, space, idle, verified, pulled"`
+	// Confirmation ties a start to the release the person saw.
+	Confirmation string `json:"confirmation" doc:"What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again"`
 }
 
 // ReadinessOutput wraps ReadinessBody for huma.
@@ -143,16 +154,27 @@ type SelfUpdateLastBody struct {
 	Reason         string    `json:"reason" doc:"Why the outcome is not updated; empty for updated. snapshot_failed, helper_unclaimed, server_stopped, stop_failed, create_failed, connect_failed, config_differs, start_failed, exited, restarted, unhealthy, ready_timeout, restore_failed, old_unhealthy, state_changed, or unknown for one that this version does not know"`
 	From           string    `json:"from" doc:"The version before the update, with its v"`
 	To             string    `json:"to" doc:"The version the update was to, with its v"`
-	StartedBy      string    `json:"startedBy" doc:"The user name of who started the update"`
+	StartedBy      *string   `json:"startedBy" nullable:"true" doc:"The user name of who started the update; null when the files of the update do not name one"`
 	StartedAt      time.Time `json:"startedAt"`
 	FinishedAt     time.Time `json:"finishedAt"`
 	ExitCode       *int      `json:"exitCode" nullable:"true" doc:"The exit code of the version that failed; null when there is none"`
 	HasLog         bool      `json:"hasLog" doc:"True when lines of the log of the version that failed were kept"`
 }
 
+// SelfUpdateRunningBody is an update that has begun and has not ended.
+type SelfUpdateRunningBody struct {
+	UpdateID  string    `json:"updateId" doc:"The update's ID"`
+	From      string    `json:"from" doc:"The version before the update, with its v"`
+	To        string    `json:"to" doc:"The version the update is to, with its v"`
+	StartedAt time.Time `json:"startedAt"`
+	StartedBy *string   `json:"startedBy" nullable:"true" doc:"The user name of who started the update; null when the files of the update do not name one"`
+}
+
 // SelfUpdateBody is the state of updates of TierPlan itself.
 type SelfUpdateBody struct {
-	Last Nullable[SelfUpdateLastBody] `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
+	Button     string                          `json:"button" enum:"show,unsupported_shape,hidden" doc:"Whether there is a button that starts an update: show; unsupported_shape for an install that could be updated but not yet in one click; hidden when the install cannot be updated, when that is not known, and while an update runs"`
+	InProgress Nullable[SelfUpdateRunningBody] `json:"inProgress" doc:"The update that has begun and has not ended; null when none runs"`
+	Last       Nullable[SelfUpdateLastBody]    `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
 }
 
 // SelfUpdateOutput wraps SelfUpdateBody for huma.
@@ -191,7 +213,7 @@ func selfUpdateState(f *exchange.Folder) (SelfUpdateBody, error) {
 	}
 	b.Last = Some(SelfUpdateLastBody{
 		UpdateID: res.UpdateID, Outcome: string(res.Outcome), NothingChanged: res.NothingChanged, DataRestored: res.DataRestored,
-		Reason: knownReason(res.Reason), From: res.From.Version, To: res.To.Version, StartedBy: res.Actor.Name,
+		Reason: knownReason(res.Reason), From: res.From.Version, To: res.To.Version, StartedBy: &res.Actor.Name,
 		StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
 	})
 	return b, nil

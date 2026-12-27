@@ -148,6 +148,11 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	return Started{UpdateID: plan.UpdateID, JobID: plan.JobID, GiveUpAfter: giveUpAfter(plan, d.o.ClaimLimit)}, nil
 }
 
+// Pending is the plan of the update that this driver has begun.
+func (d *Driver) Pending() (selfupdatewire.Plan, bool) {
+	return selfupdatewire.Plan{}, false
+}
+
 // prepare asks everything that can be asked while nothing is held, and returns what of the plan is known then: the
 // install and the server's own container, the offer, the old image, the data volume and the signature.
 func (d *Driver) prepare(ctx context.Context, req Request) (selfupdatewire.Plan, error) {
