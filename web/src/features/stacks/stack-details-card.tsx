@@ -67,7 +67,7 @@ function CopyId({
       timer.current = setTimeout(() => setCopied(false), COPIED_MS);
       return;
     }
-    toastError(t("env.copy.failed"), { asIs: true });
+    toastError(t("env.copy.failed"));
   }
 
   return (

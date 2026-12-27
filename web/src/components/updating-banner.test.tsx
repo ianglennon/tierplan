@@ -2,7 +2,15 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, setCsrfToken } from "@/api/client";
@@ -14,6 +22,7 @@ import {
   UpdatingBanner,
 } from "@/components/updating-banner";
 import "@/i18n";
+import common from "@/i18n/en/common.json";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastErrorWithAction } from "@/lib/toast";
 import { resetUpdatingForTests } from "@/lib/updating";
@@ -21,7 +30,9 @@ import { waitUnderFakeClock } from "@/test-settle";
 
 const PAUSED = "TierPlan is being updated, changes are paused.";
 const SILENT = "TierPlan isn't answering.";
-const TOAST = "Changes are paused while TierPlan is updated. Nothing was saved.";
+const TOAST = "Changes are paused while TierPlan is updated. This change was refused.";
+// What a general failure reads as while changes are paused: it may be of an earlier request.
+const FAILURE = "TierPlan is being updated, so changes are paused.";
 const OVER = "Changes are no longer paused.";
 const GENERAL = "Something went wrong. Try again.";
 
@@ -97,15 +108,27 @@ async function open() {
   await waitUnderFakeClock(() => expect(client.isFetching()).toBe(0));
 }
 
+// The words a caller passes for a general failure, as it takes them.
+function general(): string {
+  const { result, unmount } = renderHook(() => useT());
+  const words = result.current("common.mutationFailed");
+  unmount();
+  return words;
+}
+
 // A change that is refused, and the caller that then reports its own general failure.
 async function refusedChange() {
   await act(async () => {
     const { response } = await api.POST("/api/auth/logout");
     expect(response.status).toBe(503);
-    toastError(GENERAL);
   });
+  // Taken outside act, which would leave the hook unrendered.
+  const words = general();
+  act(() => toastError(words));
   await advance(50);
 }
+
+const toastTexts = () => toasts().map((toast) => toast.textContent);
 
 // A read that any page makes; while held it carries the header.
 async function read() {
@@ -251,12 +274,12 @@ describe("the banner", () => {
 });
 
 describe("a refused change", () => {
-  it("gives one toast with the paused sentence, although the caller reports its own failure", async () => {
+  it("gives one toast, although the caller reports its own general failure", async () => {
     await open();
     server.held = true;
     await refusedChange();
     await waitUnderFakeClock(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]?.textContent).toBe(TOAST);
+    expect(toastTexts()).toEqual([FAILURE]);
     expect(screen.queryByText(GENERAL)).toBeNull();
   });
 
@@ -264,17 +287,15 @@ describe("a refused change", () => {
     await open();
     server.held = true;
     for (let i = 0; i < 5; i += 1) await refusedChange();
-    act(() => toastErrorWithAction("3 of 5 failed", "Details", () => {}));
     await advance(1000);
-    expect(toasts()).toHaveLength(1);
-    expect(toasts()[0]?.textContent).toBe(TOAST);
+    expect(toastTexts()).toEqual([FAILURE]);
     await advance(20_000);
     await waitUnderFakeClock(() => expect(toasts()).toHaveLength(0));
     await refusedChange();
     await waitUnderFakeClock(() => expect(toasts()).toHaveLength(1));
   });
 
-  it("says it even when the caller says nothing", async () => {
+  it("says that the change was refused when the caller says nothing", async () => {
     await open();
     server.held = true;
     await act(async () => {
@@ -282,17 +303,54 @@ describe("a refused change", () => {
     });
     await advance(50);
     await waitUnderFakeClock(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]?.textContent).toBe(TOAST);
+    expect(toastTexts()).toEqual([TOAST]);
   });
 
-  it("leaves a message that is not about a request as it is", async () => {
+  // D-CR-01: a bulk that the pause cut short, or a job that ended beside it, has something to tell.
+  it("keeps a report with its button beside the toast of the refusal", async () => {
+    const details = vi.fn();
+    await open();
+    server.held = true;
+    await act(async () => {
+      await api.POST("/api/auth/logout");
+    });
+    act(() => toastErrorWithAction("Deleted 20, 20 failed", "Details", details));
+    await advance(50);
+    await waitUnderFakeClock(() => expect(toasts()).toHaveLength(2));
+    expect(screen.getByText("Deleted 20, 20 failed")).toBeTruthy();
+    expect(screen.getByText(TOAST)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    expect(details).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a report without a button, and a failure that names what failed", async () => {
     await open();
     server.held = true;
     await read();
-    act(() => toastError("Copy failed.", { asIs: true }));
+    act(() => toastError("Deleted 2, 1 failed"));
+    act(() => toastError("Deploy of shop failed"));
+    await advance(50);
+    await waitUnderFakeClock(() => expect(toasts()).toHaveLength(2));
+    expect(screen.getByText("Deleted 2, 1 failed")).toBeTruthy();
+    expect(screen.getByText("Deploy of shop failed")).toBeTruthy();
+    expect(screen.queryByText(TOAST)).toBeNull();
+  });
+
+  it("does not say that a change was refused of a failure that no refusal gave", async () => {
+    await open();
+    server.held = true;
+    await read();
+    const words = general();
+    act(() => toastError(words));
     await advance(50);
     await waitUnderFakeClock(() => expect(toasts()).toHaveLength(1));
-    expect(toasts()[0]?.textContent).toBe("Copy failed.");
+    expect(toastTexts()).toEqual([FAILURE]);
+  });
+
+  it("claims in no sentence of the pause that nothing was saved", () => {
+    const sentences = Object.values(common.common.updating);
+    expect(sentences.length).toBeGreaterThan(5);
+    for (const sentence of sentences) expect(sentence).not.toMatch(/nothing was saved/i);
   });
 
   it("reads as the paused sentence where a form draws the general failure, and only while paused", async () => {
@@ -301,7 +359,7 @@ describe("a refused change", () => {
     expect(form()).toBe(GENERAL);
     server.held = true;
     await read();
-    expect(form()).toBe(TOAST);
+    expect(form()).toBe(FAILURE);
     await over();
     expect(form()).toBe(GENERAL);
   });

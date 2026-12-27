@@ -5,7 +5,6 @@ import { createElement } from "react";
 import { toast } from "sonner";
 
 import i18n from "@/i18n";
-import { isPaused } from "@/lib/updating";
 
 // UI-SPEC "Toasts": success lasts 4 seconds and is announced politely, an error
 // lasts 8 seconds and is announced assertively. The sonner region itself is
@@ -34,12 +33,12 @@ export function toastUpdating(
   });
 }
 
-// toastError reports a failure. While changes are paused, a failed request is the pause, so the one
-// sentence about that stands in place of message. A message that is not about a request, a failed
-// copy for one, passes asIs and is drawn as it is.
-export function toastError(message: string, options?: { asIs?: boolean }): void {
-  if (isPaused() && !options?.asIs) {
-    toastUpdating();
+// toastError reports a failure. A general failure, which useT has turned into the pause's sentence,
+// shares the toast of a refused change, so that one request gives one toast. Every other message is
+// drawn as it is, also while changes are paused: it may tell what of a bulk or a job was done.
+export function toastError(message: string): void {
+  if (message === i18n.t("common.updating.general", { ns: "common" })) {
+    toastUpdating(message);
     return;
   }
   toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
@@ -60,10 +59,6 @@ export function toastSuccessWithAction(message: string, label: string, onClick: 
 // toastErrorWithAction is an error toast with one button, such as "Details" on
 // a bulk action that partly failed. It stays as long as any error does.
 export function toastErrorWithAction(message: string, label: string, onClick: () => void): void {
-  if (isPaused()) {
-    toastUpdating();
-    return;
-  }
   toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
     duration: ERROR_TOAST_MS,
     action: { label, onClick },

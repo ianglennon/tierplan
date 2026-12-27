@@ -279,7 +279,7 @@ function TagActions({ tag, repo, digest, envId, onPull }: TagActionsProps) {
 
   async function copy(value: string) {
     if (await copyText(value)) toastSuccess(t("tags.actions.copied", { value }));
-    else toastError(t("tags.actions.copyFailed"), { asIs: true });
+    else toastError(t("tags.actions.copyFailed"));
   }
 
   return (

@@ -298,7 +298,7 @@ describe("SourceCard", () => {
     await chooseBranch("dev");
     fireEvent.click(reviewButton());
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "Couldn't change the source. Changes are paused while TierPlan is updated. Nothing was saved.",
+      "Couldn't change the source. Changes are paused while TierPlan is updated. This change was refused.",
     );
     // The choices stay.
     expect(screen.getByRole("combobox", { name: "Branch" }).textContent).toContain("dev");

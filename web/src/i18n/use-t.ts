@@ -8,15 +8,52 @@ import { isPaused, usePaused } from "@/lib/updating";
 
 type Options = Record<string, unknown>;
 
-// The general failures, which forms draw inside themselves. They are known by their English words,
-// so a new form's sentence is covered without being listed here.
-const GENERAL =
-  /check the TierPlan logs if it keeps happening\.$|^Something went wrong\. Try again\.$/;
-
-function isGeneralFailure(key: string): boolean {
-  const words: unknown = i18n.getResource("en", key.split(".")[0] ?? "", key);
-  return typeof words === "string" && GENERAL.test(words);
-}
+// The general failures, which say only that something went wrong. While changes are paused the reason
+// is taken to be the pause, and one sentence about that stands in their place. They are listed by key,
+// so that a change of wording drops none of them unnoticed; use-t.test.tsx fails for a sentence that
+// sounds general and is not listed.
+export const GENERAL_FAILURES: ReadonlySet<string> = new Set([
+  "actions.refusal.generic",
+  "adminTokens.revoke.failed",
+  "common.mutationFailed",
+  "configs.errors.generic",
+  "git.errors.generic",
+  "images.remove.errors.generic",
+  "install.errors.create",
+  "install.errors.rotate",
+  "networks.errors.generic",
+  "owned.transfer.errors.generic",
+  "secrets.errors.generic",
+  "serviceAccounts.account.errors.deleteFailed",
+  "serviceAccounts.account.errors.disableFailed",
+  "serviceAccounts.account.errors.enableFailed",
+  "serviceAccounts.details.errors.failed",
+  "services.refusal.generic",
+  "services.scale.errors.generic",
+  "sessions.card.failed",
+  "sessions.others.failed",
+  "sessions.revokeFailed",
+  "stackEditor.discard.errors.generic",
+  "stackEditor.save.errors.generic",
+  "teams.create.errors.server",
+  "teams.delete.failed",
+  "teams.general.failed",
+  "teams.members.add.failed",
+  "teams.remove.failed",
+  "teams.userTeams.failed",
+  "tokens.revoke.failed",
+  "tokens.rotate.errors.failed",
+  "userpage.delete.failed",
+  "userpage.disable.failed",
+  "userpage.enableFailed",
+  "userpage.instanceAdmin.failed",
+  "userpage.profile.failed",
+  "userpage.reset.failed",
+  "userpage.unlockFailed",
+  "users.create.errors.server",
+  "users.link.failed",
+  "volumes.errors.generic",
+]);
 
 // useT returns a translate function that finds the namespace from the first
 // segment of the key: "auth.login.error" is read from auth.json, and
@@ -28,9 +65,10 @@ export function useT(): (key: string, options?: Options) => string {
   // Draws the caller again when the pause begins and ends.
   usePaused();
   return (key, options) => {
-    // While TierPlan is updated the reason for a general failure is known, and it is said instead
-    // (D-44). The pause is read at the call: a handler may be older than the answer that began it.
-    const name = isPaused() && isGeneralFailure(key) ? "common.updating.toast" : key;
+    // While TierPlan is updated a general failure is said to be the pause (D-44). The pause is read at
+    // the call: a handler may be older than the answer that began it. A failure from before the pause
+    // is read this way too, so the sentence says nothing of what became of any request.
+    const name = isPaused() && GENERAL_FAILURES.has(key) ? "common.updating.general" : key;
     return String(t(name, { ...options, ns: name.split(".")[0] }));
   };
 }

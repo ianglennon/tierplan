@@ -201,7 +201,7 @@ export function Terminal({
             const selected = term.getSelection();
             if (selected) {
               void copyText(selected, el).then((ok) => {
-                if (!ok) toastError(handlers.current.t("env.copy.failed"), { asIs: true });
+                if (!ok) toastError(handlers.current.t("env.copy.failed"));
               });
             }
             return false;

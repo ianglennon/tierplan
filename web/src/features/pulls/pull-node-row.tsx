@@ -104,7 +104,7 @@ export function PullNodeRow({ item, imageRef, envId, credential, envName }: Pull
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } else {
-      toastError(t("env.copy.failed"), { asIs: true });
+      toastError(t("env.copy.failed"));
     }
   }
 

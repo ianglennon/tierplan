@@ -303,7 +303,7 @@ describe("LastUpdateLog", () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "Copy log" }));
     await waitFor(() => expect(toastError).toHaveBeenCalledTimes(1));
-    expect(toastError.mock.calls[0]).toEqual([COPY_FAILED, { asIs: true }]);
+    expect(toastError.mock.calls[0]).toEqual([COPY_FAILED]);
     const selected = window.getSelection()?.getRangeAt(0);
     expect(selected?.startContainer).toBe(region());
     expect(selected?.toString()).toContain("second line");

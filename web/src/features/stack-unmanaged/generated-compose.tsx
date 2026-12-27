@@ -51,7 +51,7 @@ export function GeneratedCompose({ envId, name }: GeneratedComposeProps) {
       copiedTimer.current = setTimeout(() => setCopied(false), COPIED_MS);
     } else {
       setCopied(false);
-      toastError(t("env.copy.failed"), { asIs: true });
+      toastError(t("env.copy.failed"));
     }
   }
 

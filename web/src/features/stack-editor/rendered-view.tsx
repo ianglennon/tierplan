@@ -144,7 +144,7 @@ export function RenderedView({
       copiedTimer.current = setTimeout(() => setCopied(false), renderedTiming.copiedMs);
     } else {
       setCopied(false);
-      toastError(t("env.copy.failed"), { asIs: true });
+      toastError(t("env.copy.failed"));
     }
   }
 

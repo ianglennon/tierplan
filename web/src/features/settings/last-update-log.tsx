@@ -60,7 +60,7 @@ function Lines({ lines, to }: { lines: string[]; to: string }) {
       selection.removeAllRanges();
       selection.addRange(range);
     }
-    toastError(t("env.copy.failed"), { asIs: true });
+    toastError(t("env.copy.failed"));
   }
 
   return (

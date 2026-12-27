@@ -43,7 +43,7 @@ export function RevisionRendered({ seq, name, rendered }: RevisionRenderedProps)
       timer.current = setTimeout(() => setCopied(false), COPIED_MS);
     } else {
       setCopied(false);
-      toastError(t("env.copy.failed"), { asIs: true });
+      toastError(t("env.copy.failed"));
     }
   }
 

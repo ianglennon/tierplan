@@ -219,7 +219,7 @@ function HeaderActions({
 
   async function copyId() {
     if (await copyText(detail.id)) toastSuccess(t("images.detail.actions.copied"));
-    else toastError(t("images.detail.actions.copyFailed"), { asIs: true });
+    else toastError(t("images.detail.actions.copyFailed"));
   }
 
   return (

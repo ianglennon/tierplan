@@ -62,7 +62,7 @@ export function ConfigContentCard({ name, data, text }: ConfigContentCardProps) 
       return;
     }
     setCopied(false);
-    toastError(t("env.copy.failed"), { asIs: true });
+    toastError(t("env.copy.failed"));
   }
 
   function onDownload() {
