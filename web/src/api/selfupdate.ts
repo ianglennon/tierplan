@@ -194,7 +194,8 @@ export const downloadJobQuery = (jobId: string, live: boolean) =>
 // it is not known that there is one.
 export type WatchedUpdate =
   | { updateId: string; version: string; giveUpAfterSeconds: number }
-  | { unknown: true; version: string };
+  // previous is the last update the page knew of when it sent the start, if any.
+  | { unknown: true; version: string; previous?: string };
 
 let watched: WatchedUpdate | null = null;
 const watchers = new Set<() => void>();
