@@ -1,5 +1,27 @@
 {
   "bell": {
+    "update": {
+      "updated": {
+        "title": "TierPlan was updated to {{to}}",
+        "body": "Started by {{name}}."
+      },
+      "rolledBack": {
+        "title": "TierPlan went back to {{from}}",
+        "body": "The update to {{to}} didn't work."
+      },
+      "unchanged": {
+        "title": "TierPlan wasn't updated",
+        "body": "The update to {{to}} didn't start."
+      },
+      "failed": {
+        "title": "The TierPlan update failed",
+        "body": "The update to {{to}} didn't finish properly."
+      },
+      "view": "View in About",
+      "dismiss": "Dismiss",
+      "dismissName": "Dismiss the TierPlan update notice",
+      "dismissFailed": "Couldn't dismiss the notice. Try again."
+    },
     "release": {
       "title": "TierPlan {{version}} is available",
       "body": "The release notes and the upgrade guide are linked in Settings > About.",

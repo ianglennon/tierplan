@@ -91,8 +91,10 @@ function Host() {
   const content = useRef<HTMLDivElement>(null);
   const { data } = useQuery({
     queryKey: WARNINGS_KEY,
+    retry: false,
     queryFn: async () => {
       const response = await fetch(new Request("http://localhost/api/warnings"));
+      if (!response.ok) throw new Error("GET /api/warnings failed");
       return ((await response.json()) as { items: Array<{ id: string; update: Update }> }).items;
     },
   });
@@ -132,6 +134,9 @@ function makeRouter() {
   });
 }
 
+// The toasts are list items too, so the entry is found by its name.
+const shown = () => document.querySelector<HTMLElement>('[data-warning="update_outcome"]');
+
 async function renderEntry(update: Partial<Update> = {}, extra: Record<string, unknown> = {}) {
   items = [listed({ ...UPDATE, ...update, ...extra })];
   router = makeRouter();
@@ -140,7 +145,11 @@ async function renderEntry(update: Partial<Update> = {}, extra: Record<string, u
       <RouterProvider router={router} />
     </QueryClientProvider>,
   );
-  return await screen.findByRole("listitem");
+  return await waitFor(() => {
+    const entry = shown();
+    if (!entry) throw new Error("no entry");
+    return entry;
+  });
 }
 
 const title = (entry: HTMLElement) => entry.querySelector("[data-slot=item-title]");
@@ -295,7 +304,7 @@ describe("UpdateOutcomeItem", () => {
     expect(document.activeElement).toBe(dismiss());
     fireEvent.click(dismiss());
     finish();
-    await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    await waitFor(() => expect(shown()).toBeNull());
     expect(dismissals).toEqual([{ updateId: "update-1" }]);
     expect(document.activeElement).toBe(screen.getByTestId("content"));
   });
@@ -310,7 +319,7 @@ describe("UpdateOutcomeItem", () => {
       return new Response(null, { status: 204 });
     };
     fireEvent.click(dismiss());
-    await waitFor(() => expect(screen.queryByRole("listitem")).toBeNull());
+    await waitFor(() => expect(shown()).toBeNull());
   });
 
   it.each([
@@ -327,7 +336,7 @@ describe("UpdateOutcomeItem", () => {
     await renderEntry();
     fireEvent.click(dismiss());
     expect(await screen.findByText("Couldn't dismiss the notice. Try again.")).toBeTruthy();
-    expect(screen.getByRole("listitem")).toBeTruthy();
+    expect(shown()).toBeTruthy();
     await waitFor(() => expect(dismiss().getAttribute("aria-disabled")).toBeNull());
     expect(listReads).toBe(1);
     fireEvent.click(dismiss());
