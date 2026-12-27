@@ -163,7 +163,7 @@ Do it in this order:
 
 A promotion or a demotion of the node is picked up on the next probe. You do not fold again.
 
-On a worker TierPlan cannot read its own service, so it does not offer a one-click update there: see [One-click updates and readiness](upgrade.md#one-click-updates-and-readiness).
+TierPlan does not update itself with one click in a swarm: you upgrade it by hand. On a worker it cannot read its own service either, so **Settings > About** cannot say all of what it would need: see [One-click updates and readiness](upgrade.md#one-click-updates-and-readiness).
 
 ## What not to do
 

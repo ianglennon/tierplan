@@ -130,7 +130,8 @@ time you choose (UTC) and keeps the newest N, 7 by default.
   at `/data/backups`, to keep backups off the data volume. Nothing leaves the machine by itself:
   there are no S3 or SFTP targets in 0.x.
 - Retention only ever deletes scheduled `tierplan-backup-YYYYMMDD-HHMM.tierplan` files in that
-  folder. It never touches the pre-migration snapshots, pre-restore snapshots, manual backups
+  folder. It never touches the pre-migration snapshots, pre-restore snapshots, the copies a
+  one-click update takes (`preupdate-*.db`, of which TierPlan keeps the newest three), manual backups
   made with `tierplan backup` (`tierplan-manual-*.tierplan`) or other files.
 - The schedule's passphrase has to be stored so backups can run unattended. It is encrypted with
   the master key. **Anyone who can read `/data` and the master key can read it**, and with it open
@@ -159,6 +160,9 @@ backup, you confirm, and it goes to the sign-in page. Use this to move TierPlan 
 **Settings, Backup, Restore from a backup.** Choose the file, give the passphrase and **Check
 backup**. TierPlan shows what is in it: the instance, when it was made, the version and the counts.
 Then **Restore backup** and type the instance's name to confirm. Only instance admins can do this.
+
+While a [one-click update](upgrade.md#one-click-updates-and-readiness) has not finished, a restore is
+refused.
 
 TierPlan saves a snapshot of the current database first as `backups/prerestore-<time>.db` in the
 data directory, and keeps the newest three. The restore then replaces all state and restarts.

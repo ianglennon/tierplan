@@ -79,6 +79,10 @@ bind mount, follow [When you must not replace the container](#when-you-must-not-
 
 ## Upgrade with docker run
 
+From 0.5.0 on, an install made with `docker run` can also
+[update itself with one click](#one-click-updates-and-readiness).
+The steps here work either way.
+
 The old container is stopped and renamed, not removed, so it stays as your way back. Run these on the
 host where TierPlan runs. `vX.Y.Z` stands for the version you run now, which **Settings > About**
 shows. Have the command of step 6 complete before you run step 3: TierPlan is unavailable from the
@@ -413,9 +417,78 @@ Don't replace such a container. Save the data, start a new install and restore i
 
 ## One-click updates and readiness
 
-This version of TierPlan updates nothing by itself: you upgrade with the steps above. **Settings >
-About** already says whether your install could be updated in one click, and what would stop an
-update right now.
+A TierPlan that was started with `docker run` can update itself. When a newer release is on offer,
+**Settings > About** shows **Update to** that version to instance admins. TierPlan never starts an
+update on its own, and nothing else starts one for you: an API token cannot, and there is no
+schedule.
+
+Today `docker run` is the only install the button works with. A compose project, a swarm stack and a
+swarm service are updated by hand, with the steps above. About says which kind yours is, whether it
+could be updated in one click, and what would stop an update right now. An install made by hand today
+keeps working as it is.
+
+The button comes with 0.5.0, so the step from 0.4.x to 0.5.0 is made by hand. From 0.5.0 on you can
+use the button.
+
+### How an update goes
+
+Do not remove or prune containers on this host until the update is done: the old TierPlan container
+is the way back. That means no `docker container prune` and no `docker system prune` meanwhile.
+
+1. Choose **Update to** the new version. If the host does not have the image yet, the dialog offers
+   **Download**. TierPlan checks the release's signature and has Docker pull the image by its digest.
+   Nothing else changes. Closing the dialog does not stop a download, and a finished download starts
+   nothing. An image pulled by digest has no tag, so `docker image prune -a` before you start removes
+   it, and it has to be downloaded again.
+2. Read what happens, give your own TierPlan password and choose **Update now**. TierPlan checks the
+   signature again and repeats the checks. Then it saves a copy of its database, as
+   `backups/preupdate-<version>-<time>.db`, and starts a second small container, the helper, named
+   `tierplan-update-helper-` and a long ID.
+3. The helper stops TierPlan, renames its container, makes a new one under the old name with the same
+   settings and the new image, and starts it. TierPlan is away for about a minute.
+4. The new version has 3 minutes, plus 1 second for every 5 MB of database, and at most 30 minutes,
+   to become ready. It is then watched for 30 seconds.
+5. When it passes, the helper removes the old container and itself. Of the copies of the database it
+   made for updates, it keeps the newest three.
+
+Your stacks, containers and proxies keep running all the while. Open shells and log views end, and
+agents reconnect by themselves.
+
+### While the update runs
+
+TierPlan accepts no change until the update has ended. That includes signing in, scripts, webhooks,
+connections of agents, and scheduled work: a task that falls due meanwhile may wait until its next
+time. A refused request is not kept. A script should wait and send it again: the API answers
+`503 updating` with a `Retry-After` header, and [the API page](api.md#errors-by-code) says more. Send
+a webhook again if you need it.
+
+This is what makes going back safe: nothing is accepted that could be lost.
+
+### If the new version does not work
+
+When the new version does not start, stops, turns unhealthy or is not ready in time, TierPlan goes
+back to the version you had. It removes the new container, puts the database back as it was just
+before the update, and starts the old container under its name. After that the data from before the
+update is the live database again: there is no file to put back by hand.
+
+**Settings > About**, under **Last update**, says how the update ended. When it failed, instance
+admins can read the end of the new version's log there. TierPlan hides the secrets it recognises.
+Read the lines before you pass them on.
+
+If an update does not end, or TierPlan does not come back, see
+[If a one-click update does not finish](#if-a-one-click-update-does-not-finish).
+
+### What it does not do
+
+- It does not go back after an update that worked. For that see [Rolling back](#rolling-back).
+- It does not update compose projects or swarm services, and there is no schedule.
+- On Docker Engine 24 a MAC address chosen with `--mac-address` is not kept: the new container gets
+  another one. Engine 25 to 29 keep it.
+- On an engine with `userns-remap`, TierPlan can use the Docker socket only when its container runs
+  with `--userns=host`. Without it there is no button.
+
+The button was tried on Docker Engine 24 to 29 on linux/amd64. It was not tried on arm64, with
+SELinux, with rootless Docker, on slow disks or on network disks such as NFS.
 
 ### What a one-click update needs
 
@@ -442,11 +515,11 @@ Reading them changes nothing on the host
 
 | Check | It passes when | When it does not |
 | --- | --- | --- |
-| `socket` | TierPlan can write to the Docker socket and the engine answers | Give TierPlan's user the socket's group (`TIERPLAN_DOCKER_GID`), let a socket proxy allow write requests, mount the socket or set `DOCKER_HOST`, or check that Docker runs |
+| `socket` | TierPlan can write to the Docker socket, the engine answers, and every kind of call an update makes gets through | Give TierPlan's user the socket's group (`TIERPLAN_DOCKER_GID`), mount the socket or set `DOCKER_HOST`, or check that Docker runs. A socket proxy has to let through creating, starting, stopping, restarting, renaming, updating and removing containers, running a command in one, and connecting one to a network |
 | `space` | The volume of the data directory has enough room free | Free up space there, or make the volume larger |
 | `idle` | No job, change to a stack or environment, restore, certificate order or agent update is in progress | Wait for it to finish. Starting or stopping a container is not counted |
 | `verified` | The offered release is verified | Choose **Check now** under **TierPlan updates**. With no release on offer it cannot be checked |
-| `pulled` | The host TierPlan runs on has the image with exactly the verified digest. A tag alone does not count | Run the `docker pull` command About shows, on that host (on a swarm, on TierPlan's node). TierPlan does not download it |
+| `pulled` | The host TierPlan runs on has the image with exactly the verified digest. A tag alone does not count | Choose **Download** in the update dialog. For an install the button does not work with, run the `docker pull` command About shows, on that host (on a swarm, on TierPlan's node) |
 
 The space check asks for three times the database, with its write-ahead log, to be free. One is for
 the snapshot an update writes itself. Two are for the new version, which needs twice the database's
@@ -576,6 +649,11 @@ new version. Earlier versions of TierPlan did not contact anything for this.
 Downgrades are refused by design. A database written by a newer TierPlan stops an older one at
 startup, naming both schema versions and the newest snapshot. There are no down-migrations.
 
+A one-click update that fails goes back by itself, and needs none of the steps here. One that worked
+left its copy of the database from before it in `backups/`, as
+`preupdate-<version>-<time>.db`. Those are used in the same way as the snapshot below, with the image
+of the version you go back to.
+
 TierPlan writes a snapshot only when a new version changes the database. It is named
 `tierplan-vX.Y.Z-<date>T<time>Z.db`, where `vX.Y.Z` is the version you go back to and the time is in
 UTC. `/data/backups` holds other files too: your scheduled and manual backups (`*.tierplan`) and the
@@ -627,11 +705,327 @@ snapshot is sealed under the old key and opens only while `tierplan.key.old` is 
 [backup.md](backup.md)). A backup you took with `tierplan backup` before the upgrade is the other way back: run the
 older image and restore it there.
 
+## If a one-click update does not finish
+
+This part is for an update that seems stuck, or a TierPlan that doesn't come back after one. It is
+written to be read while TierPlan is down. Everything here is done on the host where TierPlan runs,
+with Docker alone. Your stacks, containers and proxies keep running meanwhile.
+
+Don't remove or prune containers on this host, and don't remove any volume.
+
+### Wait first
+
+A second container, the helper, does the update. It goes on by itself, also after a restart of Docker
+or of the host. Give it time:
+
+- the new version has 3 minutes, plus 1 second for every 5 MB of database, and at most 30 minutes, to
+  become ready
+- it is then watched for 30 seconds
+- going back to the old version can take 3 minutes more
+
+For a database under 1 GB, wait 15 minutes. While TierPlan answers in the browser, leave the
+containers as they are. It looks after the helper itself. When the helper gives no sign and cannot be
+started again for 10 minutes, TierPlan
+[ends the update itself](#tierplan-ended-the-update-itself).
+
+### Look
+
+Open one shell on the host, and run every command of this part in it.
+
+```sh
+docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+```
+
+An update uses these names. `tierplan` stands for your container's name, and `ID` for one long text
+of letters, digits and dashes, the same in each name of one update.
+
+| Name | What it is | When |
+| --- | --- | --- |
+| `tierplan` | The old TierPlan | Until the update renames it, and again once it went back |
+| `tierplan-ID` | The old TierPlan | From the rename on |
+| `tierplan` | The new TierPlan | Beside `tierplan-ID`, and alone once the update worked |
+| `tierplan-update-helper-ID` | The helper | While the update runs |
+
+So the name alone does not say which TierPlan is the old one. When `tierplan-ID` is there, it is the
+old one and `tierplan` is the new one.
+
+Put your container's name and the ID into the shell. Where no name shows an ID, leave `PASTE-THE-ID`
+as it is for now.
+
+```sh
+NAME=tierplan
+ID=PASTE-THE-ID
+OLD="$NAME-$ID"
+docker inspect "$OLD" >/dev/null 2>&1 || OLD="$NAME"
+echo "$OLD"
+```
+
+`echo` shows the name of the old container as it is now. Then read what the update wrote into the data
+volume. With `TIERPLAN_DATA_DIR` set, use that folder in place of `/data`, here and below.
+
+```sh
+docker run --rm --volumes-from "$OLD" alpine sh -c \
+  'cd /data && ls -l . backups; echo; tr "," "\n" < selfupdate/plan.json; echo; if [ -f selfupdate/result.json ]; then tr "," "\n" < selfupdate/result.json; else echo "no result"; fi'
+```
+
+`alpine` is a small image that Docker pulls if the host lacks it. Any image with `sh`, `ls`, `cat`,
+`tr`, `cp`, `mv` and `grep` does. On an engine with `userns-remap`, add `--userns=host` to every
+`docker run` of this page.
+
+Write these down from `plan.json`:
+
+- `updateId`: the ID. If you had none, set `ID` and `OLD` again with it.
+- `name` and `maximumRetryCount` under `restartPolicy`: the restart policy your container had.
+- `snapshot`: the file in `backups/` that holds the database from before the update.
+- `imageId` under `from`: the image of the old TierPlan. This command shows the same for `$OLD`,
+  unless somebody removed [the old container](#if-the-old-container-is-gone):
+
+  ```sh
+  docker inspect --format '{{.Image}}' "$OLD"
+  ```
+
+`result.json` says how the update ended. It has not ended when there is `no result`, and also when
+the `updateId` in it is not your ID, because that result is of an earlier update. Then choose:
+
+| What `result.json` says | What to do |
+| --- | --- |
+| no result | [Let TierPlan finish the update](#let-tierplan-finish-the-update) |
+| `"outcome":"updated"` | The update worked. [Keep the new version](#when-the-update-worked) |
+| `"reason":"restore_failed"` | **Start no TierPlan.** [Go back by hand](#go-back-by-hand) |
+| `"reason":"state_changed"` and `"by":"server"` | [TierPlan ended the update itself](#tierplan-ended-the-update-itself) |
+| another reason with `"by":"server"` | Nothing was changed. Start TierPlan: `docker start "$NAME"` |
+| anything else | [Go back by hand](#go-back-by-hand) |
+
+### Let TierPlan finish the update
+
+This is for an update with no result. A TierPlan that starts in the middle of an update sees it, and
+makes a new helper if there is none. The helper then finishes the update: it goes back to the old
+version, or carries on with the new one.
+
+Use this only when the listing of `/data` above shows `tierplan.db`. Without it, a TierPlan that
+starts makes a new, empty database: [go back by hand](#go-back-by-hand) instead.
+
+1. Remove the helper. It is safe: what it has done is written in the data volume. `No such container`
+   means that it is gone already.
+
+   ```sh
+   docker rm -f "tierplan-update-helper-$ID"
+   ```
+
+2. Choose which TierPlan to start, from the listing under [Look](#look):
+
+   - When there is one TierPlan container, start that one.
+   - When there are two and the status of `tierplan` is `Created`, the new one never ran. Start the
+     old one, `tierplan-ID`.
+   - When there are two and `tierplan` shows anything else, the new one has run. Start `tierplan`.
+
+   Put the name of the one you chose after `docker start`. Two TierPlans must never run on the same
+   data, so start no second one.
+
+   ```sh
+   docker start "$OLD"
+   ```
+
+3. Wait, as under [Wait first](#wait-first). TierPlan starts and makes a new helper. It refuses
+   changes, signing in among them, until the outcome is settled. The update has ended when you can
+   sign in and no helper is listed any more:
+
+   ```sh
+   docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+   ```
+
+   While the helper is listed, it is still at work, so leave everything as it is.
+
+4. Sign in. **Settings > About**, under **Last update**, says how it ended.
+
+If the TierPlan you started stops again, if no new helper shows up within a minute, or if nothing
+changes for 15 minutes, [go back by hand](#go-back-by-hand).
+
+### Go back by hand
+
+This puts the old TierPlan back, with the database from before the update. Follow every step in this
+order. The database is touched only after nothing of TierPlan runs any more.
+
+1. Stop the helper, then every TierPlan of the update, and remove the helper. `No such container`
+   only says that one of them is not there.
+
+   ```sh
+   docker stop "tierplan-update-helper-$ID"
+   docker stop "$NAME"
+   docker stop "$OLD"
+   docker rm -f "tierplan-update-helper-$ID"
+   ```
+
+2. Make sure that none of them runs. This must print nothing:
+
+   ```sh
+   docker ps --format '{{.Names}}' | grep -E "^($NAME|$NAME-$ID|tierplan-update-helper-$ID)\$"
+   ```
+
+3. Put the database back, **only** when `result.json` said `"reason":"restore_failed"` or there was no
+   result. In every other case leave the database as it is, and go on with step 4.
+
+   The file to take is the one `snapshot` names in `plan.json`, and no other. List the folder again:
+
+   ```sh
+   docker run --rm --volumes-from "$OLD" alpine ls -l /data /data/backups
+   ```
+
+   If that file is not in `backups/`, it has been put back already: go on with step 4. If it is there,
+   put its name in place of `SNAPSHOT` and run this. It copies, so the file stays in `backups/`, and
+   it needs free space for one more database.
+
+   ```sh
+   docker run --rm --volumes-from "$OLD" alpine sh -c \
+     'cp -p /data/backups/SNAPSHOT /data/tierplan.db.new && rm -f /data/tierplan.db-wal /data/tierplan.db-shm && mv /data/tierplan.db.new /data/tierplan.db && echo "the database is back"'
+   ```
+
+   Go on only when it printed `the database is back`. When it did not, the database is as it was:
+   free some space and run it again.
+
+4. When there are two TierPlan containers, save the log of the new one, then remove it. Never add
+   `-v`. With one container this does nothing.
+
+   ```sh
+   if [ "$OLD" != "$NAME" ] && docker inspect "$OLD" "$NAME" >/dev/null 2>&1; then
+     docker logs "$NAME" > tierplan-new-version.log 2>&1
+     docker rm "$NAME"
+   fi
+   ```
+
+5. Give the old container its name back:
+
+   ```sh
+   [ "$OLD" = "$NAME" ] || docker rename "$OLD" "$NAME"
+   ```
+
+6. Give it its restart policy back, with the `name` from `restartPolicy` in place of `POLICY`. With
+   `on-failure`, add `maximumRetryCount` after a colon, as in `on-failure:3`. Leave the step out when
+   the name is empty or `no`.
+
+   ```sh
+   docker update --restart=POLICY "$NAME"
+   ```
+
+7. Set the update aside, then start TierPlan. Without the first command TierPlan would see an update
+   that has not ended and make a new helper to carry it on.
+
+   ```sh
+   docker run --rm --volumes-from "$NAME" alpine mv /data/selfupdate/plan.json /data/selfupdate/plan.json.ended
+   docker start "$NAME"
+   docker logs --tail 100 "$NAME"
+   ```
+
+8. Sign in and check the version at the foot of the page. **Settings > About**, under **Last update**,
+   records the update as not done. Where it had no result, TierPlan says that it stopped before the
+   update began: that is how it records an update that was ended by hand.
+
+If TierPlan stops at once and its log says that `the database schema is newer than this TierPlan
+version`, the data of the new version is still in place. Stop it, put the file that `snapshot` names
+back with the command of step 3, and start it again.
+
+### When the update worked
+
+The new TierPlan is the one named `tierplan`, and its database is the live one. Copy nothing. If it is
+stopped, start it with `docker start "$NAME"`. Once it answers, the helper and the stopped old
+container can go, if they are still there:
+
+```sh
+docker rm -f "tierplan-update-helper-$ID"
+docker rm "$NAME-$ID"
+```
+
+### If the old container is gone
+
+Somebody removed it, so there is no container to go back to. The container named `tierplan` is the new
+version, and it may be stopped. Keep it: remove the helper, stop the container, set the update aside,
+give the container the restart policy from `plan.json` (see step 6 of
+[Go back by hand](#go-back-by-hand)) and start it.
+
+```sh
+docker rm -f "tierplan-update-helper-$ID"
+docker stop "$NAME"
+docker run --rm --volumes-from "$NAME" alpine mv /data/selfupdate/plan.json /data/selfupdate/plan.json.ended
+docker update --restart=POLICY "$NAME"
+docker start "$NAME"
+```
+
+If your container had more than one network, check that the new one has them all, and add a missing
+one with `docker network connect`. `networks` in `plan.json` lists them.
+
+To have the old version instead, stop the new one, put the database back and remove the new container,
+in this order. Take the file that `snapshot` names in place of `SNAPSHOT`. This loses whatever was
+changed since the update. Run the commands one at a time, and go on only when the copy printed
+`the database is back`.
+
+```sh
+docker rm -f "tierplan-update-helper-$ID"
+docker stop "$NAME"
+docker run --rm --volumes-from "$NAME" alpine sh -c \
+  'cp -p /data/backups/SNAPSHOT /data/tierplan.db.new && rm -f /data/tierplan.db-wal /data/tierplan.db-shm && mv /data/tierplan.db.new /data/tierplan.db && echo "the database is back"'
+docker run --rm --volumes-from "$NAME" alpine mv /data/selfupdate/plan.json /data/selfupdate/plan.json.ended
+docker rm "$NAME"
+```
+
+`No such file` from the command with `mv` only says that the update had been set aside already.
+
+Then start the old version with the `docker run` command of
+[Upgrade with docker run](#upgrade-with-docker-run), with the image tag of the old version.
+
+### TierPlan ended the update itself
+
+When the helper gave no sign and could not be started again for 10 minutes, the TierPlan that is
+running ends the update. **Last update** then says that it failed, and that TierPlan can't say that
+everything is as it was. The version that runs works with the live database and accepts changes.
+Nothing was stopped, removed or put back.
+
+Look at the version at the foot of the page first. The server log names what is left: for each
+container its ID, its name now and whether it runs, and the snapshot.
+
+```sh
+docker logs "$NAME" 2>&1 | grep "the update helper is lost"
+```
+
+If that says `No such container`, the running TierPlan is still `tierplan-ID`: use `"$NAME-$ID"` in
+the command. Set `NAME`, `ID` and `OLD` as under [Look](#look).
+
+**The old version runs.** Keep it. Remove the helper, and the new container if there is one. Then give
+the old one its name, and check its restart policy. If Docker says that the container named
+`tierplan` is running, do not force it: check the version again.
+
+```sh
+docker rm -f "tierplan-update-helper-$ID"
+if [ "$OLD" != "$NAME" ] && docker inspect "$OLD" >/dev/null 2>&1; then
+  docker inspect "$NAME" >/dev/null 2>&1 && docker rm "$NAME"
+  docker rename "$OLD" "$NAME"
+fi
+docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$NAME"
+```
+
+If that is not the policy you chose, set it: `docker update --restart=unless-stopped "$NAME"`.
+
+**The new version runs.** Keep it: nothing is missing. Remove the helper, and once you are content,
+the stopped old container. The snapshot in `backups/` can stay or be deleted.
+
+```sh
+docker rm -f "tierplan-update-helper-$ID"
+docker rm "$NAME-$ID"
+```
+
+Never start the old container while the new one runs.
+
+Going back from the new version is possible with the snapshot only, and **everything that was changed
+since the update is lost**. An update by hand to a newer version is usually better. If you go back all
+the same, do it before you remove the old container: follow [Go back by hand](#go-back-by-hand), and
+do its step 3 although `result.json` says `"by":"server"`.
+
 ## Version checks
 
 A release build of TierPlan looks for newer TierPlan releases and tells instance admins about one,
-in the bell and in **Settings > About**, with its release notes. It installs nothing: upgrading is
-always you replacing the container.
+in the bell and in **Settings > About**, with its release notes. The check installs and downloads
+nothing. An update happens only when you start it, with
+[the button](#one-click-updates-and-readiness) or by replacing the container yourself. While the check
+is off no release is on offer, so the button shows none and downloads nothing.
 
 The check is on until you turn it off. It is about TierPlan itself, not the image update checks
 of your stacks and services, which have their own settings.
