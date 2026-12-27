@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
@@ -31,7 +32,7 @@ import (
 	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
-// updatable is a running server that can update itself: a plain container on a fake engine, which holds the image of
+// updatable is a built server that can update itself: a plain container on a fake engine, which holds the image of
 // a release the server has found and verified, and an admin who is signed in.
 type updatable struct {
 	t      *testing.T
@@ -99,8 +100,6 @@ func newUpdatable(t *testing.T, opts ...Option) *updatable {
 	check(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 	u.srv = srv
-	go func() { u.ran <- srv.Run(u.ctx) }()
-	testsupport.Await(t, "the server to listen", srv.Listening())
 	u.ts = serve(t, srv)
 	u.cookie, u.csrf = signInAdmin(t, srv, u.ts)
 
@@ -110,6 +109,13 @@ func newUpdatable(t *testing.T, opts ...Option) *updatable {
 	if o := testsupport.Await(t, "the release check to end", rounds); o.Err != nil || o.Offer != "v0.4.0" {
 		t.Fatalf("round: %+v", o)
 	}
+	return u
+}
+
+// run lets the server serve, as the process does, until it is stopped or asked to restart.
+func (u *updatable) run() *updatable {
+	go func() { u.ran <- u.srv.Run(u.ctx) }()
+	testsupport.Await(u.t, "the server to listen", u.srv.Listening())
 	return u
 }
 
@@ -170,7 +176,7 @@ func (u *updatable) snapshots() []string {
 // the helper, and then the stop signal that the helper sends.
 func TestUpdateStartToHelper(t *testing.T) {
 	clock := acmetest.NewClock(updateStartedAt)
-	u := newUpdatable(t, updateClock(clock))
+	u := newUpdatable(t, updateClock(clock)).run()
 	started, err := u.start()
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +251,7 @@ func TestUpdateFailureStartsAgain(t *testing.T) {
 						o.updateClock = walkingClock{acmetest.NewClock(updateStartedAt)}
 					})
 				}
-				u := newUpdatable(t, opts...)
+				u := newUpdatable(t, opts...).run()
 				if _, err := u.start(); err != nil {
 					t.Fatal(err)
 				}
@@ -296,23 +302,22 @@ func TestRestartFirstWins(t *testing.T) {
 		}
 		_, err := u.start()
 		var refused *driver.Refusal
-		if !errors.As(err, &refused) {
-			// The server may have closed its database already, which refuses the update as well.
-			if err == nil {
-				t.Fatal("the update started")
-			}
-		} else if refused.Code != driver.CodeNotReady && refused.Code != driver.CodeUpdateInProgress {
-			t.Fatalf("Start = %v", err)
+		if !errors.As(err, &refused) || refused.Code != driver.CodeNotReady {
+			t.Fatalf("Start = %v, want the refusal not_ready", err)
 		}
-		testsupport.Await(t, "Run to return", u.ran)
-		check(t, u.srv.unlock())
-		srv := buildOn(t, u.dir, u.fake, append(noSchedules(), observersOnly())...)
-		if got := updateRows(t, srv); len(got) != 0 {
+		idle := refused.Checks[2]
+		if want := []selfupdate.Busy{{Kind: selfupdate.BusyRestore, Count: 1}}; !slices.Equal(idle.Busy, want) {
+			t.Errorf("the idle check says %+v, want the restore", idle)
+		}
+		if got := updateRows(t, u.srv); len(got) != 0 {
 			t.Errorf("the audit log holds %q, want nothing of an update", got)
+		}
+		if u.srv.hold.Held() {
+			t.Error("changes are held after the refusal")
 		}
 	})
 	t.Run("the update asked first", func(t *testing.T) {
-		u := newUpdatable(t)
+		u := newUpdatable(t).run()
 		if _, err := u.start(); err != nil {
 			t.Fatal(err)
 		}

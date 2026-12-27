@@ -210,8 +210,9 @@ type Server struct {
 	// the server: nothing may take the data directory between the database swap and
 	// the re-exec, which drops the lock by closing its close-on-exec descriptor.
 	keepLock atomic.Bool
-	// restart carries a restore's request to restart the process.
-	restart      *restarter
+	// restart carries the request of a restore, or of an update of TierPlan, to restart the process.
+	restart *restarter
+	// updateDriver starts a one-click update of TierPlan and carries it on once the server has closed.
 	updateDriver *driver.Driver
 
 	// listening is closed by Run once its address is bound, and never when the
@@ -1642,6 +1643,16 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	if err := releases.ForgetInstalledSkip(ctx); err != nil {
 		log.Warn("release check: the skip of an installed release was not removed", "error", err)
 	}
+	selfUpdate := buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
+		return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
+	}, log)
+	// What starts a one-click update of this server, and carries it on once the server has closed.
+	updateDriver := buildUpdateDriver(driver.Options{
+		Install: selfUpdate, Releases: releases, Gate: hold, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
+		JobStore: jobStore, DataDir: info.Path, SocketPath: socketPath, SelfID: selfID, DatabaseSize: st.DiskSize,
+		Restart: func(drive func(context.Context) error) bool { return restart.request(RestartRequest{Drive: drive}) },
+		Clock:   updateClock, Log: log,
+	})
 	router := NewRouter(RouterDeps{
 		Hold: hold,
 		Options: httpx.Options{
@@ -1756,9 +1767,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
-			return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
-		}, log), UpdateFiles: exchange.Open(info.Path), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, UpdateDriver: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1874,6 +1883,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
 		hold:             hold,
+		updateDriver:     updateDriver,
 		update: &updateWatch{
 			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
 			dataDir: info.Path, socketPath: socketPath, containerID: selfID, clock: updateClock, step: bo.heldStep, log: log,
@@ -2071,7 +2081,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Run serves until ctx is cancelled, then shuts down gracefully within 10s. When
-// a restore asks for a restart it stops serving the same way, closes the database
+// a restore or an update of TierPlan asks for a restart it stops serving the same way, closes the database
 // but not the data-directory lock, and returns a *RestartError (errors.Is
 // ErrRestart); the caller then runs Restart.
 func (s *Server) Run(ctx context.Context) error {
@@ -2096,18 +2106,28 @@ func (s *Server) run(ctx context.Context, ln net.Listener) error {
 	if !restart {
 		return err
 	}
+	// The request is a restore's or an update's, and the log says which.
+	asked := "a restore"
+	if req.Drive != nil {
+		asked = "an update of TierPlan"
+	}
 	if ctx.Err() != nil {
 		// A stop signal arrived as well. A process that was told to stop does not
-		// start another one; the staged restore is cleared at the next start.
-		s.log.Warn("a restore asked for a restart but TierPlan is stopping; the restore was not applied")
+		// start another one; the next start clears a staged restore, and records an
+		// update that had not begun as stopped.
+		if req.Drive != nil {
+			s.log.Warn("an update of TierPlan asked for a restart but TierPlan is stopping; nothing was changed")
+		} else {
+			s.log.Warn("a restore asked for a restart but TierPlan is stopping; the restore was not applied")
+		}
 		return err
 	}
 	if err != nil {
-		s.log.Warn("the server stopped with an error while a restore was waiting for it", "error", err)
+		s.log.Warn("the server stopped with an error while "+asked+" was waiting for it", "error", err)
 	}
 	s.keepLock.Store(true)
 	if cerr := s.Close(); cerr != nil {
-		s.log.Warn("closing the server for a restore", "error", cerr)
+		s.log.Warn("closing the server for "+asked, "error", cerr)
 	}
 	return &RestartError{Request: req}
 }

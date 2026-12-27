@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -94,6 +95,8 @@ type SettingsDeps struct {
 	Releases *release.Service
 	// SelfUpdate reads TierPlan's own install. Nil means none: its routes answer 409.
 	SelfUpdate *selfupdate.Service
+	// UpdateDriver starts a one-click update of TierPlan. Nil means none: the route that starts one answers 409.
+	UpdateDriver *driver.Driver
 	// UpdateFiles is the folder of the data directory that says how an update of TierPlan itself went. Nil means none:
 	// its route answers 409.
 	UpdateFiles *exchange.Folder

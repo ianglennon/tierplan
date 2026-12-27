@@ -18,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -105,4 +106,11 @@ func buildSelfUpdate(socketPath string, self envs.SelfProcess, dataDir string, r
 		Busy: func(context.Context) ([]selfupdate.Busy, error) { return busy(), nil },
 		Log:  log,
 	})
+}
+
+// buildUpdateDriver makes what starts a one-click update of this server, on the parts of o, and carries it on once the
+// server has closed. It makes no request. The version is the one this server reports, as for the reader of the install.
+func buildUpdateDriver(o driver.Options) *driver.Driver {
+	o.RunningVersion = buildinfo.Get().Version
+	return driver.New(o)
 }
