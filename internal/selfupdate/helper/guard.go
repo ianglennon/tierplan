@@ -192,9 +192,13 @@ func (r *run) beat() {
 
 // stopServer stops a container of TierPlan and looks that it is stopped. It looks once more whether the update is still
 // the helper's when the stop has returned: a server that ended it while the stop was out is not left stopped. The
-// container is started again, which takes back only this crossed stop.
+// container is started again, which takes back only this crossed stop: one that did not run before it, such as a new
+// server that was never started, is not started.
 func (r *run) stopServer(ctx context.Context, id string, seconds int) error {
 	return r.change(ctx, time.Duration(seconds)*time.Second+stopMargin, func(ctx context.Context) error {
+		// An engine that cannot say whether it runs is taken to say that it does.
+		before, err := r.Engine.ContainerInspectFull(ctx, id)
+		ran := err != nil || running(before)
 		stopErr := r.Engine.ContainerAction(ctx, id, dockerx.VerbStop, dockerx.ActionOptions{Timeout: &seconds})
 		for {
 			ended, err := r.Folder.EndedByOther(r.plan.UpdateID)
@@ -202,6 +206,9 @@ func (r *run) stopServer(ctx context.Context, id string, seconds int) error {
 				break
 			}
 			if err == nil {
+				if !ran {
+					return errEnded
+				}
 				sctx, cancel := bounded(ctx, createTimeout)
 				defer cancel()
 				if err := r.Engine.ContainerAction(sctx, id, dockerx.VerbStart, dockerx.ActionOptions{}); err != nil {
