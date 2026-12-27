@@ -100,7 +100,7 @@ func buildSelfUpdate(socketPath string, self envs.SelfProcess, dataDir string, r
 		freeBytes = store.FreeBytes
 	}
 	return selfupdate.New(selfupdate.Options{
-		SocketPath: socketPath, SelfID: self.ContainerID, MountInfo: self.MountInfo, InContainer: self.InContainer,
+		SocketPath: socketPath, SelfID: self.ContainerID, MountInfo: self.MountInfo, InContainer: self.InContainer, OtherUser: self.OtherUser,
 		DataDir: dataDir, Target: releases.Target, RunningVersion: buildinfo.Get().Version,
 		DatabaseSize: databaseSize, FreeBytes: freeBytes,
 		Busy: func(context.Context) ([]selfupdate.Busy, error) { return busy(), nil },

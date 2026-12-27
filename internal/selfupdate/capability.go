@@ -33,6 +33,7 @@ const (
 	CodeSwarmWorker    CapabilityCode = "swarm_worker"
 	CodeSwarmReplicas  CapabilityCode = "swarm_replicas"
 	CodeSwarmNotPinned CapabilityCode = "swarm_not_pinned"
+	CodeOtherUser      CapabilityCode = "other_user"
 	CodeAutoRemove     CapabilityCode = "auto_remove"
 	CodeDataNotMounted CapabilityCode = "data_not_mounted"
 	CodeDataTmpfs      CapabilityCode = "data_tmpfs"
@@ -41,7 +42,7 @@ const (
 
 // CapabilityCodes are all the codes, in the order in which reasons are given.
 var CapabilityCodes = []CapabilityCode{
-	CodeUnmanaged, CodeSwarmWorker, CodeSwarmReplicas, CodeSwarmNotPinned, CodeAutoRemove,
+	CodeUnmanaged, CodeSwarmWorker, CodeSwarmReplicas, CodeSwarmNotPinned, CodeOtherUser, CodeAutoRemove,
 	CodeDataNotMounted, CodeDataTmpfs, CodeDataAnonymous,
 }
 
@@ -69,6 +70,8 @@ type capabilityFacts struct {
 	// dataDir is the configured data directory, and data what it is mounted from.
 	dataDir string
 	data    dataMount
+	// otherUser is that the server runs as another user than the helper does.
+	otherUser bool
 	// service is the server's swarm service and nodes are the swarm's nodes, as a manager tells them. Each is nil when
 	// it was not read.
 	service *dockerx.ServiceDetail
@@ -78,7 +81,7 @@ type capabilityFacts struct {
 // capability reads what the rules need of an install with a known shape, and applies them. Only a manager is asked for
 // the service and the nodes: a worker cannot read them (D-50).
 func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Install) Capability {
-	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data}
+	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data, otherUser: s.o.OtherUser}
 	if in.Node != nil && in.Node.Role == RoleManager {
 		if service, _, err := cli.ServiceInspect(ctx, in.serviceID); err != nil {
 			s.warn("the swarm service could not be read", err, "step", "read the service")
@@ -159,8 +162,12 @@ func (c *Capability) judgeService(in Install, f capabilityFacts) {
 	}
 }
 
-// judgeContainer is the rules of every shape: the old container stays when it stops, and a new one finds the data.
+// judgeContainer is the rules of every shape: the helper can read what the server writes, the old container stays when it
+// stops, and a new one finds the data.
 func (c *Capability) judgeContainer(in Install, f capabilityFacts) {
+	if f.otherUser {
+		c.add(CapabilityReason{Code: CodeOtherUser})
+	}
 	switch hc := in.doc.HostConfig; {
 	case hc == nil:
 		c.Partial = true

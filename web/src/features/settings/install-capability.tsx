@@ -19,6 +19,7 @@ const CODES: readonly string[] = [
   "swarm_worker",
   "swarm_replicas",
   "swarm_not_pinned",
+  "other_user",
   "auto_remove",
   "data_not_mounted",
   "data_tmpfs",

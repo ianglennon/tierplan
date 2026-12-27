@@ -138,6 +138,8 @@ func dropPrivileges(cmd *cobra.Command) (envs.SelfProcess, error) {
 	if _, err := privdrop.Drop(dropOptions(cmd)); err != nil {
 		return envs.SelfProcess{}, err
 	}
+	// A container started with --user keeps that user: there is nothing to drop.
+	self.OtherUser = os.Geteuid() != privdrop.UID
 	return self, nil
 }
 

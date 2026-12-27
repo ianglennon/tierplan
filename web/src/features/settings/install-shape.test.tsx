@@ -624,6 +624,11 @@ const CAPABILITY_REASONS = [
     fix: "Add a placement constraint that names this node alone, such as node.hostname == swarm-01.",
   },
   {
+    code: "other_user",
+    why: "TierPlan runs as another user than 1000. The container that would replace it runs as user 1000 and couldn't read its files.",
+    fix: "Stop TierPlan, give everything in its data directory to user 1000 (chown -R 1000:1000), then start it again without --user, or without user: in its compose or stack file.",
+  },
+  {
     code: "auto_remove",
     extra: { dir: "/data" },
     why: "The container was started with --rm, so stopping it deletes it. There would be no way back.",
@@ -671,13 +676,14 @@ describe("How TierPlan was installed: one-click update", () => {
     },
   );
 
-  it("has words for each of the eight codes of the server", () => {
+  it("has words for each of the nine codes of the server", () => {
     expect(new Set(CAPABILITY_REASONS.map((c) => c.code))).toEqual(
       new Set([
         "unmanaged",
         "swarm_worker",
         "swarm_replicas",
         "swarm_not_pinned",
+        "other_user",
         "auto_remove",
         "data_not_mounted",
         "data_tmpfs",

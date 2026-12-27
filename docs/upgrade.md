@@ -505,6 +505,7 @@ tell.
 | `swarm_worker` | TierPlan runs on a swarm worker, and only a manager can update a service | Take a backup and restore it into a service pinned to a manager |
 | `swarm_replicas` | The service is not a replicated one with exactly 1 replica. The database allows one writer | Run it as a replicated service with 1 replica |
 | `swarm_not_pinned` | No placement constraint names TierPlan's node alone. Two constraints that name it only together do not count | Add one that does, such as `node.hostname == NODE-HOSTNAME`, or a label only that node has |
+| `other_user` | TierPlan runs as another user than 1000, by `--user` or by `user:` in a compose file. The helper runs as user 1000 and could not read what TierPlan writes | Stop it, give everything in its data directory to user 1000 with `chown -R 1000:1000`, and start it again without that setting |
 | `auto_remove` | The container was started with `--rm`, so there would be no way back | [Back it up and start it again](#when-you-must-not-replace-the-container) without `--rm` |
 | `data_not_mounted` | The data directory is on no volume or bind mount | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
 | `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` or `type=ramfs` | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |

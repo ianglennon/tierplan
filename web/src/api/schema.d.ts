@@ -12982,7 +12982,7 @@ export interface components {
             swarm: string;
         };
         InstallReasonBody: {
-            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
+            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
             code: string;
             /** @description The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous */
             dir: string;

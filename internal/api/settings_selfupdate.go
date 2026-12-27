@@ -32,7 +32,7 @@ type SelfInstallNodeBody struct {
 // InstallReasonBody is one reason why the install cannot be updated in one click, as a code with the values its
 // sentence needs. A value the code does not use is empty.
 type InstallReasonBody struct {
-	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous"`
+	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs or data_anonymous"`
 	Node string `json:"node" doc:"The swarm node's host name, for swarm_worker and swarm_not_pinned"`
 	Dir  string `json:"dir" doc:"The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous"`
 	Path string `json:"path" doc:"The Docker socket, for unmanaged when there is no socket"`

@@ -38,6 +38,9 @@ type Options struct {
 	MountInfo string
 	// InContainer is true when the server is known to run in a container. False means it is not known.
 	InContainer bool
+	// OtherUser is true when the server runs as a user other than the one its image gives it. False means it does not, or
+	// that it is not known.
+	OtherUser bool
 	// DataDir is the data directory.
 	DataDir string
 	// Target says which release there is to move to (release.Service.Target). Nil means that none can be named.
