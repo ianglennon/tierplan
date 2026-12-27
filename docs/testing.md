@@ -259,6 +259,15 @@ Two integration-tagged tests prove the standalone half on real engines (`make te
 
 The Docker Hub `toomanyrequests` failure can appear in these runs. It is the registry's limit and not a defect; run the step again.
 
+## The self-update runs
+
+TierPlan's update of itself is tried on throwaway engines: each is one privileged `docker:NN-dind` container that a script starts and removes, and every call goes into it. The images are builds of this tree. Neither run is part of CI; [the release checklist](release-checklist.md) asks for both.
+
+- **`make self-update-smoke`** (`scripts/self-update-smoke.sh`) puts an old server with settings of a person's own on the engine and runs the update in the good ways and the bad ones: a new version that migrates and ends, never gets ready, turns unhealthy or is slow, and a helper or a whole engine killed after a step. `SELF_UPDATE_ENGINES` (default `29`; `24` to `29` and `29-userns`) and `SELF_UPDATE_SCENARIOS` (default `good`, `all` for every one) say what runs. All 17 scenarios take about 25 minutes on one engine. No registry is used. It needs Docker with buildx, pnpm, curl, jq, openssl and python3. To start from a published release instead of the old server built here, pull it and set `SELF_UPDATE_OLD_IMAGE`, with `SELF_UPDATE_OLD_VERSION` and `SELF_UPDATE_NEW_VERSION` as the two versions call themselves; a published release can run every scenario but those that kill.
+- **`make self-update-route-smoke`** (`scripts/self-update-route-smoke.sh`) updates through the API as a browser does: it downloads the new release from a registry inside the engine, starts it with the password, and then takes a second release that fails. It takes about 5 minutes after the build. It also needs the image `registry:2`, which is pulled when the host lacks it.
+
+Both contact no public registry but for the engine's image and `registry:2`. The old and the failing servers are built with the build tag `selfupdatetest`, which lets a test build stop after a step, fail on purpose and take its releases from a file. No published binary has it: `scripts/release-tags-check.sh` looks in the release binaries for it.
+
 ## The git fixtures
 
 The git tests use a real git server, never a stand-in, and a real mirror on disk. `internal/gitx/gittest` builds them:

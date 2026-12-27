@@ -42,7 +42,10 @@
 # --userns-remap=default), SELF_UPDATE_SCENARIOS (default "good"; "all" for every one), OLD_IMAGE,
 # NEW_IMAGE, NEW_IMAGE_SCHEMA, NEW_IMAGE_SLOW, NEW_IMAGE_TIMEOUT and NEW_IMAGE_SICK (local tags,
 # required), TIERPLAN_CI_OWNER (the label's value), SELF_UPDATE_LOG_DIR (when set, the logs of a
-# failed scenario are kept there), SELF_UPDATE_DOCKER (the docker command, for the script's tests).
+# failed scenario are kept there), SELF_UPDATE_DOCKER (the docker command, for the script's tests),
+# SELF_UPDATE_OLD_VERSION and SELF_UPDATE_NEW_VERSION (what the two images call themselves, default
+# v0.5.0 and v0.5.1). OLD_IMAGE may be a published release: it needs no test build unless a scenario
+# kills the helper or the engine.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -60,8 +63,8 @@ KNOWN_ENGINES="24 25 26 27 28 29 29-userns"
 # The steps a helper or an engine is killed after.
 CUT_STEPS="stopped renamed created started new_removed db_restored"
 
-OLD_VERSION=v0.5.0
-NEW_VERSION=v0.5.1
+OLD_VERSION="${SELF_UPDATE_OLD_VERSION:-v0.5.0}"
+NEW_VERSION="${SELF_UPDATE_NEW_VERSION:-v0.5.1}"
 BACK=tp-back
 FRONT_IP=172.30.0.10
 # Not 02:42 and the address: Docker 24 derives that one, and the update rightly does not take it for chosen.

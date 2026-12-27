@@ -868,7 +868,9 @@ manual-steps-smoke:
 # good, all for every one) say what runs; all 17 scenarios on one engine take about 25 minutes. The
 # images are builds of this tree: the old server (v0.5.0) with the tag selfupdatetest, and as v0.5.1
 # one ordinary build and one for each fault of a test build. Their tags are of this run only and are
-# removed at the end. Needs Docker with buildx, pnpm, curl, jq, openssl and python3.
+# removed at the end. Needs Docker with buildx, pnpm, curl, jq, openssl and python3. To start from a
+# published release instead of the old server built here, set SELF_UPDATE_OLD_IMAGE to its image,
+# pulled beforehand, and SELF_UPDATE_OLD_VERSION and SELF_UPDATE_NEW_VERSION to the two versions.
 SELF_UPDATE_DIST := .devdata/dist-selfupdate
 SELF_UPDATE_FAULTS := github.com/ianglennon/tierplan/internal/selfupdate/faults
 # Shell text for the two targets below: the tags of this run (tierplan-selfupdate:NAME-PID, removed at
@@ -887,12 +889,13 @@ self-update-smoke: web web-sbom
 	@images="old new schema slow timeout sick"; \
 	$(SELF_UPDATE_BUILD); \
 	build old v0.5.0 selfupdatetest ""; \
-	build new v0.5.1 "" ""; \
-	build schema v0.5.1 selfupdatetest exit; \
-	build slow v0.5.1 selfupdatetest slow; \
-	build timeout v0.5.1 selfupdatetest never_ready; \
-	build sick v0.5.1 selfupdatetest sick; \
-	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run NEW_IMAGE_SLOW=$$tag:slow-$$run \
+	new=$${SELF_UPDATE_NEW_VERSION:-v0.5.1}; \
+	build new $$new "" ""; \
+	build schema $$new selfupdatetest exit; \
+	build slow $$new selfupdatetest slow; \
+	build timeout $$new selfupdatetest never_ready; \
+	build sick $$new selfupdatetest sick; \
+	OLD_IMAGE=$${SELF_UPDATE_OLD_IMAGE:-$$tag:old-$$run} NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run NEW_IMAGE_SLOW=$$tag:slow-$$run \
 	  NEW_IMAGE_TIMEOUT=$$tag:timeout-$$run NEW_IMAGE_SICK=$$tag:sick-$$run scripts/self-update-smoke.sh
 
 # One update through the start route on a real engine, forward and back (52-28, D-56;
