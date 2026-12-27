@@ -22,7 +22,7 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { useBrowseReason } from "@/features/git-source/browse-reason";
+import { isHeld, useBrowseReason } from "@/features/git-source/browse-reason";
 import { TruncatedText } from "@/features/resources/resource-table";
 import { useT } from "@/i18n/use-t";
 import { formatCount } from "@/lib/format";
@@ -101,6 +101,7 @@ export function RefPicker({
   const shown = matched.slice(0, MAX_ROWS);
 
   const refsFailed = listed && refs.isError;
+  const refsHeld = listed && isHeld(refs.error);
   const refsLoading = listed && refs.isPending;
 
   return (
@@ -156,6 +157,11 @@ export function RefPicker({
             <Skeleton className="h-8 w-full" />
             <p className="text-sm text-muted-foreground">{t("gitSource.ref.loading")}</p>
           </div>
+        ) : refsHeld ? (
+          // Nothing is wrong with the repository, and it is read again when the pause is over.
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("common.updating.list")}
+          </p>
         ) : refsFailed ? (
           <Alert variant="destructive" role="alert">
             <CircleX aria-hidden="true" />
@@ -264,7 +270,7 @@ export function RefPicker({
 
       <div role="status" aria-live="polite" className="text-sm break-words text-muted-foreground">
         {chosen && resolved.isPending ? t("gitSource.ref.resolving", { ref: value }) : null}
-        {chosen && resolved.isError
+        {chosen && resolved.isError && !refsHeld
           ? reason(
               resolved.error instanceof GitRequestError ? resolved.error : new GitRequestError(0),
               repoName,

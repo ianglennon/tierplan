@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useBrowseReason } from "@/features/git-source/browse-reason";
+import { isHeld, useBrowseReason } from "@/features/git-source/browse-reason";
 import { TruncatedText } from "@/features/resources/resource-table";
 import { useT } from "@/i18n/use-t";
 import { formatCount } from "@/lib/format";
@@ -247,7 +247,12 @@ export function FolderBrowser({
         {announcement}
       </div>
 
-      {tree.isError ? (
+      {isHeld(tree.error) ? (
+        // Nothing is wrong with the repository, and it is read again when the pause is over.
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("common.updating.list")}
+        </p>
+      ) : tree.isError ? (
         <Alert variant="destructive" role="alert">
           <CircleX aria-hidden="true" />
           <AlertDescription className="flex flex-col items-start gap-2 break-words">
