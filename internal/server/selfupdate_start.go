@@ -195,6 +195,12 @@ func (w *updateWatch) settle(ctx context.Context, st updateStart) error {
 		if note.UpdateID == st.plan.UpdateID {
 			return nil
 		}
+		// No update begins before the last one has ended. So with a later one in the folder the update of the note has long
+		// ended, and someone put the database from before it back by hand.
+		if note.StartedAt.Before(st.plan.CreatedAt) {
+			w.log.Warn("the database is from before an update that has ended, so how that update went is not recorded in it", "update", note.UpdateID)
+			return outcome.Forget(ctx, w.deps)
+		}
 		// The folder still holds an earlier update, which has ended and been told. The note is of one that began after it.
 		if err := w.starter.folder.Clear(); err != nil {
 			return fmt.Errorf("remove the files of the earlier update: %w", err)

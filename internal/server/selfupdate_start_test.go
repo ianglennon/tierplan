@@ -399,6 +399,33 @@ func TestStartSettlesAnUnfinishedStart(t *testing.T) {
 		writeResult(t, f, res)
 		want(t, buildOn(t, dir, emptyEngine(t)), f, []string{audit.ActionUpdateStarted, audit.ActionUpdateFailed})
 	})
+	// Someone went back by hand, with the snapshot of an update that worked: the database takes it for unfinished, and the
+	// folder holds a later one (B-IN-02).
+	t.Run("beside the files of a later update", func(t *testing.T) {
+		dir := dataDir(t)
+		beginUpdate(t, dir, probationID, updateJobID)
+		f := exchange.Open(dir)
+		later := startPlan()
+		later.UpdateID, later.CreatedAt = "0199b7c2-3333-7000-8000-000000000003", updateStartedAt.Add(time.Hour)
+		check(t, f.WritePlan(later))
+		res := helperResult(selfupdatewire.OutcomeUpdated, "")
+		res.UpdateID, res.JobID, res.DeliveredAt = later.UpdateID, "", updateStartedAt.Add(2*time.Hour)
+		writeResult(t, f, res)
+		before := folderBytes(t, dir)
+		for range 2 {
+			srv := buildOn(t, dir, emptyEngine(t))
+			if got := updateRows(t, srv); !slices.Equal(got, []string{audit.ActionUpdateStarted}) {
+				t.Errorf("the audit log holds %q, want no outcome", got)
+			}
+			if _, there, err := outcome.Pending(t.Context(), outcomeDepsOf(srv, f)); there || err != nil {
+				t.Errorf("the update is still unfinished: %v %v", there, err)
+			}
+			check(t, srv.Close())
+		}
+		if after := folderBytes(t, dir); !reflect.DeepEqual(after, before) {
+			t.Errorf("the folder changed from %q to %q", before, after)
+		}
+	})
 }
 
 // A restore that waits for its end and an update never mix: the restore is settled first, and the result is told into

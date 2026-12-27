@@ -694,6 +694,9 @@ To go back to the older version:
 
 5. Start the older image on the same volume.
 
+After you went back from a one-click update that worked, **Last update** on the About page and the audit
+log still say that TierPlan was updated. That is right: it was, before you went back.
+
 With `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP=true` no snapshot is written. If your upgrade left none, start
 the older version on the database as it is. If the older version refuses to start, with a snapshot
 copied back or without one, start it on a new, empty volume and restore the backup you took before

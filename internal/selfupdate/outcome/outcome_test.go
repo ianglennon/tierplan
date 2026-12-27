@@ -555,6 +555,30 @@ func TestDeliverNotToAnOlderBackup(t *testing.T) {
 	})
 }
 
+// Going back by hand from a good update brings the snapshot from before it, which holds the note, beside a result that
+// says updated. The old version must not say that TierPlan was updated to the new one (B-IN-02).
+func TestDeliverToTheVersionBeforeAGoodUpdate(t *testing.T) {
+	t.Parallel()
+	told := result("up-1", selfupdatewire.OutcomeUpdated, "")
+	told.DeliveredAt = toldAt.Add(-time.Minute)
+	for version, bell := range map[string]bool{"v0.5.0": false, "v0.5.1": true} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.deps.Version = version
+			f.begin(t, "up-1")
+			f.write(t, told)
+			f.deliver(t, told)
+			f.wantActions(t, audit.ActionUpdateStarted, audit.ActionUpdateCompleted)
+			f.wantJob(t, "up-1", jobs.JobDone, "")
+			f.wantPending(t, "")
+			if s, there := f.last(t); there != bell {
+				t.Errorf("Last = %+v, %v; want one: %v", s, there, bell)
+			}
+		})
+	}
+}
+
 // The helper can turn its own rolled_back into failed, after a server told the first (D-36). It may keep the deliveredAt
 // that it finds in the file.
 func TestDeliverTwoOutcomes(t *testing.T) {

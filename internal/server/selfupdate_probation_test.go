@@ -10,6 +10,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/updatehelper"
@@ -389,6 +390,10 @@ func TestHeldServerFinal(t *testing.T) {
 			testsupport.Await(t, "the workers", s.workers.armed)
 			if !srv.hold.Held() {
 				t.Error("the hold is lifted before the workers run")
+			}
+			// The first round of a worker can start a job (B-IN-01).
+			if _, err := srv.jobs.Start(jobs.Spec{Kind: "pull", Owner: "system", Items: []jobs.ItemSpec{{ID: "one"}}}, func(context.Context, *jobs.Reporter) {}); err != nil {
+				t.Errorf("the workers run while the start of a job is refused: %v", err)
 			}
 			if code, _ := s.ask(t, ts, http.MethodPost, "/api/env/"+s.envID+"/containers/c-web/stop", nil); code != http.StatusServiceUnavailable {
 				t.Errorf("a change while the workers start: %d, want 503", code)

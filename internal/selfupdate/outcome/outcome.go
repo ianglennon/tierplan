@@ -63,6 +63,8 @@ type Deps struct {
 	Audit  *audit.Writer
 	Jobs   *jobstore.Store
 	Folder *exchange.Folder
+	// Version is the running version, with its v. Empty means that it is not known.
+	Version string
 	// Now is nil for time.Now and Log nil for slog.Default().
 	Now func() time.Time
 	Log *slog.Logger
@@ -226,6 +228,11 @@ func (d Deps) tell(ctx context.Context, tx *sql.Tx, res selfupdatewire.Result) (
 	if err := d.setMeta(ctx, tx, mark(out), d.now().UTC().Format(time.RFC3339)); err != nil {
 		return false, err
 	}
+	// Someone who went back by hand from an update that worked runs the version from before it, on the database from before
+	// it. That it was updated is true and in the audit log, and no news for the bell.
+	if out == selfupdatewire.OutcomeUpdated && d.Version != "" && d.Version != res.To.Version {
+		return true, nil
+	}
 	if err := d.keepLast(ctx, tx, SummaryOf(res)); err != nil {
 		return false, err
 	}
@@ -383,6 +390,16 @@ func SettleUnfinished(ctx context.Context, d Deps) error {
 	}
 	d.log().Info("an update that was started and never carried out is recorded", "update", s.UpdateID, "outcome", known(res.Outcome))
 	return Deliver(ctx, d, res)
+}
+
+// Forget empties the note of the unfinished update and records nothing: its caller knows that the update is one that
+// ended, on a database from before it. Its job stays interrupted, as the start of the server left it.
+func Forget(ctx context.Context, d Deps) error {
+	ctx = context.WithoutCancel(ctx)
+	if err := d.inTx(ctx, func(tx *sql.Tx) error { return d.setMeta(ctx, tx, metaPending, "") }); err != nil {
+		return fmt.Errorf("forget the unfinished update: %w", err)
+	}
+	return nil
 }
 
 // inTx runs f in a transaction of the write pool, and commits it when f returns no error.
