@@ -159,7 +159,7 @@ type SelfUpdateLastBody struct {
 	StartedAt      time.Time `json:"startedAt"`
 	FinishedAt     time.Time `json:"finishedAt"`
 	ExitCode       *int      `json:"exitCode" nullable:"true" doc:"The exit code of the version that failed; null when there is none"`
-	HasLog         bool      `json:"hasLog" doc:"True when lines of the log of the version that failed were kept"`
+	HasLog         bool      `json:"hasLog" doc:"True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs"`
 }
 
 // SelfUpdateRunningBody is an update that has begun and has not ended.
@@ -231,21 +231,23 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 		b.Button = updateButton(ctx, d.SelfUpdate)
 		b.Download = lastDownload(ctx, d)
 	}
-	f := d.UpdateFiles
-	res, there, err := f.ReadResult()
+	res, there, err := d.UpdateFiles.ReadResult()
 	if err != nil || !there {
 		return b, err
 	}
-	log, _, err := f.ReadFailedLog()
-	if err != nil {
-		return b, err
+	// While the next update runs the log route gives nothing, so there is none to say of.
+	hasLog := false
+	if running == nil {
+		if _, _, hasLog, err = failedLog(d, res); err != nil {
+			return b, err
+		}
 	}
 	// The bell says the same of the outcome, by the same rule.
 	s := outcome.SummaryOf(res)
 	b.Last = Some(SelfUpdateLastBody{
 		UpdateID: s.UpdateID, Outcome: string(s.Outcome), NothingChanged: s.NothingChanged, DataRestored: s.DataRestored,
 		Reason: knownReason(res.Reason), From: s.From, To: s.To, StartedBy: nameOrNull(s.StartedBy),
-		StartedAt: res.StartedAt, FinishedAt: s.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
+		StartedAt: res.StartedAt, FinishedAt: s.FinishedAt, ExitCode: res.ExitCode, HasLog: hasLog,
 	})
 	return b, nil
 }

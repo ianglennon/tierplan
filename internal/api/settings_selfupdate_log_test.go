@@ -255,6 +255,7 @@ func TestUpdateLogIsBounded(t *testing.T) {
 		"a link to another file": func(path string) error { return os.Symlink(other, path) },
 		"a link to the result":   func(path string) error { return os.Symlink(selfupdatewire.ResultFile, path) },
 		"a link to nothing":      func(path string) error { return os.Symlink(other+".gone", path) },
+		"another name of a file": func(path string) error { return os.Link(other, path) },
 		"a directory":            func(path string) error { return os.Mkdir(path, 0o700) },
 		// A read that waited for a writer would hang here.
 		"a pipe": func(path string) error { return syscall.Mkfifo(path, 0o600) },

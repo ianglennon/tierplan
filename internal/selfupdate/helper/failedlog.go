@@ -15,6 +15,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 )
 
 // The log of the version that failed (D-41). It is read before the container is removed, without the secrets of the
@@ -22,8 +23,8 @@ import (
 
 const (
 	// The last failedLogLines lines are kept, and of those as many as fit failedLogBytes.
-	failedLogLines = 200
-	failedLogBytes = 64 << 10
+	failedLogLines = exchange.FailedLogLines
+	failedLogBytes = exchange.FailedLogBytes
 	// failedLogHeld is how much of the end of the log is held while it is read, before the secrets are masked. It is
 	// more than failedLogBytes, so that the lines can be cut after the mask and never through a secret.
 	failedLogHeld = 1 << 20

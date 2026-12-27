@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -33,6 +34,16 @@ const MaxFileSize = 1 << 20
 // SignaturesFile is where the download keeps the signatures of the image it pulled. It is this version's own and not
 // part of the frozen format.
 const SignaturesFile = "signatures.json"
+
+// FailedLogLines and FailedLogBytes are the most of failed.log: the helper keeps no more, and the server gives no more.
+const (
+	FailedLogLines = 200
+	FailedLogBytes = 64 << 10
+)
+
+// ErrNotALog is what stands where failed.log should be and is not read as one: a link, a directory, a pipe, a file that
+// has another name too, or one larger than MaxFileSize.
+var ErrNotALog = errors.New("what is there is not a log that can be read")
 
 // ReserveFile holds room on the disk for the helper's way back (D-18). It is not part of the frozen format.
 const ReserveFile = "reserve"
@@ -127,8 +138,31 @@ func (f *Folder) WriteRolledBack(r selfupdatewire.RolledBack) error {
 	return f.replaceJSON(selfupdatewire.RolledBackFile, r)
 }
 
-// ReadFailedLog reads failed.log.
-func (f *Folder) ReadFailedLog() ([]byte, bool, error) { return f.read(selfupdatewire.FailedLogFile) }
+// ReadFailedLog reads failed.log. What it holds goes to a browser, so it is read only as the plain file that the helper
+// writes: a link is not followed, which could name any file of the server, and a pipe is not waited for. Anything else
+// is ErrNotALog.
+func (f *Folder) ReadFailedLog() ([]byte, bool, error) {
+	name := selfupdatewire.FailedLogFile
+	//nolint:gosec // a fixed name in the data directory
+	file, err := os.OpenFile(filepath.Join(f.dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, false, nil
+	case errors.Is(err, syscall.ELOOP):
+		return nil, true, fmt.Errorf("read %s: it is a link: %w", name, ErrNotALog)
+	case err != nil:
+		return nil, true, fmt.Errorf("read %s: %w", name, err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, true, fmt.Errorf("read %s: %w", name, err)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || (ok && st.Nlink > 1) || info.Size() > MaxFileSize {
+		return nil, true, fmt.Errorf("read %s: %w", name, ErrNotALog)
+	}
+	return readBounded(file, name, MaxFileSize)
+}
 
 // WriteFailedLog writes failed.log.
 func (f *Folder) WriteFailedLog(text []byte) error {
@@ -254,6 +288,11 @@ func (f *Folder) readAtMost(name string, limit int) ([]byte, bool, error) {
 		return nil, true, fmt.Errorf("read %s: %w", name, err)
 	}
 	defer func() { _ = file.Close() }()
+	return readBounded(file, name, limit)
+}
+
+// readBounded reads the open file name, and fails when it is larger than limit.
+func readBounded(file io.Reader, name string, limit int) ([]byte, bool, error) {
 	raw, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
 		return nil, true, fmt.Errorf("read %s: %w", name, err)

@@ -6546,6 +6546,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the log of the version of TierPlan that failed
+         * @description The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. 404 log_not_found when no log was kept, after an update that worked and while an update runs. The request reads only and writes no audit row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        get: operations["getSelfUpdateLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/self-update/start": {
         parameters: {
             query?: never;
@@ -16209,7 +16229,7 @@ export interface components {
             finishedAt: string;
             /** @description The version before the update, with its v */
             from: string;
-            /** @description True when lines of the log of the version that failed were kept */
+            /** @description True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs */
             hasLog: boolean;
             /** @description True when the server, its container and its data are as before the update was started. False also when that is not known */
             nothingChanged: boolean;
@@ -16225,6 +16245,12 @@ export interface components {
             to: string;
             /** @description The update's ID */
             updateId: string;
+        };
+        SelfUpdateLogBody: {
+            /** @description The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden> */
+            text: string;
+            /** @description True when the log was, or may have been, longer than text */
+            truncated: boolean;
         };
         SelfUpdateRunningBody: {
             /** @description The version before the update, with its v */
@@ -36932,6 +36958,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSelfUpdateLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdateLogBody"];
                 };
             };
             /** @description Error */

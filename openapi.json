@@ -21323,7 +21323,7 @@
             "type": "string"
           },
           "hasLog": {
-            "description": "True when lines of the log of the version that failed were kept",
+            "description": "True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs",
             "type": "boolean"
           },
           "nothingChanged": {
@@ -21371,6 +21371,24 @@
           "finishedAt",
           "exitCode",
           "hasLog"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateLogBody": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read \u003chidden\u003e",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "True when the log was, or may have been, longer than text",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "text",
+          "truncated"
         ],
         "type": "object"
       },
@@ -63953,6 +63971,51 @@
           }
         ],
         "summary": "Cancel a download of a release",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/log": {
+      "get": {
+        "description": "The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. 404 log_not_found when no log was kept, after an update that worked and while an update runs. The request reads only and writes no audit row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "getSelfUpdateLog",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfUpdateLogBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get the log of the version of TierPlan that failed",
         "tags": [
           "settings"
         ],

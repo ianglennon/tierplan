@@ -7,22 +7,94 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/httpx"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/redact"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
-// What an instance admin is told of an update after it has ended (Phase 52, SELF-09): the dismissal of the bell's entry.
+// What an instance admin is told of an update after it has ended (Phase 52, SELF-09): the dismissal of the bell's entry,
+// and the log of the version that failed.
 
 // problemUpdateOutcomeChanged is the 409 of a dismissal of an entry that is not the one the bell has now.
 const problemUpdateOutcomeChanged = "update_outcome_changed"
 
 // targetUpdateOutcome is the audit target of a dismissal; its ID is the update's.
 const targetUpdateOutcome = "update_outcome"
+
+// problemLogNotFound is the 404 of a log that is not there.
+const problemLogNotFound = "log_not_found"
+
+// SelfUpdateLogBody is the end of the log of the version that failed. It is a container's output and may hold secrets
+// that no rule recognised.
+type SelfUpdateLogBody struct {
+	Text      string `json:"text" doc:"The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden>"`
+	Truncated bool   `json:"truncated" doc:"True when the log was, or may have been, longer than text"`
+}
+
+// SelfUpdateLogOutput wraps SelfUpdateLogBody for huma.
+type SelfUpdateLogOutput struct {
+	CacheControl string `header:"Cache-Control"`
+	Body         SelfUpdateLogBody
+}
+
+// longestLogLine is the most bytes of one line that the helper writes, with its newline.
+const longestLogLine = 4*jobs.MaxDetailRunes + 1
+
+// failedLog is the log that is kept of the version that failed in the update of res, and whether there is one: what the
+// state route says there is and what the log route gives, so that the two agree. There is none after an update that
+// worked. What stands there and is not a log is logged and is none.
+func failedLog(d SettingsDeps, res selfupdatewire.Result) (text string, truncated, there bool, err error) {
+	if res.Outcome == selfupdatewire.OutcomeUpdated {
+		return "", false, false, nil
+	}
+	raw, there, err := d.UpdateFiles.ReadFailedLog()
+	if errors.Is(err, exchange.ErrNotALog) {
+		d.Log.Warn("the log of the version that failed is not read", "error", err)
+		return "", false, false, nil
+	}
+	if err != nil || !there {
+		return "", false, false, err
+	}
+	text, truncated = maskedTail(string(raw))
+	return text, truncated, text != "", nil
+}
+
+// maskedTail is the end of log, each line masked once more: at most exchange.FailedLogLines lines and
+// exchange.FailedLogBytes, whole lines from the end. It is empty when no line holds anything.
+//
+// truncated says that lines are missing, here or before: the helper keeps the last lines and says nowhere that it left
+// any out, so a file that is as full as the helper fills one counts as cut.
+func maskedTail(log string) (text string, truncated bool) {
+	lines := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+	truncated = len(lines) >= exchange.FailedLogLines || len(log) > exchange.FailedLogBytes-longestLogLine
+	lines = lines[max(len(lines)-exchange.FailedLogLines, 0):]
+	var kept []string
+	size := 0
+	for _, line := range slices.Backward(lines) {
+		// The values of the failed container's environment are not known here: the helper has hidden those.
+		masked, _ := redact.MaskLogLine(line, nil)
+		if size += len(masked) + 1; size > exchange.FailedLogBytes {
+			truncated = true
+			break
+		}
+		kept = append(kept, masked)
+	}
+	if !slices.ContainsFunc(kept, func(line string) bool { return line != "" }) {
+		return "", false
+	}
+	slices.Reverse(kept)
+	return strings.Join(kept, "\n") + "\n", truncated
+}
 
 // DismissSelfUpdateOutcomeInput names the update whose notice is dismissed.
 type DismissSelfUpdateOutcomeInput struct {
@@ -34,8 +106,8 @@ type DismissSelfUpdateOutcomeInput struct {
 	}
 }
 
-// registerSelfUpdateNotice registers POST /api/settings/self-update/dismiss. It needs the permission that starts an
-// update, which no token ever holds (D-01, D-63), and asks for no password.
+// registerSelfUpdateNotice registers POST /api/settings/self-update/dismiss and GET /api/settings/self-update/log. Both
+// need the permission that starts an update, which no token ever holds (D-01, D-41, D-63), and ask for no password.
 func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 	internal := func(what string, err error) error {
 		d.Log.Error("settings request failed", "step", what, "error", err)
@@ -75,5 +147,45 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 			return nil, internal("dismiss the notice of an update", err)
 		}
 		return nil, nil
+	})
+
+	httpx.Register(r, huma.Operation{
+		OperationID: "getSelfUpdateLog",
+		Method:      http.MethodGet,
+		Path:        "/api/settings/self-update/log",
+		Summary:     "Get the log of the version of TierPlan that failed",
+		Description: "The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. " +
+			"At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. " +
+			"404 " + problemLogNotFound + " when no log was kept, after an update that worked and while an update runs. " +
+			"The request reads only and writes no audit row. " +
+			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.",
+		Tags: []string{"settings"},
+	}, manage, func(_ context.Context, _ *struct{}) (*SelfUpdateLogOutput, error) {
+		if d.UpdateFiles == nil {
+			return nil, httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
+		}
+		none := httpx.Problem(http.StatusNotFound, problemLogNotFound, "There is no log of a version that failed.")
+		running, err := runningUpdate(d)
+		if err != nil {
+			return nil, internal("read the state of updates", err)
+		}
+		if running != nil {
+			return nil, none
+		}
+		res, there, err := d.UpdateFiles.ReadResult()
+		if err != nil {
+			return nil, internal("read the result of the last update", err)
+		}
+		if !there {
+			return nil, none
+		}
+		text, truncated, there, err := failedLog(d, res)
+		if err != nil {
+			return nil, internal("read the log of the version that failed", err)
+		}
+		if !there {
+			return nil, none
+		}
+		return &SelfUpdateLogOutput{CacheControl: "no-store", Body: SelfUpdateLogBody{Text: text, Truncated: truncated}}, nil
 	})
 }
