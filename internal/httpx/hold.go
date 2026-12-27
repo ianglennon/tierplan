@@ -48,6 +48,9 @@ var heldReads = []heldRead{
 	{path: "/api/env/{envId}/git/repos/{repoId}/refs", counted: true},
 	// Listing a tree fetches into the git mirror in the data directory and records the use.
 	{path: "/api/env/{envId}/git/repos/{repoId}/tree", counted: true},
+	// The readiness of an update puts questions to the engine that are no reads, and a held server has no use for an
+	// answer. An update's own start makes the same checks without this route.
+	{path: "/api/settings/update-readiness"},
 }
 
 // Hold is the one gate that keeps changes out while TierPlan updates itself. A rollback puts the
