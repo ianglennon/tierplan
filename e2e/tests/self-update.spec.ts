@@ -35,6 +35,9 @@ import {
 } from "./self-update-answers";
 
 test.use({ storageState: AUTH_STATE, viewport: PHONE });
+// Each test here loads pages many times over and checks a screen after each, 14 to 22 s apiece on the
+// dev host: more than Playwright's default of 30 s leaves on a busy runner.
+test.describe.configure({ timeout: 90_000 });
 
 const DESKTOP = { width: 1280, height: 860 } as const;
 // What a page of a 375 px phone has at 200 % zoom.
@@ -226,7 +229,6 @@ test("the button, its lines and the dialog in each stage fit a 375px screen", as
   tracker,
 }) => {
   // Ten stages of the dialog, each from a new load of the page.
-  test.setTimeout(90_000);
   const server = new UpdateServer(LONG);
   await server.serve(page.context());
   await page.clock.install();
