@@ -216,3 +216,6 @@ function watch(watcher: () => void): () => void {
 export function useWatchedUpdate(): WatchedUpdate | null {
   return useSyncExternalStore(watch, () => watched);
 }
+
+// The version of a start that did not begin, for the dialog that says so.
+export function tellUpdateNotStarted(_version: string | null): void {}
