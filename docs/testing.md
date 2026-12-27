@@ -268,6 +268,8 @@ TierPlan's update of itself is tried on throwaway engines: each is one privilege
 
 Both contact no public registry but for the engine's image and `registry:2`. The old and the failing servers are built with the build tag `selfupdatetest`, which lets a test build stop after a step, fail on purpose and take its releases from a file. No published binary has it: `scripts/release-tags-check.sh` looks in the release binaries for it.
 
+The pages of an update are tried apart from these, by the `self-update` project of `make e2e`, which runs in CI: it walks the button, the dialog, the waiting screen, the banner, Last update and the bell at 375 px, then the whole way for a good and a rolled back update with a second page beside it. The browser answers every request of an update itself, so no update runs, and the endings other than those two are drawn from made-up data only.
+
 ## The git fixtures
 
 The git tests use a real git server, never a stand-in, and a real mirror on disk. `internal/gitx/gittest` builds them:

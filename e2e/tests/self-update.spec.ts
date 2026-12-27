@@ -19,7 +19,7 @@
 import type { Locator, Page } from "@playwright/test";
 
 import { AUTH_STATE, at, ORIGIN } from "./env";
-import { expect, type PageTracker, PHONE, TOUCH, test } from "./helpers";
+import { expect, type PageTracker, PHONE, TOUCH, test, trackPage } from "./helpers";
 import {
   check,
   type Ending,
@@ -29,33 +29,34 @@ import {
   LOG_LINES,
   LONG,
   PASSWORD,
+  PLAIN,
   readiness,
   UpdateServer,
 } from "./self-update-answers";
 
 test.use({ storageState: AUTH_STATE, viewport: PHONE });
 
-const _DESKTOP = { width: 1280, height: 860 } as const;
+const DESKTOP = { width: 1280, height: 860 } as const;
 // What a page of a 375 px phone has at 200 % zoom.
 const ZOOMED = { width: 188, height: 406 } as const;
 
 // What the page asks on its own, and how often (update-watch.ts, updating-banner.tsx,
 // api/selfupdate.ts).
 const PROBE_EVERY_MS = 2000;
-const _BANNER_ASKS_MS = 5000;
-const _JOB_READ_MS = 1000;
+const BANNER_ASKS_MS = 5000;
+const JOB_READ_MS = 1000;
 const CALM_MS = 30_000;
 
-const _PAUSED = "TierPlan is being updated, changes are paused.";
-const _REFUSED = "Changes are paused while TierPlan is updated. Nothing was saved.";
+const PAUSED = "TierPlan is being updated, changes are paused.";
+const REFUSED = "Changes are paused while TierPlan is updated. Nothing was saved.";
 const GUIDE = /\/blob\/main\/docs\/upgrade\.md#if-a-one-click-update-does-not-finish$/;
 
 const card = (page: Page) => page.locator("[data-updating-card]");
 // The layer the card lies on, which scrolls when the card is higher than the window.
 const overlay = (page: Page) => page.locator("body > div").filter({ has: card(page) });
 const lines = (page: Page) => card(page).locator('[data-slot="updating-lines"]');
-const _banner = (page: Page) => page.getByTestId("updating-banner");
-const _toasts = (page: Page) => page.locator("[data-sonner-toast]");
+const banner = (page: Page) => page.getByTestId("updating-banner");
+const toasts = (page: Page) => page.locator("[data-sonner-toast]");
 const lastUpdate = (page: Page) => page.locator("#last-update");
 const bell = (page: Page) => page.getByRole("button", { name: /^(Warnings|Notices)/ });
 const popover = (page: Page) => page.locator('[data-slot="popover-content"]');
@@ -168,7 +169,7 @@ function screens(server: UpdateServer) {
   return { looked, expectScreen };
 }
 
-async function _picture(page: Page, name: string, of: Page | Locator = page): Promise<void> {
+async function picture(page: Page, name: string, of: Page | Locator = page): Promise<void> {
   const folder = process.env.TIERPLAN_E2E_SCREENS;
   if (!folder || page.viewportSize()?.width !== PHONE.width) return;
   await settle(page);
@@ -644,3 +645,346 @@ test("the waiting screen in each stage and at each end fits, at 200 % zoom too",
     "didn't start",
   ]);
 });
+
+for (const { width, viewport } of [
+  { width: "375px", viewport: PHONE },
+  { width: "desktop width", viewport: DESKTOP },
+]) {
+  test.describe(`the whole way at ${width}`, () => {
+    test.use({ viewport });
+
+    // The section a person lands on stands at the top of the window, with the focus on its heading,
+    // once everything above it has been read.
+    async function expectArrived(page: Page, running: string): Promise<void> {
+      await expect(page).toHaveURL(/\/settings\/about#last-update$/);
+      const section = lastUpdate(page);
+      const heading = section.getByRole("heading", { name: "Last update", exact: true });
+      await expect(heading).toBeFocused();
+      await expect(page.locator("#tierplan-updates dd").first()).toHaveText(running);
+      await expect(page.getByRole("main")).not.toHaveAttribute("aria-busy", "true");
+      await expect(page.getByRole("main").locator('[aria-busy="true"]')).toHaveCount(0);
+      await settle(page);
+      await expect(heading).toBeInViewport({ ratio: 0.99 });
+      const top = await section.evaluate((el) => el.getBoundingClientRect().top);
+      expect(Math.abs(top - 16), `Last update is ${top}px from the top`).toBeLessThanOrEqual(8);
+    }
+
+    // The first page on About, a second one of the same browser with a dialog of Teams open, and
+    // the update started on the first.
+    async function both(page: Page, ready: (server: UpdateServer) => void) {
+      const server = new UpdateServer(PLAIN);
+      ready(server);
+      await server.serve(page.context());
+      await page.clock.install();
+      const asked: string[] = [];
+      const other = await page.context().newPage();
+      for (const each of [page, other]) {
+        each.on("dialog", (dialog) => {
+          asked.push(dialog.type());
+          void dialog.dismiss();
+        });
+      }
+      const otherTracker = await trackPage(other);
+      const look = screens(server);
+      await open(page, "/settings/about");
+      await expect(button(page, `Update to ${PLAIN.to}`)).toBeVisible();
+      await other.goto(at("/settings/access/teams"));
+      await other.getByRole("main").getByRole("button", { name: "Create team" }).first().click();
+      const team = other.getByRole("dialog", { name: "Create team" });
+      await team.getByLabel("Team name").fill("Night shift");
+      // Gone when the document is replaced.
+      for (const each of [page, other]) {
+        await each.evaluate(() => {
+          (window as unknown as { stayed: boolean }).stayed = true;
+        });
+      }
+      return { server, other, otherTracker, team, asked, ...look };
+    }
+    const stayed = (page: Page) =>
+      page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed === true);
+
+    // A change on the second page while the update runs: the banner once, one toast, the dialog
+    // kept with what was typed, and no other error.
+    async function refused(other: Page, team: Locator): Promise<void> {
+      await button(team, "Create team").click();
+      await expect(banner(other)).toHaveText(PAUSED);
+      await expect(toasts(other)).toHaveText(REFUSED);
+      await expect(team.getByRole("alert")).toHaveText(REFUSED);
+      await button(team, "Create team").click();
+      await expect(toasts(other)).toHaveCount(1);
+      await expect(other.getByText(PAUSED, { exact: true })).toHaveCount(1);
+      await expect(team).toBeVisible();
+      await expect(team.getByLabel("Team name")).toHaveValue("Night shift");
+    }
+
+    async function signOutRefused(other: Page): Promise<void> {
+      await button(other, "User menu").click();
+      await other.getByRole("menuitem", { name: "Log out" }).click();
+      await expect(toasts(other)).toHaveText(
+        "You're still signed in. TierPlan is being updated, so signing out didn't happen. Try again when it's done.",
+      );
+      await expect(other).toHaveURL(/\/settings\/access\/teams$/);
+    }
+
+    test("updated: one reload onto Last update, and the second page offers one", async ({
+      page,
+      tracker,
+    }) => {
+      const run = await both(page, (server) => server.imageMissing());
+      const { server, other, otherTracker, team, asked, looked, expectScreen } = run;
+      const first = (on: Locator[], buttons: Locator[] = []): Seen => ({
+        page,
+        tracker,
+        on,
+        buttons,
+      });
+      const second = (on: Locator[], buttons: Locator[] = []): Seen => ({
+        page: other,
+        tracker: otherTracker,
+        on,
+        buttons,
+      });
+      // The first page at each stage of the server, and the second beside it.
+      async function look(name: string, one: Seen, two: Seen): Promise<void> {
+        await expectScreen(`${name}: first page`, one);
+        await expectScreen(`${name}: second page`, two);
+      }
+
+      let loads = 0;
+      page.on("load", () => {
+        loads += 1;
+      });
+      const dialog = await pressUpdate(page, PLAIN.to);
+      const download = button(dialog, `Download ${PLAIN.to}`);
+      await expect(download).toBeVisible();
+      await look("image to download", first([dialog], [download]), second([team]));
+
+      await download.click();
+      await expect(dialog.locator("[data-slot=update-download] p").first()).toHaveText(
+        `Downloading ${PLAIN.to}…`,
+      );
+      await expect(dialog.getByText("13.4 MiB of 53.4 MiB")).toBeVisible();
+      await look(
+        "downloading",
+        first([dialog], [button(dialog, "Cancel download")]),
+        second([team]),
+      );
+
+      server.downloaded();
+      await page.clock.runFor(JOB_READ_MS);
+      const password = dialog.getByLabel("Your password", { exact: true });
+      await expect(password).toBeFocused();
+      const now = button(dialog, "Update now");
+      await look("ready", first([dialog], [now]), second([team]));
+      await picture(page, "1-dialog-ready");
+
+      await confirm(dialog);
+      await expect(card(page)).toBeVisible();
+      await expect(lines(page)).toHaveText(
+        "Saving a copy of the database and starting the update.",
+      );
+      await look("starting", first([overlay(page)]), second([team]));
+
+      server.hold();
+      await refused(other, team);
+      await page.clock.runFor(PROBE_EVERY_MS);
+      await look("held", first([overlay(page)]), second([team, banner(other), toasts(other)]));
+      await button(team, "Cancel").click();
+      await expect(team).toHaveCount(0);
+      await signOutRefused(other);
+      await expectScreen(
+        "held: the second page's sign-out",
+        second([banner(other), toasts(other)]),
+      );
+
+      server.away = true;
+      await page.clock.runFor(BANNER_ASKS_MS);
+      await expect(lines(page)).toContainText("TierPlan is restarting.");
+      await expect(banner(other)).toHaveText(PAUSED);
+      await look("away", first([overlay(page)]), second([banner(other)]));
+      await picture(page, "2-waiting-screen");
+
+      server.holdNew();
+      await page.clock.runFor(BANNER_ASKS_MS);
+      await expect(lines(page)).toContainText(`${PLAIN.to} is running.`);
+      await expect(banner(other)).toHaveText(PAUSED);
+      await look("new version", first([overlay(page)]), second([banner(other)]));
+      // By now the toasts, which lie over the banner on a phone, have gone.
+      await expect(toasts(other)).toHaveCount(0);
+      await picture(other, "3-banner");
+
+      expect(loads, "no reload before the end").toBe(0);
+      server.end("updated");
+      await page.clock.runFor(PROBE_EVERY_MS);
+      await expectArrived(page, PLAIN.to);
+      await expect(lastUpdate(page)).toContainText(`TierPlan was updated to ${PLAIN.to}.`);
+      await expect(card(page)).toHaveCount(0);
+      await page.clock.runFor(BANNER_ASKS_MS);
+      const reload = button(banner(other), "Reload page");
+      await expect(banner(other)).toContainText(
+        `TierPlan is now running ${PLAIN.to}. Reload this page to match it.`,
+      );
+      await look("updated", first([lastUpdate(page)]), second([banner(other)], [reload]));
+      await picture(page, "4-last-update-updated", lastUpdate(page));
+      await picture(page, "4-last-update-updated-in-window");
+
+      await bell(page).click();
+      const entry = popover(page).locator('[data-warning="update_outcome"]');
+      await expect(entry).toContainText(`TierPlan was updated to ${PLAIN.to}`);
+      await expectScreen("updated: the bell", first([popover(page)]));
+      await picture(page, "6-bell-updated");
+
+      await page.clock.runFor(2 * BANNER_ASKS_MS);
+      expect(loads, "the first page reloads once").toBe(1);
+      expect(await stayed(other), "the second page is not reloaded by itself").toBe(true);
+      expect(asked, "no question before a page is left").toEqual([]);
+      expect(server.changes).toEqual([
+        "POST /api/settings/self-update/download",
+        "POST /api/settings/self-update/start",
+        "POST /api/teams",
+        "POST /api/teams",
+        "POST /api/auth/logout",
+      ]);
+      expect(looked).toEqual([
+        "image to download: first page",
+        "image to download: second page",
+        "downloading: first page",
+        "downloading: second page",
+        "ready: first page",
+        "ready: second page",
+        "starting: first page",
+        "starting: second page",
+        "held: first page",
+        "held: second page",
+        "held: the second page's sign-out",
+        "away: first page",
+        "away: second page",
+        "new version: first page",
+        "new version: second page",
+        "updated: first page",
+        "updated: second page",
+        "updated: the bell",
+      ]);
+    });
+
+    test("rolled back: no reload, the reason, the log, the bell and its dismissal", async ({
+      page,
+      tracker,
+    }) => {
+      const run = await both(page, () => {});
+      const { server, other, otherTracker, team, asked, looked, expectScreen } = run;
+      const first = (on: Locator[], buttons: Locator[] = []): Seen => ({
+        page,
+        tracker,
+        on,
+        buttons,
+      });
+      const second = (on: Locator[], buttons: Locator[] = []): Seen => ({
+        page: other,
+        tracker: otherTracker,
+        on,
+        buttons,
+      });
+      async function look(name: string, one: Seen, two: Seen): Promise<void> {
+        await expectScreen(`${name}: first page`, one);
+        await expectScreen(`${name}: second page`, two);
+      }
+
+      const dialog = await pressUpdate(page, PLAIN.to);
+      await look("ready", first([dialog], [button(dialog, "Update now")]), second([team]));
+      await confirm(dialog);
+      await expect(card(page)).toBeVisible();
+
+      server.hold();
+      await refused(other, team);
+      await button(team, "Cancel").click();
+      await page.clock.runFor(PROBE_EVERY_MS);
+      await look("held", first([overlay(page)]), second([banner(other), toasts(other)]));
+
+      server.away = true;
+      await page.clock.runFor(PROBE_EVERY_MS);
+      await expect(lines(page)).toContainText("TierPlan is restarting.");
+      await look("away", first([overlay(page)]), second([banner(other)]));
+
+      server.hold();
+      await page.clock.runFor(PROBE_EVERY_MS);
+      await expect(lines(page)).toContainText("TierPlan is answering again.");
+      await look("back", first([overlay(page)]), second([banner(other)]));
+
+      server.end("rolledBack");
+      await page.clock.runFor(PROBE_EVERY_MS);
+      await expect(card(page).getByRole("heading")).toHaveText(
+        `TierPlan went back to ${PLAIN.from}`,
+      );
+      await expect(lines(page)).toContainText(
+        `The update to ${PLAIN.to} didn't work. The new version restarted while it was being checked.`,
+      );
+      await expect(lines(page)).toContainText("Your data is as it was before the update.");
+      await page.clock.runFor(BANNER_ASKS_MS);
+      await expect(banner(other)).toHaveText("Changes are no longer paused.");
+      await look(
+        "rolled back",
+        first([overlay(page)], [see(page)]),
+        second([other.getByRole("tabpanel").last()]),
+      );
+
+      await see(page).click();
+      await expect(card(page)).toHaveCount(0);
+      await expectArrived(page, PLAIN.from);
+      expect(await stayed(page), "the first page is not reloaded").toBe(true);
+      const section = lastUpdate(page);
+      await expect(section).toContainText(
+        `The update to ${PLAIN.to} didn't work, so TierPlan went back to ${PLAIN.from}.`,
+      );
+      await button(section, "Show the log").click();
+      const region = section.getByRole("region", { name: `Log of ${PLAIN.to}`, exact: true });
+      await expect(region.locator("div")).toHaveCount(LOG_LINES);
+      await look(
+        "the log",
+        first([section], [button(section, "Hide the log"), button(section, "Copy log")]),
+        second([other.getByRole("tabpanel").last()]),
+      );
+      await picture(page, "5-last-update-rolled-back", section);
+
+      await bell(page).click();
+      const entry = popover(page).locator('[data-warning="update_outcome"]');
+      await expect(entry).toContainText(`TierPlan went back to ${PLAIN.from}`);
+      const dismiss = button(entry, "Dismiss the TierPlan update notice");
+      await expectScreen(
+        "the bell",
+        first([popover(page)], [entry.getByRole("link", { name: "View in About" }), dismiss]),
+      );
+      await picture(page, "6-bell-rolled-back");
+      await dismiss.click();
+      await expect(entry).toHaveCount(0);
+      await expect(popover(page)).toContainText("No warnings");
+      await expectScreen("the bell, dismissed", first([popover(page)]));
+
+      expect(await stayed(page), "the first page is not reloaded").toBe(true);
+      expect(await stayed(other), "the second page is not reloaded").toBe(true);
+      expect(asked, "no question before a page is left").toEqual([]);
+      expect(server.changes).toEqual([
+        "POST /api/settings/self-update/start",
+        "POST /api/teams",
+        "POST /api/teams",
+        "POST /api/settings/self-update/dismiss",
+      ]);
+      expect(looked).toEqual([
+        "ready: first page",
+        "ready: second page",
+        "held: first page",
+        "held: second page",
+        "away: first page",
+        "away: second page",
+        "back: first page",
+        "back: second page",
+        "rolled back: first page",
+        "rolled back: second page",
+        "the log: first page",
+        "the log: second page",
+        "the bell",
+        "the bell, dismissed",
+      ]);
+    });
+  });
+}
