@@ -439,8 +439,8 @@ scenario_body() {
     start_by_server || { bad "the old server made no update helper"; return 1; }
   else
     stop="${step}"
-    # The second change of this step is the removal of the new container; the first is its stop.
-    [ "${step}" != new_removed ] || stop=new_removed:2
+    # The third change of this step is the removal of the new container, after its policy and its stop.
+    [ "${step}" != new_removed ] || stop=new_removed:3
     start_by_script "${stop}" || { bad "the helper could not be started"; return 1; }
     wait_stopped || { bad "the helper did not stop after the step ${step}"; return 1; }
     case "${how}" in
