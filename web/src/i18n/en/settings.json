@@ -393,7 +393,23 @@
         "startedBy": "Started by",
         "started": "Started",
         "finished": "Finished",
-        "exitCode": "Exit code"
+        "exitCode": "Exit code",
+        "log": {
+          "heading": "Log of the version that failed",
+          "note": "Kept until the next update starts. TierPlan hides the secrets it recognises, but read the lines before you share them.",
+          "show": "Show the log",
+          "hide": "Hide the log",
+          "loading": "Loading the log…",
+          "loadFailed": "Couldn't load the log.",
+          "retry": "Try again",
+          "truncated": "Only the last part of the log is shown.",
+          "none": "No log lines were kept.",
+          "adminsOnly": "Only instance admins can see the log.",
+          "copy": "Copy log",
+          "copied": "Copied",
+          "announce": "Log copied",
+          "region": "Log of {{to}}"
+        }
       },
       "install": {
         "heading": "How TierPlan was installed",

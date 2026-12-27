@@ -367,7 +367,8 @@ describe("LastUpdate", () => {
     expect(h3.textContent).toBe("Log of the version that failed");
     const link = section().getByRole("link", { name: GUIDE_TEXT });
     expect(link.compareDocumentPosition(h3) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(section().getByRole("button", { name: "Show the log" })).toBeTruthy();
+    // Who the person is, is asked for by the log itself here; About knows it already.
+    expect(await section().findByRole("button", { name: "Show the log" })).toBeTruthy();
     expect(calls.filter((c) => c.includes("/self-update/log"))).toEqual([]);
   });
 

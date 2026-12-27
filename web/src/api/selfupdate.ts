@@ -83,6 +83,24 @@ export const selfUpdateQuery = queryOptions({
   gcTime: 0,
 });
 
+// The end of the log of the version that failed, of the update with that ID; null when none was
+// kept. It is asked for when a person opens it and never on a timer, a window focus or a reconnect,
+// and nothing is kept once the page is left.
+export const updateLogQuery = (updateId: string) =>
+  queryOptions({
+    queryKey: [...SELF_UPDATE_KEY, "log", updateId],
+    queryFn: async () => {
+      const { data, response } = await api.GET("/api/settings/self-update/log");
+      if (data) return data;
+      if (response.status === 404) return null;
+      throw new Error("GET /api/settings/self-update/log failed");
+    },
+    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 0,
+  });
+
 // What came of the request that starts an update.
 export type StartAnswer =
   | { kind: "started"; updateId: string; giveUpAfterSeconds: number }

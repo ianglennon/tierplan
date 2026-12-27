@@ -9,6 +9,7 @@ import { RelativeTime } from "@/components/relative-time";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OUTCOME_LOOKS } from "@/components/update-outcome-item";
 import { LoadFailed, linkClass, UNFINISHED_GUIDE } from "@/features/settings/about-shared";
+import { LastUpdateLog } from "@/features/settings/last-update-log";
 import { dataKey, outcomeKey, outcomeKind, reasonKey } from "@/features/settings/update-words";
 import { useArrival } from "@/features/settings/use-arrival";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
@@ -51,8 +52,9 @@ function Which({ update }: { update: Running | Last }) {
   );
 }
 
-// How the last update ended: the outcome, the facts, the reason in plain words and what became of
-// the data (D-41). Only the server's two statements say anything of the data (D-72).
+// How the last update ended: the outcome, the facts, the reason in plain words, what became of the
+// data and the log of the version that failed (D-41). Only the server's two statements say anything
+// of the data (D-72).
 function Ended({ last }: { last: Last }) {
   const t = useT();
   const kind = outcomeKind(last);
@@ -85,6 +87,14 @@ function Ended({ last }: { last: Last }) {
           {t("common.updating.guide")}
         </a>
       ) : null}
+      {kind === "updated" ? null : (
+        <LastUpdateLog
+          key={last.updateId}
+          updateId={last.updateId}
+          to={last.to}
+          hasLog={last.hasLog}
+        />
+      )}
     </>
   );
 }
