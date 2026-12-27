@@ -306,7 +306,9 @@ set_up() {
 
 capable() {
   api GET /api/settings/install
-  [ "${CODE}" = 200 ] && [ "$(answer .capability.verdict)" = "$1" ]
+  [ "${CODE}" = 200 ] && [ "$(answer .capability.verdict)" = "$1" ] && return 0
+  echo "  status ${CODE}, capability $(answer '.capability | tojson' | cut -c1-600), kind $(answer .kind)"
+  return 1
 }
 
 # ---- the old server ----
@@ -501,12 +503,16 @@ prepare() {
     --arg old_version "${OLD_VERSION}" --arg old_image "${OLD_IMAGE}" --arg old_id "${ID[OLD_IMAGE]}" \
     --arg new_version "${NEW_VERSION}" --arg new_image "${!new}" --arg new_id "${ID[${new}]}" \
     --arg name "${NAME}" --arg socket "${SOCKET}" --arg snapshot "${snapshot}" --argjson limit "${limit}" --argjson running "${running}" \
-    '{v: 1, updateId: $update, createdAt: $now,
+    'def hex: "0123456789abcdef"[(. / 16 | floor):(. / 16 | floor) + 1] + "0123456789abcdef"[. % 16:. % 16 + 1];
+    # As a server writes it (updates.ChosenMACs): an address that the engine derived from the IPv4 address is nobody'"'"'s choice.
+    def chosen: (.MacAddress // "") as $mac | (.IPAddress // "") as $ip
+      | if $ip != "" and $mac == (["02", "42"] + ($ip | split(".") | map(tonumber | hex)) | join(":")) then "" else $mac end;
+    {v: 1, updateId: $update, createdAt: $now,
       from: {version: $old_version, image: $old_image, imageId: $old_id, digest: ""},
       to: {version: $new_version, image: $new_image, imageId: $new_id, digest: ""},
       server: {containerId: $running.Id, name: $name, restartPolicy: {name: "on-failure", maximumRetryCount: 3},
         stopTimeoutSeconds: 60, dataDir: "/data", socketPath: $socket,
-        networks: [$running.NetworkSettings.Networks | to_entries[] | {name: .key, macAddress: (.value.MacAddress // "")}]},
+        networks: [$running.NetworkSettings.Networks | to_entries[] | {name: .key, macAddress: (.value | chosen)}]},
       snapshot: $snapshot, databaseBytes: 0, readyLimitSeconds: $limit, soakSeconds: 30, jobId: $job,
       actor: {id: "smoke", name: "admin"}}' >"${WORK}/plan.json"
 }
@@ -790,14 +796,26 @@ scenario_body() {
   scenario_complete
 }
 
-# On an engine that remaps users, a server that was run as usual cannot reach the socket. TierPlan
-# then has to say that it cannot be updated in one click, so that nothing fails half-way.
+# On an engine that remaps users, a server that was run as usual cannot read the socket. It then
+# does not know what its install is, so it must not offer the update, and an update must not start,
+# so that nothing fails half-way.
+refuses_to_start() {
+  local body
+  body="$(P="${ADMIN_PW}" jq -cn '{currentPassword: env.P, confirmation: "0.5.1"}')"
+  api POST /api/settings/self-update/start "${body}"
+  [ "${CODE}" = 409 ] && [[ "$(answer .type)" == *shape_unsupported ]] && return 0
+  echo "  status ${CODE} $(answer '.type // .title')"
+  return 1
+}
+
 check_remapped_refusal() {
   engine_reset || { bad "the engine could not be emptied"; return 1; }
   edocker run -d --name "${NAME}" -p 7480:7480 -v "${VOLUME}:/data" -v "${SOCKET}:${SOCKET}" \
     --group-add "${GID}" "${ID[OLD_IMAGE]}" >/dev/null || { bad "the server could not be started without --userns=host"; return 1; }
   server_up && set_up "${NAME}" || { bad "the setup without --userns=host could not be completed"; return 1; }
-  check "without --userns=host TierPlan says that it cannot be updated in one click" capable no
+  check "without --userns=host TierPlan cannot tell whether it can be updated in one click" capable unknown
+  check "without --userns=host an update is refused before anything changes" refuses_to_start
+  check "without --userns=host there is still the one server" only_the_server
 }
 
 # ---- the run ----
