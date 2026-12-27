@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { queryOptions } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
 
 import { api } from "@/api/client";
-import { readProblem } from "@/api/problem";
+import { isProblemBody, type ProblemField, readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 
 // The key the reads of the server about its own update sit under: how it was installed, whether it
@@ -81,19 +82,67 @@ export const selfUpdateQuery = queryOptions({
   gcTime: 0,
 });
 
-export type StartAnswer = { kind: "noAnswer" };
+// What came of the request that starts an update.
+export type StartAnswer =
+  | { kind: "started"; updateId: string; giveUpAfterSeconds: number }
+  // TierPlan refused it, so nothing was started.
+  | {
+      kind: "refused";
+      status: number;
+      type?: string;
+      fields: ProblemField[];
+      // The readiness checks of not_ready.
+      checks?: ReadinessInfo["checks"];
+    }
+  // Nothing says what the server did: the connection dropped, or something in between answered.
+  | { kind: "noAnswer" };
 
-export async function startSelfUpdate(_body: {
+// The one request that makes TierPlan replace itself (D-01, D-03): the person's password and the
+// confirmation value of the release they were shown, and nothing else. Only TierPlan's own answer
+// says that nothing was started, so anything else is no answer.
+export async function startSelfUpdate(body: {
   currentPassword: string;
   confirmation: string;
 }): Promise<StartAnswer> {
-  return { kind: "noAnswer" };
+  try {
+    const { data, error, response } = await api.POST("/api/settings/self-update/start", { body });
+    if (data) {
+      const { updateId, giveUpAfterSeconds } = data;
+      if (typeof updateId !== "string") return { kind: "noAnswer" };
+      return { kind: "started", updateId, giveUpAfterSeconds };
+    }
+    if (!isProblemBody(error)) return { kind: "noAnswer" };
+    const { status, type, fields } = readProblem(error, response);
+    const checks = error && "checks" in error ? error.checks : undefined;
+    return { kind: "refused", status, type, fields, checks };
+  } catch {
+    // Not passed on: nothing of the request goes into an error that is kept or logged.
+    return { kind: "noAnswer" };
+  }
 }
 
-export type WatchedUpdate = { unknown: true; version: string };
+// The update a person started on this page and that the page waits for. With no answer to the start
+// it is not known that there is one.
+export type WatchedUpdate =
+  | { updateId: string; version: string; giveUpAfterSeconds: number }
+  | { unknown: true; version: string };
 
-export function watchUpdate(_next: WatchedUpdate | null): void {}
+let watched: WatchedUpdate | null = null;
+const watchers = new Set<() => void>();
+
+// null ends the watching.
+export function watchUpdate(next: WatchedUpdate | null): void {
+  watched = next;
+  for (const watcher of watchers) watcher();
+}
+
+function watch(watcher: () => void): () => void {
+  watchers.add(watcher);
+  return () => {
+    watchers.delete(watcher);
+  };
+}
 
 export function useWatchedUpdate(): WatchedUpdate | null {
-  return null;
+  return useSyncExternalStore(watch, () => watched);
 }

@@ -3,7 +3,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { CircleCheck, TriangleAlert } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 
 import {
   HeldByUpdate,
@@ -31,6 +31,7 @@ import {
   useCheckAgain,
   useUpdateButton,
 } from "@/features/settings/update-readiness";
+import { UpdateStart, useUpdateStart } from "@/features/settings/update-start";
 import { reasonKey, refusalKey } from "@/features/settings/update-words";
 import { useT } from "@/i18n/use-t";
 import { formatAbsolute } from "@/lib/format";
@@ -232,23 +233,26 @@ function Checks({
   );
 }
 
-// The release the dialog shows. It begins as the version of the button that was pressed.
-function useShownTarget(pressed: string, readiness: ReadinessInfo | undefined) {
+// The release the dialog shows. It begins as the version of the button that was pressed. changed
+// stays until the person presses the start again.
+function useShownTarget(
+  pressed: string,
+  readiness: ReadinessInfo | undefined,
+  onChange: () => void,
+) {
   const [shown, setShown] = useState({ version: pressed, confirmation: "", changed: false });
   const target = readiness?.target;
   if (target) {
     const another = target.version !== shown.version;
     const confirmation = readiness.confirmation;
     if (another || (confirmation !== "" && confirmation !== shown.confirmation)) {
-      setShown({
-        version: target.version,
-        confirmation,
-        // The same version under another digest is another release too.
-        changed: shown.changed || another || shown.confirmation !== "",
-      });
+      // The same version under another digest is another release too.
+      const changed = another || shown.confirmation !== "";
+      setShown({ version: target.version, confirmation, changed: shown.changed || changed });
+      if (changed) onChange();
     }
   }
-  return shown;
+  return { ...shown, seen: () => setShown((last) => ({ ...last, changed: false })) };
 }
 
 interface FlowProps {
@@ -259,10 +263,12 @@ interface FlowProps {
   // A release check is running, so notes may be on their way.
   checking: boolean;
   onClose: () => void;
+  // Set while the request that starts the update is out.
+  sending: RefObject<boolean>;
 }
 
 // Everything inside the dialog. It is mounted when the dialog opens and dropped when it closes.
-function Flow({ pressed, from, checking, onClose }: FlowProps) {
+function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
   const t = useT();
   const readiness = useQuery(readinessQuery);
   const state = useQuery(selfUpdateQuery);
@@ -275,11 +281,59 @@ function Flow({ pressed, from, checking, onClose }: FlowProps) {
   const failed =
     read && !held && (readiness.isError || (!readiness.data && readiness.errorUpdateCount > 0));
   const answer = read && !failed ? readiness.data : undefined;
-  const { version, changed } = useShownTarget(pressed, answer);
-  const stage = stageOf({ readiness: answer, failed, held, state: state.data });
+  const confirmation = answer?.confirmation ?? "";
+  const start = useUpdateStart({ confirmation, sending, onStarted: onClose });
+  const { refusal, pending } = start;
+  const { version, changed, seen } = useShownTarget(pressed, answer, start.forget);
+
+  // The checks that a refused start carries are the ones shown, until a person asks again.
+  const checked = answer && refusal?.checks ? { ...answer, checks: refusal.checks } : answer;
+  const stage = stageOf({
+    readiness: checked,
+    failed,
+    held,
+    state: state.data,
+    starting: pending,
+    refused: refusal?.closes,
+  });
   const reading = readiness.isFetching;
   const rolledBack = answer?.target?.rolledBack;
   const image = answer?.target?.image;
+  const form = useId();
+  const withPassword = stage === "password" || stage === "starting";
+
+  const close = useRef<HTMLButtonElement>(null);
+  const update = useRef<HTMLButtonElement>(null);
+  const alert = useRef<HTMLDivElement>(null);
+  // Once the page shows a refusal, the focus goes where it sends it, and readiness is read again.
+  // The effect runs once for each refusal.
+  const told = useRef<typeof refusal>(null);
+  useEffect(() => {
+    if (!refusal || told.current === refusal) return;
+    told.current = refusal;
+    const target = {
+      field: () => start.field.current,
+      alert: () => alert.current,
+      close: () => close.current,
+      start: () => update.current ?? start.field.current,
+    }[refusal.focus]();
+    target?.focus();
+    start.reread(refusal);
+  });
+
+  const again = () => {
+    if (pending) return;
+    start.forget();
+    press();
+  };
+  // Its words say that nothing was started, so it is not drawn while the start is out.
+  const alertKey = pending
+    ? null
+    : refusal?.at === "alert"
+      ? refusal.key
+      : changed
+        ? refusalKey("offer_changed")
+        : null;
 
   let block: ReactNode = null;
   if (stage === "failed") {
@@ -288,10 +342,25 @@ function Flow({ pressed, from, checking, onClose }: FlowProps) {
         <AlertDescription>{t(`${KEY}.notChecked`)}</AlertDescription>
       </Alert>
     );
-  } else if (stage === "running") {
+  } else if (stage === "running" && refusal?.closes !== "running") {
     block = <p>{t(`${KEY}.inProgress`)}</p>;
   } else if (stage === "unavailable" && answer?.capability !== "yes") {
     block = <p>{t(`${KEY}.notOneClick`)}</p>;
+  } else if (withPassword) {
+    block = (
+      // A field of its own for each release: nothing typed for another one can be sent.
+      <UpdateStart
+        key={start.sentWith ?? confirmation}
+        id={form}
+        fieldRef={start.field}
+        pending={pending}
+        error={refusal?.at === "field" ? refusal.key : undefined}
+        onSubmit={(event) => {
+          seen();
+          start.submit(event, version);
+        }}
+      />
+    );
   }
 
   return (
@@ -338,13 +407,13 @@ function Flow({ pressed, from, checking, onClose }: FlowProps) {
             />
             <Consequences version={version} from={from} />
             {WITH_CHECKS.has(stage) ? (
-              <Checks readiness={answer} reading={reading} onAgain={press} />
+              <Checks readiness={checked} reading={reading} onAgain={again} />
             ) : null}
           </>
         )}
-        {changed ? (
-          <Alert variant="destructive">
-            <AlertDescription>{t(refusalKey("offer_changed"))}</AlertDescription>
+        {alertKey ? (
+          <Alert ref={alert} tabIndex={-1} variant="destructive">
+            <AlertDescription>{t(alertKey, { version })}</AlertDescription>
           </Alert>
         ) : null}
         {block}
@@ -353,8 +422,16 @@ function Flow({ pressed, from, checking, onClose }: FlowProps) {
         {stage === "loading" ? t(`${READINESS}.announce.checking`) : announcement}
       </span>
       <DialogFooter className="shrink-0">
-        <Button type="button" variant="outline" className={TOUCH} onClick={onClose}>
-          {stage === "password" ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
+        <Button
+          ref={close}
+          type="button"
+          variant="outline"
+          className={TOUCH}
+          // The one button that is disabled while a request is out: nothing can be taken back here.
+          disabled={pending}
+          onClick={onClose}
+        >
+          {withPassword ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
         </Button>
         {stage === "failed" ? (
           <Button
@@ -362,10 +439,26 @@ function Flow({ pressed, from, checking, onClose }: FlowProps) {
             variant="outline"
             className={TOUCH}
             aria-disabled={reading || undefined}
-            onClick={press}
+            onClick={again}
           >
             {reading ? <Spinner aria-hidden="true" /> : null}
             {t(reading ? `${READINESS}.checking` : `${READINESS}.again`)}
+          </Button>
+        ) : null}
+        {withPassword ? (
+          <Button
+            ref={update}
+            type="submit"
+            form={form}
+            className={TOUCH}
+            aria-disabled={pending || undefined}
+          >
+            {pending ? <Spinner aria-hidden="true" /> : null}
+            {t(
+              pending
+                ? "settings.about.update.start.starting"
+                : "settings.about.update.start.updateNow",
+            )}
           </Button>
         ) : null}
       </DialogFooter>
@@ -378,17 +471,19 @@ export function UpdateDialog({
   returnFocus,
   onClose,
   ...flow
-}: FlowProps & {
+}: Omit<FlowProps, "sending"> & {
   open: boolean;
   // Puts the focus back where the dialog was opened from.
   returnFocus: () => void;
 }) {
   const content = useRef<HTMLDivElement>(null);
+  const sending = useRef(false);
   return (
     <Dialog
       open={open}
+      // Escape and a click outside close it, except while the start is out.
       onOpenChange={(next) => {
-        if (!next) onClose();
+        if (!next && !sending.current) onClose();
       }}
     >
       <DialogContent
@@ -406,7 +501,7 @@ export function UpdateDialog({
           returnFocus();
         }}
       >
-        <Flow {...flow} onClose={onClose} />
+        <Flow {...flow} onClose={onClose} sending={sending} />
       </DialogContent>
     </Dialog>
   );

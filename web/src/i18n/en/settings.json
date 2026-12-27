@@ -260,6 +260,15 @@
           "close": "Close",
           "keep": "Keep {{from}}"
         },
+        "start": {
+          "password": "Your password",
+          "helper": "Enter your current password to start the update.",
+          "show": "Show password",
+          "hide": "Hide password",
+          "waiting": "Waiting for running requests to finish, then checking once more.",
+          "updateNow": "Update now",
+          "starting": "Starting…"
+        },
         "reason": {
           "snapshot_failed": "TierPlan couldn't save a copy of its database before the update.",
           "helper_unclaimed": "The helper container that does the update didn't start.",

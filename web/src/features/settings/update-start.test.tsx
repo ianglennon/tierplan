@@ -58,7 +58,9 @@ const CHECKS: Check[] = ["socket", "space", "idle", "verified", "pulled"].map((i
   busy: [],
 }));
 const BUSY = CHECKS.map((c) =>
-  c.id === "idle" ? { ...c, state: "failed", reason: "busy", busy: [{ kind: "job", count: 1 }] } : c,
+  c.id === "idle"
+    ? { ...c, state: "failed", reason: "busy", busy: [{ kind: "job", count: 1 }] }
+    : c,
 );
 const IMAGE = `ghcr.io/ianglennon/tierplan:0.5.1@sha256:${"a1".repeat(32)}`;
 const READY: ReadinessInfo = {
@@ -78,11 +80,13 @@ let startAnswer: () => Response | Promise<Response>;
 let calls: { method: string; path: string }[];
 let sent: Record<string, unknown>[];
 
-const problem = (status: number, type?: string, more: object = {}) => () =>
-  Response.json(
-    { status, title: "Refused", ...(type ? { type } : {}), ...more },
-    { status, headers: { "Content-Type": "application/problem+json" } },
-  );
+const problem =
+  (status: number, type?: string, more: object = {}) =>
+  () =>
+    Response.json(
+      { status, title: "Refused", ...(type ? { type } : {}), ...more },
+      { status, headers: { "Content-Type": "application/problem+json" } },
+    );
 const STARTED = () =>
   Response.json(
     { updateId: "up-1", jobId: "job-1", statusUrl: "/api/jobs/job-1", giveUpAfterSeconds: 900 },
@@ -176,10 +180,7 @@ const type = (value: string) => fireEvent.change(password(), { target: { value }
 const button = (name: string) => within(dialog()).getByRole("button", { name });
 const startButton = () => button("Update now") as HTMLButtonElement;
 const footer = () =>
-  Array.from(
-    dialog().querySelectorAll('[data-slot="dialog-footer"] button'),
-    (b) => b.textContent,
-  );
+  Array.from(dialog().querySelectorAll('[data-slot="dialog-footer"] button'), (b) => b.textContent);
 const alerts = () =>
   Array.from(dialog().querySelectorAll('[data-slot="alert"]'), (a) => a.textContent);
 const fieldError = () => dialog().querySelector('[data-slot="field-error"]')?.textContent ?? null;
@@ -213,7 +214,9 @@ describe("the password and the start", () => {
     expect(footer()).toEqual(["Keep v0.5.0", "Update now"]);
     expect(startButton().dataset.variant).toBe("default");
     expect(within(dialog()).getByLabelText("Your password")).toBe(password());
-    expect(within(dialog()).getByText("Enter your current password to start the update.")).toBeTruthy();
+    expect(
+      within(dialog()).getByText("Enter your current password to start the update."),
+    ).toBeTruthy();
     expect(within(dialog()).getByRole("button", { name: "Show password" })).toBeTruthy();
     // Enter in the field submits the form that the footer's button belongs to.
     expect(password().form).not.toBeNull();
@@ -263,7 +266,9 @@ describe("the password and the start", () => {
     expect(busy.getAttribute("aria-disabled")).toBe("true");
     expect((password().closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
     expect(
-      within(dialog()).getByText("Waiting for running requests to finish, then checking once more."),
+      within(dialog()).getByText(
+        "Waiting for running requests to finish, then checking once more.",
+      ),
     ).toBeTruthy();
     expect(unloadAsked()).toBe(true);
 
@@ -276,6 +281,13 @@ describe("the password and the start", () => {
     // A read that says that changes are held does not take the form away.
     readinessAnswer = problem(503, "updating");
     await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
+    expect(footer()).toEqual(["Keep v0.5.0", "Starting…"]);
+
+    // Nor does another release, and nothing says that nothing was started while that is not known.
+    readinessAnswer = () => Response.json({ ...READY, confirmation: "confirm-2" });
+    await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
+    await idle();
+    expect(alerts()).toEqual([]);
     expect(footer()).toEqual(["Keep v0.5.0", "Starting…"]);
 
     await out.release(STARTED());
@@ -477,7 +489,7 @@ describe("an offer that changes while a password is typed", () => {
         confirmation: "confirm-2",
       });
     await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
-    expect(alerts()).toEqual([OFFER_CHANGED]);
+    await waitFor(() => expect(alerts()).toEqual([OFFER_CHANGED]));
     expect(password().value === "").toBe(true);
     await start("another one");
     await closed();
@@ -490,7 +502,7 @@ describe("an offer that changes while a password is typed", () => {
     await open();
     readinessAnswer = () => Response.json({ ...READY, confirmation: "confirm-2" });
     await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
-    expect(alerts()).toEqual([OFFER_CHANGED]);
+    await waitFor(() => expect(alerts()).toEqual([OFFER_CHANGED]));
     startAnswer = WRONG_PASSWORD;
     await start("wrong");
     expect(alerts()).toEqual([]);
