@@ -260,10 +260,10 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	}
 
 	// The install of this server has no data mount, so there is never a button.
-	want(`{"button":"hidden","inProgress":null,"last":null}`)
+	want(`{"button":"hidden","download":null,"inProgress":null,"last":null}`)
 	// A plan without a result is no outcome: it is an update that runs.
 	check(t, f.WritePlan(probationPlan()))
-	want(`{"button":"hidden","last":null,"inProgress":{"updateId":"` + probationID + `","from":"v0.5.0","to":"v0.5.1",
+	want(`{"button":"hidden","download":null,"last":null,"inProgress":{"updateId":"` + probationID + `","from":"v0.5.0","to":"v0.5.1",
 		"startedAt":"2027-01-02T10:00:00Z","startedBy":"admin"}}`)
 
 	res := selfupdatewire.Result{
@@ -272,7 +272,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 		StartedAt: time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC), FinishedAt: time.Date(2027, 1, 2, 10, 2, 0, 0, time.UTC),
 	}
 	check(t, f.WriteResult(res))
-	want(`{"button":"hidden","inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"updated","nothingChanged":false,"dataRestored":false,"reason":"",
+	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"updated","nothingChanged":false,"dataRestored":false,"reason":"",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
 		"exitCode":null,"hasLog":false}}`)
 
@@ -280,7 +280,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	res.Outcome, res.Reason, res.DataRestored, res.ExitCode = selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited, true, &code
 	check(t, f.WriteResult(res))
 	check(t, f.WriteFailedLog([]byte("canary-52-log-line\n")))
-	want(`{"button":"hidden","inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"rolled_back","nothingChanged":false,"dataRestored":true,"reason":"exited",
+	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"rolled_back","nothingChanged":false,"dataRestored":true,"reason":"exited",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
 		"exitCode":137,"hasLog":true}}`)
 	if _, _, body := installGet(t, ts, selfUpdatePath, admin, ""); strings.Contains(string(body), "canary-52-log-line") {
@@ -291,7 +291,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	res.Outcome, res.Reason, res.DataRestored, res.NothingChanged, res.ExitCode = selfupdatewire.OutcomeFailed, "of_a_later_version", false, true, nil
 	check(t, f.WriteResult(res))
 	check(t, f.WriteFailedLog(nil))
-	want(`{"button":"hidden","inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"failed","nothingChanged":true,"dataRestored":false,"reason":"unknown",
+	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"failed","nothingChanged":true,"dataRestored":false,"reason":"unknown",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
 		"exitCode":null,"hasLog":false}}`)
 
