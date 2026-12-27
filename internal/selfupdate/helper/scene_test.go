@@ -20,6 +20,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
+	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
@@ -188,7 +189,8 @@ func scenePlan() selfupdatewire.Plan {
 			ContainerID: oldID, Name: "tierplan", StopTimeoutSeconds: 60, DataDir: "/data", SocketPath: "/var/run/docker.sock",
 			Networks: []selfupdatewire.Network{{Name: "front", MacAddress: "02:aa:00:00:00:01"}},
 		},
-		ReadyLimitSeconds: 180, SoakSeconds: 30,
+		// The last of the snapshots that withData makes, and the one that withDatabase takes.
+		Snapshot: backup.PreUpdateName("v0.4.4", sceneStart), ReadyLimitSeconds: 180, SoakSeconds: 30,
 	}
 }
 

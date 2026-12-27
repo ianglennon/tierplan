@@ -33,6 +33,9 @@ const MaxFileSize = 1 << 20
 // part of the frozen format.
 const SignaturesFile = "signatures.json"
 
+// ReserveFile holds room on the disk for the helper's way back (D-18). It is not part of the frozen format.
+const ReserveFile = "reserve"
+
 // Folder is the exchange folder of one data directory.
 type Folder struct {
 	dataDir, dir string
