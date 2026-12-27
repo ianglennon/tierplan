@@ -44,46 +44,81 @@ type prepared struct {
 	allEndpoints bool
 }
 
-// replace swaps the server's container for one of the new image and waits for the new server. Each step is written
-// down before it is made, and each change goes through change (D-74). The new container is the old one with another
-// image, or it is not started. What fails once the old server's restart policy is taken leads back (rollback.go).
-func (r *run) replace(ctx context.Context, old container.InspectResponse) error {
-	if err := r.step(ctx, selfupdatewire.StepClaim); err != nil {
-		return err
+// replace swaps the server's container for one of the new image and waits for the new server, from the step the update
+// stands at. Each step looks at the engine first, so that one that was made is not made again, is written down before it
+// is made, and each change goes through change (D-74). The new container is the old one with another image, or it is not
+// started. What fails once the old server's restart policy is taken leads back (rollback.go).
+func (r *run) replace(ctx context.Context, at standing) error {
+	if r.standsAt() == "" {
+		if err := r.step(ctx, selfupdatewire.StepClaim); err != nil {
+			return err
+		}
 	}
-	r.holdRoom()
-	from, err := r.prepare(ctx, old)
-	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, true, err)
+	todo := func(s selfupdatewire.Step) bool { return reaches(s, at.next) }
+	old := r.asItWas(at.old)
+
+	var from prepared
+	var cfg *container.Config
+	var host *container.HostConfig
+	var first *network.NetworkingConfig
+	var more map[string]*network.EndpointSettings
+	if todo(selfupdatewire.StepCompared) {
+		// Room is held only while the update is still the helper's.
+		if ended, err := r.Folder.EndedByOther(r.plan.UpdateID); err == nil && !ended {
+			r.holdRoom()
+		}
+		var err error
+		if from, err = r.prepare(ctx, old); err != nil {
+			return r.abandon(ctx, at, err)
+		}
+		// The MAC addresses that somebody chose come from the plan: a container that has stopped no longer shows them (D-60).
+		macs := map[string]string{}
+		for _, n := range r.plan.Server.Networks {
+			macs[n.Name] = n.MacAddress
+		}
+		cfg, host, first, more = updates.RecreateSpec(updates.WithMACs(old, macs), from.ref)
+		updates.ForgetImageDefaults(cfg, from.oldImage)
+		if from.allEndpoints && first != nil {
+			maps.Copy(first.EndpointsConfig, more)
+			more = nil
+		}
 	}
-	// The MAC addresses that somebody chose come from the plan: a container that has stopped no longer shows them (D-60).
-	macs := map[string]string{}
-	for _, n := range r.plan.Server.Networks {
-		macs[n.Name] = n.MacAddress
+
+	// The old server could not be stopped. With a new container made already, only the way back puts things in order.
+	unstopped := func(step selfupdatewire.Step, err error) error {
+		if at.made != nil {
+			return r.rollback(ctx, failure{step: step, reason: selfupdatewire.ReasonStopFailed, cause: err})
+		}
+		return r.keepOld(ctx, step, err)
 	}
-	cfg, host, first, more := updates.RecreateSpec(updates.WithMACs(old, macs), from.ref)
-	updates.ForgetImageDefaults(cfg, from.oldImage)
-	if from.allEndpoints && first != nil {
-		maps.Copy(first.EndpointsConfig, more)
-		more = nil
-	}
+	oldID := r.plan.Server.ContainerID
 
 	// The old container must not be started again by the engine once it is stopped.
-	if err := r.step(ctx, selfupdatewire.StepRestartOff); err != nil {
-		return err
-	}
-	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
-		return r.Engine.ContainerRestartPolicy(ctx, old.ID, container.RestartPolicy{Name: container.RestartPolicyDisabled})
-	})
-	if err != nil {
-		return r.keepOld(ctx, selfupdatewire.StepRestartOff, err)
+	if todo(selfupdatewire.StepRestartOff) {
+		if err := r.step(ctx, selfupdatewire.StepRestartOff); err != nil {
+			return err
+		}
+		err := r.insist(ctx, r.shows(oldID, hasNoPolicy), func(ctx context.Context) error {
+			return r.change(ctx, callTimeout, func(ctx context.Context) error {
+				return r.Engine.ContainerRestartPolicy(ctx, oldID, container.RestartPolicy{Name: container.RestartPolicyDisabled})
+			})
+		})
+		if err != nil {
+			return unstopped(selfupdatewire.StepRestartOff, err)
+		}
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepStopped); err != nil {
-		return r.keepOld(ctx, selfupdatewire.StepStopped, err)
-	}
-	if err := r.stopServer(ctx, old.ID, max(leastStopTimeout, r.plan.Server.StopTimeoutSeconds)); err != nil {
-		return r.keepOld(ctx, selfupdatewire.StepStopped, err)
+	if todo(selfupdatewire.StepStopped) {
+		if err := r.step(ctx, selfupdatewire.StepStopped); err != nil {
+			return unstopped(selfupdatewire.StepStopped, err)
+		}
+		stopped := r.shows(oldID, func(in container.InspectResponse) bool { return !running(in) })
+		err := r.insist(ctx, stopped, func(ctx context.Context) error {
+			return r.stopServer(ctx, oldID, max(leastStopTimeout, r.plan.Server.StopTimeoutSeconds))
+		})
+		if err != nil {
+			return unstopped(selfupdatewire.StepStopped, err)
+		}
 	}
 
 	// The old server is stopped: from here on every failure puts it back.
@@ -91,54 +126,79 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 		return r.rollback(ctx, failure{step: step, reason: reason, cause: err})
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepRenamed); err != nil {
-		return back(selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, err)
-	}
-	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
-		return r.Engine.ContainerRename(ctx, old.ID, r.plan.Server.Name+"-"+r.plan.UpdateID)
-	})
-	if err != nil {
-		return back(selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, err)
+	if todo(selfupdatewire.StepRenamed) {
+		if err := r.step(ctx, selfupdatewire.StepRenamed); err != nil {
+			return back(selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, err)
+		}
+		if err := r.rename(ctx, oldID, r.markedName()); err != nil {
+			return back(selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, err)
+		}
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepCreated); err != nil {
-		return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
+	id := ""
+	if at.made != nil {
+		id = at.made.ID
 	}
-	id, err := r.create(ctx, cfg, host, first)
-	if err != nil {
-		return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
+	if id == "" {
+		if err := r.step(ctx, selfupdatewire.StepCreated); err != nil {
+			return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
+		}
+		made, err := r.create(ctx, cfg, host, first)
+		if err != nil {
+			return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
+		}
+		id = made
 	}
 	if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
 		return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepConnected); err != nil {
-		return back(selfupdatewire.StepConnected, selfupdatewire.ReasonConnectFailed, err)
-	}
-	for _, name := range slices.Sorted(maps.Keys(more)) {
-		err := r.change(ctx, callTimeout, func(ctx context.Context) error {
-			return r.Engine.NetworkConnectEndpoint(ctx, name, id, more[name])
-		})
-		if err != nil {
+	if todo(selfupdatewire.StepConnected) {
+		if err := r.step(ctx, selfupdatewire.StepConnected); err != nil {
 			return back(selfupdatewire.StepConnected, selfupdatewire.ReasonConnectFailed, err)
+		}
+		for _, name := range slices.Sorted(maps.Keys(more)) {
+			connected := r.shows(id, func(in container.InspectResponse) bool {
+				return in.NetworkSettings != nil && in.NetworkSettings.Networks[name] != nil
+			})
+			err := r.insist(ctx, connected, func(ctx context.Context) error {
+				return r.change(ctx, callTimeout, func(ctx context.Context) error {
+					return r.Engine.NetworkConnectEndpoint(ctx, name, id, more[name])
+				})
+			})
+			if err != nil {
+				return back(selfupdatewire.StepConnected, selfupdatewire.ReasonConnectFailed, err)
+			}
 		}
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepCompared); err != nil {
-		return back(selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, err)
-	}
-	if err := r.compare(ctx, old, id, from); err != nil {
-		return back(selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, err)
+	// A server that has run was compared before its start.
+	if todo(selfupdatewire.StepCompared) && !at.ranBefore() {
+		if err := r.step(ctx, selfupdatewire.StepCompared); err != nil {
+			return back(selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, err)
+		}
+		if err := r.compare(ctx, old, id, from); err != nil {
+			return back(selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, err)
+		}
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
-		return back(selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, err)
-	}
-	err = r.change(ctx, createTimeout, func(ctx context.Context) error {
-		return r.Engine.ContainerAction(ctx, id, dockerx.VerbStart, dockerx.ActionOptions{})
-	})
-	if err != nil {
-		return back(selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, err)
+	switch {
+	case at.ranBefore():
+		v, err := r.takeUp(ctx, *at.made)
+		if err != nil {
+			return err
+		}
+		if v != nil {
+			return r.rollback(ctx, failure{step: selfupdatewire.StepObserving, reason: v.Reason, exitCode: v.ExitCode, cause: v.Cause})
+		}
+	case todo(selfupdatewire.StepStarted):
+		if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
+			return back(selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, err)
+		}
+		started := r.shows(id, func(in container.InspectResponse) bool { return !neverStarted(in) })
+		if err := r.startNew(ctx, id, started); err != nil {
+			return back(selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, err)
+		}
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
@@ -153,6 +213,42 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 	}
 
 	return r.makeFinal(ctx)
+}
+
+// asItWas is the old server's container as it was before the helper took its restart policy and its name, which the
+// plan says.
+func (r *run) asItWas(old container.InspectResponse) container.InspectResponse {
+	old.Name = "/" + r.plan.Server.Name
+	if old.HostConfig != nil {
+		host := *old.HostConfig
+		p := r.plan.Server.RestartPolicy
+		if p.Name == "" {
+			p.Name = string(container.RestartPolicyDisabled)
+		}
+		host.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyMode(p.Name), MaximumRetryCount: p.MaximumRetryCount}
+		old.HostConfig = &host
+	}
+	return old
+}
+
+// abandon ends an update for which what the new container is made from cannot be read. While the old server was not
+// stopped, it stays and gets its restart policy back; after that only the way back does.
+func (r *run) abandon(ctx context.Context, at standing, cause error) error {
+	if passes(ctx, cause) {
+		return cause
+	}
+	if at.made != nil || !reaches(selfupdatewire.StepStopped, at.next) {
+		return r.rollback(ctx, failure{step: selfupdatewire.StepCreated, reason: selfupdatewire.ReasonStateChanged, cause: cause})
+	}
+	unchanged := true
+	if !r.hasItsPolicy(at.old) {
+		if err := r.givePolicyBack(ctx); err != nil {
+			return err
+		}
+		old, err := r.read(ctx, r.plan.Server.ContainerID)
+		unchanged = err == nil && r.hasItsPolicy(old)
+	}
+	return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, unchanged, cause)
 }
 
 // oldContainer reads the container the plan names. errNotThePlans is that it is not there under its ID and name, or
@@ -265,12 +361,24 @@ func (r *run) imageName(ctx context.Context) (string, error) {
 	return r.plan.To.ImageID, nil
 }
 
+// create makes the new container, or takes up the one of the new image that has the server's name already: an earlier
+// try may have made it without its answer arriving.
 func (r *run) create(ctx context.Context, cfg *container.Config, host *container.HostConfig, first *network.NetworkingConfig) (string, error) {
 	var id string
 	var warnings []string
-	err := r.change(ctx, createTimeout, func(ctx context.Context) (err error) {
-		id, warnings, err = r.Engine.ContainerCreate(ctx, r.plan.Server.Name, cfg, host, first)
-		return err
+	there := func(ctx context.Context) (bool, error) {
+		in, err := r.peek(ctx, r.plan.Server.Name)
+		if err != nil || in.ID == r.plan.Server.ContainerID || in.Image != r.plan.To.ImageID {
+			return false, err
+		}
+		id = in.ID
+		return true, nil
+	}
+	err := r.insist(ctx, there, func(ctx context.Context) error {
+		return r.change(ctx, createTimeout, func(ctx context.Context) (err error) {
+			id, warnings, err = r.Engine.ContainerCreate(ctx, r.plan.Server.Name, cfg, host, first)
+			return err
+		})
 	})
 	if err != nil {
 		return "", err

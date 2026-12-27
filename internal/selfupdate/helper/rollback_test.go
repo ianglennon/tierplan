@@ -573,15 +573,7 @@ func TestRollbackStopFailed(t *testing.T) {
 					return dockertest.FaultStatus(500)
 				}
 				return dockertest.FaultNone
-			}, selfupdatewire.StepStopped, []string{"update", "stop", "update", "remove helper"}, false,
-		},
-		"the answer to the stop is lost": {
-			func(_, path string, _ *int) dockertest.Fault {
-				if strings.HasSuffix(path, "/stop") {
-					return dockertest.FaultAfter
-				}
-				return dockertest.FaultNone
-			}, selfupdatewire.StepStopped, []string{"update", "stop", "update", "start", "remove helper"}, false,
+			}, selfupdatewire.StepStopped, []string{"update", "stop", "stop", "stop", "stop", "stop", "update", "remove helper"}, false,
 		},
 		"the engine refuses to take the policy": {
 			func(_, path string, updates *int) dockertest.Fault {
@@ -590,7 +582,7 @@ func TestRollbackStopFailed(t *testing.T) {
 					return dockertest.FaultStatus(500)
 				}
 				return dockertest.FaultNone
-			}, selfupdatewire.StepRestartOff, []string{"update", "remove helper"}, false,
+			}, selfupdatewire.StepRestartOff, []string{"update", "update", "update", "update", "update", "remove helper"}, false,
 		},
 		"the engine refuses to give the policy back": {
 			func(_, path string, updates *int) dockertest.Fault {
@@ -635,6 +627,22 @@ func TestRollbackStopFailed(t *testing.T) {
 				t.Errorf("writes %q, want %q", s.verbs(), c.verbs)
 			}
 		})
+	}
+}
+
+// The engine stopped the server and its answer did not arrive: the server is stopped, so the update goes on (D-22).
+func TestRollbackStopAnswerLost(t *testing.T) {
+	s := newScene(t, func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) {
+		cfg.WriteFault = func(_, path string) dockertest.Fault {
+			if strings.HasSuffix(path, "/stop") {
+				return dockertest.FaultAfter
+			}
+			return dockertest.FaultNone
+		}
+	})
+	s.updated()
+	if got, want := s.verbs(), []string{"update", "stop", "rename", "create", "start", "remove container", "remove helper"}; !slices.Equal(got, want) {
+		t.Errorf("writes %q, want %q", got, want)
 	}
 }
 

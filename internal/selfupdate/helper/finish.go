@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -100,12 +101,20 @@ func (r *run) tries(ctx context.Context, do func(context.Context) error) error {
 		if err == nil || errors.Is(err, errEnded) || n == tidyTries {
 			return err
 		}
-		for again := r.now().Add(r.Timing.CheckEvery); r.now().Before(again); {
-			if err := r.pause(ctx); err != nil {
-				return err
-			}
+		if err := r.sleep(ctx, r.Timing.CheckEvery); err != nil {
+			return err
 		}
 	}
+}
+
+// sleep waits for d, a poll at a time.
+func (r *run) sleep(ctx context.Context, d time.Duration) error {
+	for until := r.now().Add(d); r.now().Before(until); {
+		if err := r.pause(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // removeSelf removes the helper's own container, which is the last thing it does. Its name carries the update's ID;
@@ -113,6 +122,7 @@ func (r *run) tries(ctx context.Context, do func(context.Context) error) error {
 // ends with the error, the engine starts the helper again, and it tries again. The reserve goes with it.
 func (r *run) removeSelf(ctx context.Context) error {
 	r.dropReserve()
+	r.point("before remove helper")
 	err := r.tries(ctx, func(ctx context.Context) error {
 		cctx, cancel := bounded(ctx, callTimeout)
 		defer cancel()

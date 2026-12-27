@@ -60,6 +60,8 @@ type Verdict struct {
 type watch struct {
 	// startedAt is the server's start as the first look saw it, empty before.
 	startedAt string
+	// again says that the watch was taken up again, so that what the server wrote may be of an earlier run of it.
+	again bool
 	// deadline is until when the server may say that it is ready, and seen the last look that the engine answered.
 	deadline, seen time.Time
 	away           bool
@@ -78,9 +80,13 @@ type watch struct {
 // Observe changes no container and no data. Both results nil is that the server passed; a Verdict is that it did not;
 // an error is errEnded, that a server has ended the update, or the end of ctx. The helper's signs go on all the while
 // (D-74).
+//
+// A helper that was started again calls it once more: a new first look, a new window and a new soak. The server may
+// have been restarted since it wrote ready.json, so the health command has to answer once before that word counts, and
+// a failure until then is no more than not being ready.
 func (r *run) Observe(ctx context.Context, id string) (*Verdict, error) {
 	start := r.now()
-	w := watch{seen: start, deadline: start.Add(time.Duration(r.plan.ReadyLimitSeconds) * time.Second)}
+	w := watch{again: r.again, seen: start, deadline: start.Add(time.Duration(r.plan.ReadyLimitSeconds) * time.Second)}
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -142,6 +148,19 @@ func (r *run) examine(ctx context.Context, id string, w *watch) (passed bool, v 
 
 	if w.readyAt.IsZero() {
 		ready, said := r.ready(id, r.plan.To.Version)
+		if said && w.again {
+			said = false
+			if !now.Before(w.nextCheck) {
+				res, err := r.healthCheck(ctx, id)
+				switch {
+				case errors.Is(err, errEnded):
+					return false, nil, err
+				case ctx.Err() != nil:
+					return false, nil, ctx.Err()
+				}
+				said, ready.At, w.nextCheck = err == nil && res.ExitCode == 0, now, now.Add(r.Timing.CheckEvery)
+			}
+		}
 		switch {
 		case said:
 			r.Log.Info("the new server is ready; watching it", "seconds", r.plan.SoakSeconds)

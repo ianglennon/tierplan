@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -50,6 +49,9 @@ type failure struct {
 	reason   selfupdatewire.Reason
 	exitCode *int
 	cause    error
+	// stopSent says that an earlier run has asked for the stop of the new server, so that the exit code its container
+	// shows now may be of that stop.
+	stopSent bool
 }
 
 func (f failure) error() error {
@@ -74,7 +76,7 @@ func (r *run) rollback(ctx context.Context, f failure) error {
 		return r.restoreFailed(ctx, f, fmt.Errorf("look for the new container: %w", err))
 	}
 	// What it ended with, while that can be read. One that never ran has no exit code.
-	if s := made.State; there && f.exitCode == nil && s != nil && s.Status != container.StateCreated && (!s.Running || s.Restarting) {
+	if s := made.State; there && f.exitCode == nil && !f.stopSent && s != nil && s.Status != container.StateCreated && (!s.Running || s.Restarting) {
 		f.exitCode = &s.ExitCode
 	}
 	if err := r.note(ctx, selfupdatewire.StepLogsSaved, func(j *selfupdatewire.Journal) { j.Reason, j.ExitCode = f.reason, f.exitCode }); err != nil {
@@ -152,7 +154,12 @@ func (r *run) putBack(ctx context.Context, f failure, newID string) error {
 	// and the lock is held, so none can be written from here on.
 	dir := r.dataDir()
 	err = r.tries(ctx, func(ctx context.Context) error {
-		return r.change(ctx, createTimeout, func(context.Context) error { return backup.PutBack(dir, name, r.mark) })
+		return r.change(ctx, createTimeout, func(context.Context) error {
+			return backup.PutBack(dir, name, r.mark, func(step string) error {
+				r.point("files " + step)
+				return nil
+			})
+		})
 	})
 	if err != nil {
 		return r.restoreFailed(ctx, f, err)
@@ -313,13 +320,9 @@ func (r *run) bringBack(ctx context.Context, f failure, res selfupdatewire.Resul
 	if err := r.note(ctx, selfupdatewire.StepOldRenamed, nil); err != nil {
 		return err
 	}
-	old, named := r.read(ctx, id)
-	if named == nil && strings.TrimPrefix(old.Name, "/") != r.plan.Server.Name {
-		named = r.tries(ctx, func(ctx context.Context) error {
-			return r.change(ctx, callTimeout, func(ctx context.Context) error {
-				return r.Engine.ContainerRename(ctx, id, r.plan.Server.Name)
-			})
-		})
+	_, named := r.read(ctx, id)
+	if named == nil {
+		named = r.rename(ctx, id, r.plan.Server.Name)
 	}
 	if passes(ctx, named) {
 		return named
@@ -331,8 +334,10 @@ func (r *run) bringBack(ctx context.Context, f failure, res selfupdatewire.Resul
 	if err := r.note(ctx, selfupdatewire.StepOldPolicy, nil); err != nil {
 		return err
 	}
-	if err := r.givePolicyBack(ctx); err != nil {
-		return err
+	if old, err := r.read(ctx, id); err != nil || !r.hasItsPolicy(old) {
+		if err := r.givePolicyBack(ctx); err != nil {
+			return err
+		}
 	}
 
 	if err := r.note(ctx, selfupdatewire.StepOldStarted, nil); err != nil {
@@ -411,15 +416,16 @@ func (r *run) givePolicyBack(ctx context.Context) error {
 	return nil
 }
 
-// startOld starts the old server's container. What a server wrote before this start says nothing of this one, so it
-// goes first.
+// startOld starts the old server's container, unless it runs. What a server wrote before this start says nothing of
+// this one, so it goes first.
 func (r *run) startOld(ctx context.Context) error {
-	return r.tries(ctx, func(ctx context.Context) error {
+	id := r.plan.Server.ContainerID
+	return r.insist(ctx, r.runs(id), func(ctx context.Context) error {
 		return r.change(ctx, createTimeout, func(ctx context.Context) error {
 			if err := os.Remove(r.Folder.Path(selfupdatewire.ReadyFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				r.Log.Warn("cannot remove what an earlier server wrote", "error", err)
 			}
-			return r.Engine.ContainerAction(ctx, r.plan.Server.ContainerID, dockerx.VerbStart, dockerx.ActionOptions{})
+			return r.Engine.ContainerAction(ctx, id, dockerx.VerbStart, dockerx.ActionOptions{})
 		})
 	})
 }

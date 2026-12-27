@@ -15,9 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/datadir"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -91,6 +95,8 @@ var (
 type run struct {
 	Options
 	plan selfupdatewire.Plan
+	// again says that the watch over the new server is one that was taken up again (takeUp).
+	again bool
 	// mu guards journal, which only record writes.
 	mu      sync.Mutex
 	journal selfupdatewire.Journal
@@ -99,7 +105,10 @@ type run struct {
 // Run carries out the update the folder's plan describes. It returns nil when the helper has done its part, and an
 // error when the update failed or the helper could not go on. A cancelled context ends it between two steps, with the
 // journal as it is.
-func Run(ctx context.Context, o Options) error {
+//
+// It may be run again after it was cut off anywhere, and goes on from what the engine and the files show (resume.go).
+// Only one run acts on a data directory at a time; another returns ErrAnotherHelper.
+func Run(ctx context.Context, o Options) (err error) {
 	if o.Clock == nil {
 		o.Clock = stackops.RealClock()
 	}
@@ -107,6 +116,9 @@ func Run(ctx context.Context, o Options) error {
 		o.Log = slog.Default()
 	}
 	o.Timing = o.Timing.withDefaults()
+	if o.BootID == "" {
+		o.BootID = bootID()
+	}
 	r := &run{Options: o}
 
 	plan, there, err := o.Folder.ReadPlan()
@@ -119,6 +131,25 @@ func Run(ctx context.Context, o Options) error {
 	r.plan = plan
 	r.Log = o.Log.With("update", plan.UpdateID)
 
+	// The lock of the exchange folder, which goes with the process however it ends.
+	release, err := datadir.Lock(filepath.Dir(o.Folder.Path(selfupdatewire.PlanFile)))
+	switch {
+	case errors.Is(err, datadir.ErrLocked):
+		return ErrAnotherHelper
+	case err != nil:
+		return fmt.Errorf("make sure that no other update helper is at work: %w", err)
+	}
+	defer func() { _ = release() }()
+	defer func() {
+		if v := recover(); v != nil {
+			c, ok := v.(crash)
+			if !ok {
+				panic(v)
+			}
+			err = c.err
+		}
+	}()
+
 	err = r.carryOut(ctx)
 	if errors.Is(err, errEnded) {
 		// Whoever ended it has said what became of the update. The helper's own removal is all that is left.
@@ -128,66 +159,14 @@ func Run(ctx context.Context, o Options) error {
 	return err
 }
 
-// carryOut goes on with the update from where the folder says it is.
-func (r *run) carryOut(ctx context.Context) error {
-	plan, o := r.plan, r.Options
-	res, there, err := o.Folder.ReadResult()
+// bootID names the run of the host's kernel, which is another one after every reboot. It is empty when the kernel does
+// not say.
+func bootID() string {
+	raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
-		return err
+		return ""
 	}
-	if there && res.UpdateID == plan.UpdateID {
-		r.Log.Info("the update has ended already", "outcome", res.Outcome)
-		// The journal goes on from where it stood, so that the helper's signs do not empty it.
-		if j, there, err := o.Folder.ReadJournal(); err == nil && there && j.UpdateID == plan.UpdateID {
-			r.journal = j
-		}
-		return r.finish(ctx, res.Outcome == selfupdatewire.OutcomeUpdated)
-	}
-
-	claim, claimed, err := o.Folder.ReadClaim()
-	if err != nil {
-		return err
-	}
-	if claimed && claim.By != selfupdatewire.PartyHelper {
-		r.Log.Info("the server has taken the update back; there is nothing to do")
-		return r.removeSelf(ctx)
-	}
-	if claimed {
-		// This helper was started again. Nothing was changed while the journal says no more than claim.
-		j, there, err := o.Folder.ReadJournal()
-		if err != nil {
-			return err
-		}
-		if there && j.UpdateID == plan.UpdateID && j.Step != selfupdatewire.StepClaim {
-			r.journal = j
-			return r.fail(ctx, j.Step, selfupdatewire.ReasonStateChanged, nil, false,
-				errors.New("the helper was stopped part-way and does not resume"))
-		}
-	}
-
-	old, err := r.oldContainer(ctx)
-	if errors.Is(err, errNotThePlans) {
-		if claimed {
-			// The server cannot take a claimed update back, so only a result ends it.
-			return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, false, err)
-		}
-		// Nothing was claimed, so the server takes the update back.
-		r.Log.Error("refusing the update", "error", err)
-		return errors.Join(err, r.removeSelf(ctx))
-	}
-	if err != nil {
-		return err
-	}
-	if !claimed {
-		won, err := o.Folder.Claim(selfupdatewire.Claim{UpdateID: plan.UpdateID, By: selfupdatewire.PartyHelper, At: r.now()})
-		if err != nil {
-			return err
-		}
-		if !won {
-			return errors.New("the update was claimed by someone else in this moment")
-		}
-	}
-	return r.replace(ctx, old)
+	return strings.TrimSpace(string(raw))
 }
 
 // step writes down what the helper does next, before it does it. A cancelled context makes no step.

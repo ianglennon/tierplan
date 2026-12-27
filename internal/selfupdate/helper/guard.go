@@ -17,17 +17,48 @@ import (
 // (D-74). A helper that was only slow, or cut off and started again, must not go on to change containers or data under
 // that server. Every change of the helper therefore goes through change, and the journal through record.
 
-// errEnded is that a server has ended the update: the helper has no part in it any more.
-var errEnded = errors.New("a server has ended this update")
+var (
+	// errEnded is that a server has ended the update: the helper has no part in it any more.
+	errEnded = errors.New("a server has ended this update")
+	// errNoAnswer is that a call of the engine was waited for to its limit.
+	errNoAnswer = errors.New("no answer")
+)
+
+// crash is how a run ends at a point where Options.After asks for it, as a process that dies there would: it unwinds to
+// Run, and nothing is done or written on the way.
+type crash struct{ err error }
+
+func (c crash) Error() string { return c.err.Error() }
+
+// point tells Options.After that the run is here.
+func (r *run) point(at string) {
+	if r.After == nil {
+		return
+	}
+	if err := r.After(at); err != nil {
+		panic(crash{err})
+	}
+}
+
+// standsAt is the step the journal says.
+func (r *run) standsAt() selfupdatewire.Step {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.journal.Step
+}
 
 // change makes one change of a container or of the data. In this order: a sign in the journal, a look whether the
 // update is still the helper's, the change. The sign comes before the look on purpose: a server that ends the update
 // writes its result first and reads the sign afterwards, so one of the two always sees the other.
 func (r *run) change(ctx context.Context, limit time.Duration, do func(context.Context) error) error {
+	step := string(r.standsAt())
+	r.point("before " + step)
 	if err := r.look(ctx); err != nil {
 		return err
 	}
-	return r.wait(ctx, limit, do)
+	err := r.wait(ctx, limit, do)
+	r.point("after " + step)
+	return err
 }
 
 // wait runs do, a call of the engine, and repeats the sign until it returns. do gets a context that ends at limit, by
@@ -45,21 +76,40 @@ func (r *run) wait(ctx context.Context, limit time.Duration, do func(context.Con
 	// Both waits are armed before the call goes out.
 	end, next := r.Clock.After(limit), r.Clock.After(first)
 	done := make(chan error, 1)
-	go func() { done <- do(cctx) }()
+	go func() {
+		// A point inside the call ends the run like any other, on the goroutine that runs it.
+		defer func() {
+			if v := recover(); v != nil {
+				c, ok := v.(crash)
+				if !ok {
+					panic(v)
+				}
+				done <- c
+			}
+		}()
+		done <- do(cctx)
+	}()
+	answered := func(err error) error {
+		var c crash
+		if errors.As(err, &c) {
+			panic(c)
+		}
+		return err
+	}
 	for {
 		select {
 		case err := <-done:
-			return err
+			return answered(err)
 		case <-next:
 			r.beat()
 			next = r.Clock.After(r.Timing.BeatEvery)
 		case <-end:
 			cancel()
-			err := <-done
+			err := answered(<-done)
 			if err == nil || errors.Is(err, errEnded) {
 				return err
 			}
-			return fmt.Errorf("no answer within %s: %w", limit, err)
+			return fmt.Errorf("%w within %s: %w", errNoAnswer, limit, err)
 		}
 	}
 }
@@ -117,8 +167,12 @@ func (r *run) record(set func(*selfupdatewire.Journal)) error {
 	if !there || plan.UpdateID != r.plan.UpdateID {
 		return nil
 	}
-	r.journal.UpdateID, r.journal.BeatAt = r.plan.UpdateID, r.now()
-	return r.Folder.WriteJournal(r.journal)
+	r.journal.UpdateID, r.journal.BeatAt, r.journal.BootID = r.plan.UpdateID, r.now(), r.BootID
+	if err := r.Folder.WriteJournal(r.journal); err != nil {
+		return err
+	}
+	r.point("journal " + string(r.journal.Step))
+	return nil
 }
 
 // sinceBeat is how long ago the helper last wrote the journal, and with it its sign.

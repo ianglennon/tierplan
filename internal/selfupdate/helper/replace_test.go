@@ -198,7 +198,8 @@ func TestReplaceSmallest(t *testing.T) {
 		plan.Server.Networks = []selfupdatewire.Network{{Name: "bridge"}}
 	})
 	s.updated()
-	if got, want := s.verbs(), []string{"update", "stop", "rename", "create", "start", "remove container", "remove helper"}; !slices.Equal(got, want) {
+	// The old server had no restart policy, so there is none to take.
+	if got, want := s.verbs(), []string{"stop", "rename", "create", "start", "remove container", "remove helper"}; !slices.Equal(got, want) {
 		t.Errorf("writes %q, want %q", got, want)
 	}
 	made := s.newContainer()
@@ -257,7 +258,7 @@ func TestReplaceStop(t *testing.T) {
 			t.Errorf("result %+v", res)
 		}
 		// The restart policy that was taken for the stop is given back.
-		if got, want := s.verbs(), []string{"update", "stop", "update", "remove helper"}; !slices.Equal(got, want) {
+		if got, want := s.verbs(), []string{"update", "stop", "stop", "stop", "stop", "stop", "update", "remove helper"}; !slices.Equal(got, want) {
 			t.Errorf("writes %q, want %q", got, want)
 		}
 		if s.state(oldID) != "running" {
