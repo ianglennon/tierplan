@@ -4,7 +4,7 @@
 import type { components } from "@/api/schema";
 
 // The words of a one-click update, as text keys of the settings namespace (52-UI-SPEC, "Reasons",
-// "Start refusals" and "Last update"; D-04, D-41, D-72). The dialog, the waiting screen, the bell
+// "Start refusals", "Download failures" and "Last update"; D-04, D-41, D-72). The dialog, the waiting screen, the bell
 // and Last update tell the same things, and they take them from here. A code without words gets the
 // last row of its table: never the code, and never a key.
 
@@ -89,4 +89,40 @@ export function dataKey(
   if (kind === "updated") return null;
   if (last.dataRestored) return `${KEY}.data.restored`;
   return `${KEY}.data.${kind === "unchanged" ? "unchanged" : "unsure"}`;
+}
+
+// Why a job of a download ended as it did, by its item's code: the signature, the pull, the host and a
+// restart. A rate_limited here is the registry's.
+const DOWNLOAD_FAILURES = new Map([
+  ["not_verified", "not_verified"],
+  ["signature_unavailable", "signature_unavailable"],
+  ["offer_changed", "offer_changed"],
+  ["image_not_found", "image_not_found"],
+  ["rate_limited", "registry_limit"],
+  ["registry_unreachable", "registry_unreachable"],
+  ["registry_tls", "registry_tls"],
+  ["pull_denied", "registry_refused"],
+  ["pull_unauthorized", "registry_refused"],
+  ["no_space", "no_space"],
+  ["engine_unreachable", "engine_unreachable"],
+  ["interrupted", "interrupted"],
+]);
+
+// Why the request for a download was refused, by the problem's type. No job ran then.
+const DOWNLOAD_REFUSALS = new Map([
+  ["shape_unsupported", "shape_unsupported"],
+  ["offer_changed", "offer_changed"],
+  ["update_in_progress", "update_running"],
+  ["updating", "update_running"],
+  ["self_update_unavailable", "unavailable"],
+  ["too_many_jobs", "too_many_jobs"],
+  ["jobs_unavailable", "jobs_unavailable"],
+]);
+
+// The second sentence of "Couldn't download {{version}}.": of a job's code, or with the status of the
+// answer, of a refused request. A 403 is told by its status, as for a start.
+export function downloadKey(code: string, status?: number): string {
+  if (status === 403) return `${KEY}.download.why.not_allowed`;
+  const words = status === undefined ? DOWNLOAD_FAILURES : DOWNLOAD_REFUSALS;
+  return `${KEY}.download.why.${words.get(code) ?? "other"}`;
 }

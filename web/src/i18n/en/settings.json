@@ -277,6 +277,23 @@
           "cancelUnconfirmed": "TierPlan didn't confirm the cancel. Choose Cancel download to send it again.",
           "failed": "Couldn't download {{version}}. {{why}}",
           "why": {
+            "not_verified": "Its signature couldn't be verified, so TierPlan won't install it.",
+            "signature_unavailable": "TierPlan couldn't get its signature from the registry. Try again in a moment.",
+            "offer_changed": "It's no longer the release on offer.",
+            "image_not_found": "The registry doesn't have the image.",
+            "registry_limit": "The registry is limiting downloads. Try again later.",
+            "registry_unreachable": "The host couldn't reach the registry. Check its network.",
+            "registry_tls": "The host couldn't make a secure connection to the registry.",
+            "registry_refused": "The registry refused the download.",
+            "no_space": "The host doesn't have enough free space for the image.",
+            "engine_unreachable": "Docker didn't answer.",
+            "interrupted": "TierPlan restarted during the download.",
+            "shape_unsupported": "TierPlan can't update this kind of install in one click.",
+            "update_running": "An update is running.",
+            "unavailable": "This server can't update itself.",
+            "too_many_jobs": "You have too many jobs running. Wait for one to finish, then try again.",
+            "jobs_unavailable": "TierPlan can't start a job right now. Try again in a moment.",
+            "not_allowed": "You don't have permission to download it.",
             "other": "The server log has the error."
           }
         },

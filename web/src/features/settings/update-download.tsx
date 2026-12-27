@@ -18,6 +18,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
+import { downloadKey } from "@/features/settings/update-words";
 import { useT } from "@/i18n/use-t";
 import { formatBytes } from "@/lib/format";
 
@@ -113,7 +114,7 @@ export function useUpdateDownload({
       setProblem(
         answer.kind === "noAnswer"
           ? { at: "start", key: `${KEY}.noAnswer` }
-          : { at: "start", why: `${KEY}.why.other` },
+          : { at: "start", why: downloadKey(answer.type ?? "", answer.status) },
       );
       // The refusal can say that something here has changed.
       void client.invalidateQueries({ queryKey: readinessQuery.queryKey });
@@ -252,7 +253,7 @@ export function UpdateDownload({
     let alert: string | null = null;
     if (problem?.key) alert = t(problem.key, { version });
     else if (problem?.why) alert = why(problem.why);
-    else if (failure !== null) alert = why(`${KEY}.why.other`);
+    else if (failure !== null) alert = why(downloadKey(failure));
     body = (
       <>
         <p>{t(`${KEY}.needed`)}</p>
