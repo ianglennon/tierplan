@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +75,21 @@ func TestSignaturesFile(t *testing.T) {
 			t.Errorf("%d bundles kept (%v) and the log %q, want none and silence", len(got), ok, log)
 		}
 	})
+
+	// The file is read only as the plain file that SaveSignatures writes (C-WR-02).
+	for name, spoil := range map[string]func(t *testing.T, path, other string){
+		"a link":           func(t *testing.T, path, other string) { must(t, os.Symlink(other, path)) },
+		"another name too": func(t *testing.T, path, other string) { must(t, os.Link(other, path)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, f, log := kept(t)
+			path := folderPath(dir, exchange.SignaturesFile)
+			other := filepath.Join(t.TempDir(), "other")
+			must(t, os.Rename(path, other))
+			spoil(t, path, other)
+			none(t, f, log, "v0.5.1", digest, "not a plain file")
+		})
+	}
 
 	t.Run("another version", func(t *testing.T) {
 		_, f, log := kept(t)

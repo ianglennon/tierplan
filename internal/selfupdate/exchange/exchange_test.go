@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 var when = time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
@@ -170,10 +172,28 @@ func TestFolderRefusesWhatItCannotRead(t *testing.T) {
 		huge[i] = ' '
 	}
 	copy(huge, `{"v":1}`)
+	// elsewhere is a file outside the folder that would read well.
+	elsewhere := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "elsewhere")
+		must(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
 	for _, r := range reads() {
 		cases := map[string]func(t *testing.T, path string){
 			"too large":  func(t *testing.T, path string) { must(t, os.WriteFile(path, huge, 0o600)) },
 			"not a file": func(t *testing.T, path string) { must(t, os.Mkdir(path, 0o700)) },
+			"a link":     func(t *testing.T, path string) { must(t, os.Symlink(elsewhere(t, `{"v":1}`), path)) },
+			"a pipe":     func(t *testing.T, path string) { must(t, syscall.Mkfifo(path, 0o600)) },
+			// The claim and the first result may have two names, so a third is one too many for every file.
+			"three names": func(t *testing.T, path string) {
+				must(t, os.WriteFile(path, []byte(`{"v":1}`), 0o600))
+				must(t, os.Link(path, path+".second"))
+				must(t, os.Link(path, path+".third"))
+			},
+		}
+		if r.name != selfupdatewire.ClaimFile && r.name != selfupdatewire.ResultFile {
+			cases["another name too"] = func(t *testing.T, path string) { must(t, os.Link(elsewhere(t, `{"v":1}`), path)) }
 		}
 		if r.name != selfupdatewire.FailedLogFile {
 			cases["another version"] = func(t *testing.T, path string) { must(t, os.WriteFile(path, []byte(`{"v":2}`), 0o600)) }
@@ -185,15 +205,63 @@ func TestFolderRefusesWhatItCannotRead(t *testing.T) {
 				dir := t.TempDir()
 				must(t, os.Mkdir(folderPath(dir), 0o700))
 				arrange(t, folderPath(dir, r.name))
-				_, present, err := r.read(exchange.Open(dir))
+				present, err := readWithout(t, r, dir)
 				if err == nil || !present {
 					t.Fatalf("present %v, err %v: what cannot be read is never absent", present, err)
 				}
 				if what == "another version" && !errors.Is(err, selfupdatewire.ErrVersion) {
 					t.Errorf("err = %v, want ErrVersion", err)
 				}
+				if r.name == selfupdatewire.FailedLogFile && !errors.Is(err, exchange.ErrNotALog) && what != "too large" {
+					t.Errorf("err = %v, want ErrNotALog", err)
+				}
 			})
 		}
+	}
+}
+
+// readWithout reads the file of r, and fails the test when the read does not come back, as the open of a pipe that
+// waits for its writer does not.
+func readWithout(t *testing.T, r read, dataDir string) (bool, error) {
+	t.Helper()
+	type answer struct {
+		present bool
+		err     error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		_, present, err := r.read(exchange.Open(dataDir))
+		done <- answer{present, err}
+	}()
+	a := testsupport.Await(t, "the read of "+r.name, done)
+	return a.present, a.err
+}
+
+// The claim and the first result are made by linking a temporary file to their name, which is removed after. A crash in
+// between leaves them with both names, and they are still the claim and the result.
+func TestFolderReadsAFileLeftWithTwoNames(t *testing.T) {
+	dir := t.TempDir()
+	f := exchange.Open(dir)
+	writeAll(t, f)
+	for _, name := range []string{selfupdatewire.ClaimFile, selfupdatewire.ResultFile} {
+		must(t, os.Link(folderPath(dir, name), folderPath(dir, "."+name+"-left")))
+	}
+	claim, there, err := f.ReadClaim()
+	must(t, err)
+	if !there || claim.UpdateID != "u1" || claim.By != selfupdatewire.PartyHelper {
+		t.Errorf("the claim: %v %+v", there, claim)
+	}
+	res, there, err := f.ReadResult()
+	must(t, err)
+	if !there || res.UpdateID != "u1" {
+		t.Errorf("the result: %v %+v", there, res)
+	}
+	// And the first of each still stands.
+	if won, err := f.Claim(selfupdatewire.Claim{UpdateID: "u2", By: selfupdatewire.PartyServer}); err != nil || won {
+		t.Errorf("a second claim: won %v, %v", won, err)
+	}
+	if won, err := f.WriteFirstResult(result("u2", selfupdatewire.PartyServer)); err != nil || won {
+		t.Errorf("a second result: won %v, %v", won, err)
 	}
 }
 

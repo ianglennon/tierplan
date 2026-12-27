@@ -7,7 +7,8 @@
 // A file is written whole: to a temporary file beside it that is flushed and then renamed over it, or, where the first
 // writer must win, linked to its name, and the folder is flushed after that. A read returns a value, whether the file
 // is there and an error. A file that cannot be read, for any reason, is there and is an error: it is never taken for
-// absent.
+// absent. Only the plain file that TierPlan writes is read: a link is not followed, which could name any file of the
+// server, and a pipe is not waited for, which would hold the start of a server for ever.
 //
 // The package imports neither internal/server, internal/api nor internal/dockerx, so that the commands and the backup
 // code can use it.
@@ -41,8 +42,11 @@ const (
 	FailedLogBytes = 64 << 10
 )
 
-// ErrNotALog is what stands where failed.log should be and is not read as one: a link, a directory, a pipe, a file that
-// has another name too, or one larger than MaxFileSize.
+// errNotPlain is what stands where a file of the folder should be and is not read as one: a link, a directory, a pipe,
+// a file that has another name too, or one that is too large.
+var errNotPlain = errors.New("what is there is not a plain file that can be read")
+
+// ErrNotALog is that for failed.log.
 var ErrNotALog = errors.New("what is there is not a log that can be read")
 
 // ReserveFile holds room on the disk for the helper's way back (D-18). It is not part of the frozen format.
@@ -138,30 +142,14 @@ func (f *Folder) WriteRolledBack(r selfupdatewire.RolledBack) error {
 	return f.replaceJSON(selfupdatewire.RolledBackFile, r)
 }
 
-// ReadFailedLog reads failed.log. What it holds goes to a browser, so it is read only as the plain file that the helper
-// writes: a link is not followed, which could name any file of the server, and a pipe is not waited for. Anything else
-// is ErrNotALog.
+// ReadFailedLog reads failed.log. What it holds goes to a browser; what is not the plain file that the helper writes is
+// ErrNotALog.
 func (f *Folder) ReadFailedLog() ([]byte, bool, error) {
-	name := selfupdatewire.FailedLogFile
-	//nolint:gosec // a fixed name in the data directory
-	file, err := os.OpenFile(filepath.Join(f.dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, false, nil
-	case errors.Is(err, syscall.ELOOP):
-		return nil, true, fmt.Errorf("read %s: it is a link: %w", name, ErrNotALog)
-	case err != nil:
-		return nil, true, fmt.Errorf("read %s: %w", name, err)
+	raw, there, err := f.read(selfupdatewire.FailedLogFile)
+	if errors.Is(err, errNotPlain) {
+		err = fmt.Errorf("%w: %w", err, ErrNotALog)
 	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, true, fmt.Errorf("read %s: %w", name, err)
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || (ok && st.Nlink > 1) || info.Size() > MaxFileSize {
-		return nil, true, fmt.Errorf("read %s: %w", name, ErrNotALog)
-	}
-	return readBounded(file, name, MaxFileSize)
+	return raw, there, err
 }
 
 // WriteFailedLog writes failed.log.
@@ -280,14 +268,35 @@ func (f *Folder) read(name string) ([]byte, bool, error) { return f.readAtMost(n
 
 // readAtMost is read with a limit of its own for the file.
 func (f *Folder) readAtMost(name string, limit int) ([]byte, bool, error) {
-	file, err := os.Open(filepath.Join(f.dir, name)) //nolint:gosec // a fixed name in the data directory
-	if errors.Is(err, fs.ErrNotExist) {
+	//nolint:gosec // a fixed name in the data directory
+	file, err := os.OpenFile(filepath.Join(f.dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return nil, false, nil
-	}
-	if err != nil {
+	case errors.Is(err, syscall.ELOOP):
+		return nil, true, fmt.Errorf("read %s: it is a link: %w", name, errNotPlain)
+	case err != nil:
 		return nil, true, fmt.Errorf("read %s: %w", name, err)
 	}
 	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, true, fmt.Errorf("read %s: %w", name, err)
+	}
+	switch {
+	case info.IsDir():
+		return nil, true, fmt.Errorf("read %s: it is a directory: %w", name, errNotPlain)
+	case !info.Mode().IsRegular():
+		return nil, true, fmt.Errorf("read %s: it is not a regular file: %w", name, errNotPlain)
+	case info.Size() > int64(limit):
+		return nil, true, fmt.Errorf("read %s: it is larger than %d bytes: %w", name, limit, errNotPlain)
+	}
+	// The claim and the first result are made by linking a temporary file to their name, which is removed after
+	// (firstJSON): for that moment, and for good after a crash in between, they have two names.
+	linked := name == selfupdatewire.ClaimFile || name == selfupdatewire.ResultFile
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && (st.Nlink > 2 || (st.Nlink == 2 && !linked)) {
+		return nil, true, fmt.Errorf("read %s: it has another name too: %w", name, errNotPlain)
+	}
 	return readBounded(file, name, limit)
 }
 
