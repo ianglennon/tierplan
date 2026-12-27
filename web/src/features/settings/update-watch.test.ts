@@ -369,8 +369,7 @@ describe("probe", () => {
   let stateAnswer: () => Response | Promise<Response>;
   let asked: { url: string; init: RequestInit | undefined }[];
 
-  const problem = (status: number) => () =>
-    Response.json({ status, title: "Refused" }, { status });
+  const problem = (status: number) => () => Response.json({ status, title: "Refused" }, { status });
   const proxyPage = (status: number) => () => new Response("<html>Bad gateway</html>", { status });
   // Answers only when the request is given up.
   let hang: AbortSignal | undefined;

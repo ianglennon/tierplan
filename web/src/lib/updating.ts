@@ -13,7 +13,7 @@ import { useSyncExternalStore } from "react";
 import { readProblem } from "@/api/problem";
 import { stripBase } from "@/lib/base-path";
 
-const UPDATING_HEADER = "X-TierPlan-Updating";
+export const UPDATING_HEADER = "X-TierPlan-Updating";
 const UPDATING_PROBLEM = "updating";
 
 const CHANGES = new Set(["POST", "PUT", "PATCH", "DELETE"]);
