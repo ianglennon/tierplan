@@ -863,16 +863,32 @@ manual-steps-smoke:
 	$(MAKE) e2e-image VERSION=v0.3.0
 	scripts/manual-steps-smoke.sh
 
-# A helper from the old image replaces a running TierPlan by a new one on a throwaway docker:29-dind
-# engine (SELF-05, SELF-08). The image is built twice from this tree, as v0.5.0 and v0.5.1, and each
-# is tagged for this run only; the tags are removed at the end. Needs Docker with buildx, pnpm, curl,
-# jq and openssl. It leaves tierplan:e2e stamped v0.5.1.
-self-update-smoke:
-	@set -e; old=tierplan-selfupdate:v0.5.0-$$$$; new=tierplan-selfupdate:v0.5.1-$$$$; \
-	trap "docker rmi $$old $$new >/dev/null 2>&1 || true" EXIT; \
-	$(MAKE) e2e-image VERSION=v0.5.0; docker tag tierplan:e2e $$old; \
-	$(MAKE) e2e-image VERSION=v0.5.1; docker tag tierplan:e2e $$new; \
-	OLD_IMAGE=$$old NEW_IMAGE=$$new scripts/self-update-smoke.sh
+# TierPlan's update of itself on real engines: good, failing, slow and killed (SELF-05, SELF-08;
+# scripts/self-update-smoke.sh). SELF_UPDATE_ENGINES (default 29) and SELF_UPDATE_SCENARIOS (default
+# good, all for every one) say what runs; all 17 scenarios on one engine take about 25 minutes. The
+# images are builds of this tree: the old server (v0.5.0) with the tag selfupdatetest, and as v0.5.1
+# one ordinary build and one for each fault of a test build. Their tags are of this run only and are
+# removed at the end. Needs Docker with buildx, pnpm, curl, jq, openssl and python3.
+SELF_UPDATE_DIST := .devdata/dist-selfupdate
+SELF_UPDATE_FAULTS := github.com/ianglennon/tierplan/internal/selfupdate/faults
+self-update-smoke: web web-sbom
+	@set -e; tag=tierplan-selfupdate; run=$$$$; dist=$(SELF_UPDATE_DIST); \
+	images="old new schema slow timeout sick"; \
+	trap 'for i in '"$$images"'; do docker rmi "tierplan-selfupdate:$$i-'"$$run"'" >/dev/null 2>&1 || true; done' EXIT; \
+	mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp $(WEB_SBOM) "$$dist/build/sbom/tierplan-web.spdx.json"; cp LICENSE NOTICE "$$dist/"; \
+	build() { \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags "$$3" \
+	    -ldflags "-X $(PKG).Version=$$2 -X $(SELF_UPDATE_FAULTS).Server=$$4" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
+	  docker buildx build -q --platform linux/amd64 -f Dockerfile -t "$$tag:$$1-$$run" --load "$$dist" >/dev/null; \
+	}; \
+	build old v0.5.0 selfupdatetest ""; \
+	build new v0.5.1 "" ""; \
+	build schema v0.5.1 selfupdatetest exit; \
+	build slow v0.5.1 selfupdatetest slow; \
+	build timeout v0.5.1 selfupdatetest never_ready; \
+	build sick v0.5.1 selfupdatetest sick; \
+	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run NEW_IMAGE_SLOW=$$tag:slow-$$run \
+	  NEW_IMAGE_TIMEOUT=$$tag:timeout-$$run NEW_IMAGE_SICK=$$tag:sick-$$run scripts/self-update-smoke.sh
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real

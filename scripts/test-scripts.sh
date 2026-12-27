@@ -2172,6 +2172,67 @@ expect fail "release-tags-check-no-argument" scripts/release-tags-check.sh
 expect pass "release-check runs release-tags-check on the three release binaries" grep -qx \
   $'\tscripts/release-tags-check.sh bin/tierplan-release bin/tierplan-agent-release bin/tierplan-ingress-release' Makefile
 
+# --- self-update-smoke: what it asks docker for, and what it calls passed (52-21, D-51) ---
+# A stub stands in for docker. It records each call, answers for one throwaway engine and fails where
+# STUB_FAIL says, so no engine is touched. The run itself is `make self-update-smoke`.
+update_stub="${scratch}/update-docker"
+cat >"${update_stub}" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"${STUB_CALLS}"
+case "$1 $2" in
+  "image inspect") exit "${STUB_IMAGE_RC:-0}" ;;
+  "port "*) echo "127.0.0.1:1" ;;
+  "save "*) echo tar ;;
+  "exec -i") cat >/dev/null ;;
+  "exec "*)
+    case "$*" in
+      *"docker image inspect"*) echo sha256:stub ;;
+      *"stat -c"*) echo 999 ;;
+      *"docker version"*) echo 0.0.0 ;;
+      *"docker create"*) exit 1 ;;
+    esac
+    ;;
+esac
+STUB
+chmod +x "${update_stub}"
+update_smoke() {
+  : >"${scratch}/update-calls"
+  env SELF_UPDATE_DOCKER="${update_stub}" STUB_CALLS="${scratch}/update-calls" \
+    OLD_IMAGE=stub:old NEW_IMAGE=stub:new NEW_IMAGE_SCHEMA=stub:schema NEW_IMAGE_SLOW=stub:slow \
+    NEW_IMAGE_TIMEOUT=stub:timeout NEW_IMAGE_SICK=stub:sick "$@" scripts/self-update-smoke.sh
+}
+# Only its own engine: the images are looked at and saved, the host's containers, volumes and
+# networks are listed, and everything else names a tierplan-selfupdate container.
+only_own_engine() {
+  ! grep -vE '^(image inspect stub:|save stub:|ps -a -q --no-trunc$|volume ls -q$|network ls -q --no-trunc$|run -d --privileged --tmpfs /run:exec --name tierplan-selfupdate-[0-9]+-[0-9a-z-]+ |(exec|exec -i|port|kill|start|rm -f -v) tierplan-selfupdate-[0-9]+-[0-9a-z-]+( |$))' "$1"
+}
+expect pass "self-update-smoke-syntax" bash -n scripts/self-update-smoke.sh
+expect fail "self-update-smoke-missing-image" update_smoke STUB_IMAGE_RC=1
+expect_out "self-update-smoke-missing-image says so" "FAIL: the image stub:old is not built"
+expect pass "self-update-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/update-calls")" = 0
+expect fail "self-update-smoke-unknown-scenario" update_smoke SELF_UPDATE_SCENARIOS="good nonsense"
+expect_out "self-update-smoke-unknown-scenario says so" 'there is no scenario "nonsense"'
+expect pass "self-update-smoke-unknown-scenario asks docker nothing" test ! -s "${scratch}/update-calls"
+expect fail "self-update-smoke-unknown-engine" update_smoke SELF_UPDATE_ENGINES="29 23"
+expect_out "self-update-smoke-unknown-engine says so" 'there is no engine "23"'
+expect pass "self-update-smoke-unknown-engine asks docker nothing" test ! -s "${scratch}/update-calls"
+# The old server cannot be made: the run fails, has no PASS line for the scenario, and removes its engine.
+expect fail "self-update-smoke-fails-part-way" update_smoke SELF_UPDATE_SCENARIOS="good slow"
+expect_out "self-update-smoke-fails-part-way names the scenario" "FAIL 29 good: TierPlan v0.5.0 could not be started"
+expect_out "self-update-smoke-fails-part-way goes on" "FAIL 29 slow: TierPlan v0.5.0 could not be started"
+expect pass "self-update-smoke-fails-part-way prints no PASS scenario" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
+expect pass "self-update-smoke asks only its own engine" only_own_engine "${scratch}/update-calls"
+expect pass "self-update-smoke removes its engine after a failure" grep -qE '^rm -f -v tierplan-selfupdate-[0-9]+-29$' "${scratch}/update-calls"
+# The tally alone: a scenario has its PASS line only when every check was made and passed.
+tally() { SELF_UPDATE_LIB=yes bash -c 'source scripts/self-update-smoke.sh; scenario_begin 24 good; eval "$1"; scenario_end' tally "$1"; }
+expect pass "self-update-smoke-tally-passed" tally 'check one true; check two true; scenario_complete'
+expect_out "self-update-smoke-tally-passed has its line" "PASS scenario 24 good"
+expect pass "self-update-smoke-tally-one-failed" tally 'check one true; check two false; check three true; scenario_complete'
+expect_out "self-update-smoke-tally-one-failed names the check" "FAIL 24 good: two"
+expect pass "self-update-smoke-tally-one-failed has no line" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
+expect pass "self-update-smoke-tally-cut-short" tally 'check one true'
+expect pass "self-update-smoke-tally-cut-short has no line" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1
