@@ -52,6 +52,12 @@ type updatable struct {
 
 func newUpdatable(t *testing.T, opts ...Option) *updatable {
 	t.Helper()
+	return newUpdatableLogged(t, slog.New(slog.DiscardHandler), opts...)
+}
+
+// newUpdatableLogged is newUpdatable with a server that logs to log.
+func newUpdatableLogged(t *testing.T, log *slog.Logger, opts ...Option) *updatable {
+	t.Helper()
 	setServerVersion(t, "v0.3.0")
 	u := &updatable{t: t, dir: dataDir(t), ran: make(chan error, 1)}
 	u.folder = exchange.Open(u.dir)
@@ -96,7 +102,7 @@ func newUpdatable(t *testing.T, opts ...Option) *updatable {
 	}, noSchedules()...)
 	u.ctx, u.stop = context.WithCancel(t.Context())
 	t.Cleanup(u.stop)
-	srv, err := Build(u.ctx, testConfig(t, engineEnv(u.dir, u.fake)), slog.New(slog.DiscardHandler), append(all, opts...)...)
+	srv, err := Build(u.ctx, testConfig(t, engineEnv(u.dir, u.fake)), log, append(all, opts...)...)
 	check(t, err)
 	t.Cleanup(func() { _ = srv.Close() })
 	u.srv = srv

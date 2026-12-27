@@ -430,6 +430,8 @@ type buildOptions struct {
 	freeBytes func(string) (uint64, error)
 	// updateClock replaces the clock a held server waits and counts by. Only a test of this package sets it.
 	updateClock stackops.Clock
+	// passwordClock replaces the clock the password budget is counted by. Only a test of this package sets it.
+	passwordClock func() time.Time
 	// heldStep is called at each step of the end of a hold. Only a test of this package sets it.
 	heldStep func(string)
 	// updateStart is what Build found in the update folder.
@@ -1045,7 +1047,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// person, slow for a guesser. POST /api/me/password and the token routes that re-ask for the
 	// password (a write create, a rotate) hold this same instance, so a guess spends one budget
 	// whichever route it goes through (phase 41 D-02).
-	pwLimiter := auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil)
+	pwLimiter := auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, bo.passwordClock)
 
 	// Sign-in: 10 attempts at once, then one every 2 seconds, per client address.
 	// This is protection against stuffing across usernames; the per-account lock
