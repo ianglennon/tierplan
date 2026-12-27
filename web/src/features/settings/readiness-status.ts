@@ -58,8 +58,8 @@ export interface ReadinessStatus {
 type Check = ReadinessInfo["checks"][number];
 
 // The checks, in the fixed order inside a group.
-const IDS = ["socket", "space", "idle", "verified", "pulled"] as const;
-type Id = (typeof IDS)[number];
+export const CHECK_IDS = ["socket", "space", "idle", "verified", "pulled"] as const;
+type Id = (typeof CHECK_IDS)[number];
 
 const GROUPS: readonly State[] = ["failed", "unknown", "passed"];
 
@@ -261,14 +261,14 @@ function checkLines(checks: readonly Check[], version: string, button: boolean):
   const known = new Map<string, Check>();
   const extra: Check[] = [];
   for (const check of checks) {
-    if ((IDS as readonly string[]).includes(check.id) && !known.has(check.id)) {
+    if ((CHECK_IDS as readonly string[]).includes(check.id) && !known.has(check.id)) {
       known.set(check.id, check);
     } else if (check.state !== "passed") {
       extra.push(check);
     }
   }
   const lines = [
-    ...IDS.map((id) => {
+    ...CHECK_IDS.map((id) => {
       const check = known.get(id);
       return checkLine(id, check ? WORDS[id](check, version, button) : GENERAL[id]());
     }),

@@ -37,6 +37,7 @@ import {
 import { ReleaseNotes } from "@/features/settings/release-notes";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
 import { UpdateButton, UpdateLine, useUpdateButtonView } from "@/features/settings/update-button";
+import { UpdateDialog } from "@/features/settings/update-dialog";
 import { useLeaving } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -515,6 +516,8 @@ export function TierPlanUpdates() {
   useArrival(section, heading);
   const releases = useQuery(releasesQuery);
   const updateButton = useRef<HTMLButtonElement>(null);
+  // The version stays after the dialog closed, for the moment it takes to leave the page.
+  const [dialog, setDialog] = useState({ open: false, version: "" });
   const check = useCheckAnnouncements(releases.data);
   return (
     <section
@@ -543,7 +546,15 @@ export function TierPlanUpdates() {
         onCheckPress={check.onPress}
         onCheckAnswer={check.onAnswer}
         updateButton={updateButton}
-        onUpdate={() => {}}
+        onUpdate={(version) => setDialog({ open: true, version })}
+      />
+      <UpdateDialog
+        open={dialog.open}
+        pressed={dialog.version}
+        from={releases.data?.running ?? ""}
+        checking={releases.data?.checking ?? false}
+        onClose={() => setDialog((last) => ({ ...last, open: false }))}
+        returnFocus={() => (updateButton.current ?? heading.current)?.focus()}
       />
       <span role="status" aria-live="polite" className="sr-only">
         {check.announcement}

@@ -1,15 +1,413 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import type { ReadinessInfo, SelfUpdateInfo } from "@/api/selfupdate";
+import { useQuery } from "@tanstack/react-query";
+import { CircleCheck, TriangleAlert } from "lucide-react";
+import { type ReactNode, useRef, useState } from "react";
 
-export function stageOf(_given: {
+import {
+  HeldByUpdate,
+  type ReadinessInfo,
+  readinessQuery,
+  type SelfUpdateInfo,
+  selfUpdateQuery,
+} from "@/api/selfupdate";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Spinner } from "@/components/ui/spinner";
+import { CHECK_IDS, readinessStatus } from "@/features/settings/readiness-status";
+import { ReleaseNotes } from "@/features/settings/release-notes";
+import {
+  Item as CheckItem,
+  useCheckAgain,
+  useUpdateButton,
+} from "@/features/settings/update-readiness";
+import { reasonKey, refusalKey } from "@/features/settings/update-words";
+import { useT } from "@/i18n/use-t";
+import { formatAbsolute } from "@/lib/format";
+
+// The dialog of a one-click update: what will happen, what is lost if it goes wrong, and the checks
+// (SELF-03, SELF-09; D-09, D-42, D-46). Opening it reads readiness again and sends nothing else:
+// no download and no update starts by itself.
+
+const KEY = "settings.about.update.dialog";
+const READINESS = "settings.about.readiness";
+
+// Buttons are 44px high under 768px.
+const TOUCH = "h-11 md:h-8";
+
+export type Stage =
+  | "loading" // row 1
+  | "failed" // row 2
+  | "noTarget" // row 3
+  | "running" // row 4
+  | "starting" // row 5
+  | "downloading" // row 6
+  | "unavailable" // row 7
+  | "download" // row 8
+  | "blocked" // row 9
+  | "password"; // row 10
+
+export interface StageInput {
+  // The readiness answer that was read for this dialog, or undefined while there is none.
   readiness: ReadinessInfo | undefined;
+  // Its last read failed.
   failed: boolean;
+  // Its last read was refused because TierPlan is being updated.
   held: boolean;
   state: SelfUpdateInfo | undefined;
+  // The request that starts the update is out.
   starting?: boolean;
+  // What a refused start says that no read does: an update runs, or there is no way to start one
+  // from here.
   refused?: "running" | "closed";
-}): string {
-  return "";
+}
+
+// The stage of the dialog, after the UI spec's table: the first row that holds wins. Two things stand
+// before it: a start that is out keeps the dialog as it was pressed, whatever a read says meanwhile,
+// and a read that was refused for an update tells of that update, not of a failure.
+export function stageOf({ readiness, failed, held, state, starting, refused }: StageInput): Stage {
+  if (starting) return "starting";
+  if (held || refused === "running") return "running";
+  if (failed) return "failed";
+  if (!readiness) return "loading";
+  if (readiness.noTarget !== "") return "noTarget";
+  if (state?.inProgress) return "running";
+  if (state?.download?.state === "running") return "downloading";
+  const check = (id: string) => readiness.checks.find((c) => c.id === id);
+  const passed = (id: string) => check(id)?.state === "passed";
+  if (
+    refused === "closed" ||
+    !passed("socket") ||
+    !passed("verified") ||
+    readiness.capability !== "yes"
+  ) {
+    return "unavailable";
+  }
+  const pulled = check("pulled");
+  if (pulled?.state === "failed" && pulled.reason === "not_pulled") return "download";
+  const clear = CHECK_IDS.every(passed) && readiness.checks.every((c) => c.state === "passed");
+  return clear ? "password" : "blocked";
+}
+
+// The stages in which the checks are drawn. In the others there is nothing to check for.
+const WITH_CHECKS: ReadonlySet<Stage> = new Set([
+  "loading",
+  "starting",
+  "downloading",
+  "unavailable",
+  "download",
+  "blocked",
+  "password",
+]);
+
+// The warning box of the manual steps. It is part of the text, not an alert.
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex gap-2 rounded-md border p-4">
+      <TriangleAlert
+        aria-hidden="true"
+        className="mt-0.5 size-4 shrink-0 text-status-warning-text"
+      />
+      <div className="flex min-w-0 flex-col gap-1 font-semibold wrap-anywhere">{children}</div>
+    </div>
+  );
+}
+
+function Fact({ name, mono, children }: { name: string; mono?: boolean; children: ReactNode }) {
+  const t = useT();
+  return (
+    <>
+      <dt className="text-muted-foreground">{t(`${KEY}.${name}`)}</dt>
+      <dd className={mono ? "min-w-0 font-mono text-xs break-all" : "min-w-0 wrap-anywhere"}>
+        {children}
+      </dd>
+    </>
+  );
+}
+
+function Part({ name, children }: { name: string; children: ReactNode }) {
+  const t = useT();
+  return (
+    <div className="flex flex-col gap-1">
+      <h3 className="font-semibold">{t(`${KEY}.${name}`)}</h3>
+      {children}
+    </div>
+  );
+}
+
+// What the update does and what is lost if it goes wrong, in the words of the version and of the one
+// that runs.
+function Consequences({ version, from }: { version: string; from: string }) {
+  const t = useT();
+  const values = { version, from };
+  return (
+    <>
+      <Part name="happensHeading">
+        <ul className="list-disc pl-5">
+          {["restarts", "keepsRunning", "sessions", "paused"].map((name) => (
+            <li key={name}>{t(`${KEY}.happens.${name}`, values)}</li>
+          ))}
+        </ul>
+      </Part>
+      <Part name="wrongHeading">
+        <p>{t(`${KEY}.wrong.back`, values)}</p>
+        <p>{t(`${KEY}.wrong.refused`)}</p>
+      </Part>
+      <Warning>
+        <p>{t(`${KEY}.oneWay.final`, values)}</p>
+        <p>{t(`${KEY}.oneWay.containers`)}</p>
+      </Warning>
+    </>
+  );
+}
+
+// One line when all passed. Otherwise the checks that did not pass, failed first, as Update
+// readiness draws them. It has no request of its own: it follows the dialog's readiness read.
+function Checks({
+  readiness,
+  reading,
+  onAgain,
+}: {
+  readiness: ReadinessInfo | undefined;
+  reading: boolean;
+  onAgain: () => void;
+}) {
+  const t = useT();
+  // The button that downloads is in this dialog, so no line sends a person to the one that opened it.
+  const listed = readiness
+    ? readinessStatus(readiness, "hidden").checks.filter((c) => c.state !== "passed")
+    : [];
+  let body: ReactNode;
+  if (!readiness) {
+    body = (
+      <div aria-busy="true" className="flex flex-col gap-3">
+        {[0, 1, 2].map((n) => (
+          <Skeleton key={n} className="h-5 w-full" />
+        ))}
+      </div>
+    );
+  } else if (listed.length === 0) {
+    body = (
+      <p className="flex gap-2 text-muted-foreground">
+        <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+        {t(`${KEY}.allPassed`)}
+      </p>
+    );
+  } else {
+    body = (
+      <>
+        <ul className="flex flex-col gap-3">
+          {listed.map((check) => (
+            <CheckItem key={check.id} check={check} />
+          ))}
+        </ul>
+        <Button
+          type="button"
+          variant="ghost"
+          className={`${TOUCH} self-start`}
+          aria-disabled={reading || undefined}
+          onClick={onAgain}
+        >
+          {reading ? <Spinner aria-hidden="true" /> : null}
+          {t(reading ? `${READINESS}.checking` : `${READINESS}.again`)}
+        </Button>
+      </>
+    );
+  }
+  return (
+    <div data-slot="update-checks" className="flex flex-col gap-2">
+      <h3 className="font-semibold">{t(`${KEY}.checksHeading`)}</h3>
+      {body}
+    </div>
+  );
+}
+
+// The release the dialog shows. It begins as the version of the button that was pressed.
+function useShownTarget(pressed: string, readiness: ReadinessInfo | undefined) {
+  const [shown, setShown] = useState({ version: pressed, confirmation: "", changed: false });
+  const target = readiness?.target;
+  if (target) {
+    const another = target.version !== shown.version;
+    const confirmation = readiness.confirmation;
+    if (another || (confirmation !== "" && confirmation !== shown.confirmation)) {
+      setShown({
+        version: target.version,
+        confirmation,
+        // The same version under another digest is another release too.
+        changed: shown.changed || another || shown.confirmation !== "",
+      });
+    }
+  }
+  return shown;
+}
+
+interface FlowProps {
+  // The version of the button that was pressed.
+  pressed: string;
+  // The version that runs.
+  from: string;
+  // A release check is running, so notes may be on their way.
+  checking: boolean;
+  onClose: () => void;
+}
+
+// Everything inside the dialog. It is mounted when the dialog opens and dropped when it closes.
+function Flow({ pressed, from, checking, onClose }: FlowProps) {
+  const t = useT();
+  const readiness = useQuery(readinessQuery);
+  const state = useQuery(selfUpdateQuery);
+  const button = useUpdateButton();
+  const { announcement, press } = useCheckAgain(readiness, button);
+
+  // What was read before the dialog was opened is not drawn.
+  const read = readiness.isFetchedAfterMount;
+  const held = read && readiness.error instanceof HeldByUpdate;
+  const failed =
+    read && !held && (readiness.isError || (!readiness.data && readiness.errorUpdateCount > 0));
+  const answer = read && !failed ? readiness.data : undefined;
+  const { version, changed } = useShownTarget(pressed, answer);
+  const stage = stageOf({ readiness: answer, failed, held, state: state.data });
+  const reading = readiness.isFetching;
+  const rolledBack = answer?.target?.rolledBack;
+  const image = answer?.target?.image;
+
+  let block: ReactNode = null;
+  if (stage === "failed") {
+    block = (
+      <Alert variant="destructive">
+        <AlertDescription>{t(`${KEY}.notChecked`)}</AlertDescription>
+      </Alert>
+    );
+  } else if (stage === "running") {
+    block = <p>{t(`${KEY}.inProgress`)}</p>;
+  } else if (stage === "unavailable" && answer?.capability !== "yes") {
+    block = <p>{t(`${KEY}.notOneClick`)}</p>;
+  }
+
+  return (
+    <>
+      <DialogHeader>
+        <DialogTitle className="text-base leading-6 font-semibold wrap-anywhere">
+          {t(`${KEY}.title`, { version })}
+        </DialogTitle>
+        <DialogDescription className="sr-only">{t(`${KEY}.description`)}</DialogDescription>
+      </DialogHeader>
+      <div
+        data-slot="update-body"
+        className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4"
+      >
+        {stage === "noTarget" ? (
+          <p>{t(`${KEY}.noTarget`)}</p>
+        ) : (
+          <>
+            {rolledBack ? (
+              <Warning>
+                <p>
+                  {t(`${KEY}.rolledBack`, {
+                    version,
+                    date: formatAbsolute(rolledBack.at),
+                    reason: t(reasonKey(rolledBack.reason)),
+                  })}
+                </p>
+              </Warning>
+            ) : null}
+            <dl className="grid grid-cols-[8rem_1fr] gap-x-4 gap-y-2">
+              <Fact name="runningNow">{from}</Fact>
+              <Fact name="newVersion">{version}</Fact>
+              {image ? (
+                <Fact name="image" mono>
+                  {image}
+                </Fact>
+              ) : null}
+            </dl>
+            <ReleaseNotes
+              offer={version}
+              checking={checking}
+              separator={false}
+              regionClassName="max-h-48"
+            />
+            <Consequences version={version} from={from} />
+            {WITH_CHECKS.has(stage) ? (
+              <Checks readiness={answer} reading={reading} onAgain={press} />
+            ) : null}
+          </>
+        )}
+        {changed ? (
+          <Alert variant="destructive">
+            <AlertDescription>{t(refusalKey("offer_changed"))}</AlertDescription>
+          </Alert>
+        ) : null}
+        {block}
+      </div>
+      <span role="status" aria-live="polite" className="sr-only">
+        {stage === "loading" ? t(`${READINESS}.announce.checking`) : announcement}
+      </span>
+      <DialogFooter className="shrink-0">
+        <Button type="button" variant="outline" className={TOUCH} onClick={onClose}>
+          {stage === "password" ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
+        </Button>
+        {stage === "failed" ? (
+          <Button
+            type="button"
+            variant="outline"
+            className={TOUCH}
+            aria-disabled={reading || undefined}
+            onClick={press}
+          >
+            {reading ? <Spinner aria-hidden="true" /> : null}
+            {t(reading ? `${READINESS}.checking` : `${READINESS}.again`)}
+          </Button>
+        ) : null}
+      </DialogFooter>
+    </>
+  );
+}
+
+export function UpdateDialog({
+  open,
+  returnFocus,
+  onClose,
+  ...flow
+}: FlowProps & {
+  open: boolean;
+  // Puts the focus back where the dialog was opened from.
+  returnFocus: () => void;
+}) {
+  const content = useRef<HTMLDivElement>(null);
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogContent
+        ref={content}
+        showCloseButton={false}
+        className="flex max-h-[calc(100svh-2rem)] flex-col sm:max-w-lg"
+        // The focus goes to the dialog itself, so that its title is read; Tab reaches the first
+        // control.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          content.current?.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          returnFocus();
+        }}
+      >
+        <Flow {...flow} onClose={onClose} />
+      </DialogContent>
+    </Dialog>
+  );
 }

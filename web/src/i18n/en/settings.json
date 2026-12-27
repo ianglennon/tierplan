@@ -228,6 +228,38 @@
           "unsupportedShape": "TierPlan can't yet update this kind of install in one click. Update it by hand, with the steps under {{link}}.",
           "installLink": "How TierPlan was installed"
         },
+        "dialog": {
+          "title": "Update TierPlan to {{version}}",
+          "description": "Read what happens, then start the update.",
+          "runningNow": "Running now",
+          "newVersion": "New version",
+          "image": "Image",
+          "rolledBack": "{{version}} was tried before, on {{date}}, and TierPlan went back. {{reason}} You can try again. If it fails again, TierPlan goes back in the same way.",
+          "happensHeading": "What happens",
+          "happens": {
+            "restarts": "TierPlan saves a copy of its database, then restarts on {{version}}. It's away for about a minute.",
+            "keepsRunning": "Your stacks, containers and proxies keep running.",
+            "sessions": "Open shells and log views end. Agents reconnect by themselves, which can take another minute.",
+            "paused": "Changes are paused until the update is done. That includes signing in, scripts, webhooks and scheduled work."
+          },
+          "wrongHeading": "If it goes wrong",
+          "wrong": {
+            "back": "If {{version}} doesn't start and pass its checks, TierPlan goes back to {{from}}, with your data as it was just before the update.",
+            "refused": "Nothing is accepted while changes are paused, so nothing is accepted and then lost. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time."
+          },
+          "oneWay": {
+            "final": "Once {{version}} has passed its checks, there's no one-click way back.",
+            "containers": "Don't remove or prune containers on this host until the update is done. The old TierPlan container is the way back."
+          },
+          "checksHeading": "Before it starts",
+          "allPassed": "All checks passed.",
+          "notChecked": "Couldn't check whether TierPlan is ready.",
+          "noTarget": "There's nothing to update to now.",
+          "inProgress": "An update is already running.",
+          "notOneClick": "This install can't be updated in one click. See How TierPlan was installed.",
+          "close": "Close",
+          "keep": "Keep {{from}}"
+        },
         "reason": {
           "snapshot_failed": "TierPlan couldn't save a copy of its database before the update.",
           "helper_unclaimed": "The helper container that does the update didn't start.",

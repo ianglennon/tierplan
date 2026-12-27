@@ -68,10 +68,12 @@ function Notes({
   release,
   url,
   fetching,
+  height,
 }: {
   release: ReleaseNote;
   url: string;
   fetching: boolean;
+  height: string;
 }) {
   const t = useT();
   const { version, body, truncated, missing } = release;
@@ -86,7 +88,10 @@ function Notes({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: a region that scrolls has to take the focus.
         tabIndex={0}
         aria-label={t(`${KEY}.disclosure`, { version })}
-        className="max-h-96 min-w-0 overflow-y-auto rounded-md border p-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className={cn(
+          "min-w-0 overflow-y-auto rounded-md border p-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+          height,
+        )}
       >
         <Suspense fallback={<Loading />}>
           <Markdown text={body} />
@@ -111,10 +116,12 @@ function Release({
   release,
   newest,
   fetching,
+  height,
 }: {
   release: ReleaseNote;
   newest: boolean;
   fetching: boolean;
+  height: string;
 }) {
   const t = useT();
   const [open, setOpen] = useState(newest);
@@ -146,20 +153,34 @@ function Release({
         </a>
       </div>
       <CollapsibleContent>
-        <Notes release={release} url={url} fetching={fetching} />
+        <Notes release={release} url={url} fetching={fetching} height={height} />
       </CollapsibleContent>
     </Collapsible>
   );
 }
 
-function Body({ notes, fetching }: { notes: UseQueryResult<ReleaseNotesList>; fetching: boolean }) {
+function Body({
+  notes,
+  fetching,
+  height,
+}: {
+  notes: UseQueryResult<ReleaseNotesList>;
+  fetching: boolean;
+  height: string;
+}) {
   const t = useT();
   if (notes.data) {
     const { releases, olderOmitted } = notes.data;
     return (
       <>
         {releases.map((release, i) => (
-          <Release key={release.version} release={release} newest={i === 0} fetching={fetching} />
+          <Release
+            key={release.version}
+            release={release}
+            newest={i === 0}
+            fetching={fetching}
+            height={height}
+          />
         ))}
         {olderOmitted ? (
           <p className="text-muted-foreground">
@@ -199,7 +220,20 @@ function Body({ notes, fetching }: { notes: UseQueryResult<ReleaseNotesList>; fe
 // checking says that a check is running. It stores the offer first and fetches the notes after it,
 // so an answer read meanwhile can lack notes that are on their way. That holds until the notes are
 // read again, which the section does when the check ends.
-export function ReleaseNotes({ offer, checking }: { offer: string; checking: boolean }) {
+//
+// The update dialog shows the notes among blocks of its own: it leaves the separator out and gives
+// each release a lower region.
+export function ReleaseNotes({
+  offer,
+  checking,
+  separator = true,
+  regionClassName = "max-h-96",
+}: {
+  offer: string;
+  checking: boolean;
+  separator?: boolean;
+  regionClassName?: string;
+}) {
   const notes = useQuery(releaseNotesQuery(offer));
   const readAt = Math.max(notes.dataUpdatedAt, notes.errorUpdatedAt);
   const early = useRef<number | null>(null);
@@ -207,8 +241,12 @@ export function ReleaseNotes({ offer, checking }: { offer: string; checking: boo
   if (notes.data?.releases.length === 0) return null;
   return (
     <div data-slot="release-notes" className="flex min-w-0 flex-col gap-4">
-      <Separator />
-      <Body notes={notes} fetching={checking || readAt === early.current} />
+      {separator ? <Separator /> : null}
+      <Body
+        notes={notes}
+        fetching={checking || readAt === early.current}
+        height={regionClassName}
+      />
     </div>
   );
 }

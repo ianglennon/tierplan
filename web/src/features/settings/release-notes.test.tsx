@@ -323,7 +323,12 @@ describe("inside the update dialog", () => {
   it("has no separator and a region of 192px", async () => {
     render(
       <QueryClientProvider client={client}>
-        <ReleaseNotes offer="v0.5.0" checking={false} separator={false} regionClassName="max-h-48" />
+        <ReleaseNotes
+          offer="v0.5.0"
+          checking={false}
+          separator={false}
+          regionClassName="max-h-48"
+        />
       </QueryClientProvider>,
     );
     await loaded();

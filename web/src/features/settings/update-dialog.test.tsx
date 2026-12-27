@@ -198,14 +198,10 @@ async function open(section?: React.ReactNode) {
   await idle();
 }
 
-const reread = () =>
-  act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
+const reread = () => act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
 
 const footer = () =>
-  Array.from(
-    dialog().querySelectorAll('[data-slot="dialog-footer"] button'),
-    (b) => b.textContent,
-  );
+  Array.from(dialog().querySelectorAll('[data-slot="dialog-footer"] button'), (b) => b.textContent);
 const title = () => dialog().querySelector('[data-slot="dialog-title"]')?.textContent;
 const subheadings = () =>
   within(dialog())
@@ -232,8 +228,7 @@ const inDialog = (text: string) => within(dialog()).queryByText(text);
 const NOTHING_TO = "There's nothing to update to now.";
 const RUNNING = "An update is already running.";
 const NOT_CHECKED = "Couldn't check whether TierPlan is ready.";
-const NOT_ONE_CLICK =
-  "This install can't be updated in one click. See How TierPlan was installed.";
+const NOT_ONE_CLICK = "This install can't be updated in one click. See How TierPlan was installed.";
 const CHANGED =
   "The release on offer changed while this window was open. Nothing was started. Check the new version, then try again.";
 const BULLETS = [
@@ -254,7 +249,7 @@ const ONE_WAY = [
 describe("the body of the dialog", () => {
   it("has versions, notes, what happens, if it goes wrong, the one-way box and the checks", async () => {
     await open();
-    await screen.findByText("Words of v0.5.1.");
+    await within(dialog()).findByText("Words of v0.5.1.");
     expect(title()).toBe("Update TierPlan to v0.5.1");
     expect(facts()).toEqual([
       ["Running now", "v0.5.0"],
@@ -316,7 +311,9 @@ describe("the body of the dialog", () => {
     });
     expect(notes.className.split(" ")).toContain("max-h-48");
     expect(notes.className.split(" ")).not.toContain("max-h-96");
-    expect(dialog().querySelector('[data-slot="release-notes"] [data-slot="separator"]')).toBeNull();
+    expect(
+      dialog().querySelector('[data-slot="release-notes"] [data-slot="separator"]'),
+    ).toBeNull();
   });
 
   it("says when and why the offered version was rolled back before", async () => {
@@ -349,7 +346,9 @@ describe("the stages", () => {
     renderPage();
     await press();
     expect(inDialog("Checking readiness…")).not.toBeNull();
-    const busy = dialog().querySelector('[aria-busy="true"]') as HTMLElement;
+    const busy = dialog().querySelector(
+      '[data-slot="update-checks"] [aria-busy="true"]',
+    ) as HTMLElement;
     expect(busy.querySelectorAll('[data-slot="skeleton"].h-5')).toHaveLength(3);
     expect(footer()).toEqual(["Close"]);
     expect(passwordField()).toBeNull();
@@ -421,7 +420,9 @@ describe("the stages", () => {
     expect(inDialog(RUNNING)).not.toBeNull();
     expect(footer()).toEqual(["Close"]);
     expect(screen.queryByText(NOT_CHECKED)).toBeNull();
-    expect(screen.queryByText("Couldn't load the readiness checks. Choose Check again.")).toBeNull();
+    expect(
+      screen.queryByText("Couldn't load the readiness checks. Choose Check again."),
+    ).toBeNull();
   });
 
   it.each([
@@ -454,7 +455,7 @@ describe("the stages", () => {
   it("8: a missing image is listed with its command", async () => {
     readinessAnswer = answer({ ...READY, checks: checks(failed("pulled")) });
     await open();
-    expect(listed()).toEqual(["Failed: The v0.5.1 image isn't on this host."]);
+    expect(listed()).toEqual(["Failed: The TierPlan v0.5.1 image isn't on this host yet."]);
     expect(inDialog(PULL)).not.toBeNull();
     expect(dialog().textContent).not.toContain("Choose Update to");
     expect(footer()).toEqual(["Close"]);
@@ -474,7 +475,7 @@ describe("the checks", () => {
     readinessAnswer = answer({ ...READY, checks: checks(unknown("socket"), failed("idle")) });
     await open();
     expect(listed()).toEqual([
-      "Failed: Other work is in progress.",
+      "Failed: Something is in progress.",
       "Not checked: TierPlan couldn't check the Docker socket.",
     ]);
     expect(inDialog("All checks passed.")).toBeNull();
@@ -493,7 +494,7 @@ describe("the checks", () => {
     fireEvent.click(again);
     await idle();
     expect(readinessReads()).toBe(before + 1);
-    expect(listed()).toEqual(["Failed: There isn't enough free space for the database copy."]);
+    expect(listed()).toEqual(["Failed: There isn't enough free space for a snapshot."]);
     expect(document.activeElement).toBe(again);
     expect(dialog().querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain(
       "Readiness checked.",
@@ -520,7 +521,7 @@ describe("the offer under the person's hands", () => {
     releases = { ...RELEASES, offer: { version: "v0.5.2" } };
     await reread();
     await act(() => queryClient.refetchQueries({ queryKey: releasesQuery.queryKey }));
-    await screen.findByText("Words of v0.5.2.");
+    await within(dialog()).findByText("Words of v0.5.2.");
     expect(alerts()).toEqual([CHANGED]);
     expect(title()).toBe("Update TierPlan to v0.5.2");
     expect(facts()[1]).toEqual(["New version", "v0.5.2"]);
@@ -609,7 +610,11 @@ describe("stageOf", () => {
       { starting: true, held: true, state: UPDATING },
       "starting",
     ],
-    ["an update over a download", { state: { ...UPDATING, download: downloading.download } }, "running"],
+    [
+      "an update over a download",
+      { state: { ...UPDATING, download: downloading.download } },
+      "running",
+    ],
     ["a download", { state: downloading }, "downloading"],
     [
       "a download over failed checks",
@@ -628,8 +633,16 @@ describe("stageOf", () => {
     ],
     ["an image that could not be looked for", { readiness: with_(unknown("pulled")) }, "blocked"],
     ["work in progress", { readiness: with_(failed("idle")) }, "blocked"],
-    ["a check that is missing", { readiness: { ...READY, checks: checks().slice(1, 5) } }, "unavailable"],
-    ["a check that is missing", { readiness: { ...READY, checks: checks().slice(0, 4) } }, "blocked"],
+    [
+      "a check that is missing",
+      { readiness: { ...READY, checks: checks().slice(1, 5) } },
+      "unavailable",
+    ],
+    [
+      "a check that is missing",
+      { readiness: { ...READY, checks: checks().slice(0, 4) } },
+      "blocked",
+    ],
     ["all passed", {}, "password"],
   ] as const)("says of %s", (_name, over, stage) => {
     expect(stageOf({ ...given, ...over } as Parameters<typeof stageOf>[0])).toBe(stage);

@@ -6,6 +6,7 @@ import { CircleCheck, CircleQuestionMark, CircleX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
+  HeldByUpdate,
   type ReadinessInfo,
   readinessQuery,
   SELF_UPDATE_KEY,
@@ -50,7 +51,8 @@ function Words({ line }: { line: Line }) {
   return rich(t, line.key, { ...Object.fromEntries(plain), ...line.mono });
 }
 
-function Item({ check }: { check: CheckLine }) {
+// One check, as this section and the update dialog list it.
+export function Item({ check }: { check: CheckLine }) {
   const t = useT();
   const [Icon, colour] = ICONS[check.state];
   const passed = check.state === "passed";
@@ -88,7 +90,7 @@ function Item({ check }: { check: CheckLine }) {
 // answer is there, the same answer as before included. A read nobody pressed for is silent, and a
 // failed one is left to the alert, which announces itself. It reads again what the server says about
 // its own update, and starts no release check and no download (D-21).
-function useCheckAgain(
+export function useCheckAgain(
   readiness: UseQueryResult<ReadinessInfo>,
   button: SelfUpdateInfo["button"] | undefined,
 ) {
@@ -148,8 +150,11 @@ export function UpdateReadiness() {
 
   // The alert takes the place of the results as long as the last read failed, so that an old Ready
   // never stands beside an error. While a read after a failure is out with nothing to show, the query
-  // says that it is pending again: the alert stays.
-  const broken = readiness.isError || (!readiness.data && readiness.errorUpdateCount > 0);
+  // says that it is pending again: the alert stays. A read refused because TierPlan is being updated
+  // is no failure: the banner tells why, and the last answer stays.
+  const held = readiness.error instanceof HeldByUpdate;
+  const broken =
+    !held && (readiness.isError || (!readiness.data && readiness.errorUpdateCount > 0));
   const loading = !broken && !readiness.data;
   // The summary, the checks and the time come from one answer.
   const status = !broken && readiness.data ? readinessStatus(readiness.data, button) : null;

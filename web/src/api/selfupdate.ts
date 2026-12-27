@@ -4,6 +4,7 @@
 import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
+import { readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 
 // The key the reads of the server about its own update sit under: how it was installed, whether it
@@ -29,15 +30,27 @@ export const installQuery = queryOptions({
   gcTime: 0,
 });
 
+// A read that TierPlan refused because it is being updated (503 updating). That is the paused state,
+// which the banner tells, and not a read that failed.
+export class HeldByUpdate extends Error {
+  constructor() {
+    super("TierPlan is being updated");
+    this.name = "HeldByUpdate";
+  }
+}
+
 // Whether an update of this TierPlan could start at this moment. The server makes the checks at each
 // request. It is read as the install is: when About is opened, when a person asks again and when the
 // release on offer changes on the page (D-25, D-49).
 export const readinessQuery = queryOptions({
   queryKey: [...SELF_UPDATE_KEY, "readiness"],
   queryFn: async () => {
-    const { data } = await api.GET("/api/settings/update-readiness");
-    if (!data) throw new Error("GET /api/settings/update-readiness failed");
-    return data;
+    const { data, error, response } = await api.GET("/api/settings/update-readiness");
+    if (data) return data;
+    if (response.status === 503 && readProblem(error, response).type === "updating") {
+      throw new HeldByUpdate();
+    }
+    throw new Error("GET /api/settings/update-readiness failed");
   },
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
