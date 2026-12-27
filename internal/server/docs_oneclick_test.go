@@ -5,10 +5,14 @@ package server
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -247,6 +251,78 @@ func TestDocsUnfinishedUpdate(t *testing.T) {
 		}
 		if !link.Match(b) {
 			t.Errorf("web/src/%s does not link to #%s", file, upgradeUnfinishedAnchor)
+		}
+	}
+}
+
+// docFrozenFiles are the files whose names a server of an older version relies on.
+var docFrozenFiles = []string{
+	filepath.Join("..", "..", "proto", "selfupdatewire", "selfupdatewire.go"),
+	filepath.Join("..", "..", "proto", "updatehelper", "updatehelper.go"),
+}
+
+// docFrozenNames are the values of every exported string constant of those files that has no type of its own: the names
+// of files, programs, commands, variables and containers. A name added to one of them is wanted on the checklist too.
+func docFrozenNames(t *testing.T) []string {
+	t.Helper()
+	var names []string
+	for _, file := range docFrozenFiles {
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			spec, ok := n.(*ast.ValueSpec)
+			if !ok || spec.Type != nil || len(spec.Names) != len(spec.Values) {
+				return true
+			}
+			for i, value := range spec.Values {
+				lit, ok := value.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING || !spec.Names[i].IsExported() {
+					continue
+				}
+				s, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				names = append(names, s)
+			}
+			return false
+		})
+	}
+	return names
+}
+
+func checkFrozenNames(checklist string, names []string) []string {
+	var bad []string
+	words := docWords(checklist)
+	for _, name := range names {
+		if !strings.Contains(words, "`"+name+"`") {
+			bad = append(bad, fmt.Sprintf("the release checklist does not name `%s`", name))
+		}
+	}
+	return bad
+}
+
+// TestDocsFrozenNames: what a version must not change is on the list that every release is worked through.
+func TestDocsFrozenNames(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "release-checklist.md")
+	names := docFrozenNames(t)
+	for _, known := range []string{selfupdatewire.PlanFile, selfupdatewire.HealthCommand, selfupdatewire.EnvDataDir, updatehelper.NamePrefix} {
+		if !slices.Contains(names, known) {
+			t.Fatalf("the reader of the constants does not find %q", known)
+		}
+	}
+	for _, p := range checkFrozenNames(doc, names) {
+		t.Error(p)
+	}
+	if len(checkFrozenNames(strings.ReplaceAll(doc, "`"+selfupdatewire.PlanFile+"`", "the plan"), names)) == 0 {
+		t.Error("the check does not notice a name that is gone")
+	}
+	for _, want := range []string{"selfupdatewire", "make self-update-smoke", "make self-update-route-smoke"} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("the release checklist does not name %q", want)
 		}
 	}
 }
