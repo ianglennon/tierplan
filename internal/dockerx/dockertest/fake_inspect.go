@@ -193,6 +193,9 @@ func (f *Fake) serveInspect(w http.ResponseWriter, r *http.Request, p string, cf
 	if known && found.Inspect.Document != nil {
 		live := resp.HostConfig.RestartPolicy
 		resp = found.Inspect.documentFor(resp)
+		if !alive(found.State) {
+			resp.NetworkSettings = whileDown(resp.NetworkSettings, found.State == "created")
+		}
 		// A restart policy that cfg names, or a write gave, is the one the engine shows.
 		if hasPolicy && resp.HostConfig != nil {
 			host := *resp.HostConfig
@@ -257,6 +260,24 @@ func (c FakeContainer) document(resp *container.InspectResponse) {
 			}
 		}
 	}
+}
+
+// whileDown is what an engine shows of s for a container that does not run: no address, endpoint or published port, and
+// no MAC address, so a chosen one is gone once it has stopped (D-60). One that never ran keeps the chosen address, as on
+// Engine 29. s is the test's document and is not written to.
+func whileDown(s *container.NetworkSettings, neverRan bool) *container.NetworkSettings {
+	if s == nil {
+		return nil
+	}
+	out := jsonCopy(*s)
+	out.Ports = network.PortMap{}
+	for _, es := range out.Networks {
+		es.IPAddress, es.GlobalIPv6Address, es.EndpointID = netip.Addr{}, netip.Addr{}, ""
+		if !neverRan {
+			es.MacAddress = nil
+		}
+	}
+	return &out
 }
 
 // mounts is the Mounts of a container made through the fake: its binds, its mounts and an anonymous volume for every

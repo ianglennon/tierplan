@@ -132,6 +132,25 @@ func TestResumeTable(t *testing.T) {
 	})
 }
 
+// A container that has stopped no longer shows the MAC address that somebody chose for it (D-60), so a helper that
+// starts once the old server is stopped has it from the plan alone.
+func TestResumeKeepsTheChosenMAC(t *testing.T) {
+	for _, point := range []string{"after stopped", "after renamed"} {
+		t.Run(point, func(t *testing.T) {
+			t.Parallel()
+			s := newScene(t, nil)
+			s.dieAt(point, 1)
+			if es := s.inspect(oldID).NetworkSettings.Networks["front"]; len(es.MacAddress) != 0 {
+				t.Fatalf("the stopped server still shows the MAC address %s", es.MacAddress)
+			}
+			s.updated()
+			if front := s.newContainer().NetworkingConfig.EndpointsConfig["front"]; front.MacAddress.String() != "02:aa:00:00:00:01" {
+				t.Errorf("the create asks for the MAC address %q", front.MacAddress)
+			}
+		})
+	}
+}
+
 func TestResumeWatchesAgain(t *testing.T) {
 	// watching is a scene whose helper died in the watch over the new server.
 	watching := func(t *testing.T, change func(*dockertest.FakeConfig, *selfupdatewire.Plan)) *scene {

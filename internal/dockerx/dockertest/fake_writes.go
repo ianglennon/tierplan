@@ -368,7 +368,8 @@ func (f *Fake) serveContainerCreate(w http.ResponseWriter, r *http.Request, p st
 				if es.IPAMConfig != nil && es.IPAMConfig.IPv6Address.IsValid() {
 					ep.IPv6 = es.IPAMConfig.IPv6Address.String()
 				}
-				if len(es.MacAddress) > 0 {
+				// Engine 29 applies the MAC address of a create, Engine 24 (API 1.43) ignores it (measured, 52-03).
+				if len(es.MacAddress) > 0 && cmpAPI(cfg.APIVersion, "1.44") >= 0 {
 					ep.MAC = es.MacAddress.String()
 				}
 			}
