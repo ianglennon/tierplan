@@ -170,11 +170,20 @@ type SelfUpdateRunningBody struct {
 	StartedBy *string   `json:"startedBy" nullable:"true" doc:"The user name of who started the update; null when the files of the update do not name one"`
 }
 
+// SelfUpdateDownloadBody is the download of the release on offer that runs or ran last.
+type SelfUpdateDownloadBody struct {
+	JobID   string `json:"jobId" doc:"The download's job; GET /api/jobs/{jobId} says how far it is and why it failed"`
+	Version string `json:"version" doc:"The version that is downloaded, with its v"`
+	State   string `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"The job's state"`
+}
+
 // SelfUpdateBody is the state of updates of TierPlan itself.
 type SelfUpdateBody struct {
 	Button     string                          `json:"button" enum:"show,unsupported_shape,hidden" doc:"Whether there is a button that starts an update: show; unsupported_shape for an install that could be updated but not yet in one click; hidden when the install cannot be updated, when that is not known, and while an update runs"`
 	InProgress Nullable[SelfUpdateRunningBody] `json:"inProgress" doc:"The update that has begun and has not ended; null when none runs"`
 	Last       Nullable[SelfUpdateLastBody]    `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
+	// Download is what a page that is loaded again finds the download by.
+	Download Nullable[SelfUpdateDownloadBody] `json:"download" doc:"The download of the release on offer that runs or ran last; null when there is none, and while an update runs"`
 }
 
 // SelfUpdateOutput wraps SelfUpdateBody for huma.
@@ -219,6 +228,7 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 		b.InProgress = Some(*running)
 	} else {
 		b.Button = updateButton(ctx, d.SelfUpdate)
+		b.Download = lastDownload(ctx, d)
 	}
 	f := d.UpdateFiles
 	res, there, err := f.ReadResult()
@@ -235,6 +245,24 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 		StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
 	})
 	return b, nil
+}
+
+// lastDownload is the download of the release on offer. One that cannot be read is told as none, which costs nothing:
+// a request for a download is given the one that runs.
+func lastDownload(ctx context.Context, d SettingsDeps) Nullable[SelfUpdateDownloadBody] {
+	var none Nullable[SelfUpdateDownloadBody]
+	if d.UpdateDownloads == nil {
+		return none
+	}
+	last, there, err := d.UpdateDownloads.LastDownload(ctx)
+	if err != nil {
+		d.Log.Warn("cannot tell whether the release on offer is being downloaded", "error", err)
+		return none
+	}
+	if !there {
+		return none
+	}
+	return Some(SelfUpdateDownloadBody{JobID: last.JobID, Version: last.Version, State: last.State})
 }
 
 // updateButton judges the install. Only a plain container is updated in one click so far; the other shapes that could
@@ -391,8 +419,8 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Method:      http.MethodGet,
 		Path:        "/api/settings/self-update",
 		Summary:     "Get the state of updates of TierPlan",
-		Description: "Whether there is a button that starts a one-click update, the update that runs, and how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. " +
-			"inProgress is null when no update runs, and last when none has ended here. A server that holds every change for an update answers this too. " +
+		Description: "Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. " +
+			"inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. " +
 			"The answer holds no line of a log. The request reads only. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},

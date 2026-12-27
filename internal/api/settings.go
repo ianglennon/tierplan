@@ -180,6 +180,7 @@ func RegisterSettings(r *httpx.Router, d SettingsDeps) {
 	RegisterReleaseSettings(r, d)
 	RegisterSelfUpdateSettings(r, d)
 	RegisterSelfUpdateStart(r, d)
+	RegisterSelfUpdateDownload(r, d)
 	internal := func(what string, err error) error {
 		d.Log.Error("settings request failed", "step", what, "error", err)
 		return huma.Error500InternalServerError("internal error")

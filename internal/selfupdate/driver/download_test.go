@@ -659,6 +659,9 @@ func TestDownloadInterrupted(t *testing.T) {
 	if err != nil || !there || job.State != jobs.JobInterrupted || job.Items[0].Code != jobs.CodeInterrupted {
 		t.Fatalf("the recorded job = %+v, %t, %v, want it interrupted", job, there, err)
 	}
+	if n := s.downloadRows("failure", jobs.CodeInterrupted); n != 1 {
+		t.Errorf("%d rows of the interrupted download", n)
+	}
 	s.reconfigure(func(c *dockertest.FakeConfig) { c.PullHalfway = nil })
 	s.hub = jobs.New(jobs.Options{Store: record})
 	t.Cleanup(s.hub.Close)

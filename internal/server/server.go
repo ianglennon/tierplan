@@ -344,7 +344,7 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterAccount(r, d.Account)
 	api.RegisterAccess(r, d.Access)
 	// The start of an update asks for the password again with what the access routes ask with: one budget for both.
-	d.Settings.Access = d.Access
+	d.Settings.Access, d.Settings.Starts = d.Access, starts
 	api.RegisterSettings(r, d.Settings)
 	api.RegisterVulnDB(r, d.VulnDB)
 	api.RegisterVulnScan(r, d.VulnScan)
@@ -1771,7 +1771,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, UpdateDriver: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,

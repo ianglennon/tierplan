@@ -4119,6 +4119,27 @@
         ],
         "type": "object"
       },
+      "DownloadSelfUpdateBody": {
+        "additionalProperties": false,
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/JobBody",
+            "description": "With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise"
+          },
+          "jobId": {
+            "description": "The download's job, the one that ran already when there is one. Follow it at statusUrl",
+            "type": "string"
+          },
+          "statusUrl": {
+            "description": "The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId"
+        ],
+        "type": "object"
+      },
       "DraftFileBody": {
         "additionalProperties": false,
         "properties": {
@@ -15178,7 +15199,7 @@
             ]
           },
           "kind": {
-            "description": "What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings) or self_update (an update of TierPlan itself)",
+            "description": "What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan) or self_update (an update of TierPlan itself)",
             "type": "string"
           },
           "shortened": {
@@ -15259,7 +15280,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "What the item produced, as named strings; an empty object when it has produced nothing",
+            "description": "What the item produced, as named strings; an empty object when it has produced nothing. The item of a self_update_download says in phase what is under way: signature while the signature of the release is checked, then download while the image is pulled",
             "type": "object"
           },
           "state": {
@@ -21194,6 +21215,17 @@
             ],
             "type": "string"
           },
+          "download": {
+            "description": "The download of the release on offer that runs or ran last; null when there is none, and while an update runs",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfUpdateDownloadBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "inProgress": {
             "description": "The update that has begun and has not ended; null when none runs",
             "oneOf": [
@@ -21220,7 +21252,39 @@
         "required": [
           "button",
           "inProgress",
-          "last"
+          "last",
+          "download"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateDownloadBody": {
+        "additionalProperties": false,
+        "properties": {
+          "jobId": {
+            "description": "The download's job; GET /api/jobs/{jobId} says how far it is and why it failed",
+            "type": "string"
+          },
+          "state": {
+            "description": "The job's state",
+            "enum": [
+              "running",
+              "done",
+              "partial",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "type": "string"
+          },
+          "version": {
+            "description": "The version that is downloaded, with its v",
+            "type": "string"
+          }
+        },
+        "required": [
+          "jobId",
+          "version",
+          "state"
         ],
         "type": "object"
       },
@@ -63523,7 +63587,7 @@
     },
     "/api/settings/self-update": {
       "get": {
-        "description": "Whether there is a button that starts a one-click update, the update that runs, and how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. inProgress is null when no update runs, and last when none has ended here. A server that holds every change for an update answers this too. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "description": "Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
         "operationId": "getSelfUpdate",
         "responses": {
           "200": {
@@ -63560,6 +63624,227 @@
           }
         ],
         "summary": "Get the state of updates of TierPlan",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/download": {
+      "post": {
+        "description": "Downloads the image of the release on offer onto the host, so that an update has nothing left to download. The signature of the release is checked first, and the image is pulled by exactly the digest that was signed. No container is changed. The request has no body: no version, image or registry can be named. 202 with the download's job; while one runs, a further request is given that one and nothing is pulled twice. The job is read at GET /api/jobs/{jobId} by a signed-in instance admin only. Its one item says in result.phase whether the signature is checked or the image is downloaded, and counts the bytes. A job that fails has a code on its item: not_verified, signature_unavailable, offer_changed, no_space, engine_unreachable or the code of a pull, such as image_not_found, rate_limited or registry_unreachable. 409 shape_unsupported, offer_changed (nothing is on offer), update_in_progress or self_update_unavailable. 422 validation_failed for a request with a body. 429 too_many_jobs with a Retry-After header while you already have the most jobs running. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin's permission. No API token can call it. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.",
+        "operationId": "downloadSelfUpdate",
+        "parameters": [
+          {
+            "description": "Wait for the job to end, for at most timeout seconds",
+            "explode": false,
+            "in": "query",
+            "name": "wait",
+            "schema": {
+              "description": "Wait for the job to end, for at most timeout seconds",
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "How long to wait, in seconds, with wait=true; ignored without it",
+            "explode": false,
+            "in": "query",
+            "name": "timeout",
+            "schema": {
+              "default": 30,
+              "description": "How long to wait, in seconds, with wait=true; ignored without it",
+              "format": "int64",
+              "maximum": 50,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "schema": {
+              "description": "A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadSelfUpdateBody"
+                }
+              }
+            },
+            "description": "With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Idempotency-Replayed": {
+                "schema": {
+                  "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadSelfUpdateBody"
+                }
+              }
+            },
+            "description": "Accepted",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "The job's status URL, GET /api/jobs/{jobId}. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "Seconds to wait before the first poll. Sent when the answer carries a jobId",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobStartConflict"
+                }
+              }
+            },
+            "description": "Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "description": "With job_running, the job's status at GET /api/jobs/{jobId}",
+                  "type": "string"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "description": "With job_running, how many seconds to wait before sending the request again",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request",
+            "headers": {
+              "Idempotency-Replayed": {
+                "schema": {
+                  "description": "true on every answer to a repeat of a request with an Idempotency-Key; left out otherwise",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Download the release on offer",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/download/{jobId}/cancel": {
+      "post": {
+        "description": "Stops the download of a release of TierPlan, whoever started it, and answers with its job as it stands, normally already ended as cancelled. A cancel by someone other than the admin who started the download writes an image.pull_cancelled row beside the download's image.pulled row. 404 job_not_found for a job that is not a download or is not here: this route ends no other job. 409 download_finished for a download that has ended, and self_update_unavailable when the server cannot update itself. Needs self_update.manage, an instance admin's permission. No API token can call it.",
+        "operationId": "cancelSelfUpdateDownload",
+        "parameters": [
+          {
+            "description": "The download's job",
+            "in": "path",
+            "name": "jobId",
+            "required": true,
+            "schema": {
+              "description": "The download's job",
+              "maxLength": 64,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Cancel a download of a release",
         "tags": [
           "settings"
         ],

@@ -139,7 +139,7 @@ func (d *Driver) startDownload(ctx context.Context, req DownloadRequest) (string
 	}
 	spec := jobs.Spec{
 		Kind: DownloadJobKind, Owner: string(audit.ActorUser) + ":" + req.Actor.ID,
-		Meta:  map[string]string{"version": target.Version, "digest": target.Digest, "ref": imageRef(target)},
+		Meta:  map[string]string{"version": target.Version, "digest": target.Digest, "ref": ImageRef(target)},
 		Items: []jobs.ItemSpec{{ID: target.Version, Label: "TierPlan " + strings.TrimPrefix(target.Version, "v")}},
 	}
 	job, err := d.o.Jobs.StartFor(ctx, spec, func(ctx context.Context, r *jobs.Reporter) {
@@ -165,9 +165,9 @@ func supported(in selfupdate.Install) bool {
 	return in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Yes
 }
 
-// imageRef names the image of target by its version and digest. Target.Image is empty for a release that is not stored
-// as verified, which is refused, and its audit row still names it.
-func imageRef(target release.Target) string {
+// ImageRef names the image of target by its version and digest, as the audit rows of a download do. Target.Image is
+// empty for a release that is not stored as verified, which is refused, and its row still names it.
+func ImageRef(target release.Target) string {
 	return release.ServerRepository + ":" + strings.TrimPrefix(target.Version, "v") + "@" + target.Digest
 }
 
@@ -323,7 +323,7 @@ func (d *Driver) endDownload(ctx context.Context, r *jobs.Reporter, req Download
 
 	audited, cancel := context.WithTimeout(context.WithoutCancel(ctx), downloadAuditLimit)
 	defer cancel()
-	ref := imageRef(target)
+	ref := ImageRef(target)
 	if err := d.o.Audit.Record(audited, audit.Entry{
 		Actor:  audit.Actor{Type: audit.ActorUser, ID: req.Actor.ID, Name: req.Actor.Name},
 		Action: audit.ActionImagePulled, TargetType: "image", TargetID: ref, Result: result, Reason: reason,
