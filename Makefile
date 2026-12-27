@@ -626,7 +626,8 @@ SCANNER_TAG ?= tierplan-scanner:dev
 # image (the scanner release workflow builds the index from it, D-15, SCAN-07): the
 # source tarballs verified by scripts/scanner-source.sh, the wrapper cross-compiled for
 # linux/amd64 and linux/arm64 under $(SCANNER_CTX)/linux/<arch>/tierplan-scanner,
-# build/scanner/, scanner/image, and LICENSE and NOTICE at the context root.
+# build/scanner/, scanner/image, and LICENSE and NOTICE at the context root. goreleaser does
+# not build the wrapper, so the check of its hook (no test build) runs on both binaries here.
 scanner-context:
 	scripts/scanner-source.sh
 	rm -rf $(SCANNER_CTX)
@@ -653,6 +654,7 @@ scanner-image-multiarch: scanner-context
 	for arch in amd64 arm64; do \
 		docker buildx build --platform linux/$$arch -f scanner/Dockerfile -t tierplan-scanner:dev-$$arch --load $(SCANNER_CTX) || exit 1; \
 	done
+	scripts/release-tags-check.sh $(SCANNER_CTX)/linux/amd64/tierplan-scanner $(SCANNER_CTX)/linux/arm64/tierplan-scanner
 
 # Checks the scanner image (D-14, SCAN-07): labels, user and entrypoint; Trivy reports
 # 0.77.0; there is no shell; the sandbox as the agent runs it, seen from inside; a new

@@ -2249,6 +2249,36 @@ expect fail "self-update-route-smoke-missing-image" route_smoke STUB_IMAGE_RC=1
 expect_out "self-update-route-smoke-missing-image says so" "FAIL: the image stub:old is not built"
 expect pass "self-update-route-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/route-calls")" = 0
 
+# --- A test build stays out of what is published (D-56, 52 review E-WR-01) ---
+# Every goreleaser build proves each of its binaries, on every platform, in a post-build hook, so that
+# a failure stops the release before anything is pushed or signed.
+# builds_without_hook FILE names the builds of FILE that lack the hook, and fails if there is one or no build at all.
+builds_without_hook() {
+  awk '
+    /^builds:/ { inside = 1; next }
+    inside && /^[^ #]/ { inside = 0 }
+    !inside { next }
+    /^  - id:/ { id[++n] = $3; post = 0; next }
+    /^    hooks:/ { post = 0; next }
+    /^      post:/ { post = 1; next }
+    /^      pre:/ { post = 0; next }
+    post && /^        - cmd: scripts\/release-tags-check\.sh "\{\{ \.Path \}\}"$/ { ok[n] = 1 }
+    END {
+      if (n == 0) { print "no build found"; exit 1 }
+      for (i = 1; i <= n; i++) if (!ok[i]) { print "build " id[i] " has no release-tags-check hook"; bad = 1 }
+      exit bad
+    }
+  ' "$1"
+}
+expect pass "goreleaser-builds-check-for-a-test-build" builds_without_hook .goreleaser.yaml
+printf 'builds:\n  - id: one\n    hooks:\n      post:\n        - cmd: scripts/release-tags-check.sh "{{ .Path }}"\n  - id: two\n    hooks:\n      pre:\n        - cmd: scripts/release-tags-check.sh "{{ .Path }}"\narchives:\n' >"${scratch}/unhooked.yaml"
+expect fail "goreleaser-build-without-the-hook" builds_without_hook "${scratch}/unhooked.yaml"
+expect_out "goreleaser-build-without-the-hook names it" "build two has no release-tags-check hook"
+# The scanner's binaries do not come from goreleaser.
+expect pass "scanner-context-checks-both-binaries" mk scanner-context
+expect_out "scanner-context-checks-both-binaries runs release-tags-check" \
+  "scripts/release-tags-check.sh .devdata/scanner-image/linux/amd64/tierplan-scanner .devdata/scanner-image/linux/arm64/tierplan-scanner"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

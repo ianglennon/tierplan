@@ -10,7 +10,9 @@
 #   - a -tags line of its build information names selfupdatetest, or
 #   - it holds the name of the variable that stops the update helper, or
 #   - it holds the path of the file of test releases.
-# make release-check runs it on the binaries that goreleaser built.
+# goreleaser runs it in a post hook on each binary it builds (.goreleaser.yaml: releases, the :edge
+# images and make image), make scanner-context on the scanner's two, and make release-check once more on
+# the three it built for this machine.
 #
 # Usage: scripts/release-tags-check.sh BINARY...
 # One "release-tags-check:" line per problem, exit 1 if there is any, 2 on a usage error.

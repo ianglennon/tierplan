@@ -37,10 +37,18 @@ before:
     # page title.
     - make api-reference API_REFERENCE_VERSION=v{{ .Version }}
 
+# Every build proves each of its binaries, on each platform, in a post hook: no published binary may
+# be a test build (the tag selfupdatetest, D-56). A hook that fails stops goreleaser before it archives,
+# signs or pushes anything. A new build needs the same hook (scripts/test-scripts.sh checks it). The
+# hook reads the binary and does not run it, and it runs from the project root also for agent/ and ingress/.
 builds:
   - id: tierplan
     main: ./cmd/tierplan
     binary: tierplan
+    hooks:
+      post:
+        - cmd: scripts/release-tags-check.sh "{{ .Path }}"
+          output: true
     env:
       - CGO_ENABLED=0
     goos: [linux]
@@ -61,6 +69,10 @@ builds:
     dir: agent
     main: ./cmd/tierplan-agent
     binary: tierplan-agent
+    hooks:
+      post:
+        - cmd: scripts/release-tags-check.sh "{{ .Path }}"
+          output: true
     env:
       - CGO_ENABLED=0
     goos: [linux]
@@ -80,6 +92,10 @@ builds:
     dir: ingress
     main: ./cmd/tierplan-ingress
     binary: tierplan-ingress
+    hooks:
+      post:
+        - cmd: scripts/release-tags-check.sh "{{ .Path }}"
+          output: true
     env:
       - CGO_ENABLED=0
     goos: [linux]
