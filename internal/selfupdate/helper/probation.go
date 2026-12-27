@@ -75,10 +75,11 @@ type watch struct {
 // Observe watches the new server id until it is known to be good or not. It is good when ready.json names this update's
 // target, the plan's soak has then passed without an exit, a restart or a failed check, and the health command has
 // answered at its end. Until the server has said that it is ready, only an exit, a restart or the plan's limit counts
-// (D-53). While the engine does not answer nothing is decided, and that time is added to the limit.
+// (D-53). While the engine does not answer nothing is decided, and that time is added to the limit. After answerLimit of
+// it the watch ends undecided: errEngineAway.
 //
 // Observe changes no container and no data. Both results nil is that the server passed; a Verdict is that it did not;
-// an error is errEnded, that a server has ended the update, or the end of ctx. The helper's signs go on all the while
+// an error is one that passes: errEnded, that a server has ended the update, errEngineAway, or the end of ctx. The helper's signs go on all the while
 // (D-74).
 //
 // A helper that was started again calls it once more: a new first look, a new window and a new soak. The server may
@@ -127,6 +128,10 @@ func (r *run) examine(ctx context.Context, id string, w *watch) (passed bool, v 
 			r.Log.Warn("the engine does not answer; nothing is decided until it does", "error", err)
 		}
 		w.unasked = time.Time{}
+		// It may never answer this helper again: a new start of it, and with it a new mount of the socket, may help.
+		if now.Sub(w.seen) >= answerLimit {
+			return false, nil, engineAway(err)
+		}
 		return false, nil, nil
 	}
 	if w.away {

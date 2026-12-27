@@ -70,7 +70,7 @@ func (r *run) wait(ctx context.Context, limit time.Duration, do func(context.Con
 	// The next sign is due BeatEvery after the last, not after the call began. One that is due within a poll is given now.
 	first := r.Timing.BeatEvery - r.sinceBeat()
 	if first <= r.Timing.Poll {
-		r.beat()
+		r.sign()
 		first = r.Timing.BeatEvery
 	}
 	// Both waits are armed before the call goes out.
@@ -94,6 +94,9 @@ func (r *run) wait(ctx context.Context, limit time.Duration, do func(context.Con
 		if errors.As(err, &c) {
 			panic(c)
 		}
+		if !silent(err) {
+			r.unheard.Store(false)
+		}
 		return err
 	}
 	for {
@@ -101,7 +104,7 @@ func (r *run) wait(ctx context.Context, limit time.Duration, do func(context.Con
 		case err := <-done:
 			return answered(err)
 		case <-next:
-			r.beat()
+			r.sign()
 			next = r.Clock.After(r.Timing.BeatEvery)
 		case <-end:
 			cancel()

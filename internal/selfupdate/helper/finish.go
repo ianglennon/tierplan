@@ -79,11 +79,12 @@ func (r *run) finish(ctx context.Context, updated bool) error {
 }
 
 // tidy tries one thing that is left, and logs failed when it cannot be done. It returns an error only when the helper
-// has to leave the rest alone: a server has ended the update, or the helper is told to stop.
+// has to leave the rest alone or for its next start: a server has ended the update, the helper is told to stop, or the
+// engine is away.
 func (r *run) tidy(ctx context.Context, failed string, do func(context.Context) error, about ...any) error {
 	err := r.tries(ctx, do)
 	switch {
-	case errors.Is(err, errEnded):
+	case errors.Is(err, errEnded), errors.Is(err, errEngineAway):
 		return err
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -94,11 +95,20 @@ func (r *run) tidy(ctx context.Context, failed string, do func(context.Context) 
 }
 
 // tries runs do until it succeeds, at most tidyTries times with CheckEvery between two. A server's end of the update and
-// the end of ctx end it at once.
+// the end of ctx end it at once. An engine that is away is waited out (waitOut).
 func (r *run) tries(ctx context.Context, do func(context.Context) error) error {
+	var gone time.Time
 	for n := 1; ; n++ {
+		began := r.now()
 		err := do(ctx)
-		if err == nil || errors.Is(err, errEnded) || n == tidyTries {
+		if err == nil || errors.Is(err, errEnded) {
+			return err
+		}
+		if away, lost := r.waitOut(ctx, &gone, began, err); lost != nil {
+			return lost
+		} else if away {
+			n--
+		} else if n == tidyTries {
 			return err
 		}
 		if err := r.sleep(ctx, r.Timing.CheckEvery); err != nil {

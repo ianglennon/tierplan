@@ -24,8 +24,8 @@ import (
 const (
 	// leastStopTimeout is the least time the old server is given to stop (D-60).
 	leastStopTimeout = 60
-	// answerLimit is how long the helper asks an engine that does not answer, before it gives up the update while
-	// nothing has been touched yet.
+	// answerLimit is how long the helper asks an engine that does not answer. After it the run ends (away.go), and
+	// while nothing has been touched yet the update with it.
 	answerLimit = 5 * time.Minute
 	// allEndpointsAPI is the API version from which a create takes every network of the container.
 	allEndpointsAPI = "1.44"
@@ -232,9 +232,10 @@ func (r *run) asItWas(old container.InspectResponse) container.InspectResponse {
 }
 
 // abandon ends an update for which what the new container is made from cannot be read. While the old server was not
-// stopped, it stays and gets its restart policy back; after that only the way back does.
+// stopped, it stays and gets its restart policy back; after that only the way back does. Only before the first change
+// does an engine that is away end it.
 func (r *run) abandon(ctx context.Context, at standing, cause error) error {
-	if passes(ctx, cause) {
+	if passes(ctx, cause) && !errors.Is(cause, errEngineAway) {
 		return cause
 	}
 	if at.made != nil || !reaches(selfupdatewire.StepStopped, at.next) {
@@ -242,13 +243,25 @@ func (r *run) abandon(ctx context.Context, at standing, cause error) error {
 	}
 	unchanged := true
 	if !r.hasItsPolicy(at.old) {
+		if passes(ctx, cause) {
+			return cause
+		}
 		if err := r.givePolicyBack(ctx); err != nil {
 			return err
 		}
 		old, err := r.read(ctx, r.plan.Server.ContainerID)
 		unchanged = err == nil && r.hasItsPolicy(old)
 	}
-	return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, unchanged, cause)
+	return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, unchanged, untouched(cause))
+}
+
+// untouched is the cause of a failure before the first change, which an engine that is away may be: the old server runs
+// as before, and it is told so and goes on.
+func untouched(cause error) error {
+	if errors.Is(cause, errEngineAway) {
+		return errors.New(cause.Error())
+	}
+	return cause
 }
 
 // oldContainer reads the container the plan names. errNotThePlans is that it is not there under its ID and name, or
@@ -274,15 +287,23 @@ func (r *run) oldContainer(ctx context.Context) (container.InspectResponse, erro
 }
 
 // asked runs a read of the engine until the engine has answered it, for at most answerLimit and with the helper's sign
-// repeated. That there is no such thing is an answer.
+// repeated. That there is no such thing is an answer. errEngineAway is that there was none at the end.
 func (r *run) asked(ctx context.Context, read func(context.Context) error) error {
+	told := false
 	for deadline := r.now().Add(answerLimit); ; {
 		err := r.wait(ctx, callTimeout, read)
-		if err == nil || dockerx.IsNotFound(err) || !r.now().Before(deadline) {
+		switch {
+		case err == nil || dockerx.IsNotFound(err):
 			return err
+		case !r.now().Before(deadline) && silent(err):
+			return engineAway(err)
+		case !r.now().Before(deadline):
+			return err
+		case !told:
+			told = true
+			r.Log.Warn("the engine does not answer; asking again", "error", err)
 		}
-		r.Log.Warn("the engine does not answer; asking again", "error", err)
-		r.beat()
+		r.sign()
 		if err := r.pause(ctx); err != nil {
 			return err
 		}

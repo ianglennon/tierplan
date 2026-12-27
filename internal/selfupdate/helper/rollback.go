@@ -58,9 +58,10 @@ func (f failure) error() error {
 	return fmt.Errorf("the update failed at %s (%s): %w", f.step, f.reason, f.cause)
 }
 
-// passes says that cause is no failure of the update: a server has ended it, or the helper is told to stop.
+// passes says that cause is no failure of the update: a server has ended it, the helper is told to stop, or the engine
+// is away.
 func passes(ctx context.Context, cause error) bool {
-	return errors.Is(cause, errEnded) || (ctx.Err() != nil && errors.Is(cause, ctx.Err()))
+	return errors.Is(cause, errEnded) || errors.Is(cause, errEngineAway) || (ctx.Err() != nil && errors.Is(cause, ctx.Err()))
 }
 
 // rollback puts the old server back after the failure f.
@@ -334,7 +335,9 @@ func (r *run) bringBack(ctx context.Context, f failure, res selfupdatewire.Resul
 	if err := r.note(ctx, selfupdatewire.StepOldPolicy, nil); err != nil {
 		return err
 	}
-	if old, err := r.read(ctx, id); err != nil || !r.hasItsPolicy(old) {
+	if old, err := r.read(ctx, id); passes(ctx, err) {
+		return err
+	} else if err != nil || !r.hasItsPolicy(old) {
 		if err := r.givePolicyBack(ctx); err != nil {
 			return err
 		}
@@ -388,7 +391,7 @@ func (r *run) bringBack(ctx context.Context, f failure, res selfupdatewire.Resul
 }
 
 // givePolicyBack sets the restart policy the old container had before the helper took it. When the engine refuses, the
-// log has the command that does it. The error is errEnded or the end of ctx.
+// log has the command that does it. The error is one that passes.
 func (r *run) givePolicyBack(ctx context.Context) error {
 	p := r.plan.Server.RestartPolicy
 	id := r.plan.Server.ContainerID
@@ -431,10 +434,11 @@ func (r *run) startOld(ctx context.Context) error {
 }
 
 // watchOld says whether the old server answers within oldLimit. The health command or ready.json, either is enough
-// (D-37). The error is errEnded or the end of ctx.
+// (D-37). The time the engine is away is added to the limit. The error is one that passes.
 func (r *run) watchOld(ctx context.Context) (bool, error) {
 	id := r.plan.Server.ContainerID
 	next := r.now()
+	var gone time.Time
 	for deadline := next.Add(oldLimit); ; {
 		if err := ctx.Err(); err != nil {
 			return false, err
@@ -449,7 +453,7 @@ func (r *run) watchOld(ctx context.Context) (bool, error) {
 		if _, said := r.ready(id, r.plan.From.Version); said {
 			return true, nil
 		}
-		if !r.now().Before(next) {
+		if began := r.now(); !began.Before(next) {
 			res, err := r.healthCheck(ctx, id)
 			switch {
 			case passes(ctx, err):
@@ -457,9 +461,17 @@ func (r *run) watchOld(ctx context.Context) (bool, error) {
 			case err == nil && res.ExitCode == 0:
 				return true, nil
 			}
+			since := gone
+			away, lost := r.waitOut(ctx, &gone, began, err)
+			if lost != nil {
+				return false, lost
+			}
+			if !away && !since.IsZero() {
+				deadline = deadline.Add(r.now().Sub(since))
+			}
 			next = r.now().Add(r.Timing.CheckEvery)
 		}
-		if !r.now().Before(deadline) {
+		if gone.IsZero() && !r.now().Before(deadline) {
 			return false, nil
 		}
 		if err := r.pause(ctx); err != nil {
@@ -504,6 +516,9 @@ func (r *run) keepOld(ctx context.Context, step selfupdatewire.Step, cause error
 	id := r.plan.Server.ContainerID
 	// An engine that cannot be read is asked for both all the same: neither does harm where it is not needed.
 	old, err := r.read(ctx, id)
+	if passes(ctx, err) {
+		return err
+	}
 	if err != nil || !r.hasItsPolicy(old) {
 		if err := r.givePolicyBack(ctx); err != nil {
 			return err
@@ -518,6 +533,9 @@ func (r *run) keepOld(ctx context.Context, step selfupdatewire.Step, cause error
 	}
 	// What is said to be unchanged is what the engine shows now.
 	old, err = r.read(ctx, id)
+	if passes(ctx, err) {
+		return err
+	}
 	unchanged := err == nil && old.State != nil && old.State.Running && r.hasItsPolicy(old)
 	return r.fail(ctx, step, selfupdatewire.ReasonStopFailed, nil, unchanged, cause)
 }

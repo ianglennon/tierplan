@@ -339,17 +339,31 @@ func TestObserveEngineAway(t *testing.T) {
 	}
 	t.Run("the time away is added to the limit", func(t *testing.T) {
 		w := newWatched(t, nil)
-		away(w, seconds(60), seconds(660))
-		w.readyAt(seconds(700))
+		away(w, seconds(60), seconds(300))
+		w.readyAt(seconds(400))
 		w.passes()
-		if got := w.elapsed(); got < seconds(730) {
+		if got := w.elapsed(); got < seconds(430) {
 			t.Errorf("passed after %s", got)
 		}
 	})
 	t.Run("and no more than that", func(t *testing.T) {
 		w := newWatched(t, nil)
-		away(w, seconds(60), seconds(660))
-		w.ends(selfupdatewire.ReasonReadyTimeout, seconds(779), seconds(783))
+		away(w, seconds(60), seconds(300))
+		w.ends(selfupdatewire.ReasonReadyTimeout, seconds(419), seconds(423))
+	})
+	// A helper whose socket is of an engine that is gone never hears from it again: it ends undecided, and is started
+	// again with a new mount.
+	t.Run("and the watch ends undecided when it does not come back", func(t *testing.T) {
+		w := newWatched(t, nil)
+		w.readyAt(seconds(2))
+		w.at(seconds(9), w.fake.Stop)
+		v, err := w.watch()
+		if v != nil || !errors.Is(err, errEngineAway) {
+			t.Fatalf("%+v, %v\n%s", v, err, w.logs)
+		}
+		if got := w.elapsed(); got < seconds(8)+answerLimit || got > seconds(15)+answerLimit {
+			t.Errorf("ended after %s", got)
+		}
 	})
 	t.Run("a check that could not be asked has not failed", func(t *testing.T) {
 		refused := false
@@ -365,9 +379,9 @@ func TestObserveEngineAway(t *testing.T) {
 	t.Run("the soak ends only after an answered check", func(t *testing.T) {
 		w := newWatched(t, nil)
 		w.readyAt(seconds(2))
-		away(w, seconds(9), seconds(1200))
+		away(w, seconds(9), seconds(280))
 		w.passes()
-		if checks := w.checked(); len(checks) == 0 || checks[len(checks)-1] < seconds(1200) {
+		if checks := w.checked(); len(checks) == 0 || checks[len(checks)-1] < seconds(280) {
 			t.Errorf("passed without an answered check after the engine came back: %v", checks)
 		}
 	})
@@ -415,7 +429,7 @@ func TestObserveBeats(t *testing.T) {
 			t.Fatalf("the harness would not notice a helper without a sign: %q", w.writes())
 		}
 	})
-	t.Run("a long migration and an engine that is away for 20 minutes", func(t *testing.T) {
+	t.Run("a long migration and an engine that is away for as long as the helper waits", func(t *testing.T) {
 		w := newWatched(t, func(_ *dockertest.FakeConfig, plan *selfupdatewire.Plan) { plan.ReadyLimitSeconds = 600 })
 		s, look := supervisor(w)
 		polls := 0
@@ -425,10 +439,10 @@ func TestObserveBeats(t *testing.T) {
 			look()
 		}
 		w.at(seconds(300), w.fake.Stop)
-		w.at(seconds(1500), func() { w.fake.Restart(t) })
-		w.readyAt(seconds(1600))
+		w.at(seconds(300)+answerLimit-seconds(5), func() { w.fake.Restart(t) })
+		w.readyAt(seconds(850))
 		w.passes()
-		if polls < 1600 || restarted(w) || s.Lost() {
+		if polls < 850 || restarted(w) || s.Lost() {
 			t.Errorf("%d polls, restarted %v, lost %v", polls, restarted(w), s.Lost())
 		}
 	})

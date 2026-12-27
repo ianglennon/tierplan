@@ -33,17 +33,19 @@ type outage struct {
 	reasons []selfupdatewire.Reason
 	// reason is how the failure is made to happen on every try.
 	reason selfupdatewire.Reason
+	// more, when set, alters the scene.
+	more func(*dockertest.FakeConfig, *selfupdatewire.Plan)
 }
 
 var (
 	forwardOutage = outage{name: "forward"}
 	backOutages   = []outage{
-		{"create fails", []selfupdatewire.Reason{selfupdatewire.ReasonCreateFailed}, selfupdatewire.ReasonCreateFailed},
-		{"the comparison fails", []selfupdatewire.Reason{selfupdatewire.ReasonConfigDiffers}, selfupdatewire.ReasonConfigDiffers},
-		{"the start fails", []selfupdatewire.Reason{selfupdatewire.ReasonStartFailed}, selfupdatewire.ReasonStartFailed},
+		{name: "create fails", reasons: []selfupdatewire.Reason{selfupdatewire.ReasonCreateFailed}, reason: selfupdatewire.ReasonCreateFailed},
+		{name: "the comparison fails", reasons: []selfupdatewire.Reason{selfupdatewire.ReasonConfigDiffers}, reason: selfupdatewire.ReasonConfigDiffers},
+		{name: "the start fails", reasons: []selfupdatewire.Reason{selfupdatewire.ReasonStartFailed}, reason: selfupdatewire.ReasonStartFailed},
 		{
-			"the watch fails", []selfupdatewire.Reason{selfupdatewire.ReasonUnhealthy, selfupdatewire.ReasonReadyTimeout},
-			selfupdatewire.ReasonUnhealthy,
+			name: "the watch fails", reasons: []selfupdatewire.Reason{selfupdatewire.ReasonUnhealthy, selfupdatewire.ReasonReadyTimeout},
+			reason: selfupdatewire.ReasonUnhealthy,
 		},
 	}
 )
@@ -56,6 +58,8 @@ type crashing struct {
 	o outage
 	// updatedAt is the number of writes there were when the result updated was first seen, -1 before.
 	updatedAt int
+	// away says that the engine is away, so that nothing can be asked of it.
+	away bool
 }
 
 func (o outage) scene(t *testing.T, more func(*dockertest.FakeConfig, *selfupdatewire.Plan)) *crashing {
@@ -64,8 +68,10 @@ func (o outage) scene(t *testing.T, more func(*dockertest.FakeConfig, *selfupdat
 	// A short soak and a short limit for the new server to be ready: the watch has the same places then, fewer times.
 	extra := func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
 		plan.SoakSeconds, plan.ReadyLimitSeconds = 10, 30
-		if more != nil {
-			more(cfg, plan)
+		for _, change := range []func(*dockertest.FakeConfig, *selfupdatewire.Plan){o.more, more} {
+			if change != nil {
+				change(cfg, plan)
+			}
 		}
 	}
 	if o.reason != "" {
@@ -108,6 +114,9 @@ func (c *crashing) servers() []string {
 // check is what holds at every place of every run.
 func (c *crashing) check(at string) {
 	c.t.Helper()
+	if c.away {
+		return
+	}
 	running := c.servers()
 	if len(running) > 1 {
 		c.t.Errorf("at %q two servers run: %v\n%s", at, running, c.logs)
@@ -188,7 +197,7 @@ func (c *crashing) ended(err error) {
 		if made.ID == oldID || made.Image != newImageID || !made.State.Running || !slices.Equal(running, []string{made.ID}) {
 			t.Errorf("the new server: %s, image %s, running %v\n%s", made.ID[:12], made.Image, running, c.logs)
 		}
-		if policy := made.HostConfig.RestartPolicy.Name; policy != container.RestartPolicyUnlessStopped {
+		if policy := string(made.HostConfig.RestartPolicy.Name); policy != c.plan.Server.RestartPolicy.Name {
 			t.Errorf("its policy is %q", policy)
 		}
 		if !slices.ContainsFunc(made.HostConfig.Binds, func(b string) bool { return strings.HasPrefix(b, "tierplan-data:/data") }) &&

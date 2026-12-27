@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 
@@ -83,6 +84,7 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 	journal, there, journalErr := r.Folder.ReadJournal()
 	if journalErr == nil && there && journal.UpdateID == r.plan.UpdateID {
 		r.journal = journal
+		r.unheard.Store(journal.Step != "")
 		if journal.BootID != "" && journal.BootID != r.BootID {
 			r.Log.Info("the host has started again since the helper was last at work")
 		}
@@ -113,8 +115,11 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 		case res.Outcome == selfupdatewire.OutcomeRolledBack && res.By == selfupdatewire.PartyHelper:
 			// The old server still has to get its name and policy back, run and be watched.
 			at.next = selfupdatewire.StepOldRenamed
-			if _, err := r.read(ctx, r.plan.Server.ContainerID); dockerx.IsNotFound(err) {
+			switch _, err := r.read(ctx, r.plan.Server.ContainerID); {
+			case dockerx.IsNotFound(err):
 				at.changed = errOldGone
+			case passes(ctx, err):
+				return at, err
 			}
 		}
 		return at, nil
@@ -366,14 +371,18 @@ func (r *run) goBack(ctx context.Context, at standing) error {
 	return r.rollback(ctx, f)
 }
 
-// lostSight ends an update of which the engine cannot say where it stands, by what the journal says.
+// lostSight ends an update of which the engine cannot say where it stands, by what the journal says. Only before the
+// first change does an engine that is away end it.
 func (r *run) lostSight(ctx context.Context, cause error) error {
 	switch step := r.journal.Step; step {
 	case "", selfupdatewire.StepClaim:
-		return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, true, cause)
+		return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, true, untouched(cause))
 	case selfupdatewire.StepRestartOff, selfupdatewire.StepStopped:
 		return r.keepOld(ctx, step, cause)
 	case selfupdatewire.StepUpdated:
+		if passes(ctx, cause) {
+			return cause
+		}
 		return r.makeFinal(ctx)
 	default:
 		return r.rollback(ctx, failure{step: step, reason: selfupdatewire.ReasonStateChanged, cause: cause})
@@ -448,18 +457,29 @@ func (r *run) startNew(ctx context.Context, id string, done func(context.Context
 
 // insist brings the engine to what done describes: it looks, changes with try and looks again. Not found and conflict
 // are facts about the engine, and a call that ran into its limit was waited for long enough: those end it at once. Every
-// other error is tried again, changeTries times in all, after a pause that grows.
+// other error is tried again, changeTries times in all, after a pause that grows. While the engine is away it is asked
+// at every poll, and that counts as no try (waitOut).
 func (r *run) insist(ctx context.Context, done func(context.Context) (bool, error), try func(context.Context) error) error {
 	if made, err := done(ctx); err == nil && made {
 		return nil
 	}
-	for n, pause := 1, r.Timing.Poll; ; n, pause = n+1, 2*pause {
+	var gone time.Time
+	for n, pause := 1, r.Timing.Poll; ; {
+		began := r.now()
 		err := try(ctx)
 		if err == nil || passes(ctx, err) {
 			return err
 		}
 		if made, lerr := done(ctx); lerr == nil && made {
 			return nil
+		}
+		if away, lost := r.waitOut(ctx, &gone, began, err); lost != nil {
+			return lost
+		} else if away {
+			if err := r.pause(ctx); err != nil {
+				return err
+			}
+			continue
 		}
 		if n == changeTries || dockerx.IsNotFound(err) || dockerx.IsConflict(err) || errors.Is(err, errNoAnswer) {
 			return err
@@ -468,6 +488,7 @@ func (r *run) insist(ctx context.Context, done func(context.Context) (bool, erro
 		if err := r.sleep(ctx, pause); err != nil {
 			return err
 		}
+		n, pause = n+1, 2*pause
 	}
 }
 

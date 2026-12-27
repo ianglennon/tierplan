@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/datadir"
@@ -98,13 +99,16 @@ type run struct {
 	plan selfupdatewire.Plan
 	// again says that the watch over the new server is one that was taken up again (takeUp).
 	again bool
+	// unheard says that this run took up an update and has not heard from the engine yet (sign).
+	unheard atomic.Bool
 	// mu guards journal, which only record writes.
 	mu      sync.Mutex
 	journal selfupdatewire.Journal
 }
 
 // Run carries out the update the folder's plan describes. It returns nil when the helper has done its part, and an
-// error when the update failed or the helper could not go on. A cancelled context ends it between two steps, with the
+// error when the update failed or the helper could not go on, among others because the engine is away (away.go): the
+// restart policy then starts it again. A cancelled context ends it between two steps, with the
 // journal as it is.
 //
 // It may be run again after it was cut off anywhere, and goes on from what the engine and the files show (resume.go).
@@ -160,6 +164,9 @@ func Run(ctx context.Context, o Options) (err error) {
 		// Whoever ended it has said what became of the update. The helper's own removal is all that is left.
 		r.Log.Info("a server ended this update; the helper removes itself and changes nothing more")
 		return r.removeSelf(ctx)
+	}
+	if errors.Is(err, errEngineAway) {
+		r.Log.Warn("the engine is away: the helper ends, and goes on when it is started again", "step", r.standsAt(), "error", err)
 	}
 	return err
 }
