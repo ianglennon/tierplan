@@ -674,7 +674,7 @@ func TestLastDownload(t *testing.T) {
 	defer release1()
 	s := downloadScene(t, func(c *dockertest.FakeConfig) { c.PullHold = hold })
 	record := jobstore.New(s.st, s.clock.Now, slog.New(slog.DiscardHandler))
-	s.hub = jobs.New(jobs.Options{Store: record, Now: s.clock.Now})
+	s.hub = jobs.New(jobs.Options{Store: record})
 	t.Cleanup(s.hub.Close)
 	o := s.options()
 	o.JobStore = record
@@ -694,11 +694,14 @@ func TestLastDownload(t *testing.T) {
 	s.ended(id)
 	last(Downloaded{JobID: id, Version: "v0.5.1", State: jobs.JobDone}, true)
 
-	// The hub forgets an ended job after a while; the record still has it.
-	s.clock.Advance(2 * jobs.DefaultRetention)
-	if _, held := s.hub.Get(id); held {
-		t.Fatal("the hub still holds the job, so the record is not tried")
-	}
+	// After a restart, and once the hub has forgotten it, the record still has the job. Closing the hub waits for the
+	// write of the job's end.
+	s.hub.Close()
+	s.hub = jobs.New(jobs.Options{Store: record})
+	t.Cleanup(s.hub.Close)
+	o = s.options()
+	o.JobStore = record
+	d = New(o)
 	last(Downloaded{JobID: id, Version: "v0.5.1", State: jobs.JobDone}, true)
 
 	s.releases.mu.Lock()

@@ -113,6 +113,8 @@ type Driver struct {
 	// busy is set while a start runs, and for good once one has succeeded.
 	busy atomic.Bool
 
+	// downloads is held while a download is started.
+	downloads sync.Mutex
 	// mu guards plan.
 	mu sync.Mutex
 	// plan is what Start recorded, for Drive.

@@ -186,6 +186,22 @@ func (s *Store) Get(ctx context.Context, id string) (jobs.Job, bool, error) {
 	return job, true, nil
 }
 
+// Latest is the stored job of that kind that started last, and false when there is none. Its Meta is nil, as Get's is.
+func (s *Store) Latest(ctx context.Context, kind string) (jobs.Job, bool, error) {
+	row, err := s.st.RQ.LatestJobOfKind(ctx, kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return jobs.Job{}, false, nil
+	}
+	if err != nil {
+		return jobs.Job{}, false, fmt.Errorf("read the last job of a kind: %w", err)
+	}
+	job, err := jobFromRow(sqlc.GetJobRow(row))
+	if err != nil {
+		return jobs.Job{}, false, err
+	}
+	return job, true, nil
+}
+
 // jobFromRow is a row as the job it records.
 func jobFromRow(row sqlc.GetJobRow) (jobs.Job, error) {
 	items, err := decodeItems(row.Items)

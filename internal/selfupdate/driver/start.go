@@ -21,7 +21,6 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/release"
-	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/helper"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
@@ -167,7 +166,7 @@ func (d *Driver) Pending() (selfupdatewire.Plan, bool) {
 func (d *Driver) prepare(ctx context.Context, req Request) (selfupdatewire.Plan, error) {
 	var none selfupdatewire.Plan
 	in := d.o.Install.Install(ctx)
-	if in.Shape != selfupdate.DockerRun || in.Capability.Verdict != selfupdate.Yes {
+	if !supported(in) {
 		return none, refuse(CodeShapeUnsupported)
 	}
 	target, err := d.confirmed(ctx, req)
@@ -244,7 +243,7 @@ func (d *Driver) readServer(ctx context.Context) (selfupdatewire.Plan, error) {
 	}
 
 	plan.From = selfupdatewire.Release{
-		Version: d.o.RunningVersion, Image: self.Config.Image, ImageID: self.Image, Digest: serverDigest(image.RepoDigests),
+		Version: d.o.RunningVersion, Image: self.Config.Image, ImageID: self.Image, Digest: d.oldDigest(self.Image, image.RepoDigests),
 	}
 	dataDir, err := filepath.EvalSymlinks(d.o.DataDir)
 	if err != nil {
@@ -322,22 +321,12 @@ func (d *Driver) tryHardLink() error {
 	return d.link(name, linked)
 }
 
-// verify checks the signature of the offered image again (D-08): with the signatures that were kept when it was
-// pulled, or, without them or with ones that do not verify, with those of the registry.
+// verify checks the signature of the offered image again (D-08), as the download did.
 func (d *Driver) verify(ctx context.Context, target release.Target) error {
 	if !target.Verified || target.Digest == "" {
 		return errors.New("the release is not stored as verified")
 	}
-	ctx, cancel := context.WithTimeout(ctx, evidenceLimit)
-	defer cancel()
-	if bundles, kept := d.folder.Signatures(target.Version, target.Digest); kept {
-		err := d.o.Releases.VerifyEvidence(ctx, release.Evidence{Version: target.Version, Digest: target.Digest, Bundles: bundles})
-		if err == nil {
-			return nil
-		}
-		d.log.Warn("the kept signatures do not verify; asking the registry", "version", target.Version, "error", err)
-	}
-	_, err := d.o.Releases.FetchEvidence(ctx, target.Version, target.Digest)
+	_, err := d.evidence(ctx, target)
 	return err
 }
 

@@ -20,6 +20,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/internal/vulnscan"
 )
@@ -129,14 +130,14 @@ type JobItemBody struct {
 	Unit    string            `json:"unit" doc:"What current and total count (bytes, services, tasks ...), or empty"`
 	Done    int               `json:"done" doc:"How many parts of the item (the layers of an image) have finished"`
 	Count   int               `json:"count" doc:"How many parts the item has"`
-	Result  map[string]string `json:"result" doc:"What the item produced, as named strings; an empty object when it has produced nothing"`
+	Result  map[string]string `json:"result" doc:"What the item produced, as named strings; an empty object when it has produced nothing. The item of a self_update_download says in phase what is under way: signature while the signature of the release is checked, then download while the image is pulled"`
 }
 
 // JobBody is a job as the unified route shows it. It is a whitelist (D-10): it has no field for the job's Meta, its
 // owner or its output lines, which hold request data and identities that must not cross.
 type JobBody struct {
 	ID         string        `json:"id" doc:"The job's ID"`
-	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings) or self_update (an update of TierPlan itself)"`
+	Kind       string        `json:"kind" doc:"What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan) or self_update (an update of TierPlan itself)"`
 	EnvID      string        `json:"envId" doc:"The environment the job works on, empty for a job of the whole instance"`
 	State      string        `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"running until every item has ended, then done when every item is done, partial when some are and some are not, failed when none is and one failed, cancelled when it was stopped before any item finished, and interrupted when the server stopped before the job had ended"`
 	CreatedAt  string        `json:"createdAt" doc:"When the job started, RFC 3339 UTC"`
@@ -189,6 +190,7 @@ var jobRules = map[string]jobRule{
 	jobRestoreKind:      {notServed: true},
 	// Written into the record by the server that accepts an update and by the one that runs after it (Phase 52, D-15).
 	jobstore.SelfUpdateJobKind: {instance: true},
+	driver.DownloadJobKind:     {instance: true},
 }
 
 // jobPrefixRules holds the families of kinds: every stack job and every ingress job.

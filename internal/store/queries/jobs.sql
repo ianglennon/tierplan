@@ -17,6 +17,14 @@ SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items,
 FROM jobs
 WHERE id = ?;
 
+-- name: LatestJobOfKind :one
+-- The job of that kind that started last. The kinds asked for are started rarely, so a scan of the record is enough.
+SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
+FROM jobs
+WHERE kind = ?
+ORDER BY created_at DESC, id DESC
+LIMIT 1;
+
 -- name: ListRunningJobs :many
 -- The rows of the jobs that have not ended.
 SELECT id, items, shortened

@@ -284,6 +284,46 @@ func (q *Queries) InsertRestoreDone(ctx context.Context, arg InsertRestoreDonePa
 	return err
 }
 
+const latestJobOfKind = `-- name: LatestJobOfKind :one
+SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
+FROM jobs
+WHERE kind = ?
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type LatestJobOfKindRow struct {
+	ID         string
+	Kind       string
+	EnvID      sql.NullString
+	Owner      string
+	TokenID    string
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Items      string
+	Shortened  int64
+}
+
+// The job of that kind that started last. The kinds asked for are started rarely, so a scan of the record is enough.
+func (q *Queries) LatestJobOfKind(ctx context.Context, kind string) (LatestJobOfKindRow, error) {
+	row := q.db.QueryRowContext(ctx, latestJobOfKind, kind)
+	var i LatestJobOfKindRow
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.EnvID,
+		&i.Owner,
+		&i.TokenID,
+		&i.State,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.Items,
+		&i.Shortened,
+	)
+	return i, err
+}
+
 const listJobsOfKey = `-- name: ListJobsOfKey :many
 SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
 FROM jobs
