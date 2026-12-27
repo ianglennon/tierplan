@@ -283,6 +283,9 @@ export function restoreProblem(err: unknown): RestoreMessage {
       return { key: "restore.errors.cutOff" };
     case "restore_busy":
       return { key: "restore.errors.busy" };
+    // An update of TierPlan could still put the database back over what a restore writes.
+    case "update_unfinished":
+      return { key: "restore.errors.updateUnfinished" };
     case "backup_newer": {
       const version = newerVersion(err.detail);
       return version

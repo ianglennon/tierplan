@@ -327,6 +327,8 @@ const CUT_OFF =
   "The upload was cut off. If TierPlan runs behind a reverse proxy, check its upload size limit.";
 const BUSY = "Another restore is being prepared. Try again in a few minutes.";
 const RATE = "Too many attempts. Wait a minute and try again.";
+const UPDATE_UNFINISHED =
+  "An update of TierPlan hasn't finished, so nothing was restored. Try again when it has.";
 
 const problem = (status: number, type: string, detail = "") =>
   Response.json({ status, type, detail }, { status });
@@ -506,6 +508,16 @@ describe("Restore card failures", () => {
     expect(screen.queryByRole("status")).toBeNull();
     // The dialog stays for another go, and the session reactions are released.
     expect(screen.getByRole("alertdialog")).toBeTruthy();
+  });
+
+  it("says an update has not finished, and not the server's sentence, when apply answers update_unfinished", async () => {
+    answers["/api/backup/restore/apply"] = () =>
+      problem(409, "update_unfinished", "a server sentence that is not shown");
+    const dialog = await confirmRestore();
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toBe(UPDATE_UNFINISHED);
+    expect(screen.queryByRole("status", { name: /Restoring/ })).toBeNull();
+    expect(screen.queryByText("Restoring…")).toBeNull();
   });
 
   it("says nothing was changed and that there were too many attempts when apply is rate limited", async () => {

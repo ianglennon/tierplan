@@ -193,6 +193,10 @@ describe("restoreProblem", () => {
     expect(key(new RestoreError(400, "upload_incomplete"))).toBe("restore.errors.cutOff");
   });
 
+  it("says an update has not finished for 409 update_unfinished, and not that the check failed", () => {
+    expect(key(new RestoreError(409, "update_unfinished"))).toBe("restore.errors.updateUnfinished");
+  });
+
   it("maps a 429 rate_limited, typed or not, to the too-many-attempts message", () => {
     expect(key(new RestoreError(429, "rate_limited"))).toBe("restore.errors.rateLimited");
     expect(key(new RestoreError(429))).toBe("restore.errors.rateLimited");

@@ -9,6 +9,7 @@ import {
   checkRestore,
   discardRestoreUpload,
   RestoreError,
+  restoreProblem,
   uploadRestore,
 } from "@/api/backup";
 import { setCsrfToken, suspendSessionReactions } from "@/api/client";
@@ -94,11 +95,14 @@ export function RestorePanel({ onRestored }: RestorePanelProps) {
           err.status === 429 || err.type === "rate_limited"
             ? t("restore.errors.rateLimited")
             : err.detail;
-        setApplyError(
-          reason
-            ? `${t("restore.failed.nothingChanged")} ${reason}`
-            : t("restore.failed.nothingChanged"),
-        );
+        // An unfinished update has a sentence of its own, which says that nothing was restored.
+        if (err.type === "update_unfinished") setApplyError(t(restoreProblem(err).key));
+        else
+          setApplyError(
+            reason
+              ? `${t("restore.failed.nothingChanged")} ${reason}`
+              : t("restore.failed.nothingChanged"),
+          );
       }
     }
     setApplying(false);
