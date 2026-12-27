@@ -191,7 +191,14 @@ func (f *Fake) serveInspect(w http.ResponseWriter, r *http.Request, p string, cf
 		found.document(&resp)
 	}
 	if known && found.Inspect.Document != nil {
+		live := resp.HostConfig.RestartPolicy
 		resp = found.Inspect.documentFor(resp)
+		// A restart policy that cfg names, or a write gave, is the one the engine shows.
+		if hasPolicy && resp.HostConfig != nil {
+			host := *resp.HostConfig
+			host.RestartPolicy = live
+			resp.HostConfig = &host
+		}
 	}
 	if cfg.AlterInspect != nil {
 		cfg.AlterInspect(&resp)

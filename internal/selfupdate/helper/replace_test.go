@@ -52,6 +52,20 @@ func (s *scene) failed(reason selfupdatewire.Reason) selfupdatewire.Result {
 	return res
 }
 
+// outcome runs the scene and asks that the update ended that way for that reason, with a result of the helper's.
+func (s *scene) outcome(outcome selfupdatewire.Outcome, reason selfupdatewire.Reason) selfupdatewire.Result {
+	s.t.Helper()
+	err := s.run(testsupport.Context(s.t))
+	res, there := s.result()
+	if err == nil || !there || res.Outcome != outcome || res.By != selfupdatewire.PartyHelper || res.Reason != reason {
+		s.t.Fatalf("want %s, %s: %v, result %+v\n%s", outcome, reason, err, res, s.logs)
+	}
+	return res
+}
+
+// startedNew says whether a container other than the old one was asked to start.
+func (s *scene) startedNew() bool { return slices.ContainsFunc(s.writes(), isNewStart) }
+
 // verbs are the changes as their method and the last part of their path. Health checks change nothing and are left out.
 func (s *scene) verbs() []string {
 	out := []string{}
@@ -239,8 +253,11 @@ func TestReplaceStop(t *testing.T) {
 				return dockertest.FaultNone
 			}
 		})
-		s.failed(selfupdatewire.ReasonStopFailed)
-		if got, want := s.verbs(), []string{"update", "stop", "remove helper"}; !slices.Equal(got, want) {
+		if res := s.failed(selfupdatewire.ReasonStopFailed); !res.NothingChanged {
+			t.Errorf("result %+v", res)
+		}
+		// The restart policy that was taken for the stop is given back.
+		if got, want := s.verbs(), []string{"update", "stop", "update", "remove helper"}; !slices.Equal(got, want) {
 			t.Errorf("writes %q, want %q", got, want)
 		}
 		if s.state(oldID) != "running" {
@@ -271,8 +288,11 @@ func TestReplaceStopsOnADifference(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) { onNew(cfg, c.do) })
-			s.failed(selfupdatewire.ReasonConfigDiffers)
-			if got, want := s.verbs(), []string{"update", "stop", "rename", "create", "remove helper"}; !slices.Equal(got, want) {
+			s.withData()
+			s.outcome(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonConfigDiffers)
+			// The way back: the new container goes, and the old one has its name and policy back and is started.
+			want := []string{"update", "stop", "rename", "create", "stop", "remove container", "rename", "update", "start", "remove helper"}
+			if got := s.verbs(); !slices.Equal(got, want) {
 				t.Errorf("writes %q, want %q: nothing is started", got, want)
 			}
 			logs := s.logs.String()
@@ -294,8 +314,9 @@ func TestReplaceStopsOnADifference(t *testing.T) {
 				return dockertest.FaultNone
 			}
 		})
-		s.failed(selfupdatewire.ReasonConfigDiffers)
-		if !strings.Contains(s.logs.String(), "Networks[back]") || slices.Contains(s.verbs(), "start") {
+		s.withData()
+		s.outcome(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonConfigDiffers)
+		if !strings.Contains(s.logs.String(), "Networks[back]") || s.startedNew() {
 			t.Errorf("writes %q\n%s", s.verbs(), s.logs)
 		}
 	})
@@ -324,8 +345,9 @@ func TestReplaceKeepsTheImageName(t *testing.T) {
 		s := newScene(t, func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) {
 			onNew(cfg, func(d *container.InspectResponse) { d.Image = oldImageID })
 		})
-		s.failed(selfupdatewire.ReasonConfigDiffers)
-		if slices.Contains(s.verbs(), "start") {
+		s.withData()
+		s.outcome(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonConfigDiffers)
+		if s.startedNew() {
 			t.Errorf("writes %q", s.verbs())
 		}
 	})
@@ -468,17 +490,18 @@ func TestReplaceRemovesNoVolume(t *testing.T) {
 	}
 	for name, c := range map[string]struct {
 		change func(*dockertest.FakeConfig, *selfupdatewire.Plan)
-		// removals are the old container's and the helper's own, or the helper's alone.
+		// removals are of one container of the server, the old or the new, and of the helper's own.
 		removals int
 	}{
 		"after an update": {anonymous, 2},
 		"after an update that failed": {func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
 			anonymous(cfg, plan)
 			onNew(cfg, func(d *container.InspectResponse) { d.HostConfig.Privileged = true })
-		}, 1},
+		}, 2},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newScene(t, c.change)
+			s.withData()
 			_ = s.run(testsupport.Context(t))
 			// The writes have their query, which is where a removal asks for the volumes (v=1).
 			removals := 0

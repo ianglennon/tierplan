@@ -5,9 +5,9 @@
 // which puts the new version in the server's place (D-20). It reads what to do from the exchange folder, claims the
 // update before its first change, writes each step down before it makes it, and ends with a result.
 //
-// A step that fails ends the run with the result failed and changes nothing further: putting the old server back is not
-// done here yet. The helper removes its own container as its last step (D-21), so that its restart policy, which is for
-// a helper that was cut off, does not start it again.
+// Whatever fails once the old server is stopped, and whatever the new server does not pass, leads back: the old server
+// runs again on the database from just before the update (rollback.go). The helper removes its own container as its
+// last step (D-21), so that its restart policy, which is for a helper that was cut off, does not start it again.
 package helper
 
 import (
@@ -203,13 +203,13 @@ func (r *run) result(outcome selfupdatewire.Outcome, step selfupdatewire.Step, r
 	}
 }
 
-// fail ends the update as failed. nothingChanged is true only when nothing was asked of the engine that changes
-// anything; no data is ever put back here. A change that was not made because a server ended the update, or because the
-// helper is told to stop, is no failure of the update.
+// fail ends the update as failed, with nothing put back. nothingChanged is true only when the server, its container and
+// its data are as before. A change that was not made because a server ended the update, or because the helper is told
+// to stop, is no failure of the update.
 func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupdatewire.Reason, exitCode *int,
 	nothingChanged bool, cause error,
 ) error {
-	if errors.Is(cause, errEnded) || (ctx.Err() != nil && errors.Is(cause, ctx.Err())) {
+	if passes(ctx, cause) {
 		return cause
 	}
 	r.Log.Error("the update failed", "step", step, "reason", reason, "error", cause)

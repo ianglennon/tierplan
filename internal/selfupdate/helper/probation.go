@@ -141,7 +141,7 @@ func (r *run) examine(ctx context.Context, id string, w *watch) (passed bool, v 
 	}
 
 	if w.readyAt.IsZero() {
-		ready, said := r.ready(id)
+		ready, said := r.ready(id, r.plan.To.Version)
 		switch {
 		case said:
 			r.Log.Info("the new server is ready; watching it", "seconds", r.plan.SoakSeconds)
@@ -232,16 +232,16 @@ func fault(in container.InspectResponse, startedAt string) *Verdict {
 	return nil
 }
 
-// ready is what ready.json says, and whether it is the new server's: this update, the target version and the new
-// container, which a server that does not know its own ID leaves empty. A server that knows only the short ID names it
-// that way.
-func (r *run) ready(id string) (selfupdatewire.Ready, bool) {
+// ready is what ready.json says, and whether it is the server's that is watched: this update, the version and the
+// container id, which a server that does not know its own ID leaves empty. A server that knows only the short ID names
+// it that way.
+func (r *run) ready(id, version string) (selfupdatewire.Ready, bool) {
 	ready, there, err := r.Folder.ReadReady()
 	if err != nil {
-		r.Log.Warn("cannot read what the new server wrote", "error", err)
+		r.Log.Warn("cannot read what the server wrote", "error", err)
 		return ready, false
 	}
-	if !there || ready.UpdateID != r.plan.UpdateID || ready.Version != r.plan.To.Version {
+	if !there || ready.UpdateID != r.plan.UpdateID || ready.Version != version {
 		return ready, false
 	}
 	return ready, ready.ContainerID == "" || ready.ContainerID == id ||

@@ -300,6 +300,7 @@ func TestGuardBeatsWhileTheEngineIsSlow(t *testing.T) {
 func TestGuardLimitsACall(t *testing.T) {
 	var h *held
 	s := newScene(t, func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) { h = hold(cfg, "/containers/create") })
+	s.withData()
 	defer h.release()
 	done := make(chan error, 1)
 	ctx := testsupport.Context(t)
@@ -320,7 +321,7 @@ func TestGuardLimitsACall(t *testing.T) {
 		t.Errorf("err %v", err)
 	}
 	res, _ := s.result()
-	if res.Outcome != selfupdatewire.OutcomeFailed || res.Reason != selfupdatewire.ReasonCreateFailed {
+	if res.Outcome != selfupdatewire.OutcomeRolledBack || res.Reason != selfupdatewire.ReasonCreateFailed {
 		t.Errorf("result %+v", res)
 	}
 	beat := s.journal().BeatAt
@@ -332,7 +333,7 @@ func TestGuardLimitsACall(t *testing.T) {
 
 // reads are the methods of the engine's client that change nothing. Every other method counts as a write, one that is
 // added later included.
-var reads = []string{"Close", "ContainerInspectFull", "ContainerLogs", "ContainerOwnership", "ImageDetail", "Networks", "Probe"}
+var reads = []string{"Close", "ContainerInspectFull", "ContainerLogs", "Snapshot", "ContainerOwnership", "ImageDetail", "Networks", "Probe"}
 
 // outsideTheGuard lists, with file and line, what in src changes a container or the data without going through the
 // guard: a method of the engine's client that writes, backup.PutBack or backup.PrunePreUpdate outside a function that is

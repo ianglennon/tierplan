@@ -167,7 +167,7 @@ func (r *run) stopServer(ctx context.Context, id string, seconds int) error {
 			return err
 		}
 		if in.State == nil || in.State.Running || in.State.Restarting {
-			return errors.New("the old server's container still runs after the stop")
+			return errors.New("the server's container still runs after the stop")
 		}
 		return nil
 	})

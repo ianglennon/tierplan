@@ -14,6 +14,7 @@
 package exchange
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -132,6 +133,21 @@ func (f *Folder) ReadFailedLog() ([]byte, bool, error) { return f.read(selfupdat
 // WriteFailedLog writes failed.log.
 func (f *Folder) WriteFailedLog(text []byte) error {
 	return f.replace(selfupdatewire.FailedLogFile, text)
+}
+
+// WriteReserve writes ReserveFile with size bytes that take their room on the disk, so that removing it frees as much.
+func (f *Folder) WriteReserve(size int) error {
+	raw := make([]byte, size)
+	_, _ = rand.Read(raw) // it never fails; bytes that cannot be compressed
+	return f.replace(ReserveFile, raw)
+}
+
+// RemoveReserve removes ReserveFile. One that is not there is no error.
+func (f *Folder) RemoveReserve() error {
+	if err := os.Remove(f.Path(ReserveFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the reserve: %w", err)
+	}
+	return nil
 }
 
 // EndedByOther says whether the helper of the update updateID has no part in it any more: the result or the claim is by

@@ -187,7 +187,8 @@ func scenePlan() selfupdatewire.Plan {
 		To:   selfupdatewire.Release{Version: "v0.5.1", Image: newRef, ImageID: newImageID},
 		Server: selfupdatewire.Server{
 			ContainerID: oldID, Name: "tierplan", StopTimeoutSeconds: 60, DataDir: "/data", SocketPath: "/var/run/docker.sock",
-			Networks: []selfupdatewire.Network{{Name: "front", MacAddress: "02:aa:00:00:00:01"}},
+			RestartPolicy: selfupdatewire.RestartPolicy{Name: "unless-stopped"},
+			Networks:      []selfupdatewire.Network{{Name: "front", MacAddress: "02:aa:00:00:00:01"}},
 		},
 		// The last of the snapshots that withData makes, and the one that withDatabase takes.
 		Snapshot: backup.PreUpdateName("v0.4.4", sceneStart), ReadyLimitSeconds: 180, SoakSeconds: 30,

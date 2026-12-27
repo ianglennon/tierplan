@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -65,8 +64,7 @@ func (r *run) finish(ctx context.Context, updated bool) error {
 		if err != nil {
 			return err
 		}
-		// The folder lies in the data directory, as the helper sees it.
-		dataDir := filepath.Dir(filepath.Dir(r.Folder.Path(selfupdatewire.PlanFile)))
+		dataDir := r.dataDir()
 		err = r.tidy(ctx, "the update worked, but older snapshots could not be removed", func(ctx context.Context) error {
 			return r.change(ctx, callTimeout, func(context.Context) error {
 				return backup.PrunePreUpdate(dataDir, backup.KeepPreUpdate)
@@ -112,8 +110,9 @@ func (r *run) tries(ctx context.Context, do func(context.Context) error) error {
 
 // removeSelf removes the helper's own container, which is the last thing it does. Its name carries the update's ID;
 // a container of that name without the helper's label is someone else's and stays. When it cannot be removed the run
-// ends with the error, the engine starts the helper again, and it tries again.
+// ends with the error, the engine starts the helper again, and it tries again. The reserve goes with it.
 func (r *run) removeSelf(ctx context.Context) error {
+	r.dropReserve()
 	err := r.tries(ctx, func(ctx context.Context) error {
 		cctx, cancel := bounded(ctx, callTimeout)
 		defer cancel()

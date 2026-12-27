@@ -229,6 +229,7 @@ func newBroken(t *testing.T, reason selfupdatewire.Reason, extra func(*dockertes
 		}
 		if isNewStart(write) {
 			b.started = true
+			b.fake.AppendLogs("tierplan", dockertest.FakeLogLine{Text: "cannot migrate the database"})
 			if reason == selfupdatewire.ReasonReadyTimeout {
 				if err := os.Remove(b.folder.Path(selfupdatewire.ReadyFile)); err != nil {
 					t.Error(err)
@@ -244,10 +245,6 @@ func newBroken(t *testing.T, reason selfupdatewire.Reason, extra func(*dockertes
 		done = true
 		if b.atStart != nil {
 			b.atStart()
-		}
-		switch reason {
-		case selfupdatewire.ReasonExited, selfupdatewire.ReasonRestarted, selfupdatewire.ReasonUnhealthy:
-			b.fake.AppendLogs("tierplan", dockertest.FakeLogLine{Text: "cannot migrate the database"})
 		}
 		switch reason {
 		case selfupdatewire.ReasonExited:
@@ -720,13 +717,23 @@ func TestRollbackOldUnhealthy(t *testing.T) {
 	})
 	t.Run("what was written before does not count", func(t *testing.T) {
 		b := unhealthyBoth(t)
-		b.atStart = func() {
-			old := selfupdatewire.Ready{UpdateID: updateID, ContainerID: oldID, Version: b.plan.From.Version, At: sceneStart}
-			if err := b.folder.WriteReady(old); err != nil {
-				t.Error(err)
+		written := false
+		before := b.onWrite
+		b.onWrite = func(write string) {
+			before(write)
+			// Written before the old server is started again, so it is what an earlier one wrote.
+			if strings.Contains(write, oldID+"/rename") && !renamedAway(write) {
+				written = true
+				old := selfupdatewire.Ready{UpdateID: updateID, ContainerID: oldID, Version: b.plan.From.Version, At: sceneStart}
+				if err := b.folder.WriteReady(old); err != nil {
+					t.Error(err)
+				}
 			}
 		}
 		ends(t, b)
+		if !written {
+			t.Error("nothing was written before the old server's start")
+		}
 	})
 	t.Run("the server's mark crosses the second result", func(t *testing.T) {
 		b := unhealthyBoth(t)

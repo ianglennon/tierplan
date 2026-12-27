@@ -46,11 +46,12 @@ type prepared struct {
 
 // replace swaps the server's container for one of the new image and waits for the new server. Each step is written
 // down before it is made, and each change goes through change (D-74). The new container is the old one with another
-// image, or it is not started.
+// image, or it is not started. What fails once the old server's restart policy is taken leads back (rollback.go).
 func (r *run) replace(ctx context.Context, old container.InspectResponse) error {
 	if err := r.step(ctx, selfupdatewire.StepClaim); err != nil {
 		return err
 	}
+	r.holdRoom()
 	from, err := r.prepare(ctx, old)
 	if err != nil {
 		return r.fail(ctx, selfupdatewire.StepClaim, selfupdatewire.ReasonStateChanged, nil, true, err)
@@ -75,75 +76,80 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 		return r.Engine.ContainerRestartPolicy(ctx, old.ID, container.RestartPolicy{Name: container.RestartPolicyDisabled})
 	})
 	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepRestartOff, selfupdatewire.ReasonStopFailed, nil, false, err)
+		return r.keepOld(ctx, selfupdatewire.StepRestartOff, err)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepStopped); err != nil {
-		return err
+		return r.keepOld(ctx, selfupdatewire.StepStopped, err)
 	}
 	if err := r.stopServer(ctx, old.ID, max(leastStopTimeout, r.plan.Server.StopTimeoutSeconds)); err != nil {
-		return r.fail(ctx, selfupdatewire.StepStopped, selfupdatewire.ReasonStopFailed, nil, false, err)
+		return r.keepOld(ctx, selfupdatewire.StepStopped, err)
+	}
+
+	// The old server is stopped: from here on every failure puts it back.
+	back := func(step selfupdatewire.Step, reason selfupdatewire.Reason, err error) error {
+		return r.rollback(ctx, failure{step: step, reason: reason, cause: err})
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepRenamed); err != nil {
-		return err
+		return back(selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, err)
 	}
 	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
 		return r.Engine.ContainerRename(ctx, old.ID, r.plan.Server.Name+"-"+r.plan.UpdateID)
 	})
 	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, nil, false, err)
+		return back(selfupdatewire.StepRenamed, selfupdatewire.ReasonCreateFailed, err)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepCreated); err != nil {
-		return err
+		return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
 	}
 	id, err := r.create(ctx, cfg, host, first)
 	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, nil, false, err)
+		return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
 	}
 	if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
-		return err
+		return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepConnected); err != nil {
-		return err
+		return back(selfupdatewire.StepConnected, selfupdatewire.ReasonConnectFailed, err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(more)) {
 		err := r.change(ctx, callTimeout, func(ctx context.Context) error {
 			return r.Engine.NetworkConnectEndpoint(ctx, name, id, more[name])
 		})
 		if err != nil {
-			return r.fail(ctx, selfupdatewire.StepConnected, selfupdatewire.ReasonConnectFailed, nil, false, err)
+			return back(selfupdatewire.StepConnected, selfupdatewire.ReasonConnectFailed, err)
 		}
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepCompared); err != nil {
-		return err
+		return back(selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, err)
 	}
 	if err := r.compare(ctx, old, id, from); err != nil {
-		return r.fail(ctx, selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, nil, false, err)
+		return back(selfupdatewire.StepCompared, selfupdatewire.ReasonConfigDiffers, err)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
-		return err
+		return back(selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, err)
 	}
 	err = r.change(ctx, createTimeout, func(ctx context.Context) error {
 		return r.Engine.ContainerAction(ctx, id, dockerx.VerbStart, dockerx.ActionOptions{})
 	})
 	if err != nil {
-		return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, nil, false, err)
+		return back(selfupdatewire.StepStarted, selfupdatewire.ReasonStartFailed, err)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
-		return err
+		return back(selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, err)
 	}
 	v, err := r.Observe(ctx, id)
 	if err != nil {
 		return err
 	}
 	if v != nil {
-		return r.fail(ctx, selfupdatewire.StepObserving, v.Reason, v.ExitCode, false, v.Cause)
+		return r.rollback(ctx, failure{step: selfupdatewire.StepObserving, reason: v.Reason, exitCode: v.ExitCode, cause: v.Cause})
 	}
 
 	return r.makeFinal(ctx)
