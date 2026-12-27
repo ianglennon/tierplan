@@ -379,8 +379,9 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	send(map[string]any{"status": "Status: Downloaded newer image for " + full})
 	image := FakeImage{ID: fakeDigest("image:" + full), RepoTags: []string{full}, Size: 2048, Created: time.Now().Unix()}
 	if sep == "@" {
-		// An engine that pulled by a digest knows the image under that digest, and gives it no tag.
-		image.RepoTags, image.RepoDigests = nil, []string{full}
+		// Engine 29 with its containerd image store lists an image pulled by a digest under that one name in RepoTags
+		// and in RepoDigests (measured on 29.10.0). An engine with the older image store gives it no RepoTags.
+		image.RepoTags, image.RepoDigests = []string{full}, []string{full}
 	}
 	f.mu.Lock()
 	f.pulled = append(f.pulled, image)
@@ -476,6 +477,13 @@ func (f *Fake) serveImageRemove(w http.ResponseWriter, r *http.Request, p string
 	// <none>:<none> and <none>@<none> are an engine's words for no name, not names.
 	names := slices.DeleteFunc(append(slices.Clone(fi.RepoTags), fi.RepoDigests...), func(n string) bool {
 		return n == "<none>:<none>" || n == "<none>@<none>" || n == "<none>"
+	})
+	// A name that both lists hold is one name of the image.
+	seen := map[string]bool{}
+	names = slices.DeleteFunc(names, func(n string) bool {
+		again := seen[normaliseImage(n)]
+		seen[normaliseImage(n)] = true
+		return again
 	})
 	users := f.imageUsers(cfg, fi.ID)
 	short := strings.TrimPrefix(fi.ID, "sha256:")[:min(12, len(strings.TrimPrefix(fi.ID, "sha256:")))]
