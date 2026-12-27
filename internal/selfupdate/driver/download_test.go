@@ -337,6 +337,13 @@ func TestDownloadRefuses(t *testing.T) {
 		{"swarm service", shape(selfupdate.SwarmService, selfupdate.Yes), CodeShapeUnsupported},
 		{"compose", shape(selfupdate.Compose, selfupdate.Yes), CodeShapeUnsupported},
 		{"docker run that cannot", shape(selfupdate.DockerRun, selfupdate.No), CodeShapeUnsupported},
+		{"an engine that does not answer", func(s *scene) {
+			s.install.install = selfupdate.Install{
+				Shape: selfupdate.Unreadable, Reason: selfupdate.EngineUnreachable,
+				Capability: selfupdate.Capability{Verdict: selfupdate.Unknown},
+			}
+		}, CodeInstallUnreadable},
+		{"docker run of unknown capability", shape(selfupdate.DockerRun, selfupdate.Unknown), CodeInstallUnreadable},
 		{"nothing on offer", func(s *scene) { s.releases.target = release.Target{None: release.NoTargetUpToDate} }, CodeOfferChanged},
 		{"job starts are held", func(s *scene) { s.hub.HoldStarts() }, CodeUpdateInProgress},
 	}

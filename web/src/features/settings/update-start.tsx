@@ -37,6 +37,8 @@ export interface Refusal {
   checks?: ReadinessInfo["checks"];
   // It was TierPlan's answer, after which readiness is read once more.
   answered?: boolean;
+  // Readiness is not read after it: Docker did not answer, and a read now would take the field away.
+  stays?: boolean;
 }
 
 // What the page shows of each answer that refused a start (the UI spec's "Refusals").
@@ -62,6 +64,8 @@ export function refusalOf({
       return { ...alert, focus: "close", closes: "running" };
     case "shape_unsupported":
       return { ...alert, focus: "close", closes: "closed" };
+    case "install_unreadable":
+      return { ...alert, focus: "field", stays: true };
     case "busy":
       return { ...alert, focus: "start" };
     case "not_ready":
@@ -117,7 +121,7 @@ export function useUpdateStart({
   // What a refusal is followed by. The dialog calls it once the refusal is on the page: a read that
   // came back before that would take the refusal away before it was ever shown.
   const reread = (shown: Refusal) => {
-    if (!shown.answered) return;
+    if (!shown.answered || shown.stays) return;
     void client.invalidateQueries({ queryKey: readinessQuery.queryKey });
     if (shown.key === refusalKey("offer_changed")) void readReleasesAgain(client);
   };

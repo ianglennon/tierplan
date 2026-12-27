@@ -257,6 +257,7 @@
           "noTarget": "There's nothing to update to now.",
           "inProgress": "An update is already running.",
           "notOneClick": "This install can't be updated in one click. See How TierPlan was installed.",
+          "installUnread": "Docker didn't answer, so TierPlan couldn't read how it's installed. Choose Check again.",
           "close": "Close",
           "keep": "Keep {{from}}"
         },
@@ -289,6 +290,7 @@
             "engine_unreachable": "Docker didn't answer.",
             "interrupted": "TierPlan restarted during the download.",
             "shape_unsupported": "TierPlan can't update this kind of install in one click.",
+            "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Try again.",
             "update_running": "An update is running.",
             "unavailable": "This server can't update itself.",
             "too_many_jobs": "You have too many jobs running. Wait for one to finish, then try again.",
@@ -334,6 +336,7 @@
           "busy": "Some work didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
           "not_verified": "TierPlan couldn't verify the signature of {{version}}, so it won't install it. Nothing was started.",
           "shape_unsupported": "TierPlan can't update this kind of install in one click. Nothing was started.",
+          "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Nothing was started. Try again.",
           "image_settings_unreadable": "TierPlan couldn't read the settings of the image it runs from, so it can't copy your container safely. Nothing was started. Update by hand with the steps in About.",
           "data_volume_unsupported": "The volume that holds TierPlan's data doesn't support something a one-click update needs. Nothing was started. Update by hand with the steps in About.",
           "not_allowed": "You don't have permission to update TierPlan. Nothing was started.",

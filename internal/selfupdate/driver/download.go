@@ -88,8 +88,8 @@ type Downloaded struct {
 }
 
 // Download starts the job that downloads the image of the release on offer and returns its ID. While one runs, that
-// one is returned and nothing is started. A refusal is a *Refusal: shape_unsupported, offer_changed when nothing is on
-// offer, or update_in_progress. ctx carries what the hub is told of the request (jobs.WithRequest).
+// one is returned and nothing is started. A refusal is a *Refusal: shape_unsupported, install_unreadable,
+// offer_changed when nothing is on offer, or update_in_progress. ctx carries what the hub is told of the request (jobs.WithRequest).
 func (d *Driver) Download(ctx context.Context, req DownloadRequest) (string, error) {
 	id, started, err := d.startDownload(ctx, req)
 	var refused *Refusal
@@ -127,8 +127,8 @@ func (d *Driver) startDownload(ctx context.Context, req DownloadRequest) (string
 		close(started)
 		return running[0].ID, started, nil
 	}
-	if !supported(d.o.Install.Install(ctx)) {
-		return "", nil, refuse(CodeShapeUnsupported)
+	if err := supported(d.o.Install.Install(ctx)); err != nil {
+		return "", nil, err
 	}
 	target, err := d.o.Releases.Target(ctx)
 	if err != nil {
@@ -160,9 +160,18 @@ func (d *Driver) startDownload(ctx context.Context, req DownloadRequest) (string
 	return job.ID, started, nil
 }
 
-// supported says whether TierPlan can update an install of this kind in one click.
-func supported(in selfupdate.Install) bool {
-	return in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Yes
+// supported is nil for an install that TierPlan updates in one click, and the refusal of any other. What could not be
+// read is told apart from what is not supported; a socket that is refused stays refused, so it is the latter.
+func supported(in selfupdate.Install) error {
+	switch {
+	case in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Yes:
+		return nil
+	case in.Shape == selfupdate.Unreadable && in.Reason != selfupdate.SocketRefused,
+		in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Unknown:
+		return refuse(CodeInstallUnreadable)
+	default:
+		return refuse(CodeShapeUnsupported)
+	}
 }
 
 // ImageRef names the image of target by its version and digest, as the audit rows of a download do. Target.Image is

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -145,7 +146,7 @@ func TestStartRouteRefusals(t *testing.T) {
 	]`
 
 	refusals := []driver.Code{
-		driver.CodeShapeUnsupported, driver.CodeOfferChanged, driver.CodeImageSettingsUnreadable, driver.CodeDataVolumeUnsupported,
+		driver.CodeShapeUnsupported, driver.CodeInstallUnreadable, driver.CodeOfferChanged, driver.CodeImageSettingsUnreadable, driver.CodeDataVolumeUnsupported,
 		driver.CodeReleaseNotVerified, driver.CodeBusy, driver.CodeNotReady, driver.CodeUpdateInProgress,
 	}
 	for i, code := range refusals {
@@ -220,8 +221,26 @@ func TestStartRouteRefusals(t *testing.T) {
 		if !strings.Contains(f.logs.String(), "canary-52-cause") {
 			t.Error("the log does not hold the cause")
 		}
+		// C-IN-02: a start that failed is in the audit log as a refused one is.
+		got52 := f.ingressAudit(t, audit.ActionUpdateStarted)
+		if len(got52) != rows+1 {
+			t.Fatalf("%d rows of update.started after a failure, want %d", len(got52), rows+1)
+		}
+		if r := got52[rows]; r.Result != string(audit.ResultFailure) || r.Reason != "internal_error" || r.TargetType != audit.TargetTypeTierPlan ||
+			r.ActorID != "id-admin" || strings.Contains(fmt.Sprintf("%+v", r), "canary-52-cause") {
+			t.Errorf("row = %+v, want a failure of the admin, internal_error, without the cause", r)
+		}
+	})
+
+	// The driver wrote update.started and then failed: that row and the one of the end are what is told.
+	t.Run("an error after the update was recorded", func(t *testing.T) {
+		rows := len(f.ingressAudit(t, audit.ActionUpdateStarted))
+		f.starter.err = fmt.Errorf("canary-52-cause: %w", driver.ErrRecorded)
+		if rec := f.start(t, selfUpdateStartBody(goodPassword, "update-abc")); rec.Code != http.StatusInternalServerError {
+			t.Errorf("%d %s, want 500", rec.Code, rec.Body)
+		}
 		if n := len(f.ingressAudit(t, audit.ActionUpdateStarted)); n != rows {
-			t.Errorf("%d rows of update.started after a failure, want %d", n, rows)
+			t.Errorf("%d rows of update.started, want %d", n, rows)
 		}
 	})
 

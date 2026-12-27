@@ -226,6 +226,8 @@ const passwordField = () => dialog().querySelector('input[autocomplete="current-
 const inDialog = (text: string) => within(dialog()).queryByText(text);
 
 const NOTHING_TO = "There's nothing to update to now.";
+const UNREAD =
+  "Docker didn't answer, so TierPlan couldn't read how it's installed. Choose Check again.";
 const RUNNING = "An update is already running.";
 const NOT_CHECKED = "Couldn't check whether TierPlan is ready.";
 const NOT_ONE_CLICK = "This install can't be updated in one click. See How TierPlan was installed.";
@@ -430,7 +432,6 @@ describe("the stages", () => {
     ["the socket check could not be made", { checks: checks(unknown("socket")) }, false],
     ["the release is not verified", { checks: checks(failed("verified")) }, false],
     ["the capability is no", { capability: "no" }, true],
-    ["the capability is not known", { capability: "unknown" }, true],
     [
       "the capability is no and the release is not on the host",
       { capability: "no", checks: checks(failed("pulled")) },
@@ -442,6 +443,34 @@ describe("the stages", () => {
     expect(inDialog(NOT_ONE_CLICK) !== null).toBe(sentence);
     expect(footer()).toEqual(["Close"]);
     expect(passwordField()).toBeNull();
+  });
+
+  // C-WR-03: what is not known of the install is not told as what the install cannot do.
+  it.each([
+    ["the socket check could not be made", checks(unknown("socket"))],
+    ["every check passed", checks()],
+  ])("7: says that Docker didn't answer when %s", async (_name, made) => {
+    readinessAnswer = answer({ ...READY, capability: "unknown", checks: made });
+    await open();
+    expect(inDialog(NOT_ONE_CLICK)).toBeNull();
+    expect(inDialog(UNREAD)).not.toBeNull();
+    expect(passwordField()).toBeNull();
+    // There is one way to ask again, in the list of the checks or else in the footer.
+    const again = within(dialog()).getAllByRole("button", { name: "Check again" });
+    expect(again).toHaveLength(1);
+    readinessAnswer = answer(READY);
+    fireEvent.click(again[0] as HTMLElement);
+    await idle();
+    expect(inDialog(UNREAD)).toBeNull();
+    expect(footer()).toEqual(["Keep v0.5.0", "Update now"]);
+  });
+
+  it("7: leaves a socket that is refused to its own check", async () => {
+    readinessAnswer = answer({ ...READY, capability: "unknown", checks: checks(failed("socket")) });
+    await open();
+    expect(inDialog(NOT_ONE_CLICK)).toBeNull();
+    expect(inDialog(UNREAD)).toBeNull();
+    expect(footer()).toEqual(["Close"]);
   });
 
   it("9: another check that did not pass leaves only Close", async () => {

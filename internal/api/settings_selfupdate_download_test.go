@@ -113,7 +113,7 @@ func TestDownloadRouteRefusals(t *testing.T) {
 	t.Parallel()
 	f := newDownloadFix(t, true)
 	var want []string
-	for _, code := range []driver.Code{driver.CodeShapeUnsupported, driver.CodeOfferChanged, driver.CodeUpdateInProgress} {
+	for _, code := range []driver.Code{driver.CodeShapeUnsupported, driver.CodeInstallUnreadable, driver.CodeOfferChanged, driver.CodeUpdateInProgress} {
 		f.downloads.err = &driver.Refusal{Code: code}
 		rec := f.post(t, selfUpdateDownloadPath)
 		if rec.Code != http.StatusConflict || problemType(t, rec) != string(code) {

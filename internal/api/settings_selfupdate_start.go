@@ -65,6 +65,7 @@ type StartSelfUpdateProblem struct {
 // startRefusals is the sentence of each refusal of the driver.
 var startRefusals = map[driver.Code]string{
 	driver.CodeShapeUnsupported:        "TierPlan as it is installed here cannot be updated in one click.",
+	driver.CodeInstallUnreadable:       "Docker did not answer, so TierPlan cannot read how it is installed. Try again.",
 	driver.CodeOfferChanged:            "The release on offer is not the one that was confirmed.",
 	driver.CodeImageSettingsUnreadable: "The settings of the running image cannot be read, so they cannot be carried over to a new one.",
 	driver.CodeDataVolumeUnsupported:   "The data volume cannot hold the files of an update.",
@@ -96,7 +97,7 @@ func RegisterSelfUpdateStart(r *httpx.Router, d SettingsDeps) {
 			"Changes are held, the work in progress is waited for and the readiness checks are made again; then TierPlan closes and a helper replaces it. " +
 			"202 with the update's job; the server closes right after it. " +
 			"422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. " +
-			"409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, image_settings_unreadable, data_volume_unsupported or " +
+			"409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or " +
 			problemSelfUpdateUnavailable + "; a start that is refused changes nothing. 503 updating while changes are held for an update. " +
 			"Needs self_update.manage, an instance admin's permission. No API token can call it, so it takes no Idempotency-Key: there is no script that would send it again, " +
 			"and a second start is refused while the first one runs. It takes no wait: the server that would answer is the one that is replaced.",
@@ -139,6 +140,12 @@ func RegisterSelfUpdateStart(r *httpx.Router, d SettingsDeps) {
 			return nil, refusedStart(ctx, d, p, refused, in.UserAgent)
 		case err != nil:
 			d.Log.Error("settings request failed", "step", "start an update of TierPlan", "error", err)
+			// A start that failed is an attempt all the same, and is recorded unless the driver has done it.
+			if !errors.Is(err, driver.ErrRecorded) {
+				if err := recordFailedStart(context.WithoutCancel(ctx), d, p, reasonInternalError, in.UserAgent); err != nil {
+					d.Log.Error("settings request failed", "step", "audit a failed start of an update", "error", err)
+				}
+			}
 			return nil, huma.Error500InternalServerError("internal error")
 		}
 		// The server is closing by now: nothing is read between here and the answer.
@@ -148,23 +155,30 @@ func RegisterSelfUpdateStart(r *httpx.Router, d SettingsDeps) {
 	})
 }
 
-// refusedStart records a start that the driver refused, which the driver does not do itself, and returns the problem
-// that tells it.
-func refusedStart(ctx context.Context, d SettingsDeps, p *rbac.Principal, refused *driver.Refusal, userAgent string) error {
-	// The row is written whatever becomes of the request.
-	ctx = context.WithoutCancel(ctx)
+// reasonInternalError is the reason, in the audit log, of a start that failed for no reason the driver has a code for.
+const reasonInternalError = "internal_error"
+
+// recordFailedStart writes the row of a start that did not begin, with the release it was to when that can be told.
+func recordFailedStart(ctx context.Context, d SettingsDeps, p *rbac.Principal, reason, userAgent string) error {
 	entry := audit.Entry{
 		Actor: p.AuditActor(), Action: audit.ActionUpdateStarted, TargetType: audit.TargetTypeTierPlan,
-		Result: audit.ResultFailure, Reason: string(refused.Code), IP: httpx.ClientIP(ctx), UserAgent: userAgent,
+		Result: audit.ResultFailure, Reason: reason, IP: httpx.ClientIP(ctx), UserAgent: userAgent,
 	}
 	if d.Releases != nil {
 		if target, err := d.Releases.Target(ctx); err != nil {
-			d.Log.Warn("cannot tell which release a refused update was to", "error", err)
+			d.Log.Warn("cannot tell which release a failed start of an update was to", "error", err)
 		} else if target.Version != "" {
 			entry.TargetID, entry.Details = target.Version, map[string]string{"to": target.Version}
 		}
 	}
-	if err := d.Audit.Record(ctx, entry); err != nil {
+	return d.Audit.Record(ctx, entry)
+}
+
+// refusedStart records a start that the driver refused, which the driver does not do itself, and returns the problem
+// that tells it.
+func refusedStart(ctx context.Context, d SettingsDeps, p *rbac.Principal, refused *driver.Refusal, userAgent string) error {
+	// The row is written whatever becomes of the request.
+	if err := recordFailedStart(context.WithoutCancel(ctx), d, p, string(refused.Code), userAgent); err != nil {
 		d.Log.Error("settings request failed", "step", "audit a refused start of an update", "error", err)
 		return huma.Error500InternalServerError("internal error")
 	}

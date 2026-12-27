@@ -715,6 +715,22 @@ describe("a failed download", () => {
     expect(sent()).toEqual([START]);
   });
 
+  // C-WR-03: readiness read now would find Docker away too, and take the button away.
+  it("keeps its button when Docker did not answer, and does not read readiness again", async () => {
+    await open();
+    startAnswer = problem(409, "install_unreadable");
+    const before = reads("/api/settings/update-readiness");
+    fireEvent.click(button("Download v0.5.1"));
+    await waitFor(() =>
+      expect(alerts()).toEqual([
+        why("Docker didn't answer, so TierPlan couldn't read how it's installed. Try again."),
+      ]),
+    );
+    await idle();
+    expect(reads("/api/settings/update-readiness")).toBe(before);
+    expect(footer()).toEqual(ROW_8_AGAIN);
+  });
+
   it("is not claimed when the request got no answer", async () => {
     await open();
     startAnswer = dropped;

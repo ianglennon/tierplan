@@ -204,6 +204,10 @@ const REFUSALS: [string, string][] = [
     "TierPlan couldn't read the settings of the image it runs from, so it can't copy your container safely. Nothing was started. Update by hand with the steps in About.",
   ],
   [
+    "install_unreadable",
+    "Docker didn't answer, so TierPlan couldn't read how it's installed. Nothing was started. Try again.",
+  ],
+  [
     "data_volume_unsupported",
     "The volume that holds TierPlan's data doesn't support something a one-click update needs. Nothing was started. Update by hand with the steps in About.",
   ],
@@ -215,7 +219,7 @@ describe("update words: start refusals", () => {
   });
 
   it("has words for every refusal of the server's start", () => {
-    expect(DRIVER_CODES).toHaveLength(8);
+    expect(DRIVER_CODES).toHaveLength(9);
     for (const code of DRIVER_CODES) {
       expect(REFUSALS.map(([type]) => type)).toContain(code);
     }
@@ -266,6 +270,11 @@ const WHY: Record<string, string> = {
 const RUNS = "An update is running.";
 const WHY_REFUSED: [string, number, string][] = [
   ["shape_unsupported", 409, "TierPlan can't update this kind of install in one click."],
+  [
+    "install_unreadable",
+    409,
+    "Docker didn't answer, so TierPlan couldn't read how it's installed. Try again.",
+  ],
   ["offer_changed", 409, "It's no longer the release on offer."],
   ["update_in_progress", 409, RUNS],
   ["updating", 503, RUNS],

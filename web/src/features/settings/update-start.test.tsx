@@ -446,6 +446,37 @@ describe("a refusal", () => {
     expect(password().value === "").toBe(true);
   });
 
+  // C-WR-03: a Docker that did not answer is a passing fault. The dialog stays as it was, so that the
+  // person can try again, also while Docker is still away.
+  it("of 409 install_unreadable keeps the password field and the button", async () => {
+    startAnswer = () => {
+      readinessAnswer = () =>
+        Response.json({
+          ...READY,
+          capability: "unknown",
+          checks: CHECKS.map((c) =>
+            c.id === "socket" ? { ...c, state: "unknown", reason: "engine_no_answer" } : c,
+          ),
+        });
+      return problem(409, "install_unreadable")();
+    };
+    await open();
+    const before = readinessReads();
+    await start();
+    expect(alerts()).toEqual([
+      "Docker didn't answer, so TierPlan couldn't read how it's installed. Nothing was started. Try again.",
+    ]);
+    expect(footer()).toEqual(["Keep v0.5.0", "Update now"]);
+    expect(password().value === "").toBe(true);
+    expect(document.activeElement).toBe(password());
+    // Reading readiness now would take the field away.
+    expect(readinessReads()).toBe(before);
+
+    startAnswer = STARTED;
+    await start();
+    expect(starts()).toBe(2);
+  });
+
   it("of 409 shape_unsupported takes the password field away", async () => {
     startAnswer = problem(409, "shape_unsupported");
     await open();

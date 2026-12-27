@@ -62,7 +62,7 @@ type Started struct {
 }
 
 // Start starts the update to what is offered, or refuses and changes nothing. A refusal is a *Refusal; any other error
-// is a start that failed, which left nothing held either. A start that succeeds has recorded the update and asked the
+// is a start that failed, which left nothing held either, and is ErrRecorded when it came after the update was recorded. A start that succeeds has recorded the update and asked the
 // server to close: every change stays held from here on, and Drive does the rest. Start writes no audit row for a
 // refusal; the caller does.
 //
@@ -142,7 +142,7 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 		if err == nil {
 			err = outcome.SettleUnfinished(context.WithoutCancel(ctx), records)
 		}
-		return Started{}, errors.Join(errors.New("another restart of TierPlan was asked for first, so no update follows"), err)
+		return Started{}, errors.Join(errors.New("another restart of TierPlan was asked for first, so no update follows"), ErrRecorded, err)
 	}
 	done = true
 	d.log.Info("an update of TierPlan begins; the server closes", "update", plan.UpdateID,
@@ -166,8 +166,8 @@ func (d *Driver) Pending() (selfupdatewire.Plan, bool) {
 func (d *Driver) prepare(ctx context.Context, req Request) (selfupdatewire.Plan, error) {
 	var none selfupdatewire.Plan
 	in := d.o.Install.Install(ctx)
-	if !supported(in) {
-		return none, refuse(CodeShapeUnsupported)
+	if err := supported(in); err != nil {
+		return none, err
 	}
 	target, err := d.confirmed(ctx, req)
 	if err != nil {

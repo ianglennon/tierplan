@@ -52,6 +52,7 @@ const REFUSALS = new Map([
   // Its sentence names {{version}}.
   ["release_not_verified", "not_verified"],
   ["shape_unsupported", "shape_unsupported"],
+  ["install_unreadable", "install_unreadable"],
   ["image_settings_unreadable", "image_settings_unreadable"],
   ["data_volume_unsupported", "data_volume_unsupported"],
 ]);
@@ -111,6 +112,7 @@ const DOWNLOAD_FAILURES = new Map([
 // Why the request for a download was refused, by the problem's type. No job ran then.
 const DOWNLOAD_REFUSALS = new Map([
   ["shape_unsupported", "shape_unsupported"],
+  ["install_unreadable", "install_unreadable"],
   ["offer_changed", "offer_changed"],
   ["update_in_progress", "update_running"],
   ["updating", "update_running"],

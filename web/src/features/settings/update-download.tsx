@@ -116,8 +116,11 @@ export function useUpdateDownload({
           ? { at: "start", key: `${KEY}.noAnswer` }
           : { at: "start", why: downloadKey(answer.type ?? "", answer.status) },
       );
-      // The refusal can say that something here has changed.
-      void client.invalidateQueries({ queryKey: readinessQuery.queryKey });
+      // The refusal can say that something here has changed. Not when Docker did not answer: a read now
+      // would find it away too, and would take the button away.
+      if (!(answer.kind === "refused" && answer.type === "install_unreadable")) {
+        void client.invalidateQueries({ queryKey: readinessQuery.queryKey });
+      }
       if (answer.kind === "refused" && answer.type === "offer_changed") {
         void readReleasesAgain(client);
       }

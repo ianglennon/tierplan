@@ -322,6 +322,19 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
     refused: refusal?.closes,
   });
   const reading = readiness.isFetching;
+  // What could not be read of the install is not told as what the install cannot do. A socket that is
+  // refused is told by its own check.
+  const unread =
+    stage === "unavailable" &&
+    answer !== undefined &&
+    answer.capability !== "yes" &&
+    answer.capability !== "no" &&
+    answer.checks.find((c) => c.id === "socket")?.state !== "failed";
+  // With no check listed there is no button under the checks to ask again with.
+  const noneListed =
+    checked !== undefined &&
+    readinessStatus(checked, "hidden").checks.every((c) => c.state === "passed");
+  const askAgain = stage === "failed" || (unread && noneListed);
   const rolledBack = answer?.target?.rolledBack;
   const image = answer?.target?.image;
   const form = useId();
@@ -397,7 +410,9 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
     );
   } else if (stage === "running" && refusal?.closes !== "running") {
     block = <p>{t(`${KEY}.inProgress`)}</p>;
-  } else if (stage === "unavailable" && answer?.capability !== "yes") {
+  } else if (unread) {
+    block = <p>{t(`${KEY}.installUnread`)}</p>;
+  } else if (stage === "unavailable" && answer?.capability === "no") {
     block = <p>{t(`${KEY}.notOneClick`)}</p>;
   } else if (downloads) {
     block = <UpdateDownload download={download} running={downloading} version={version} />;
@@ -497,7 +512,7 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
         {downloads ? (
           <DownloadButton download={download} running={downloading} version={version} />
         ) : null}
-        {stage === "failed" ? (
+        {askAgain ? (
           <Button
             type="button"
             variant="outline"

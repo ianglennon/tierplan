@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"os"
 	"sync"
@@ -155,10 +156,17 @@ func (d *Driver) records() outcome.Deps {
 // Code says why a start was refused.
 type Code string
 
+// ErrRecorded marks a failed Start that had recorded the update already, with update.started in the audit log. Any other
+// failed Start left no row there.
+var ErrRecorded = errors.New("the start of the update is recorded")
+
 // The refusals, a closed list. The page words them.
 const (
 	// CodeShapeUnsupported is that TierPlan cannot update this kind of install in one click.
 	CodeShapeUnsupported Code = "shape_unsupported"
+	// CodeInstallUnreadable is that the engine did not give what says how TierPlan is installed. The next try can
+	// succeed, so it is not told as a kind of install.
+	CodeInstallUnreadable Code = "install_unreadable"
 	// CodeOfferChanged is that what was confirmed is not what is offered now.
 	CodeOfferChanged Code = "offer_changed"
 	// CodeImageSettingsUnreadable is that the engine does not give the settings of the running image, without which

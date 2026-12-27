@@ -395,6 +395,13 @@ func TestStartRefuses(t *testing.T) {
 			s.install.install = selfupdate.Install{Shape: shape, Capability: selfupdate.Capability{Verdict: v}}
 		}
 	}
+	unreadable := func(reason selfupdate.Reason) func(*scene) {
+		return func(s *scene) {
+			s.install.install = selfupdate.Install{
+				Shape: selfupdate.Unreadable, Reason: reason, Capability: selfupdate.Capability{Verdict: selfupdate.Unknown},
+			}
+		}
+	}
 	failing := slices.Clone(allPassed())
 	failing[2] = selfupdate.Check{ID: selfupdate.IdleCheck, State: selfupdate.Failed, Reason: selfupdate.CheckBusy}
 	cases := []struct {
@@ -409,9 +416,13 @@ func TestStartRefuses(t *testing.T) {
 		{name: "swarm service", set: shape(selfupdate.SwarmService, selfupdate.Yes), code: CodeShapeUnsupported},
 		{name: "compose", set: shape(selfupdate.Compose, selfupdate.Yes), code: CodeShapeUnsupported},
 		{name: "unmanaged", set: shape(selfupdate.Unmanaged, selfupdate.No), code: CodeShapeUnsupported},
-		{name: "unreadable", set: shape(selfupdate.Unreadable, selfupdate.Unknown), code: CodeShapeUnsupported},
+		// Docker did not answer: nothing is said of the kind of install (C-WR-03).
+		{name: "unreadable", set: unreadable(selfupdate.EngineUnreachable), code: CodeInstallUnreadable},
+		{name: "a read that failed", set: unreadable(selfupdate.ReadFailed), code: CodeInstallUnreadable},
+		// Access that is refused does not come back by trying again.
+		{name: "a socket that is refused", set: unreadable(selfupdate.SocketRefused), code: CodeShapeUnsupported},
 		{name: "docker run that cannot", set: shape(selfupdate.DockerRun, selfupdate.No), code: CodeShapeUnsupported},
-		{name: "docker run of unknown capability", set: shape(selfupdate.DockerRun, selfupdate.Unknown), code: CodeShapeUnsupported},
+		{name: "docker run of unknown capability", set: shape(selfupdate.DockerRun, selfupdate.Unknown), code: CodeInstallUnreadable},
 		{name: "another offer", code: CodeOfferChanged, set: func(s *scene) { s.releases.target.Digest = oldDigest }},
 		{name: "another version", code: CodeOfferChanged, set: func(s *scene) { s.releases.target.Version = "v0.5.2" }},
 		{name: "nothing on offer", code: CodeOfferChanged, set: func(s *scene) {
@@ -508,6 +519,10 @@ func TestStartRestartTaken(t *testing.T) {
 	_, err := d.Start(context.Background(), s.request())
 	if err == nil {
 		t.Fatal("Start succeeded though no restart follows")
+	}
+	// The caller writes no second row of the audit log for this failure.
+	if !errors.Is(err, ErrRecorded) {
+		t.Errorf("Start: %v, want one that says that the start is recorded", err)
 	}
 	if plan, there := d.Pending(); there {
 		t.Errorf("an update is pending though none follows: %s", plan.UpdateID)
