@@ -681,7 +681,7 @@ describe("the waiting screen, from the dialog", () => {
     expect(title()).toBe("Updating TierPlan to v0.5.1");
     expect(lines()).toEqual([CHECKING]);
     // TierPlan answers, holds nothing and shows the earlier update only.
-    await tick(28_000);
+    await tick(178_000);
     expect(card()).not.toBeNull();
     await tick(4000);
     await tick(10);
@@ -723,7 +723,7 @@ describe("the waiting screen, from the dialog", () => {
       await router.navigate({ to: "/settings/general" });
     });
     server = { ...idle, state: stateOf(null, EARLIER) };
-    await tick(34_000);
+    await tick(184_000);
     await tick(10);
     expect(router.state.location.pathname).toBe("/settings/about");
     expect(screen.getByRole("dialog").textContent).toContain(NOT_STARTED);

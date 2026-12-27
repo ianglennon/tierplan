@@ -22,6 +22,10 @@ export const SLOW_AFTER_MS = 2 * 60_000;
 export const GIVE_UP_AFTER_MS = 35 * 60_000;
 // How long TierPlan has to answer with no sign of the update before the page says so.
 export const CALM_MS = 30_000;
+// The same for a start that got no answer and shows no update yet. The server holds nothing while it
+// prepares a start (the install, the image's settings, up to a minute for the signature), so one can
+// still begin this long after it was sent.
+export const LOST_CALM_MS = 3 * 60_000;
 
 export type LastUpdate = NonNullable<SelfUpdateInfo["last"]>;
 
@@ -62,6 +66,8 @@ export interface Watch {
   previous: string | undefined;
   // The display of the version the page was loaded with, when known.
   loaded: string | undefined;
+  // The display of the version that answered this watch first.
+  first: string | undefined;
   // The browser's clock at the answer to the start. It is compared with nothing of the server's.
   since: number;
   giveUpAfterMs: number;
@@ -89,6 +95,7 @@ export function startWatch(watched: WatchedUpdate, loaded: string | undefined, n
     version: watched.version,
     previous: unknown ? watched.previous : undefined,
     loaded,
+    first: undefined,
     since: now,
     giveUpAfterMs: limit > 0 ? limit : GIVE_UP_AFTER_MS,
     stage: unknown ? "checking" : "starting",
@@ -120,9 +127,14 @@ export function nextWatch(was: Watch, seen: Observation, now: number): Watch {
     return next;
   }
 
-  // Without the page's own version the one the update is to stands for a change.
+  // Another version than the page's own, so the page is to be loaded anew. Without the page's own
+  // version the one the update is to stands for a change.
   const changed =
     was.loaded === undefined ? seen.version === was.version : seen.display !== was.loaded;
+  // Whether the update has changed what runs. The page's version says nothing of that: it can be
+  // older than what ran when the update began, after an earlier update.
+  next.first = was.first ?? seen.display;
+  const moved = seen.version === was.version || seen.display !== next.first;
   const { state } = seen;
   next.running = seen.version;
   if (state.kind === "signedOut") return { ...next, end: { kind: "signedOut", changed } };
@@ -144,15 +156,15 @@ export function nextWatch(was: Watch, seen: Observation, now: number): Watch {
         return { ...next, end: { kind: "outcome", last, changed } };
       }
       // Done, and said so once the new version answers too.
-      if (seen.version === last.to || changed) return { ...next, end: { kind: "updated" } };
+      if (seen.version === last.to || moved) return { ...next, end: { kind: "updated" } };
       next.calmSince = null;
     } else if (seen.held || inProgress) {
       next.calmSince = null;
     } else {
       next.calmSince ??= now;
-      if (now - next.calmSince >= CALM_MS) {
+      if (now - next.calmSince >= (next.updateId === null ? LOST_CALM_MS : CALM_MS)) {
         // That nothing was changed is said only when TierPlan shows exactly what it showed before.
-        const untouched = next.updateId === null && !changed && last?.updateId === was.previous;
+        const untouched = next.updateId === null && !moved && last?.updateId === was.previous;
         return {
           ...next,
           end: untouched
@@ -164,8 +176,8 @@ export function nextWatch(was: Watch, seen: Observation, now: number): Watch {
   }
 
   if (next.updateId === null) next.stage = "checking";
-  else if (changed && seen.held) next.stage = "proving";
-  else next.stage = next.quiet || changed ? "back" : "starting";
+  else if (moved && seen.held) next.stage = "proving";
+  else next.stage = next.quiet || moved ? "back" : "starting";
   return next;
 }
 

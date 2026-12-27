@@ -328,12 +328,21 @@ describe("nextWatch: a start that got no answer", () => {
   it.each([
     ["on a server never updated", undefined, nothing],
     ["with the result of an earlier update", "up-0", ended(EARLIER)],
-  ])("says that it did not start after 30 seconds of answers, %s", (_, previous, state) => {
+  ])("says that it did not start after 3 minutes of answers, %s", (_, previous, state) => {
     const seen = answer("old", state);
-    expect(run(unknown(previous), ...during(seen, 28 * SECOND)).end).toBeNull();
-    expect(run(unknown(previous), ...during(seen, 30 * SECOND)).end).toEqual({
+    expect(run(unknown(previous), ...during(seen, 3 * MINUTE - 2 * SECOND)).end).toBeNull();
+    expect(run(unknown(previous), ...during(seen, 3 * MINUTE)).end).toEqual({
       kind: "notStarted",
     });
+  });
+
+  // D-IN-02: the server holds nothing while it prepares a start, which takes up to 2 minutes and
+  // more, so 30 seconds of calm answers say nothing yet.
+  it("still follows a start that begins long after its answer was lost", () => {
+    const calm = during(answer("old", nothing), 2 * MINUTE + 30 * SECOND);
+    const watch = run(unknown(), ...calm, oldHeld);
+    expect(watch.end).toBeNull();
+    expect(watch.updateId).toBe("up-1");
   });
 
   it("counts nothing while the server is held, or gives no answer", () => {
@@ -352,12 +361,38 @@ describe("nextWatch: a start that got no answer", () => {
 
   it("does not say that nothing was changed when another version runs", () => {
     const seen = answer("new", ended(EARLIER));
-    expect(run(unknown("up-0"), ...during(seen, 30 * SECOND)).end?.kind).toBe("noRecord");
+    expect(run(unknown("up-0"), ...during(seen, 3 * MINUTE)).end?.kind).toBe("noRecord");
   });
 
   it("does not say that nothing was changed when the last result is gone", () => {
     const seen = answer("old", nothing);
-    expect(run(unknown("up-0"), ...during(seen, 30 * SECOND)).end?.kind).toBe("noRecord");
+    expect(run(unknown("up-0"), ...during(seen, 3 * MINUTE)).end?.kind).toBe("noRecord");
+  });
+});
+
+// D-IN-01: a tab that sat through an earlier update still has the version from before it.
+describe("nextWatch: a page older than the version that runs", () => {
+  const OLDER = "v0.4.9 (0000000)";
+  const stale = () =>
+    startWatch({ updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 }, OLDER, T0);
+
+  it("does not take the old server for the new version", () => {
+    expect(stages(stale(), oldHeld, silent, oldHeld)).toEqual(["starting", "restarting", "back"]);
+    expect(run(stale(), oldHeld).stage).toBe("starting");
+  });
+
+  it("still knows the new version when it is the first to answer", () => {
+    expect(run(stale(), silent, newHeld).stage).toBe("proving");
+  });
+
+  it("says that a lost start did not start", () => {
+    const lost = startWatch({ unknown: true, version: "v0.5.1", previous: "up-0" }, OLDER, T0);
+    const seen = answer("old", ended(EARLIER));
+    expect(run(lost, ...during(seen, 3 * MINUTE)).end).toEqual({ kind: "notStarted" });
+  });
+
+  it("still loads the page anew for the version that runs", () => {
+    expect(run(stale(), answer("old", ended(ROLLED_BACK))).end).toMatchObject({ changed: true });
   });
 });
 
