@@ -333,7 +333,7 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	full := name + sep + tag
 	digest := fakeDigest(from + sep + tag)
 	present := slices.ContainsFunc(cfg.Images, func(fi FakeImage) bool {
-		return slices.ContainsFunc(fi.RepoTags, func(rt string) bool { return normaliseImage(rt) == normaliseImage(full) })
+		return slices.ContainsFunc(slices.Concat(fi.RepoTags, fi.RepoDigests), func(n string) bool { return normaliseImage(n) == normaliseImage(full) })
 	})
 
 	w.Header().Set("Content-Type", "application/json")
@@ -379,8 +379,8 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	send(map[string]any{"status": "Status: Downloaded newer image for " + full})
 	image := FakeImage{ID: fakeDigest("image:" + full), RepoTags: []string{full}, Size: 2048, Created: time.Now().Unix()}
 	if sep == "@" {
-		// An engine that pulled by a digest knows the image under that digest.
-		image.RepoDigests = []string{full}
+		// An engine that pulled by a digest knows the image under that digest, and gives it no tag.
+		image.RepoTags, image.RepoDigests = nil, []string{full}
 	}
 	f.mu.Lock()
 	f.pulled = append(f.pulled, image)
