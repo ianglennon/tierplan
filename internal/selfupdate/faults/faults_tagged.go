@@ -140,11 +140,11 @@ func HelperStop(dir string) func(at string) error {
 		if err != nil {
 			return err
 		}
-		marker := filepath.Join(dir, markerPrefix+host)
+		marker := filepath.Join(dir, markerPrefix+filepath.Base(host))
 		if _, err := os.Stat(marker); err == nil {
 			return nil
 		}
-		if err := os.WriteFile(marker, []byte(step+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(marker, []byte(step+"\n"), 0o600); err != nil { //nolint:gosec // G703: the data folder and the last part of the host name
 			return err
 		}
 		slog.Warn("test fault: the update helper stops here and waits to be killed", "step", step)
