@@ -198,6 +198,8 @@ type Server struct {
 
 	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
 	probation *probation
+	hold      *httpx.Hold
+	update    *updateWatch
 
 	// unlock releases the data-directory lock; Close calls it last.
 	unlock func() error
@@ -417,7 +419,8 @@ type buildOptions struct {
 	// observersOnly keeps the workers from starting. Only a test of this package sets it.
 	observersOnly bool
 	// freeBytes replaces the free-space reader of the update readiness (WithFreeBytes); nil asks the volume.
-	freeBytes func(string) (uint64, error)
+	freeBytes   func(string) (uint64, error)
+	updateClock stackops.Clock
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }
@@ -1831,6 +1834,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressCertStore: certStore,
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
+		hold:             httpx.NewHold(),
+		update:           &updateWatch{lifted: make(chan struct{})},
 		probation:        newProbation(info.Path, buildinfo.Get().Version, bo.self.ContainerID, log),
 	}
 
