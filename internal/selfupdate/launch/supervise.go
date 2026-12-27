@@ -231,7 +231,7 @@ func (s *Supervisor) Lost() bool {
 // refusing changes for good is worse (D-74). The result is failed, state_changed, with nothing said to be unchanged or
 // restored. A result the helper wrote first stands. In both cases the result that stands is returned, and the caller
 // tells it and accepts changes only after EndLost has returned: a helper that gave a sign at the same moment is waited
-// for. A server that runs in the old container gets its restart policy back. Nothing is stopped, removed or restored,
+// for. The server's container gets its restart policy back. Nothing is stopped, removed or restored,
 // and the log names what is left.
 func (s *Supervisor) EndLost(ctx context.Context) (selfupdatewire.Result, error) {
 	var none selfupdatewire.Result
@@ -308,12 +308,14 @@ func (s *Supervisor) awaitQuiet(ctx context.Context) error {
 	return nil
 }
 
-// GivePolicyBack gives the server's container its restart policy again when this server runs in the old one: the helper
-// takes it before it stops the old server, and a server without one stays down after a reboot. When the engine refuses,
+// GivePolicyBack gives the server's container its restart policy again when this server runs in the old one or in the
+// one the helper made: the helper takes it before it stops either, and a server without one stays down after a reboot.
+// When the engine refuses,
 // the log has the command that does it. It is not for an update that ended as updated.
 func (s *Supervisor) GivePolicyBack(ctx context.Context) {
 	p := s.Plan.Server.RestartPolicy
-	if s.Self.ID == "" || s.Self.ID != s.Plan.Server.ContainerID || p.Name == "" || p.Name == string(container.RestartPolicyDisabled) {
+	j, _ := s.journal()
+	if s.Self.ID == "" || (s.Self.ID != s.Plan.Server.ContainerID && s.Self.ID != j.NewContainerID) || p.Name == "" || p.Name == string(container.RestartPolicyDisabled) {
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)

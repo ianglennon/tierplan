@@ -23,7 +23,7 @@ import (
 
 // The way back (D-35). Whatever fails between the stop of the old server and the result updated, the old server runs
 // again on the database from just before the update. It is one path with no choice in it, tried once: the log of the new
-// server is kept, its container stopped and removed, the snapshot put back, the result written, and the old container
+// server is kept, its container stopped for good and removed, the snapshot put back, the result written, and the old container
 // given its name and restart policy back, started and watched. Each step is written down first, and each change goes
 // through the guard, so that nothing is taken back once a server has ended the update (D-74).
 
@@ -100,6 +100,10 @@ func (r *run) rollback(ctx context.Context, f failure) error {
 		return err
 	}
 	if there {
+		// It may be left behind, and its policy would have the engine start it again beside the old server.
+		if err := r.takePolicy(ctx, made.ID); err != nil {
+			return err
+		}
 		if err := r.stop(ctx, made.ID); err != nil {
 			return r.restoreFailed(ctx, f, fmt.Errorf("stop the new container: %w", err))
 		}
@@ -419,6 +423,27 @@ func (r *run) givePolicyBack(ctx context.Context) error {
 	return nil
 }
 
+// takePolicy sets the new container's restart policy to no, so that no restart of the engine starts it. A policy that
+// cannot be taken is logged and nothing more. The error is one that passes.
+func (r *run) takePolicy(ctx context.Context, newID string) error {
+	err := r.tries(ctx, func(ctx context.Context) error {
+		return r.change(ctx, callTimeout, func(ctx context.Context) error {
+			err := r.Engine.ContainerRestartPolicy(ctx, newID, container.RestartPolicy{Name: container.RestartPolicyDisabled})
+			if dockerx.IsNotFound(err) {
+				return nil
+			}
+			return err
+		})
+	})
+	if passes(ctx, err) {
+		return err
+	}
+	if err != nil {
+		r.Log.Warn("cannot take the restart policy of the new container", "container", newID, "error", err)
+	}
+	return nil
+}
+
 // startOld starts the old server's container, unless it runs. What a server wrote before this start says nothing of
 // this one, so it goes first.
 func (r *run) startOld(ctx context.Context) error {
@@ -564,20 +589,8 @@ func (r *run) oldGone(ctx context.Context, f failure, newID string) error {
 		} else if err != nil {
 			r.Log.Error("cannot stop the new container", "container", newID, "error", err)
 		}
-		err := r.tries(ctx, func(ctx context.Context) error {
-			return r.change(ctx, callTimeout, func(ctx context.Context) error {
-				err := r.Engine.ContainerRestartPolicy(ctx, newID, container.RestartPolicy{Name: container.RestartPolicyDisabled})
-				if dockerx.IsNotFound(err) {
-					return nil
-				}
-				return err
-			})
-		})
-		if passes(ctx, err) {
+		if err := r.takePolicy(ctx, newID); err != nil {
 			return err
-		}
-		if err != nil {
-			r.Log.Warn("cannot take the restart policy of the new container", "container", newID, "error", err)
 		}
 	}
 	r.Log.Error("the old server's container was removed by someone else, so it cannot be put back: the new server is not run again "+

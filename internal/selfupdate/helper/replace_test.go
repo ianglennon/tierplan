@@ -292,7 +292,7 @@ func TestReplaceStopsOnADifference(t *testing.T) {
 			s.withData()
 			s.outcome(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonConfigDiffers)
 			// The way back: the new container goes, and the old one has its name and policy back and is started.
-			want := []string{"update", "stop", "rename", "create", "stop", "remove container", "rename", "update", "start", "remove helper"}
+			want := []string{"update", "stop", "rename", "create", "update", "stop", "remove container", "rename", "update", "start", "remove helper"}
 			if got := s.verbs(); !slices.Equal(got, want) {
 				t.Errorf("writes %q, want %q: nothing is started", got, want)
 			}

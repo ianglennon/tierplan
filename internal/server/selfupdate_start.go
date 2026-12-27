@@ -140,8 +140,8 @@ func (s starter) role() updateStart {
 // logged and told at the next start; it never stops the server.
 func (w *updateWatch) tell(ctx context.Context, st updateStart) {
 	if res := st.result; res != nil && res.UpdateID != "" {
-		// The helper takes the restart policy before it stops the old server. One that it left that way, and that
-		// started again, gives it back to itself.
+		// The helper takes the restart policy before it stops a server. One that it left that way, and that started
+		// again, gives it back to itself.
 		if res.Outcome != selfupdatewire.OutcomeUpdated && res.DeliveredAt.IsZero() && st.planRead && res.UpdateID == st.plan.UpdateID {
 			w.givePolicyBack(ctx, st.plan)
 		}
@@ -203,9 +203,9 @@ func (w *updateWatch) settle(ctx context.Context, st updateStart) error {
 	return outcome.SettleUnfinished(ctx, w.deps)
 }
 
-// givePolicyBack gives this server's container its restart policy again when it is the plan's old one.
+// givePolicyBack gives this server's container its restart policy again when it is one of the update's two.
 func (w *updateWatch) givePolicyBack(ctx context.Context, plan selfupdatewire.Plan) {
-	if w.containerID == "" || w.containerID != plan.Server.ContainerID {
+	if w.containerID == "" {
 		return
 	}
 	engine, err := w.docker()

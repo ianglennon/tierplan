@@ -729,7 +729,17 @@ func TestEndLostGivesThePolicyBack(t *testing.T) {
 			t.Errorf("the updates are %q", updates(s))
 		}
 	})
-	t.Run("not by the new server", func(t *testing.T) {
+	// On the way back the helper takes the policy of the new container before it stops it.
+	t.Run("to the new container it runs in", func(t *testing.T) {
+		s := scene(t, unlessStopped, func(cfg *dockertest.FakeConfig) { cfg.Containers = append(cfg.Containers, newServer("running")) })
+		s.sup.Self = container.InspectResponse{ID: newID, Config: s.self.Config, HostConfig: s.self.HostConfig, Mounts: s.self.Mounts}
+		s.journal(selfupdatewire.StepNewRemoved, newID, created)
+		endLost(t, s)
+		if got, want := updates(s), []string{newID + " unless-stopped 0"}; !slices.Equal(got, want) {
+			t.Errorf("the updates are %q, want %q", got, want)
+		}
+	})
+	t.Run("not by a server the helper did not make", func(t *testing.T) {
 		s := scene(t, unlessStopped, nil)
 		s.sup.Self = container.InspectResponse{ID: newID, Config: s.self.Config, HostConfig: s.self.HostConfig, Mounts: s.self.Mounts}
 		endLost(t, s)

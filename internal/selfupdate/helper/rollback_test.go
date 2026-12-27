@@ -402,6 +402,7 @@ func TestRollbackOrder(t *testing.T) {
 
 	newID := b.journal().NewContainerID[:12]
 	want := []string{
+		"POST new update: step new_removed, locked false, result none, log true, data after, ready true",
 		"POST new stop: step new_removed, locked false, result none, log true, data after, ready true",
 		"DELETE new " + newID + ": step new_removed, locked false, result none, log true, data after, ready true",
 		"before the files: step db_restored, locked true, result none, log true, data after, ready true",
@@ -410,9 +411,9 @@ func TestRollbackOrder(t *testing.T) {
 		"POST old start: step old_started, locked false, result rolled_back, log true, data before, ready false",
 		"DELETE helper: step old_watched, locked false, result rolled_back, log true, data before, ready false",
 	}
-	if len(seen) > 1 {
+	if len(seen) > 2 {
 		// The new container's ID in the path is as long as the engine made it.
-		seen[1] = strings.Replace(seen[1], b.journal().NewContainerID, newID, 1)
+		seen[2] = strings.Replace(seen[2], b.journal().NewContainerID, newID, 1)
 	}
 	if !slices.Equal(seen, want) {
 		t.Errorf("seen:\n%s\nwant:\n%s", strings.Join(seen, "\n"), strings.Join(want, "\n"))
@@ -777,6 +778,39 @@ func TestRollbackOldUnhealthy(t *testing.T) {
 			t.Errorf("the run took %s", waited)
 		}
 	})
+}
+
+// A new container that cannot be removed stays, stopped. The engine may start a stopped container by its policy when it
+// restarts, and then two servers would run for one data directory.
+func TestRollbackNewCannotBeRemoved(t *testing.T) {
+	for _, policy := range []string{"always", "on-failure", "unless-stopped"} {
+		t.Run(policy, func(t *testing.T) {
+			b := newBroken(t, selfupdatewire.ReasonUnhealthy, func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+				withPolicy(policy)(cfg, plan)
+				cfg.WriteFault = func(method, path string) dockertest.Fault {
+					if method == "DELETE" && !strings.Contains(path, helperID) {
+						return dockertest.FaultStatus(500)
+					}
+					return dockertest.FaultNone
+				}
+			})
+			res := b.failed(selfupdatewire.ReasonStateChanged)
+			if !res.DataRestored {
+				t.Errorf("result %+v", res)
+			}
+			made := b.inspect("tierplan")
+			if made.ID == oldID || made.State.Running {
+				t.Fatalf("the new container is not left: %s, running %v", made.ID[:12], made.State.Running)
+			}
+			if left := made.HostConfig.RestartPolicy.Name; left != container.RestartPolicyDisabled {
+				t.Errorf("the new container is left with the policy %s", left)
+			}
+			b.fake.RestartEngine()
+			if b.state(made.ID) == "running" || b.state(oldID) != "running" {
+				t.Errorf("after a restart of the engine the new server is %s, the old one %s", b.state(made.ID), b.state(oldID))
+			}
+		})
+	}
 }
 
 func TestRollbackOldGone(t *testing.T) {

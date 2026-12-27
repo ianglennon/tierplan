@@ -306,16 +306,20 @@ func TestCrashTwice(t *testing.T) {
 	}
 }
 
-// The engine restarts at each place, which takes the helper with it and brings back what has a restart policy.
+// The engine restarts at each place, which takes the helper with it and brings back what has a restart policy. An always
+// container is brought back even when it was stopped.
 func TestCrashWithEngineRestart(t *testing.T) {
-	for _, o := range allOutages() {
-		t.Run(o.name, func(t *testing.T) {
-			t.Parallel()
-			dieEverywhere(t, o, func(c *crashing) {
-				c.fake.RestartEngine()
-				c.check("the engine's restart")
+	for _, policy := range []string{"unless-stopped", "always"} {
+		for _, o := range allOutages() {
+			o.more = withPolicy(policy)
+			t.Run(policy+", "+o.name, func(t *testing.T) {
+				t.Parallel()
+				dieEverywhere(t, o, func(c *crashing) {
+					c.fake.RestartEngine()
+					c.check("the engine's restart")
+				})
 			})
-		})
+		}
 	}
 }
 
