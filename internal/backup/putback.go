@@ -13,6 +13,12 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 )
 
+// renameFile is os.Rename for the files of a snapshot. A test gives it the answer of a mount of its own.
+var renameFile = os.Rename
+
+// movingSuffix ends the name of the copy of a file of a snapshot that is on a mount of its own.
+const movingSuffix = ".moving"
+
 // PutBack moves a snapshot in backups/ back over the live database of dataDir. The replaced database's write-ahead log
 // and shared memory go with it, so nothing of it is replayed into the old one, and a write-ahead log beside the
 // snapshot moves with the snapshot. It only deletes and renames: it needs no free space, and the database keeps the
@@ -46,7 +52,7 @@ func PutBack(dataDir, snapshot string, mark func(state string) error, after ...f
 	}
 	// move renames a file of the snapshot into place; one that is not there was moved before.
 	move := func(from, to, step string) error {
-		if err := os.Rename(from, to); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := renameFile(from, to); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("move %s back: %w", from, err)
 		}
 		return done(step)
