@@ -6,6 +6,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -61,6 +63,10 @@ func newProbation(dataDir string, st updateStart, version, containerID string, l
 // run reports once: it asks with ask until the server answers and ready.json is written. A failure is logged and tried
 // again every second while the update is unfinished.
 func (p *probation) run(ctx context.Context, ask func(context.Context) error) {
+	if faults.NeverReady {
+		p.log.Warn("test fault: this server never says that it is ready")
+		return
+	}
 	for {
 		err := ask(ctx)
 		if err == nil {
@@ -110,6 +116,26 @@ func (s *Server) reportReady(ctx context.Context, addr string) (stop func()) {
 		cancel()
 		wg.Wait()
 	}
+}
+
+// sickAfterReady is h, except in a test build whose server is to be sick: there /healthz fails once the server has said
+// that it is ready, and so does the health command.
+func (s *Server) sickAfterReady(h http.Handler) http.Handler {
+	if !faults.Sick || s.probation == nil {
+		return h
+	}
+	reported := s.probation.reported
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			select {
+			case <-reported:
+				http.Error(w, "test fault: this server is sick", http.StatusInternalServerError)
+				return
+			default:
+			}
+		}
+		h.ServeHTTP(w, r)
+	})
 }
 
 // updateWatch ends what a start found in the update folder: it tells an outcome, and on a held server waits for one

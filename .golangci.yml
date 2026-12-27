@@ -16,6 +16,8 @@ run:
   build-tags:
     - integration
     - swarm
+    # The faults of a test build (internal/selfupdate/faults), with their tests.
+    - selfupdatetest
 
 linters:
   default: none

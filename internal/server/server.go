@@ -2140,7 +2140,7 @@ func (s *Server) run(ctx context.Context, ln net.Listener) error {
 // timeout. TLS is not on it: the sniffing listener decides per connection. A plain request
 // reaches only the challenge handler; Handler() itself stays scheme-free.
 func (s *Server) httpServer() *http.Server {
-	return newHTTPServer(plainOrFull(s.Handler(), s.challenge), nil, defaultReadTimeout)
+	return newHTTPServer(plainOrFull(s.sickAfterReady(s.Handler()), s.challenge), nil, defaultReadTimeout)
 }
 
 func (s *Server) serve(ctx context.Context, ln net.Listener) error {

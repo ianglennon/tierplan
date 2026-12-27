@@ -480,7 +480,8 @@ GORELEASER := go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 # the API reference, and scripts/release-reference-check.sh then proves that the page
 # and its licence notices are in dist/checksums.txt with their real hashes and are
 # named under both extra_files lists of dist/config.yaml (45-06, D-11, AM-04). It
-# stays last, because --clean empties dist.
+# stays last, because --clean empties dist. scripts/release-tags-check.sh proves that
+# none of the three binaries is a test build (52-21, D-56).
 # Needs no Docker.
 release-check:
 	$(GORELEASER) check
@@ -503,6 +504,7 @@ release-check:
 	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
 	  *) echo "release-check: the release ingress binary reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
+	scripts/release-tags-check.sh bin/tierplan-release bin/tierplan-agent-release bin/tierplan-ingress-release
 	$(GORELEASER) release --snapshot --clean --skip=docker,sbom,sign
 	scripts/release-reference-check.sh dist build/api
 

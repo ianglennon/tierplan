@@ -3,38 +3,152 @@
 
 //go:build selfupdatetest
 
-// Package faults is the ways in which a test build of TierPlan can fail on purpose.
+// Package faults is the ways in which a test build of TierPlan can fail on purpose, for the runs of its own update on
+// real engines (scripts/self-update-smoke.sh). This is the build with the tag selfupdatetest. No published binary is
+// built with it: scripts/release-tags-check.sh holds a release to that.
 package faults
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing/fstest"
 	"time"
 )
 
-var (
-	// Server is the fault of the server, set with -ldflags -X.
-	Server = ""
+// Server is the fault of this build's server, set with -ldflags -X: empty for none, else "exit" (applies one more
+// migration and ends), "slow" (takes SlowFor over one more migration), "never_ready" or "sick" (the health command fails
+// once the server has said that it is ready).
+var Server = ""
 
-	ExitsAfterMigration, SlowMigration, NeverReady, Sick bool
-)
+// The faults of the server, as Server names them. They are variables so that tests can turn one on.
+var ExitsAfterMigration, SlowMigration, NeverReady, Sick bool
+
+func init() {
+	if err := choose(Server); err != nil {
+		panic(err)
+	}
+}
+
+// choose turns on the fault name and every other off. A name that is not known is an error, so that a build with a
+// spelling mistake does not pass for one without a fault.
+func choose(name string) error {
+	ExitsAfterMigration, SlowMigration, NeverReady, Sick = name == "exit", name == "slow", name == "never_ready", name == "sick"
+	switch name {
+	case "", "exit", "slow", "never_ready", "sick":
+		return nil
+	}
+	return fmt.Errorf("unknown test fault %q", name)
+}
 
 const (
-	HelperStopEnv = "TIERPLAN_SELFUPDATE_TEST_STOP"
-	ExtraVersion  = 99999
-	SlowFor       = 0
+	// ExtraVersion is the number of the one more migration, above every real one.
+	ExtraVersion = 99999
+	// SlowFor is how long the slow migration takes: longer than Docker needs to call the server unhealthy.
+	SlowFor = 100 * time.Second
+
+	extraName = "99999_selfupdate_test_fault.sql"
+	extraSQL  = `-- +goose Up
+CREATE TABLE selfupdate_test_fault (id INTEGER PRIMARY KEY, note TEXT NOT NULL);
+INSERT INTO selfupdate_test_fault (id, note) VALUES (1, 'one'), (2, 'two');
+`
 )
 
-var (
-	// Timer is how the slow migration waits.
-	Timer = time.After
-	hold  = func() {}
-)
+// Migrations are the migrations a server applies: the ones it was built with and, for a fault that needs a changed
+// schema, one more above them.
+func Migrations(built fs.FS) (fs.FS, error) {
+	if !ExitsAfterMigration && !SlowMigration {
+		return built, nil
+	}
+	all := fstest.MapFS{extraName: {Data: []byte(extraSQL)}}
+	names, err := fs.Glob(built, "*.sql")
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		data, err := fs.ReadFile(built, name)
+		if err != nil {
+			return nil, err
+		}
+		all[name] = &fstest.MapFile{Data: data}
+	}
+	return all, nil
+}
 
-func choose(string) error { return nil }
+// Timer is how the slow migration waits.
+var Timer = time.After
 
-func Migrations(fsys fs.FS) (fs.FS, error) { return fsys, nil }
+// Delay is what a slow migration waits. It does nothing in a build without that fault.
+func Delay(ctx context.Context) error {
+	if !SlowMigration {
+		return nil
+	}
+	slog.Warn("test fault: the migration is slow", "for", SlowFor)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-Timer(SlowFor):
+		return nil
+	}
+}
 
-func Delay(context.Context) error { return nil }
+// HelperStopEnv is the variable of the helper's container that says after which step it stops and waits to be killed:
+// the step, and after a colon which change of that step when it is not the first ("new_removed:2"). Only this build
+// reads it, and release-tags-check looks for its name in the binaries of a release.
+const HelperStopEnv = "TIERPLAN_SELFUPDATE_TEST_STOP"
 
-func HelperStop(string) func(string) error { return nil }
+// markerPrefix begins the name of the file that says that the helper of a container has stopped once.
+const markerPrefix = ".testfault-"
+
+// hold is where a stopped helper stays until it is killed.
+var hold = func() {
+	for {
+		time.Sleep(time.Hour)
+	}
+}
+
+// HelperStop is what an update helper is told after each of its steps, nil when its container names no step. At the
+// named change it writes a marker into dir, which is the exchange folder, and does not return. It does so once per
+// container: the same container started again finds the marker and goes on.
+func HelperStop(dir string) func(at string) error {
+	step, nth, counted := strings.Cut(os.Getenv(HelperStopEnv), ":")
+	n := 1
+	if counted {
+		var err error
+		if n, err = strconv.Atoi(nth); err != nil {
+			return nil
+		}
+	}
+	if step == "" || n < 1 {
+		return nil
+	}
+	seen := 0
+	return func(at string) error {
+		if at != "after "+step {
+			return nil
+		}
+		if seen++; seen != n {
+			return nil
+		}
+		// A container's host name is its short ID.
+		host, err := os.Hostname()
+		if err != nil {
+			return err
+		}
+		marker := filepath.Join(dir, markerPrefix+host)
+		if _, err := os.Stat(marker); err == nil {
+			return nil
+		}
+		if err := os.WriteFile(marker, []byte(step+"\n"), 0o600); err != nil {
+			return err
+		}
+		slog.Warn("test fault: the update helper stops here and waits to be killed", "step", step)
+		hold()
+		return nil
+	}
+}

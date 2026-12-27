@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/datadir"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -46,7 +47,7 @@ type Options struct {
 	beforeResult func()
 	// After, when set, is called after each write of the journal and before and after each change of a container or of
 	// the data. An error from it ends the run there, with nothing more done or written, as a crash would. It is for the
-	// tests.
+	// tests, and for a test build (faults.HelperStop).
 	After func(step string) error
 	// BootID names the run of the host that the helper is in. Empty means the kernel's own.
 	BootID string
@@ -118,6 +119,10 @@ func Run(ctx context.Context, o Options) (err error) {
 	o.Timing = o.Timing.withDefaults()
 	if o.BootID == "" {
 		o.BootID = bootID()
+	}
+	// A test build can be told to stop after a step and wait to be killed. No published binary can (faults).
+	if o.After == nil {
+		o.After = faults.HelperStop(filepath.Dir(o.Folder.Path(selfupdatewire.PlanFile)))
 	}
 	r := &run{Options: o}
 
