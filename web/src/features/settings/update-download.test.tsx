@@ -734,7 +734,10 @@ describe("a failed download", () => {
   it.each([
     ["the connection dropped", dropped],
     // D-WR-02: a proxy can word its timeout as a problem, which is not TierPlan's refusal.
-    ["a proxy words its timeout as a problem", answer({ title: "Gateway Timeout", status: 504 }, 504)],
+    [
+      "a proxy words its timeout as a problem",
+      answer({ title: "Gateway Timeout", status: 504 }, 504),
+    ],
   ])("is not claimed when %s", async (_name, got) => {
     await open();
     startAnswer = got;
