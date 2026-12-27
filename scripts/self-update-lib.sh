@@ -263,8 +263,9 @@ settings() {
 same_settings() {
   inspect "$1" | settings >"${WORK}/after.json" || return 1
   local differ
+  # It runs inside check's "if", where set -e is off: a comparison that fails has to say so itself.
   differ="$(jq -rn --slurpfile a "${WORK}/before.json" --slurpfile b "${WORK}/after.json" \
-    '[($a[0] | keys[]) | select($a[0][.] != $b[0][.])] | join(" ")')"
+    '[($a[0] | keys[]) | select($a[0][.] != $b[0][.])] | join(" ")')" || return 1
   [ -z "${differ}" ] || {
     echo "  differs: ${differ}"
     return 1

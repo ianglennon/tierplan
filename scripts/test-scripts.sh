@@ -2315,6 +2315,38 @@ ci_lint_job_installs_e2e() {
 }
 expect pass "the CI lint job installs the browser tests' packages" ci_lint_job_installs_e2e
 
+# --- The smoke targets and their shared functions (52 review E-WR-06, E-IN-04) ---
+# An interrupted run removes the images it built. docker and go are stubs, and go sends the recipe's
+# shell the signal that stops a run.
+interrupt_bin="${scratch}/interrupt-bin"
+mkdir -p "${interrupt_bin}"
+printf '#!/bin/sh\necho "$*" >>"${STUB_CALLS}"\n' >"${interrupt_bin}/docker"
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' >"${interrupt_bin}/go"
+chmod +x "${interrupt_bin}/docker" "${interrupt_bin}/go"
+interrupted() { # TARGET
+  : >"${scratch}/interrupt-calls"
+  env PATH="${interrupt_bin}:${PATH}" STUB_CALLS="${scratch}/interrupt-calls" SELF_UPDATE_DOCKER=false \
+    sh -c "$(mk -o web -o web-sbom "$1" WEB_SBOM=LICENSE SELF_UPDATE_DIST="${scratch}/interrupt-dist")"
+}
+own_images_removed() { # COUNT
+  [ "$(grep -cE '^rmi tierplan-selfupdate:[a-z]+-[0-9]+$' "${scratch}/interrupt-calls")" = "$1" ] &&
+    [ "$(grep -c . "${scratch}/interrupt-calls")" = "$1" ]
+}
+expect fail "self-update-smoke-interrupted" interrupted self-update-smoke
+expect pass "self-update-smoke-interrupted removes its six images" own_images_removed 6
+expect fail "self-update-route-smoke-interrupted" interrupted self-update-route-smoke
+expect pass "self-update-route-smoke-interrupted removes its three images" own_images_removed 3
+# A comparison that cannot be made is no pass.
+same_settings_of() { # WORK
+  bash -c 'set -euo pipefail; . scripts/self-update-lib.sh; WORK="$1"
+    inspect() { echo "{}"; }; settings() { cat; }
+    if same_settings x; then exit 0; else exit 1; fi' sh "$1"
+}
+mkdir -p "${scratch}/same" "${scratch}/unread"
+echo '{}' >"${scratch}/same/before.json"
+expect pass "self-update-same-settings" same_settings_of "${scratch}/same"
+expect fail "self-update-same-settings-without-before" same_settings_of "${scratch}/unread"
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

@@ -895,9 +895,11 @@ manual-steps-smoke:
 SELF_UPDATE_DIST := .devdata/dist-selfupdate
 SELF_UPDATE_FAULTS := github.com/ianglennon/tierplan/internal/selfupdate/faults
 # Shell text for the two targets below: the tags of this run (tierplan-selfupdate:NAME-PID, removed at
-# the end for every NAME of $$images) and build NAME VERSION TAGS FAULT, which builds one of them.
+# the end for every NAME of $$images) and build NAME VERSION TAGS FAULT, which builds one of them. The
+# shell is dash, which runs no EXIT trap when a signal ends it, so an interrupt has to exit of itself.
 define SELF_UPDATE_BUILD
 set -e; tag=tierplan-selfupdate; run=$$$$; dist=$(SELF_UPDATE_DIST); \
+trap 'exit 130' INT TERM HUP; \
 trap 'for i in '"$$images"'; do docker rmi "tierplan-selfupdate:$$i-'"$$run"'" >/dev/null 2>&1 || true; done' EXIT; \
 mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp $(WEB_SBOM) "$$dist/build/sbom/tierplan-web.spdx.json"; cp LICENSE NOTICE "$$dist/"; \
 build() { \
