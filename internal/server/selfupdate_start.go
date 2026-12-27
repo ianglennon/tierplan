@@ -14,6 +14,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // updatePart is what a server that starts has to do about an update, which the files of the update folder alone say.
@@ -152,7 +153,7 @@ func (w *updateWatch) tell(ctx context.Context, st updateStart) {
 		}
 	}
 	if st.withdrawn != nil {
-		if err := w.withdraw(ctx, *st.withdrawn); err != nil {
+		if err := w.withdraw(ctx, st.plan, *st.withdrawn); err != nil {
 			w.log.Error("could not record that no update helper started; the next start tries again",
 				"update", st.withdrawn.UpdateID, "error", err)
 			return
@@ -164,8 +165,8 @@ func (w *updateWatch) tell(ctx context.Context, st updateStart) {
 }
 
 // withdraw writes the result of a plan that no helper claimed, and tells it. A result of an earlier update in its place
-// has been told before this.
-func (w *updateWatch) withdraw(ctx context.Context, res selfupdatewire.Result) error {
+// has been told before this. A helper that was made and never started is removed; one that runs finds the server's claim.
+func (w *updateWatch) withdraw(ctx context.Context, plan selfupdatewire.Plan, res selfupdatewire.Result) error {
 	f := w.starter.folder
 	won, err := f.WriteFirstResult(res)
 	if err != nil {
@@ -182,7 +183,20 @@ func (w *updateWatch) withdraw(ctx context.Context, res selfupdatewire.Result) e
 		stands = res
 	}
 	w.log.Warn("no update helper started, so the update is withdrawn: nothing was changed", "update", res.UpdateID)
+	if err := w.removeHelper(ctx, plan); err != nil {
+		w.log.Warn("the update helper's container could not be removed", "container", updatehelper.NamePrefix+plan.UpdateID, "error", err)
+	}
 	return outcome.Deliver(ctx, w.deps, stands)
+}
+
+func (w *updateWatch) removeHelper(ctx context.Context, plan selfupdatewire.Plan) error {
+	engine, err := w.docker()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	return launch.Remove(ctx, engine, plan)
 }
 
 // settle ends an update whose process ended before its plan was written (D-69).

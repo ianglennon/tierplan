@@ -7,6 +7,7 @@ import (
 	"context"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -25,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/updatehelper"
@@ -314,6 +316,50 @@ func TestStartRole(t *testing.T) {
 			t.Error("the server wrote a result beside the helper's claim")
 		}
 	})
+}
+
+// A server that died between making the helper and starting it leaves a container that Docker never starts and that
+// TierPlan's own lists do not show (B-IN-03).
+func TestStartRemovesAHelperThatNeverStarted(t *testing.T) {
+	helper := func(image string) dockertest.FakeContainer {
+		labels := map[string]string{scanwire.RoleLabel: updatehelper.Role}
+		return dockertest.FakeContainer{
+			ID: strings.Repeat("cd", 32), Names: []string{"/" + updatehelper.NamePrefix + startPlan().UpdateID}, Image: image, ImageID: image,
+			State: "created", Labels: labels, Inspect: dockertest.FakeInspect{ImageID: image},
+		}
+	}
+	remove := "DELETE /containers/" + strings.Repeat("cd", 32) + "?force=1"
+	for _, c := range []struct {
+		name   string
+		helper dockertest.FakeContainer
+		refuse bool
+		want   []string
+	}{
+		{"the helper", helper(oldImage), false, []string{remove}},
+		{"an engine that refuses", helper(oldImage), true, []string{remove}},
+		{"a container that only has the name", helper(newImage), false, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := dataDir(t)
+			writePlan(t, exchange.Open(dir))
+			fake := dockertest.NewFake(t, dockertest.FakeConfig{
+				Hostname: "node-1", Version: "29.1.0", Containers: []dockertest.FakeContainer{c.helper},
+				WriteFault: func(string, string) dockertest.Fault {
+					if c.refuse {
+						return dockertest.FaultStatus(http.StatusInternalServerError)
+					}
+					return dockertest.FaultNone
+				},
+			})
+			srv := buildOn(t, dir, fake)
+			if got := fake.Writes(); !slices.Equal(got, c.want) {
+				t.Errorf("the writes are %q, want %q", got, c.want)
+			}
+			if got := updateRows(t, srv); !slices.Equal(got, []string{audit.ActionUpdateFailed}) {
+				t.Errorf("the audit log holds %q, want the withdrawal", got)
+			}
+		})
+	}
 }
 
 // A second start writes nothing more.
