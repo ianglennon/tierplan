@@ -233,8 +233,11 @@ func (r *run) facts(ctx context.Context, at *standing) {
 	}
 }
 
-// markedName is the name the old server's container has while the new one has the server's.
-func (r *run) markedName() string { return r.plan.Server.Name + "-" + r.plan.UpdateID }
+// MarkedName is the name the old server's container has while the new one has the server's. The upgrade guide names
+// it, and a test holds the two together.
+func MarkedName(server, updateID string) string { return server + "-" + updateID }
+
+func (r *run) markedName() string { return MarkedName(r.plan.Server.Name, r.plan.UpdateID) }
 
 // hasNoPolicy says that the engine does not start the container again by itself.
 func hasNoPolicy(in container.InspectResponse) bool {

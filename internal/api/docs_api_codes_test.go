@@ -43,6 +43,7 @@ var apiErrorCodes = []struct {
 	{problemEnvironmentNotFound, http.StatusNotFound},
 	{problemJobNotFound, http.StatusNotFound},
 	{problemDraftChanged, http.StatusConflict},
+	{problemUpdateUnfinished, http.StatusConflict},
 	{problemConcurrentUnacknowledged, http.StatusConflict},
 	{problemOperationLocked, http.StatusConflict},
 	{problemJobRunning, http.StatusConflict},
@@ -51,6 +52,7 @@ var apiErrorCodes = []struct {
 	{problemTooManyDeploys, http.StatusTooManyRequests},
 	{problemTooManyStreams, http.StatusTooManyRequests},
 	{problemJobsUnavail, http.StatusServiceUnavailable},
+	{httpx.ProblemUpdating, http.StatusServiceUnavailable},
 	{problemCheckTimedOut, http.StatusGatewayTimeout},
 }
 
