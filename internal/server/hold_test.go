@@ -253,7 +253,19 @@ func (s *heldScene) letThrough(t *testing.T, srv *Server, ts *httptest.Server, r
 	return through, asked
 }
 
-// Every route that can change something is refused by a held server, one that is added later included (D-10, D-14).
+// undecided are the GET routes that nobody has said of whether they change something: they are in neither list.
+func undecided(srv *Server) []string {
+	var out []string
+	for _, route := range srv.router.Routes() {
+		if route.Method == http.MethodGet && !slices.Contains(changingReads, route.Path) && !slices.Contains(plainReads, route.Path) {
+			out = append(out, route.Path)
+		}
+	}
+	return out
+}
+
+// Every route that can change something is refused by a held server, one that is added later included (D-10, D-14). The
+// gate goes by the method, so of a new GET route somebody has to say what it does (B-IN-05).
 func TestHoldCoversEveryRoute(t *testing.T) {
 	s := newScene(t, "v0.5.1", nil)
 	srv := s.start(t)
@@ -265,10 +277,13 @@ func TestHoldCoversEveryRoute(t *testing.T) {
 			gets = append(gets, route.Path)
 		}
 	}
-	for _, read := range changingReads {
+	for _, read := range slices.Concat(changingReads, plainReads) {
 		if !slices.Contains(gets, read) {
 			t.Errorf("%s is no registered GET route", read)
 		}
+	}
+	if got := undecided(srv); len(got) != 0 {
+		t.Errorf("these GET routes are neither in changingReads nor in plainReads; look at what each does and decide:\n%s", strings.Join(got, "\n"))
 	}
 
 	through, asked := s.letThrough(t, srv, ts, changingReads)
@@ -282,6 +297,9 @@ func TestHoldCoversEveryRoute(t *testing.T) {
 	// A route that changes something and that the gate does not know is seen.
 	const unnamed = "/x-test-changes"
 	srv.router.Exempt(http.MethodGet, unnamed, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	if got := undecided(srv); !slices.Equal(got, []string{unnamed}) {
+		t.Errorf("undecided = %q, want the new route", got)
+	}
 	through, _ = s.letThrough(t, srv, ts, append([]string{unnamed}, changingReads...))
 	if want := []string{"GET " + unnamed + " 202"}; !slices.Equal(through, want) {
 		t.Errorf("with a route the gate does not know, the walk found %q, want %q", through, want)
