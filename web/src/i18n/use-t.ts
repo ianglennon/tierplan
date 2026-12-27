@@ -4,9 +4,19 @@
 import { useTranslation } from "react-i18next";
 
 import i18n, { resources } from "@/i18n";
-import { usePaused } from "@/lib/updating";
+import { isPaused, usePaused } from "@/lib/updating";
 
 type Options = Record<string, unknown>;
+
+// The general failures, which forms draw inside themselves. They are known by their English words,
+// so a new form's sentence is covered without being listed here.
+const GENERAL =
+  /check the TierPlan logs if it keeps happening\.$|^Something went wrong\. Try again\.$/;
+
+function isGeneralFailure(key: string): boolean {
+  const words: unknown = i18n.getResource("en", key.split(".")[0] ?? "", key);
+  return typeof words === "string" && GENERAL.test(words);
+}
 
 // useT returns a translate function that finds the namespace from the first
 // segment of the key: "auth.login.error" is read from auth.json, and
@@ -15,11 +25,12 @@ type Options = Record<string, unknown>;
 // has to say which file it lives in twice.
 export function useT(): (key: string, options?: Options) => string {
   const { t } = useTranslation(Object.keys(resources.en));
-  const paused = usePaused();
+  // Draws the caller again when the pause begins and ends.
+  usePaused();
   return (key, options) => {
-    // The general failure, which forms draw inside themselves: while TierPlan is updated the reason
-    // is known, and it is said instead (D-44).
-    const name = paused && key === "common.mutationFailed" ? "common.updating.toast" : key;
+    // While TierPlan is updated the reason for a general failure is known, and it is said instead
+    // (D-44). The pause is read at the call: a handler may be older than the answer that began it.
+    const name = isPaused() && isGeneralFailure(key) ? "common.updating.toast" : key;
     return String(t(name, { ...options, ns: name.split(".")[0] }));
   };
 }
