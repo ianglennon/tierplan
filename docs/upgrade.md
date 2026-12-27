@@ -729,11 +729,17 @@ or of the host. Give it time:
   become ready
 - it is then watched for 30 seconds
 - going back to the old version can take 3 minutes more
+- when Docker itself was away meanwhile, the helper waits for it, and goes on within about 5 minutes
+  after Docker is back
 
 For a database under 1 GB, wait 15 minutes. While TierPlan answers in the browser, leave the
 containers as they are. It looks after the helper itself. When the helper gives no sign and cannot be
 started again for 10 minutes, TierPlan
 [ends the update itself](#tierplan-ended-the-update-itself).
+
+If changes stay paused for longer, look at TierPlan's log with `docker logs`. When it says `a file of the
+update cannot be read`, the data volume is damaged and neither of the two goes on:
+[go back by hand](#go-back-by-hand).
 
 ### Look
 

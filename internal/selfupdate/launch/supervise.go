@@ -59,6 +59,9 @@ type Supervisor struct {
 	// Log receives what the server does about the helper. Nil means slog.Default().
 	Log *slog.Logger
 
+	// unreadable is the wait beside a file that cannot be read. Only Check uses it.
+	unreadable Unreadable
+
 	// mu guards everything below.
 	mu       sync.Mutex
 	lastLook time.Time
@@ -95,7 +98,8 @@ func (s *Supervisor) helperName() string { return updatehelper.NamePrefix + s.Pl
 // given no sign for BeatLimit is restarted. With a result in the folder there is nothing more to do. An error is what
 // kept it from looking or from bringing the helper back; the caller logs it and looks again.
 func (s *Supervisor) Check(ctx context.Context) error {
-	s.passTime()
+	gap := s.passTime()
+	s.unreadable.Look(gap, s.Folder, s.log())
 	res, there, err := s.Folder.ReadResult()
 	if err == nil && there && res.UpdateID == s.Plan.UpdateID {
 		s.end()
@@ -112,17 +116,54 @@ func (s *Supervisor) Check(ctx context.Context) error {
 	return s.tend(ctx)
 }
 
-// passTime counts the time since the look before this one. A look can take as long as a call of the engine may.
-func (s *Supervisor) passTime() {
+// Unreadable is how long a server that waits for the helper cannot read a file that the helper asks before each change.
+// The helper waits beside such a file and gives its signs, so it is not lost, and neither of the two goes on (D-74).
+type Unreadable struct {
+	file   string
+	lasted time.Duration
+	told   bool
+}
+
+// Look counts gap, the time since the look before, and says once in the log which file it is when that has lasted for
+// LostAfter. Nothing is done about the file: a person decides.
+func (u *Unreadable) Look(gap time.Duration, f *exchange.Folder, log *slog.Logger) {
+	name, err := "", error(nil)
+	if _, _, err = f.ReadResult(); err != nil {
+		name = selfupdatewire.ResultFile
+	} else if _, _, err = f.ReadClaim(); err != nil {
+		name = selfupdatewire.ClaimFile
+	} else if _, _, err = f.ReadPlan(); err != nil {
+		name = selfupdatewire.PlanFile
+	}
+	switch {
+	case name == "" || name != u.file:
+		*u = Unreadable{file: name}
+		return
+	case u.told:
+		return
+	}
+	if u.lasted += gap; u.lasted >= LostAfter {
+		u.told = true
+		log.Error("a file of the update cannot be read, so the update does not go on and changes stay paused",
+			"file", f.Path(name), "error", err, "guide", guide)
+	}
+}
+
+// passTime counts the time since the look before this one, and returns it. A look can take as long as a call of the
+// engine may.
+func (s *Supervisor) passTime() time.Duration {
 	now := s.clock().Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var counted time.Duration
 	if !s.lastLook.IsZero() {
 		gap := max(0, now.Sub(s.lastLook))
-		s.silent += min(gap, SuperviseEvery+callTimeout)
+		counted = min(gap, SuperviseEvery+callTimeout)
+		s.silent += counted
 		s.quiet += min(gap, SuperviseEvery)
 	}
 	s.lastLook = now
+	return counted
 }
 
 // journal is the journal of this update, the zero value when there is none. ok is false when it cannot be read.
@@ -310,8 +351,7 @@ func (s *Supervisor) awaitQuiet(ctx context.Context) error {
 
 // GivePolicyBack gives the server's container its restart policy again when this server runs in the old one or in the
 // one the helper made: the helper takes it before it stops either, and a server without one stays down after a reboot.
-// When the engine refuses,
-// the log has the command that does it. It is not for an update that ended as updated.
+// When the engine refuses, the log has the command that does it. It is not for an update that ended as updated.
 func (s *Supervisor) GivePolicyBack(ctx context.Context) {
 	p := s.Plan.Server.RestartPolicy
 	j, _ := s.journal()

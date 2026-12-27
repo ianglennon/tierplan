@@ -169,6 +169,7 @@ type updateWatch struct {
 	unreadPlan struct {
 		lastLook, beat time.Time
 		silent         time.Duration
+		unreadable     launch.Unreadable
 	}
 }
 
@@ -341,10 +342,14 @@ func (w *updateWatch) lookWithoutPlan(ctx context.Context) {
 
 	wait := &w.unreadPlan
 	now := w.clock.Now()
+	var gap time.Duration
 	if !wait.lastLook.IsZero() {
-		wait.silent += min(max(0, now.Sub(wait.lastLook)), launch.SuperviseEvery+lookTimeout)
+		gap = min(max(0, now.Sub(wait.lastLook)), launch.SuperviseEvery+lookTimeout)
 	}
 	wait.lastLook = now
+	wait.silent += gap
+	// A helper that lives cannot read the plan either, and waits.
+	wait.unreadable.Look(gap, f, w.log)
 	if journaled && !journal.BeatAt.Equal(wait.beat) {
 		wait.beat, wait.silent = journal.BeatAt, 0
 	}

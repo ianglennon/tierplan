@@ -6,6 +6,7 @@ package launch
 import (
 	"encoding/json"
 	"log/slog"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -397,6 +398,57 @@ func TestSuperviseLost(t *testing.T) {
 			t.Errorf("started %d times, want it started again and again", starts)
 		}
 	})
+}
+
+// A helper that lives waits beside a file it cannot read and gives its signs, so it is never lost. A person has to be told
+// (B-IN-04).
+func TestSuperviseTellsOfAFileThatStaysUnreadable(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{selfupdatewire.ResultFile, selfupdatewire.ClaimFile} {
+		t.Run(name, func(t *testing.T) {
+			s := newSuperScene(t, nil, oldServer("tierplan", "running"), helperIn("running"))
+			beats := 0
+			look := func(n int) {
+				for range n {
+					beats++
+					s.journal(selfupdatewire.StepStopped, "", created.Add(time.Duration(beats)*time.Second))
+					s.look()
+				}
+			}
+			told := func() []map[string]any { return s.logs.entries(t, "a file of the update cannot be read") }
+			damage := func() {
+				if err := os.WriteFile(s.folder.Path(name), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			look(1)
+			damage()
+			look(looksToLost - 1)
+			if got := told(); len(got) != 0 {
+				t.Fatalf("told before LostAfter: %v", got)
+			}
+			// A file that can be read again starts the time again.
+			if err := os.Remove(s.folder.Path(name)); err != nil {
+				t.Fatal(err)
+			}
+			look(1)
+			damage()
+			look(looksToLost - 1)
+			if got := told(); len(got) != 0 {
+				t.Fatalf("the time did not start again: %v", got)
+			}
+			look(3)
+			got := told()
+			if len(got) != 1 || got[0]["level"] != "ERROR" || got[0]["file"] != s.folder.Path(name) || got[0]["guide"] != guide {
+				t.Errorf("told %v, want one error with the file and the guide", got)
+			}
+			if s.sup.Lost() {
+				t.Error("the helper gives signs and counts as lost")
+			}
+			s.wantWrites()
+		})
+	}
 }
 
 // Two servers that look at the same time make one container: the engine gives a name once.
