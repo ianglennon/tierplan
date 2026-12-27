@@ -51,11 +51,13 @@ func WithoutReleaseScheduler() Option {
 func buildReleases(st *store.Store, inst *instance.Instance, dataDir string, o ReleaseCheckOptions, log *slog.Logger) *release.Service {
 	info := buildinfo.Get()
 	enabled := func() bool { return inst.ReleaseCheckEnabled() && (o.Enabled == nil || o.Enabled()) }
-	return release.New(release.Options{
+	s := release.New(release.Options{
 		Store: st, DataDir: dataDir, Version: info.Version, SourceURL: info.SourceURL,
 		Enabled: enabled, Transport: o.Transport, EmbeddedRoot: o.EmbeddedRoot, Clock: o.Clock,
 		Log: log, Ended: o.Ended,
 	})
+	testReleases(s, log) // nothing, but in a build with the tag selfupdatetest
+	return s
 }
 
 // Releases is the server's check for new TierPlan releases, for tests.

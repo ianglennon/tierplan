@@ -2146,25 +2146,29 @@ if ! grep -qE '^[[:space:]]+sort: asc' <<<"${changelog_block}"; then
 fi
 
 # --- release-tags-check: no published binary is a test build (D-56) ---
-# Three tiny Go programs: a plain one, one built with the tag, and one without the tag that names the
-# helper's test variable all the same. The last input is no Go binary.
+# Four tiny Go programs: a plain one, one built with the tag, and two without the tag that name the
+# helper's test variable or the file of test releases all the same. The last input is no Go binary.
 tags_dir="${scratch}/release-tags"
-mkdir -p "${tags_dir}/plain" "${tags_dir}/seam"
-for program in plain seam; do
+mkdir -p "${tags_dir}/plain" "${tags_dir}/seam" "${tags_dir}/releases"
+for program in plain seam releases; do
   printf 'module example.invalid/%s\n\ngo 1.26\n' "${program}" >"${tags_dir}/${program}/go.mod"
 done
 printf 'package main\n\nfunc main() { println("ordinary") }\n' >"${tags_dir}/plain/main.go"
 printf 'package main\n\nfunc main() { println("TIERPLAN_SELFUPDATE_TEST_STOP") }\n' >"${tags_dir}/seam/main.go"
+printf 'package main\n\nfunc main() { println("/selfupdatetest/releases.json") }\n' >"${tags_dir}/releases/main.go"
 tags_build() { (cd "${tags_dir}/$1" && CGO_ENABLED=0 GOWORK=off GOFLAGS= go build -trimpath -ldflags '-s -w' "${@:3}" -o "../$2" .); }
 expect pass "release-tags-build-plain" tags_build plain plain-bin
 expect pass "release-tags-build-tagged" tags_build plain tagged-bin -tags=netgo,selfupdatetest
 expect pass "release-tags-build-seam" tags_build seam seam-bin
+expect pass "release-tags-build-releases" tags_build releases releases-bin
 printf 'not a binary\n' >"${tags_dir}/text-bin"
 expect pass "release-tags-check-plain" scripts/release-tags-check.sh "${tags_dir}/plain-bin"
 expect fail "release-tags-check-tagged" scripts/release-tags-check.sh "${tags_dir}/plain-bin" "${tags_dir}/tagged-bin"
 expect_out "release-tags-check-tagged names the binary" "tagged-bin was built with the tag selfupdatetest"
 expect fail "release-tags-check-seam" scripts/release-tags-check.sh "${tags_dir}/seam-bin"
 expect_out "release-tags-check-seam says so" "seam-bin holds TIERPLAN_SELFUPDATE_TEST_STOP"
+expect fail "release-tags-check-releases" scripts/release-tags-check.sh "${tags_dir}/releases-bin"
+expect_out "release-tags-check-releases says so" "releases-bin holds /selfupdatetest/releases.json"
 expect fail "release-tags-check-no-go-binary" scripts/release-tags-check.sh "${tags_dir}/text-bin"
 expect_out "release-tags-check-no-go-binary says so" "text-bin: no build information"
 expect fail "release-tags-check-missing" scripts/release-tags-check.sh "${tags_dir}/nothing"

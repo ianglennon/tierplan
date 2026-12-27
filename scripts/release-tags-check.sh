@@ -2,12 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 The TierPlan Authors
 #
-# Proves that a binary is no test build (52-21, D-56): the tag selfupdatetest builds in ways for
-# TierPlan to fail on purpose (internal/selfupdate/faults), which no published binary may hold. For
-# each binary given it fails when
+# Proves that a binary is no test build (52-21, 52-28, D-56): the tag selfupdatetest builds in ways
+# for TierPlan to fail on purpose (internal/selfupdate/faults) and to take releases from a file
+# (internal/server/releases_tagged.go), which no published binary may hold. For each binary given it
+# fails when
 #   - no build information can be read from it, so that nothing is known of it,
 #   - a -tags line of its build information names selfupdatetest, or
-#   - it holds the name of the variable that stops the update helper.
+#   - it holds the name of the variable that stops the update helper, or
+#   - it holds the path of the file of test releases.
 # make release-check runs it on the binaries that goreleaser built.
 #
 # Usage: scripts/release-tags-check.sh BINARY...
@@ -16,6 +18,7 @@ set -euo pipefail
 
 TAG=selfupdatetest
 VARIABLE=TIERPLAN_SELFUPDATE_TEST_STOP
+RELEASES=/selfupdatetest/releases.json
 
 if [ "$#" -eq 0 ]; then
   echo "usage: $0 BINARY..." >&2
@@ -45,6 +48,9 @@ for binary in "$@"; do
   fi
   if grep -qaF "${VARIABLE}" "${binary}"; then
     problem "${binary} holds ${VARIABLE}, the variable of a test build"
+  fi
+  if grep -qaF "${RELEASES}" "${binary}"; then
+    problem "${binary} holds ${RELEASES}, the release file of a test build"
   fi
 done
 
