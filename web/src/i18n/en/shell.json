@@ -81,7 +81,11 @@
       "bellCount_other": "Warnings, {{count}} items",
       "bellCountAndRelease_one": "Warnings, {{count}} item, and a new TierPlan release",
       "bellCountAndRelease_other": "Warnings, {{count}} items, and a new TierPlan release",
+      "bellCountAndUpdate_one": "Warnings, {{count}} item, and a TierPlan update notice",
+      "bellCountAndUpdate_other": "Warnings, {{count}} items, and a TierPlan update notice",
       "noticeOnly": "Notices, a new TierPlan release",
+      "noticeUpdate": "Notices, TierPlan was updated",
+      "noticeUpdateAndRelease": "Notices, TierPlan was updated and a new release is available",
       "noticesTitle": "Notices",
       "empty": "No warnings",
       "keyBackup": {

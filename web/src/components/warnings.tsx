@@ -25,6 +25,7 @@ import {
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Skeleton } from "@/components/ui/skeleton";
+import { UpdateOutcomeItem, updateSeverity } from "@/components/update-outcome-item";
 import { TokensDialog } from "@/features/account/tokens-dialog";
 import { InstallDialog } from "@/features/environments/install-dialog";
 import { ReasonText } from "@/features/environments/reason-text";
@@ -176,6 +177,14 @@ type Entry =
   | { kind: "ingress"; key: string; severity: "warning"; since?: string; w: Warning }
   | { kind: "vulnDbStale"; key: string; severity: "error" | "warning"; since?: string; w: Warning }
   | { kind: "env"; key: string; severity: EnvWarning["severity"]; since?: string; w: EnvWarning }
+  | {
+      kind: "update_outcome";
+      key: string;
+      // A good update is information, every other end of one a warning (D-40).
+      severity: "warning" | "info";
+      since?: string;
+      update: NonNullable<Warning["update"]>;
+    }
   | { kind: "release"; key: string; severity: "info"; since?: string; version: string }
   | {
       kind: "tokenExpiry";
@@ -303,6 +312,7 @@ export function bellEntries(
     ingress?: Warning[];
     vulnDb?: Warning[];
     tokens?: TokenWarning[];
+    updateOutcome?: Warning[];
     release?: Warning[];
   },
   now: number = Date.now(),
@@ -557,6 +567,19 @@ export function bellEntries(
   }
   if (instance.keyBackup)
     entries.push({ kind: "keyBackup", key: "key_backup", severity: "warning" });
+  // How the last update of TierPlan ended, dated by when it did. The server lists at most one, and a
+  // success goes before the release, which stays last.
+  for (const { update } of instance.updateOutcome ?? []) {
+    if (!update) continue;
+    entries.push({
+      kind: "update_outcome",
+      // An entry of its own per update, so that a button never passes to a newer one.
+      key: `update_outcome:${update.updateId}`,
+      severity: updateSeverity(update),
+      since: update.finishedAt,
+      update,
+    });
+  }
   for (const w of instance.release ?? []) {
     const version = w.release?.version;
     if (version) entries.push({ kind: "release", key: w.id, severity: "info", version });
@@ -1896,8 +1919,9 @@ function EnvEntry({ w, close, finishSetup, canFinishSetup }: { w: EnvWarning } &
 // "Warnings" popover that lists it (D-59). It merges the instance warnings (an
 // admin's), the reverse proxy problems and the environment problems of every
 // environment the caller may read (D-39). The data-not-persisted warning has its own
-// banner, so it is not repeated here. A newer release is listed last and is not counted
-// beside anything that is wrong; alone, it has a neutral badge and the popover is "Notices".
+// banner, so it is not repeated here. A newer release is listed last, and a good update of
+// TierPlan before it: neither is counted beside anything that is wrong; alone, they have a
+// neutral badge and the popover is "Notices".
 export function HealthBell() {
   const t = useT();
   const queryClient = useQueryClient();
@@ -1916,6 +1940,7 @@ export function HealthBell() {
   const [tokensOpen, setTokensOpen] = useState(false);
   const bell = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const popover = useRef<HTMLDivElement>(null);
 
   const keyBackup = items.some((w) => w.id === "key_backup");
   const proxyItems = items.filter((w) => proxyCopy(w.id) !== undefined);
@@ -1925,6 +1950,7 @@ export function HealthBell() {
   const httpsItems = items.filter((w) => HTTPS_ORDER.some((id) => id === w.id));
   const ingressItems = items.filter((w) => INGRESS_ORDER.some((id) => id === w.id));
   const vulnDbItems = items.filter((w) => w.id === "vuln_db_stale");
+  const updateOutcome = items.filter((w) => w.id === "update_outcome");
   const releaseItems = items.filter((w) => w.id === "release_available");
   const now = useNow();
   const entries = bellEntries(
@@ -1940,6 +1966,7 @@ export function HealthBell() {
       ingress: ingressItems,
       vulnDb: vulnDbItems,
       tokens: tokenItems,
+      updateOutcome,
       release: releaseItems,
     },
     now,
@@ -1960,10 +1987,19 @@ export function HealthBell() {
   const faults = listedEntries.length - notices;
   const count = faults > 0 ? faults : notices;
   const noticesOnly = faults === 0 && notices > 0;
+  // The names say which notices there are: a good update of TierPlan, a newer release or both.
+  const updated = listedEntries.some((e) => e.kind === "update_outcome" && e.severity === "info");
+  const release = listedEntries.some((e) => e.kind === "release");
   let bellName = t("shell.warnings.bell");
-  if (noticesOnly) bellName = t("shell.warnings.noticeOnly");
-  else if (notices > 0) bellName = t("shell.warnings.bellCountAndRelease", { count: faults });
-  else if (faults > 0) bellName = t("shell.warnings.bellCount", { count: faults });
+  if (noticesOnly) {
+    if (!updated) bellName = t("shell.warnings.noticeOnly");
+    else if (release) bellName = t("shell.warnings.noticeUpdateAndRelease");
+    else bellName = t("shell.warnings.noticeUpdate");
+  } else if (faults > 0) {
+    if (updated) bellName = t("shell.warnings.bellCountAndUpdate", { count: faults });
+    else if (release) bellName = t("shell.warnings.bellCountAndRelease", { count: faults });
+    else bellName = t("shell.warnings.bellCount", { count: faults });
+  }
 
   async function acknowledge() {
     setAcknowledging(true);
@@ -1992,6 +2028,12 @@ export function HealthBell() {
     setOpen(false);
     setTokensOpen(true);
   }
+
+  // A link to About takes the focus there, unless it opens another tab or window.
+  const closeForAbout = (sameTab: boolean) => {
+    leaving.current = sameTab;
+    setOpen(false);
+  };
 
   const actions: ItemActionsProps = {
     close: () => setOpen(false),
@@ -2027,6 +2069,7 @@ export function HealthBell() {
           </Button>
         </PopoverTrigger>
         <PopoverContent
+          ref={popover}
           align="end"
           className="w-80"
           onCloseAutoFocus={(event) => {
@@ -2069,10 +2112,16 @@ export function HealthBell() {
                         <ReleaseEntry
                           key={entry.key}
                           version={entry.version}
-                          close={(sameTab) => {
-                            leaving.current = sameTab;
-                            actions.close();
-                          }}
+                          close={closeForAbout}
+                        />
+                      );
+                    case "update_outcome":
+                      return (
+                        <UpdateOutcomeItem
+                          key={entry.key}
+                          update={entry.update}
+                          close={closeForAbout}
+                          onDismissed={() => popover.current?.focus()}
                         />
                       );
                     case "tokenExpiry":
