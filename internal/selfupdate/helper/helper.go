@@ -22,7 +22,6 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
-	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // Options are what Run works with.
@@ -130,6 +129,10 @@ func (r *run) carryOut(ctx context.Context) error {
 	}
 	if there && res.UpdateID == plan.UpdateID {
 		r.Log.Info("the update has ended already", "outcome", res.Outcome)
+		// The journal goes on from where it stood, so that the helper's signs do not empty it.
+		if j, there, err := o.Folder.ReadJournal(); err == nil && there && j.UpdateID == plan.UpdateID {
+			r.journal = j
+		}
 		return r.finish(ctx, res.Outcome == selfupdatewire.OutcomeUpdated)
 	}
 
@@ -223,46 +226,6 @@ func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupd
 		return fmt.Errorf("write the result of the failed update: %w", err)
 	}
 	return errors.Join(fmt.Errorf("the update failed at %s (%s): %w", step, reason, cause), r.removeSelf(ctx))
-}
-
-// finish does what is left after a result: after a good update the old container goes, without its volumes, and in
-// every case the helper's own.
-func (r *run) finish(ctx context.Context, updated bool) error {
-	if updated {
-		err := r.change(ctx, callTimeout, func(ctx context.Context) error {
-			return r.Engine.ContainerRemove(ctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
-		})
-		if errors.Is(err, errEnded) || (ctx.Err() != nil && errors.Is(err, ctx.Err())) {
-			return err
-		}
-		if err != nil && !dockerx.IsNotFound(err) {
-			r.Log.Warn("the update worked, but the old container could not be removed",
-				"container", r.plan.Server.Name+"-"+r.plan.UpdateID, "error", err)
-		}
-	}
-	return r.removeSelf(ctx)
-}
-
-// removeSelf removes the helper's own container, which is the last thing it does. Its name carries the update's ID;
-// a container of that name without the helper's label is someone else's and stays.
-func (r *run) removeSelf(ctx context.Context) error {
-	cctx, cancel := bounded(ctx, callTimeout)
-	defer cancel()
-	own, err := r.Engine.ContainerOwnership(cctx, updatehelper.NamePrefix+r.plan.UpdateID)
-	switch {
-	case dockerx.IsNotFound(err):
-		return nil
-	case err != nil:
-		return fmt.Errorf("remove the helper: %w", err)
-	case !updatehelper.Is(own.Name, own.Labels):
-		r.Log.Warn("the container with the helper's name is not a helper and stays", "container", own.Name)
-		return nil
-	}
-	r.Log.Info("removing the helper")
-	if err := r.Engine.ContainerRemove(cctx, own.ID, dockerx.RemoveOptions{Force: true}); err != nil && !dockerx.IsNotFound(err) {
-		return fmt.Errorf("remove the helper: %w", err)
-	}
-	return nil
 }
 
 func (r *run) now() time.Time { return r.Clock.Now().UTC() }

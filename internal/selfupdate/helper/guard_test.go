@@ -47,7 +47,7 @@ var othersEnd = map[string]func(*scene){
 }
 
 // looks runs an update that nothing disturbs and names, for each time the helper asks whether the update is still its
-// own, what it is about to do: a write of the engine, or the writing of its result.
+// own, what it is about to do: a write of the engine, the writing of its result or the pruning of the snapshots.
 func looks(t *testing.T) []string {
 	t.Helper()
 	s := newScene(t, threeNetworks)
@@ -67,6 +67,11 @@ func looks(t *testing.T) []string {
 			names = append(names, "the result")
 			continue
 		}
+		// The one write without a look is the helper's own removal: what was looked at before it wrote nothing.
+		if n == len(all)-1 {
+			names = append(names, "the pruning")
+			continue
+		}
 		method, path, _ := strings.Cut(all[n], " ")
 		path, _, _ = strings.Cut(path, "?")
 		names = append(names, method+" "+path[strings.LastIndex(path, "/")+1:])
@@ -80,6 +85,11 @@ func looks(t *testing.T) []string {
 	if !slices.Equal(changed, want) || all[len(all)-1] != removeOwn || len(all) < 9 {
 		t.Fatalf("looks before the writes %v of %q", changed, all)
 	}
+	for _, once := range []string{"the result", "the pruning", "POST stop"} {
+		if i := slices.Index(names, once); i < 0 || slices.Contains(names[i+1:], once) {
+			t.Fatalf("want one look before %s: %q", once, names)
+		}
+	}
 	return names
 }
 
@@ -88,6 +98,7 @@ func TestGuardLooksBeforeEveryChange(t *testing.T) {
 		for name, end := range othersEnd {
 			t.Run(change+"/"+name, func(t *testing.T) {
 				s := newScene(t, threeNetworks)
+				snapshots := s.withData()
 				seen := 0
 				var sent, left []string
 				s.beforeLook = func() {
@@ -111,6 +122,9 @@ func TestGuardLooksBeforeEveryChange(t *testing.T) {
 				// The only result of the helper's is the one it had written before the server ended the update.
 				if res, there := s.result(); there && res.By == selfupdatewire.PartyHelper && res.Outcome != selfupdatewire.OutcomeUpdated {
 					t.Errorf("the helper wrote a result: %+v", res)
+				}
+				if change == "the pruning" && len(s.backups()) != len(snapshots)+len(otherFiles) {
+					t.Errorf("pruned all the same: %q", s.backups())
 				}
 				if change == "POST stop" && s.state(oldID) != "running" {
 					t.Errorf("the server was stopped all the same: %s", s.state(oldID))

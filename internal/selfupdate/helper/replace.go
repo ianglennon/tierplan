@@ -146,25 +146,7 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 		return r.fail(ctx, selfupdatewire.StepObserving, v.Reason, v.ExitCode, false, v.Cause)
 	}
 
-	if err := r.step(ctx, selfupdatewire.StepUpdated); err != nil {
-		return err
-	}
-	if err := r.look(ctx); err != nil {
-		return err
-	}
-	if r.beforeResult != nil {
-		r.beforeResult()
-	}
-	won, err := r.Folder.WriteFirstResult(r.result(selfupdatewire.OutcomeUpdated, selfupdatewire.StepUpdated, ""))
-	if err != nil {
-		return err
-	}
-	if !won {
-		r.Log.Warn("someone else has ended the update; the helper changes nothing more")
-		return r.removeSelf(ctx)
-	}
-	r.Log.Info("the update is final", "version", r.plan.To.Version)
-	return r.finish(ctx, true)
+	return r.makeFinal(ctx)
 }
 
 // oldContainer reads the container the plan names. errNotThePlans is that it is not there under its ID and name, or
