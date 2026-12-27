@@ -29,6 +29,7 @@ var questions = []question{
 	{"create", "POST", "/containers/create"},
 	{"start", "POST", "/containers/.tierplan-readiness-probe/start"},
 	{"stop", "POST", "/containers/.tierplan-readiness-probe/stop"},
+	{"restart", "POST", "/containers/.tierplan-readiness-probe/restart"},
 	{"rename", "POST", "/containers/.tierplan-readiness-probe/rename"},
 	{"update", "POST", "/containers/.tierplan-readiness-probe/update"},
 	{"exec", "POST", "/containers/.tierplan-readiness-probe/exec"},

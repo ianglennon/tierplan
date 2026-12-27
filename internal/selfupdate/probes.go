@@ -41,6 +41,8 @@ var helperCalls = []helperCall{
 	{"POST /containers/create", askCreate},
 	{"POST /containers/" + probeName + "/start", askAction(dockerx.VerbStart)},
 	{"POST /containers/" + probeName + "/stop", askAction(dockerx.VerbStop)},
+	// A server that waits for the helper restarts one that gives no sign.
+	{"POST /containers/" + probeName + "/restart", askAction(dockerx.VerbRestart)},
 	{"POST /containers/" + probeName + "/rename", func(ctx context.Context, cli *dockerx.Client) error {
 		return cli.ContainerRename(ctx, probeName, probeName)
 	}},
