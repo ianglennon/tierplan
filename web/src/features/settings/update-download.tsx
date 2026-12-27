@@ -301,7 +301,8 @@ export function DownloadButton({
     <Button
       key="download"
       type="button"
-      className={TOUCH}
+      // Its label names the version, which may be long: it wraps inside the button.
+      className="h-auto min-h-11 max-w-full shrink py-1 whitespace-normal wrap-anywhere md:min-h-8"
       aria-disabled={download.starting || undefined}
       onClick={() => void download.start()}
     >

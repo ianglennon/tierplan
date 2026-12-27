@@ -160,7 +160,7 @@ function Build() {
   return (
     <dl className="grid max-w-xl grid-cols-[8rem_1fr] gap-x-4 gap-y-2">
       <dt className="text-muted-foreground">{t("settings.about.version")}</dt>
-      <dd>{v.display}</dd>
+      <dd className="min-w-0 wrap-anywhere">{v.display}</dd>
       <dt className="text-muted-foreground">{t("settings.about.commit")}</dt>
       <dd className="min-w-0">
         {v.commit ? (

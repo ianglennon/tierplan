@@ -429,7 +429,7 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
       </DialogHeader>
       <div
         data-slot="update-body"
-        className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4"
+        className="-mx-4 flex min-h-0 flex-col gap-4 overflow-y-auto px-4 wrap-anywhere"
       >
         {stage === "noTarget" ? (
           <p>{t(`${KEY}.noTarget`)}</p>

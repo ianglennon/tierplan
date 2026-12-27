@@ -299,7 +299,9 @@ function Answer({
   return (
     <>
       <div className="flex flex-col gap-1">
-        <p className="font-semibold">{t(status.sentence.key, status.sentence.values)}</p>
+        <p className="font-semibold wrap-anywhere">
+          {t(status.sentence.key, status.sentence.values)}
+        </p>
         {status.detail ? <Detail detail={status.detail} /> : null}
       </div>
       <dl className="grid max-w-xl grid-cols-[8rem_1fr] gap-x-4 gap-y-2">

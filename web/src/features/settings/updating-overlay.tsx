@@ -306,7 +306,7 @@ function Waiting({ watched }: { watched: WatchedUpdate }) {
               <Button
                 ref={takeFocus}
                 type="button"
-                className="h-11 self-end md:h-8"
+                className="h-auto min-h-11 max-w-full shrink self-end py-1 whitespace-normal md:min-h-8"
                 onClick={words.button === "see" ? seeWhatHappened : signIn}
               >
                 {t(`${KEY}.${words.button === "see" ? "see" : "signIn"}`)}

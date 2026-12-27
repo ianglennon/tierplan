@@ -130,12 +130,12 @@ function Release({
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-x-4">
-        <h3>
+        <h3 className="max-w-full min-w-0">
           <CollapsibleTrigger asChild>
             <Button
               type="button"
               variant="ghost"
-              className="h-11 justify-start gap-2 px-2 text-sm font-semibold md:h-8"
+              className="h-auto min-h-11 max-w-full shrink justify-start gap-2 px-2 py-1 text-left text-sm font-semibold whitespace-normal wrap-anywhere md:min-h-8"
             >
               {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
               {t(`${KEY}.disclosure`, { version })}
