@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"io/fs"
 	"maps"
@@ -179,5 +180,54 @@ func TestCommandsWorkAfterAnUpdate(t *testing.T) {
 				t.Fatalf("%v = %v, stderr %q", c.args, err, errOut)
 			}
 		})
+	}
+}
+
+// planOnWrite has an update begin as soon as a command prints that its work is done.
+type planOnWrite struct {
+	t     *testing.T
+	dir   string
+	begun bool
+}
+
+func (w *planOnWrite) Write(p []byte) (int, error) {
+	if !w.begun {
+		w.begun = true
+		writeUpdatePlan(w.t, w.dir)
+	}
+	return len(p), nil
+}
+
+// A command that runs beside a server cannot keep an update from beginning, so it says when one has.
+func TestCommandsTellOfAnUpdateThatBeganMeanwhile(t *testing.T) {
+	a := newInstanceA(t)
+	const warning = "warning: an update of TierPlan began while this ran"
+	for _, c := range dataCommands(a) {
+		// audit verify only reads.
+		if !c.beside || c.path == "audit verify" {
+			continue
+		}
+		for _, update := range []bool{true, false} {
+			name := c.path
+			if !update {
+				name += " without an update"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := installedDir(t, a)
+				t.Setenv("TIERPLAN_DATA_DIR", dir)
+				out, errOut := &planOnWrite{t: t, dir: dir, begun: !update}, bytes.Buffer{}
+				root := newRoot()
+				root.SetIn(strings.NewReader(c.stdin))
+				root.SetOut(out)
+				root.SetErr(&errOut)
+				root.SetArgs(c.args)
+				if err := root.ExecuteContext(t.Context()); err != nil || !out.begun {
+					t.Fatalf("%v = %v, update begun %v, stderr %q", c.args, err, out.begun, errOut.String())
+				}
+				if got := strings.Contains(errOut.String(), warning); got != update {
+					t.Errorf("%v stderr = %q, want the warning: %v", c.args, errOut.String(), update)
+				}
+			})
+		}
 	}
 }

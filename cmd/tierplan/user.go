@@ -128,6 +128,14 @@ func openHostTools(cmd *cobra.Command, command string) (*hostTools, func(), erro
 	return &hostTools{ctx: ctx, cfg: cfg, store: st, audit: w, fail: fail}, func() { _ = st.Close() }, nil
 }
 
+// warnUpdateBegan says on stderr that an update began after RefuseUnfinished had let the command work beside a server:
+// if it goes back to the version before, what the command wrote goes with it. lost names that, and what to do about it.
+func warnUpdateBegan(cmd *cobra.Command, dataDir, lost string) {
+	if exchange.RefuseUnfinished(dataDir) != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "warning: an update of TierPlan began while this ran. If it goes back to the version before,", lost)
+	}
+}
+
 func runUserUnlock(cmd *cobra.Command, name string) error {
 	tools, closeTools, err := openHostTools(cmd, "user unlock")
 	if err != nil {
@@ -146,6 +154,7 @@ func runUserUnlock(cmd *cobra.Command, name string) error {
 		return tools.fail(err)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "unlocked %s\n", name)
+	warnUpdateBegan(cmd, tools.cfg.DataDir, "the account is locked again: run this again when the update has ended")
 	return nil
 }
 
@@ -200,8 +209,9 @@ func runUserResetPassword(cmd *cobra.Command, name string) error {
 	if inst.PublicURL() == "" {
 		// Without an address the link is only the part after it. Say where it goes.
 		fmt.Fprintf(cmd.OutOrStdout(), "Open it on your TierPlan address: %s\n", url)
-		return nil
+	} else {
+		fmt.Fprintln(cmd.OutOrStdout(), url)
 	}
-	fmt.Fprintln(cmd.OutOrStdout(), url)
+	warnUpdateBegan(cmd, tools.cfg.DataDir, "the link does not work: run this again when the update has ended")
 	return nil
 }

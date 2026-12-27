@@ -158,6 +158,7 @@ func runBackup(cmd *cobra.Command, out string, allowBroken bool) error {
 	if dest.path != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "backup written to %s (%d bytes)\n", dest.path, res.Size)
 	}
+	warnUpdateBegan(cmd, cfg.DataDir, "the audit log does not have this backup; its file is not affected")
 	return nil
 }
 
