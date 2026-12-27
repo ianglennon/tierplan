@@ -135,6 +135,9 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	d.plan = &plan
 	d.mu.Unlock()
 	if !d.o.Restart(d.Drive) {
+		d.mu.Lock()
+		d.plan = nil
+		d.mu.Unlock()
 		// The update is recorded, so its end is recorded too: the folder of an earlier one goes first.
 		err := d.folder.Clear()
 		if err == nil {
@@ -148,9 +151,15 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	return Started{UpdateID: plan.UpdateID, JobID: plan.JobID, GiveUpAfter: giveUpAfter(plan, d.o.ClaimLimit)}, nil
 }
 
-// Pending is the plan of the update that this driver has begun.
+// Pending is the plan of the update that this driver has begun. Drive writes the plan's file only after the server has
+// closed, so until then this is all that says an update runs.
 func (d *Driver) Pending() (selfupdatewire.Plan, bool) {
-	return selfupdatewire.Plan{}, false
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.plan == nil {
+		return selfupdatewire.Plan{}, false
+	}
+	return *d.plan, true
 }
 
 // prepare asks everything that can be asked while nothing is held, and returns what of the plan is known then: the

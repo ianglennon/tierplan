@@ -6474,8 +6474,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get how the last update of TierPlan ended
-         * @description The outcome of the last one-click update of this TierPlan: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. last is null when no update has ended here. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * Get the state of updates of TierPlan
+         * @description Whether there is a button that starts a one-click update, the update that runs, and how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. inProgress is null when no update runs, and last when none has ended here. A server that holds every change for an update answers this too. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
          */
         get: operations["getSelfUpdate"];
         put?: never;
@@ -6607,7 +6607,7 @@ export interface paths {
         };
         /**
          * Get whether an update of TierPlan could start
-         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
          */
         get: operations["getUpdateReadiness"];
         put?: never;
@@ -15136,6 +15136,8 @@ export interface components {
             capability: string;
             /** @description All five checks, the passed ones too, in the order socket, space, idle, verified, pulled */
             checks: components["schemas"]["ReadinessCheckBody"][];
+            /** @description What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again */
+            confirmation: string;
             /** @description Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable */
             noTarget: string;
             /** @description The release the checks are about; null when there is none to move to or it could not be read */
@@ -15178,7 +15180,17 @@ export interface components {
             /** @description passed, failed, or unknown when the check could not be made, which is never passed */
             state: string;
         };
+        ReadinessRolledBackBody: {
+            /** Format: date-time */
+            at: string;
+            /** @description As reason of the last update, or unknown for one that this version does not know */
+            reason: string;
+        };
         ReadinessTargetBody: {
+            /** @description The reference of the release's server image, with its tag and verified digest; empty while the release is not verified */
+            image: string;
+            /** @description That an update to this version was rolled back here before, when and why; null when none was, and when that cannot be read */
+            rolledBack: components["schemas"]["ReadinessRolledBackBody"] | null;
             /** @description True when an admin skipped this version */
             skipped: boolean;
             /** @description The release to move to, with its v */
@@ -16090,6 +16102,13 @@ export interface components {
             role: string;
         };
         SelfUpdateBody: {
+            /**
+             * @description Whether there is a button that starts an update: show; unsupported_shape for an install that could be updated but not yet in one click; hidden when the install cannot be updated, when that is not known, and while an update runs
+             * @enum {string}
+             */
+            button: "show" | "unsupported_shape" | "hidden";
+            /** @description The update that has begun and has not ended; null when none runs */
+            inProgress: components["schemas"]["SelfUpdateRunningBody"] | null;
             /** @description How the last update ended; null when no update has ended on this server */
             last: components["schemas"]["SelfUpdateLastBody"] | null;
         };
@@ -16115,9 +16134,21 @@ export interface components {
             reason: string;
             /** Format: date-time */
             startedAt: string;
-            /** @description The user name of who started the update */
-            startedBy: string;
+            /** @description The user name of who started the update; null when the files of the update do not name one */
+            startedBy: string | null;
             /** @description The version the update was to, with its v */
+            to: string;
+            /** @description The update's ID */
+            updateId: string;
+        };
+        SelfUpdateRunningBody: {
+            /** @description The version before the update, with its v */
+            from: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** @description The user name of who started the update; null when the files of the update do not name one */
+            startedBy: string | null;
+            /** @description The version the update is to, with its v */
             to: string;
             /** @description The update's ID */
             updateId: string;

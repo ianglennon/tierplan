@@ -38,8 +38,9 @@ function answer(
 ): ReadinessInfo {
   return {
     capability: "yes",
-    target: { version: "v0.5.0", skipped: false },
+    target: { version: "v0.5.0", skipped: false, image: "", rolledBack: null },
     noTarget: "",
+    confirmation: "",
     checks: IDS.map((id) => check(id, "passed", over[id])),
     ...rest,
   };
@@ -162,7 +163,10 @@ describe("update readiness: the summary", () => {
   });
 
   it("says of a ready release that it was skipped", () => {
-    const info = answer({}, { target: { version: "v0.5.0", skipped: true } });
+    const info = answer(
+      {},
+      { target: { version: "v0.5.0", skipped: true, image: "", rolledBack: null } },
+    );
     expect(read(info)).toEqual({ row: "ready", summary: READY, muted: SKIPPED });
   });
 
@@ -213,7 +217,10 @@ describe("update readiness: what is not understood is never ready", () => {
 
   it.each([
     ["no target and no reason", { target: null, noTarget: "" }],
-    ["a target without a version", { target: { version: "", skipped: false }, noTarget: "" }],
+    [
+      "a target without a version",
+      { target: { version: "", skipped: false, image: "", rolledBack: null }, noTarget: "" },
+    ],
   ])("with %s", (_what, rest) => {
     const info = answer({}, rest);
     // The two checks about a release can't be worded without one, and are not counted as passed.

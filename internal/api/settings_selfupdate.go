@@ -15,7 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
-	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
@@ -199,10 +199,28 @@ func knownReason(r selfupdatewire.Reason) string {
 	return reasonUnknown
 }
 
-// selfUpdateState reads the state from the exchange folder. A file that cannot be read is an error, so that it is never
-// told as "no update".
-func selfUpdateState(f *exchange.Folder) (SelfUpdateBody, error) {
-	var b SelfUpdateBody
+// The values of button.
+const (
+	buttonShow             = "show"
+	buttonUnsupportedShape = "unsupported_shape"
+	buttonHidden           = "hidden"
+)
+
+// selfUpdateState is what the state route tells: the update that runs, or else the button, and how the last one ended.
+// A file that cannot be read is an error, so that it is never told as "no update".
+func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error) {
+	b := SelfUpdateBody{Button: buttonHidden}
+	running, err := runningUpdate(d)
+	if err != nil {
+		return b, err
+	}
+	if running != nil {
+		// The engine is not asked: a page that waits for the update reads this again and again.
+		b.InProgress = Some(*running)
+	} else {
+		b.Button = updateButton(ctx, d.SelfUpdate)
+	}
+	f := d.UpdateFiles
 	res, there, err := f.ReadResult()
 	if err != nil || !there {
 		return b, err
@@ -213,15 +231,96 @@ func selfUpdateState(f *exchange.Folder) (SelfUpdateBody, error) {
 	}
 	b.Last = Some(SelfUpdateLastBody{
 		UpdateID: res.UpdateID, Outcome: string(res.Outcome), NothingChanged: res.NothingChanged, DataRestored: res.DataRestored,
-		Reason: knownReason(res.Reason), From: res.From.Version, To: res.To.Version, StartedBy: &res.Actor.Name,
+		Reason: knownReason(res.Reason), From: res.From.Version, To: res.To.Version, StartedBy: nameOrNull(res.Actor.Name),
 		StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
 	})
 	return b, nil
 }
 
+// updateButton judges the install. Only a plain container is updated in one click so far; the other shapes that could
+// be are told apart, so that the page can say so (D-09).
+func updateButton(ctx context.Context, s *selfupdate.Service) string {
+	if s == nil {
+		return buttonHidden
+	}
+	in := s.Install(ctx)
+	switch {
+	case in.Capability.Verdict != selfupdate.Yes:
+		return buttonHidden
+	case in.Shape != selfupdate.DockerRun:
+		return buttonUnsupportedShape
+	}
+	return buttonShow
+}
+
+// runningUpdate is the update that has begun and has not ended, or nil: the one this process started, which no file
+// says until the server has closed, or else the one of the plan's file while there is no result of it.
+func runningUpdate(d SettingsDeps) (*SelfUpdateRunningBody, error) {
+	var plan selfupdatewire.Plan
+	begun := false
+	if d.UpdateDriver != nil {
+		plan, begun = d.UpdateDriver.Pending()
+	}
+	if !begun {
+		var there bool
+		var err error
+		if plan, there, err = d.UpdateFiles.ReadPlan(); err != nil || !there {
+			return nil, err
+		}
+		res, there, err := d.UpdateFiles.ReadResult()
+		if err != nil || (there && res.UpdateID == plan.UpdateID) {
+			return nil, err
+		}
+	}
+	return &SelfUpdateRunningBody{
+		UpdateID: plan.UpdateID, From: plan.From.Version, To: plan.To.Version,
+		StartedAt: plan.CreatedAt, StartedBy: nameOrNull(plan.Actor.Name),
+	}, nil
+}
+
+// nameOrNull is name, or null for a person that the files of an update do not name.
+func nameOrNull(name string) *string {
+	if name == "" {
+		return nil
+	}
+	return &name
+}
+
+// describeTarget adds to the checked release what only the release itself and the files of earlier updates say: the
+// image, the value a start is confirmed with, and that the version was rolled back before. It reads what is stored and
+// asks nobody. A release that has changed since the checks, or cannot be read, gets none of it: the verified check says
+// what is wrong with it, and a start needs the value.
+func describeTarget(ctx context.Context, d SettingsDeps, b *ReadinessBody) {
+	if b.Target.V == nil || d.Releases == nil {
+		return
+	}
+	target, err := d.Releases.Target(ctx)
+	if err != nil {
+		d.Log.Warn("cannot read the release the readiness checks are about", "error", err)
+		return
+	}
+	if target.Version != b.Target.V.Version {
+		return
+	}
+	b.Target.V.Image, b.Confirmation = target.Image(), driver.Confirmation(target)
+	if d.UpdateFiles == nil {
+		return
+	}
+	list, _, err := d.UpdateFiles.ReadRolledBack()
+	if err != nil {
+		d.Log.Warn("cannot read which versions were rolled back", "error", err)
+		return
+	}
+	for _, v := range list.Versions {
+		if v.Version == target.Version {
+			b.Target.V.RolledBack = Some(ReadinessRolledBackBody{At: v.At, Reason: knownReason(v.Reason)})
+		}
+	}
+}
+
 // RegisterSelfUpdateSettings registers GET /api/settings/install, how this TierPlan was installed (SELF-01),
-// GET /api/settings/update-readiness, whether an update could start (SELF-02), and GET /api/settings/self-update, how
-// the last update ended (SELF-05). All need a global settings permission, which no token ever holds (D-28), and all
+// GET /api/settings/update-readiness, whether an update could start (SELF-02), and GET /api/settings/self-update, the
+// button, the update that runs and how the last one ended (SELF-05, SELF-09). All need a global settings permission, which no token ever holds (D-28), and all
 // read only, so they write no audit entry (D-27). With no self-update service or folder in the dependencies the routes
 // are there all the same, so that the document is complete, and answer 409.
 func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
@@ -274,6 +373,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Description: "Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, " +
 			"a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. " +
 			"A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. " +
+			"With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. " +
 			"An answer is true for the moment it was read only. The request changes nothing on a host. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
@@ -281,25 +381,28 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		if d.SelfUpdate == nil {
 			return nil, unavailable()
 		}
-		return &ReadinessOutput{CacheControl: "no-store", Body: readinessBody(d.SelfUpdate.Preflight(ctx))}, nil
+		body := readinessBody(d.SelfUpdate.Preflight(ctx))
+		describeTarget(ctx, d, &body)
+		return &ReadinessOutput{CacheControl: "no-store", Body: body}, nil
 	})
 
 	httpx.Register(r, huma.Operation{
 		OperationID: "getSelfUpdate",
 		Method:      http.MethodGet,
 		Path:        "/api/settings/self-update",
-		Summary:     "Get how the last update of TierPlan ended",
-		Description: "The outcome of the last one-click update of this TierPlan: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. " +
-			"last is null when no update has ended here. The answer holds no line of a log. The request reads only. " +
+		Summary:     "Get the state of updates of TierPlan",
+		Description: "Whether there is a button that starts a one-click update, the update that runs, and how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back. " +
+			"inProgress is null when no update runs, and last when none has ended here. A server that holds every change for an update answers this too. " +
+			"The answer holds no line of a log. The request reads only. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
-	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(_ context.Context, _ *struct{}) (*SelfUpdateOutput, error) {
+	}, rbac.Requirement{Perm: rbac.PermSettingsRead, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*SelfUpdateOutput, error) {
 		if d.UpdateFiles == nil {
 			return nil, unavailable()
 		}
-		body, err := selfUpdateState(d.UpdateFiles)
+		body, err := selfUpdateState(ctx, d)
 		if err != nil {
-			d.Log.Error("settings request failed", "step", "read how the last update ended", "error", err)
+			d.Log.Error("settings request failed", "step", "read the state of updates", "error", err)
 			return nil, huma.Error500InternalServerError("internal error")
 		}
 		return &SelfUpdateOutput{CacheControl: "no-store", Body: body}, nil

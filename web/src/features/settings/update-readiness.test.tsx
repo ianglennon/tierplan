@@ -45,8 +45,9 @@ const check = (id: string, over: Partial<Check> = {}): Check => ({
 const PASSED: Check[] = ["socket", "space", "idle", "verified", "pulled"].map((id) => check(id));
 const READY: ReadinessInfo = {
   capability: "yes",
-  target: { version: "v0.5.0", skipped: false },
+  target: { version: "v0.5.0", skipped: false, image: "", rolledBack: null },
   noTarget: "",
+  confirmation: "",
   checks: PASSED,
 };
 
@@ -283,7 +284,10 @@ describe("Update readiness: an answer", () => {
   });
 
   it("says when a ready version was skipped", async () => {
-    await opened({ ...READY, target: { version: "v0.5.0", skipped: true } });
+    await opened({
+      ...READY,
+      target: { version: "v0.5.0", skipped: true, image: "", rolledBack: null },
+    });
     expect(screen.getByText("You skipped this version.").className).toContain(
       "text-muted-foreground",
     );
@@ -421,7 +425,10 @@ describe("Update readiness: when it is read", () => {
   ])("reads it once again, silently, when %s (D-49)", async (_what, over) => {
     await opened();
     readinessAnswer = () =>
-      Response.json({ ...READY, target: { version: "v0.5.0", skipped: true } });
+      Response.json({
+        ...READY,
+        target: { version: "v0.5.0", skipped: true, image: "", rolledBack: null },
+      });
     await told(over);
     await screen.findByText("You skipped this version.");
     expect(reads("update-readiness")).toBe(2);
