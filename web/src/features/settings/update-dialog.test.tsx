@@ -451,14 +451,26 @@ describe("the stages", () => {
     expect(passwordField()).toBeNull();
   });
 
-  // Until the dialog can download, the missing image is listed with the command that fetches it.
-  it("8: a missing image is listed with its command", async () => {
+  it("8: a missing image is offered for download, and is not listed as a check", async () => {
     readinessAnswer = answer({ ...READY, checks: checks(failed("pulled")) });
     await open();
-    expect(listed()).toEqual(["Failed: The TierPlan v0.5.1 image isn't on this host yet."]);
-    expect(inDialog(PULL)).not.toBeNull();
+    expect(listed()).toEqual([]);
+    expect(inDialog("All checks passed.")).toBeNull();
+    expect(inDialog(PULL)).toBeNull();
     expect(dialog().textContent).not.toContain("Choose Update to");
-    expect(footer()).toEqual(["Close"]);
+    expect(footer()).toEqual(["Keep v0.5.0", "Download v0.5.1"]);
+    expect(passwordField()).toBeNull();
+  });
+
+  it("6: a download that runs has its own row", async () => {
+    stateAnswer = answer({
+      ...IDLE,
+      download: { jobId: "job-1", version: "v0.5.1", state: "running" },
+    });
+    readinessAnswer = answer({ ...READY, checks: checks(failed("pulled")) });
+    await open();
+    expect(listed()).toEqual([]);
+    expect(footer()).toEqual(["Close", "Cancel download"]);
     expect(passwordField()).toBeNull();
   });
 });
