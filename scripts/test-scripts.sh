@@ -2237,6 +2237,18 @@ expect pass "self-update-smoke-tally-one-failed has no line" test "$(grep -c '^P
 expect pass "self-update-smoke-tally-cut-short" tally 'check one true'
 expect pass "self-update-smoke-tally-cut-short has no line" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
 
+# --- self-update-route-smoke: the same stub, for the run through the start route (52-28) ---
+route_smoke() {
+  : >"${scratch}/route-calls"
+  env SELF_UPDATE_DOCKER="${update_stub}" STUB_CALLS="${scratch}/route-calls" \
+    OLD_IMAGE=stub:old GOOD_IMAGE=stub:good BAD_IMAGE=stub:bad "$@" scripts/self-update-route-smoke.sh
+}
+expect pass "self-update-lib-syntax" bash -n scripts/self-update-lib.sh
+expect pass "self-update-route-smoke-syntax" bash -n scripts/self-update-route-smoke.sh
+expect fail "self-update-route-smoke-missing-image" route_smoke STUB_IMAGE_RC=1
+expect_out "self-update-route-smoke-missing-image says so" "FAIL: the image stub:old is not built"
+expect pass "self-update-route-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/route-calls")" = 0
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

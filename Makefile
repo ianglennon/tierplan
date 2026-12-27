@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -871,16 +871,21 @@ manual-steps-smoke:
 # removed at the end. Needs Docker with buildx, pnpm, curl, jq, openssl and python3.
 SELF_UPDATE_DIST := .devdata/dist-selfupdate
 SELF_UPDATE_FAULTS := github.com/ianglennon/tierplan/internal/selfupdate/faults
+# Shell text for the two targets below: the tags of this run (tierplan-selfupdate:NAME-PID, removed at
+# the end for every NAME of $$images) and build NAME VERSION TAGS FAULT, which builds one of them.
+define SELF_UPDATE_BUILD
+set -e; tag=tierplan-selfupdate; run=$$$$; dist=$(SELF_UPDATE_DIST); \
+trap 'for i in '"$$images"'; do docker rmi "tierplan-selfupdate:$$i-'"$$run"'" >/dev/null 2>&1 || true; done' EXIT; \
+mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp $(WEB_SBOM) "$$dist/build/sbom/tierplan-web.spdx.json"; cp LICENSE NOTICE "$$dist/"; \
+build() { \
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags "$$3" \
+    -ldflags "-X $(PKG).Version=$$2 -X $(SELF_UPDATE_FAULTS).Server=$$4" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
+  docker buildx build -q --platform linux/amd64 -f Dockerfile -t "$$tag:$$1-$$run" --load "$$dist" >/dev/null; \
+}
+endef
 self-update-smoke: web web-sbom
-	@set -e; tag=tierplan-selfupdate; run=$$$$; dist=$(SELF_UPDATE_DIST); \
-	images="old new schema slow timeout sick"; \
-	trap 'for i in '"$$images"'; do docker rmi "tierplan-selfupdate:$$i-'"$$run"'" >/dev/null 2>&1 || true; done' EXIT; \
-	mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp $(WEB_SBOM) "$$dist/build/sbom/tierplan-web.spdx.json"; cp LICENSE NOTICE "$$dist/"; \
-	build() { \
-	  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags "$$3" \
-	    -ldflags "-X $(PKG).Version=$$2 -X $(SELF_UPDATE_FAULTS).Server=$$4" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
-	  docker buildx build -q --platform linux/amd64 -f Dockerfile -t "$$tag:$$1-$$run" --load "$$dist" >/dev/null; \
-	}; \
+	@images="old new schema slow timeout sick"; \
+	$(SELF_UPDATE_BUILD); \
 	build old v0.5.0 selfupdatetest ""; \
 	build new v0.5.1 "" ""; \
 	build schema v0.5.1 selfupdatetest exit; \
@@ -889,6 +894,21 @@ self-update-smoke: web web-sbom
 	build sick v0.5.1 selfupdatetest sick; \
 	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run NEW_IMAGE_SLOW=$$tag:slow-$$run \
 	  NEW_IMAGE_TIMEOUT=$$tag:timeout-$$run NEW_IMAGE_SICK=$$tag:sick-$$run scripts/self-update-smoke.sh
+
+# One update through the start route on a real engine, forward and back (52-28, D-56;
+# scripts/self-update-route-smoke.sh): v0.5.0 downloads v0.5.1 from a registry inside the throwaway
+# engine and updates to it, then v0.5.1 takes v0.5.2, which dies after its migration, once it has
+# served for a while, and comes back.
+# All three are builds of this tree with the tag selfupdatetest, which alone takes releases from a
+# file. About 5 minutes after the build. Needs Docker with buildx, pnpm, curl, jq, openssl, python3
+# and the image registry:2.
+self-update-route-smoke: web web-sbom
+	@images="old good bad"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	build good v0.5.1 selfupdatetest ""; \
+	build bad v0.5.2 selfupdatetest exit_ready; \
+	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run scripts/self-update-route-smoke.sh
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real
