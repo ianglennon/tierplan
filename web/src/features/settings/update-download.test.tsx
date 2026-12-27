@@ -183,6 +183,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   queryClient.clear();
@@ -329,6 +330,32 @@ describe("a download", () => {
     expect(button("Cancel download").dataset.variant).toBe("outline");
     expect(said()).toBe(DOWNLOADING);
     expect(dialog().contains(document.activeElement)).toBe(true);
+  });
+
+  it("brings what a press led to into view, with the count once it is there", async () => {
+    // What the block held each time it was scrolled to.
+    const held: string[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      held.push(this.textContent ?? "");
+    });
+    let release = () => {};
+    jobAnswer = () =>
+      new Promise<Response>((resolve) => {
+        release = () =>
+          resolve(Response.json(job("running", { phase: "download", current: 1, total: 4 })));
+      });
+    startAnswer = () => {
+      stateAnswer = answer(downloadIs("running"));
+      return Response.json({ jobId: "job-1" }, { status: 202 });
+    };
+    await open();
+    // A dialog that was only opened stays at its top.
+    expect(held).toEqual([]);
+
+    fireEvent.click(button("Download v0.5.1"));
+    await waitFor(() => expect(held.at(-1)).toContain(SIGNATURE));
+    await act(async () => release());
+    await waitFor(() => expect(held.at(-1)).toContain("1 B of 4 B"));
   });
 
   it("reads the state again, so that the page goes on asking", async () => {
