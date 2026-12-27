@@ -248,6 +248,8 @@ const FINISHED_PASSWORD = "Download finished. Enter your password to start the u
 const LOST = "Lost touch with TierPlan. Checking again…";
 const UNCONFIRMED = "TierPlan didn't confirm the cancel. Choose Cancel download to send it again.";
 
+const why = (sentence: string) => `Couldn't download v0.5.1. ${sentence}`;
+
 const ROW_8 = ["Keep v0.5.0", "Download v0.5.1"];
 const ROW_8_AGAIN = ["Keep v0.5.0", "Download again"];
 const ROW_6 = ["Close", "Cancel download"];
@@ -624,24 +626,60 @@ describe("a failed download", () => {
 
   it("that a restart interrupted offers it again", async () => {
     stateAnswer = answer(downloadIs("interrupted"));
+    // An item that was running when TierPlan stopped has no phase.
     jobAnswer = never;
     renderPage();
     await press();
     await waitFor(() => expect(footer()).toEqual(ROW_8_AGAIN));
-    expect(alerts()).toHaveLength(1);
+    expect(alerts()).toEqual([why("TierPlan restarted during the download.")]);
   });
 
   it.each([
-    ["a refusal", problem(409, "shape_unsupported")],
-    ["a full house", problem(429, "too_many_jobs")],
-    ["an error", problem(500, "")],
-  ])("that did not start after %s offers it again", async (_name, refusal) => {
+    ["not_verified", "Its signature couldn't be verified, so TierPlan won't install it."],
+    [
+      "signature_unavailable",
+      "TierPlan couldn't get its signature from the registry. Try again in a moment.",
+    ],
+    ["offer_changed", "It's no longer the release on offer."],
+    ["image_not_found", "The registry doesn't have the image."],
+    ["rate_limited", "The registry is limiting downloads. Try again later."],
+    ["registry_unreachable", "The host couldn't reach the registry. Check its network."],
+    ["registry_tls", "The host couldn't make a secure connection to the registry."],
+    ["pull_denied", "The registry refused the download."],
+    ["pull_unauthorized", "The registry refused the download."],
+    ["no_space", "The host doesn't have enough free space for the image."],
+    ["engine_unreachable", "Docker didn't answer."],
+    ["interrupted", "TierPlan restarted during the download."],
+    ["a_new_code", "The server log has the error."],
+  ])("that ended with %s says why", async (code, sentence) => {
+    serverHas("failed", { code });
     await open();
-    startAnswer = refusal;
+    await waitFor(() => expect(alerts()).toEqual([why(sentence)]));
+    expect(footer()).toEqual(ROW_8_AGAIN);
+    expect(dialog().textContent).not.toContain(code);
+    expect(sent()).toEqual([]);
+  });
+
+  it.each([
+    [409, "shape_unsupported", "TierPlan can't update this kind of install in one click."],
+    [409, "offer_changed", "It's no longer the release on offer."],
+    [409, "update_in_progress", "An update is running."],
+    [409, "self_update_unavailable", "This server can't update itself."],
+    [
+      429,
+      "too_many_jobs",
+      "You have too many jobs running. Wait for one to finish, then try again.",
+    ],
+    [503, "jobs_unavailable", "TierPlan can't start a job right now. Try again in a moment."],
+    [503, "updating", "An update is running."],
+    [403, "forbidden", "You don't have permission to download it."],
+    [500, "", "The server log has the error."],
+  ])("that did not start, %i %s, says why and offers it again", async (status, type, sentence) => {
+    await open();
+    startAnswer = problem(status, type);
     fireEvent.click(button("Download v0.5.1"));
-    await waitFor(() => expect(alerts()).toHaveLength(1));
+    await waitFor(() => expect(alerts()).toEqual([why(sentence)]));
     await idle();
-    expect(alerts()[0]).toMatch(/^Couldn't download v0\.5\.1\. /);
     expect(footer()).toEqual(ROW_8_AGAIN);
     expect(button("Download again").getAttribute("aria-disabled")).toBeNull();
     expect(sent()).toEqual([START]);

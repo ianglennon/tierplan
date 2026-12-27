@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   dataKey,
+  downloadKey,
   outcomeKey,
   outcomeKind,
   reasonKey,
@@ -13,7 +14,8 @@ import {
 import i18n from "@/i18n";
 
 // The words of a one-click update (SELF-03, SELF-09; D-04, D-41, D-72, D-74): reasons, start
-// refusals and the four outcomes. The sentences are the UI spec's, written out in full.
+// refusals, the four outcomes and why a download failed. The sentences are the UI spec's, written
+// out in full.
 
 // The server's codes are read from its own source, so that a new one without words fails here.
 // jsdom replaces the URL class, so the path comes from the directory of this file.
@@ -33,6 +35,33 @@ const DRIVER_CODES = codesIn(
   "internal/selfupdate/driver/driver.go",
   /^\s*Code\w+\s+Code\s*=\s*"([^"]*)"/gm,
 );
+
+// The codes a job of a download can end with: its own, those of a pull, the one of another release
+// and the one of a restart.
+const DOWNLOAD_GO = "internal/selfupdate/driver/download.go";
+const DRIVER_GO = "internal/selfupdate/driver/driver.go";
+const downloadBlock =
+  source(DOWNLOAD_GO).split("// The codes of a failed download")[1]?.split("\n)\n")[0] ?? "";
+const driverCode = (name: string) =>
+  codesIn(DRIVER_GO, new RegExp(`^\\s*${name}\\s+Code\\s*=\\s*"([^"]*)"`, "gm"));
+const JOB_CODES = [
+  ...Array.from(downloadBlock.matchAll(/=\s*"([^"]*)"/g), (match) => match[1] as string),
+  ...codesIn("internal/dockerx/images.go", /^\s*PullCode\w+\s*=\s*"([^"]*)"/gm),
+  ...codesIn("internal/jobs/jobs.go", /^\s*CodeInterrupted\s*=\s*"([^"]*)"/gm),
+  ...driverCode("CodeOfferChanged"),
+];
+
+// The problem types of a refused request for a download.
+const REFUSAL_TYPES = [
+  ...new Set(codesIn(DOWNLOAD_GO, /refuse\((Code\w+)\)/g).flatMap(driverCode)),
+  ...codesIn(
+    "internal/api/settings_selfupdate_download.go",
+    /problemTooManyDownloads = "([^"]*)"/g,
+  ),
+  ...codesIn("internal/api/settings_selfupdate.go", /problemSelfUpdateUnavailable = "([^"]*)"/g),
+  ...codesIn("internal/api/pulls.go", /problemJobsUnavail\s*=\s*"([^"]*)"/g),
+  ...codesIn("internal/httpx/hold.go", /ProblemUpdating\s*=\s*"([^"]*)"/g),
+];
 
 const say = (key: string | null, values: Record<string, string> = {}) =>
   key === null ? null : i18n.t(key, { ...values, ns: "settings" });
@@ -208,4 +237,78 @@ describe("update words: start refusals", () => {
     expect(say(refusalKey(type, 500))).toBe(OTHER_REFUSAL);
     expect(say(refusalKey(type))).toBe(OTHER_REFUSAL);
   });
+});
+
+const IN_THE_LOG = "The server log has the error.";
+const REFUSED_DOWNLOAD = "The registry refused the download.";
+const WHY: Record<string, string> = {
+  not_verified: "Its signature couldn't be verified, so TierPlan won't install it.",
+  signature_unavailable:
+    "TierPlan couldn't get its signature from the registry. Try again in a moment.",
+  offer_changed: "It's no longer the release on offer.",
+  image_not_found: "The registry doesn't have the image.",
+  rate_limited: "The registry is limiting downloads. Try again later.",
+  registry_unreachable: "The host couldn't reach the registry. Check its network.",
+  registry_tls: "The host couldn't make a secure connection to the registry.",
+  pull_denied: REFUSED_DOWNLOAD,
+  pull_unauthorized: REFUSED_DOWNLOAD,
+  no_space: "The host doesn't have enough free space for the image.",
+  engine_unreachable: "Docker didn't answer.",
+  interrupted: "TierPlan restarted during the download.",
+  registry_http: IN_THE_LOG,
+  registry_http_fallback: IN_THE_LOG,
+  invalid_reference: IN_THE_LOG,
+  pull_failed: IN_THE_LOG,
+  // Told by its own line, "Download cancelled.", and not by an alert.
+  cancelled: IN_THE_LOG,
+};
+
+const RUNS = "An update is running.";
+const WHY_REFUSED: [string, number, string][] = [
+  ["shape_unsupported", 409, "TierPlan can't update this kind of install in one click."],
+  ["offer_changed", 409, "It's no longer the release on offer."],
+  ["update_in_progress", 409, RUNS],
+  ["updating", 503, RUNS],
+  ["self_update_unavailable", 409, "This server can't update itself."],
+  ["too_many_jobs", 429, "You have too many jobs running. Wait for one to finish, then try again."],
+  ["jobs_unavailable", 503, "TierPlan can't start a job right now. Try again in a moment."],
+];
+const NOT_YOURS = "You don't have permission to download it.";
+
+describe("update words: why a download failed", () => {
+  it("has a sentence here for each code a job can end with, and for no other", () => {
+    expect([...JOB_CODES].sort()).toEqual(Object.keys(WHY).sort());
+  });
+
+  it.each(JOB_CODES)("words %s", (code) => {
+    expect(say(downloadKey(code))).toBe(WHY[code]);
+  });
+
+  it.each(["a_new_code", "", "other", "toString", "shape_unsupported", "too_many_jobs"])(
+    "gives the last row for a job's %j, and never the code",
+    (code) => {
+      expect(i18n.exists(downloadKey(code), { ns: "settings" })).toBe(true);
+      expect(say(downloadKey(code))).toBe(IN_THE_LOG);
+    },
+  );
+
+  it("has a sentence here for each refusal of the request, and for no other", () => {
+    expect([...REFUSAL_TYPES].sort()).toEqual(WHY_REFUSED.map(([type]) => type).sort());
+  });
+
+  it.each(WHY_REFUSED)("words a refusal %s", (type, status, sentence) => {
+    expect(say(downloadKey(type, status))).toBe(sentence);
+  });
+
+  it.each(["", "forbidden", "csrf_failed"])("says of a 403 with type %j", (type) => {
+    expect(say(downloadKey(type, 403))).toBe(NOT_YOURS);
+  });
+
+  // A job's rate_limited is the registry's. A refused request with that type is not about it.
+  it.each(["a_new_code", "rate_limited", "validation_failed", "internal", ""])(
+    "gives the last row for a refusal %j",
+    (type) => {
+      expect(say(downloadKey(type, 500))).toBe(IN_THE_LOG);
+    },
+  );
 });
