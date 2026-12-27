@@ -452,6 +452,24 @@ func TestPreUpdateName(t *testing.T) {
 	}
 }
 
+// A clock that was put back gives the snapshot of the latest update the earliest time.
+func TestPrunePreUpdateKeepsItsOwn(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	folder := filepath.Join(dir, backupsDir)
+	const own = "preupdate-v0.5.0-20250101T000000Z.db"
+	newest := []string{"preupdate-v0.2.0-20260102T000000Z.db", "preupdate-v0.3.0-20260103T000000Z.db", "preupdate-v0.4.0-20260104T000000Z.db"}
+	writeAll(t, folder, append([]string{own, "preupdate-v0.1.0-20260101T000000Z.db"}, newest...)...)
+	if err := PrunePreUpdate(dir, KeepPreUpdate, own); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{own}, newest...)
+	slices.Sort(want)
+	if got := listNames(t, folder); !slices.Equal(got, want) {
+		t.Errorf("left = %v, want %v", got, want)
+	}
+}
+
 func TestPrunePreUpdate(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -478,14 +496,14 @@ func TestPrunePreUpdate(t *testing.T) {
 		t.Errorf("KeepPreUpdate = %d", KeepPreUpdate)
 	}
 	for range 2 { // pruning what is pruned changes nothing
-		if err := PrunePreUpdate(dir, KeepPreUpdate); err != nil {
+		if err := PrunePreUpdate(dir, KeepPreUpdate, newest[2]); err != nil {
 			t.Fatal(err)
 		}
 		if got := listNames(t, folder); !slices.Equal(got, want) {
 			t.Fatalf("left = %v, want %v", got, want)
 		}
 	}
-	if err := PrunePreUpdate(t.TempDir(), KeepPreUpdate); err != nil {
+	if err := PrunePreUpdate(t.TempDir(), KeepPreUpdate, ""); err != nil {
 		t.Errorf("no backups folder: %v", err)
 	}
 

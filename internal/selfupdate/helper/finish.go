@@ -68,7 +68,7 @@ func (r *run) finish(ctx context.Context, updated bool) error {
 		dataDir := r.dataDir()
 		err = r.tidy(ctx, "the update worked, but older snapshots could not be removed", func(ctx context.Context) error {
 			return r.change(ctx, callTimeout, func(context.Context) error {
-				return backup.PrunePreUpdate(dataDir, backup.KeepPreUpdate)
+				return backup.PrunePreUpdate(dataDir, backup.KeepPreUpdate, r.plan.Snapshot)
 			})
 		})
 		if err != nil {

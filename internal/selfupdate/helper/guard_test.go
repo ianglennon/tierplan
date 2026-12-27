@@ -391,7 +391,7 @@ func (r *run) bad(ctx context.Context) {
 	e := r.Engine
 	_ = e.ContainerRename(ctx, "x", "y")
 	_, _ = backup.PutBack(ctx)
-	_ = backup.PrunePreUpdate("d", 3)
+	_ = backup.PrunePreUpdate("d", 3, "s")
 	remove := r.Engine.ContainerAction
 	_ = r.change(ctx, time.Minute, func(ctx context.Context) error {
 		return r.Engine.ContainerRemove(ctx, "x", dockerx.RemoveOptions{})

@@ -19,6 +19,9 @@ import (
 // renameFile is os.Rename for the files of a snapshot. A test gives it the answer of a mount of its own.
 var renameFile = os.Rename
 
+// flushFolder is syncFile for the data directory. A test looks at what is there when it is called.
+var flushFolder = syncFile
+
 // movingSuffix ends the name of the copy of a file of a snapshot that is on a mount of its own.
 const movingSuffix = ".moving"
 
@@ -90,7 +93,7 @@ func PutBack(dataDir, snapshot string, mark func(state string) error, after ...f
 		switch {
 		case errors.Is(err, fs.ErrNotExist) && liveExists:
 			// The snapshot is the last file to move, so without it an earlier attempt had moved everything.
-			if err := syncFile(dataDir); err != nil {
+			if err := flushFolder(dataDir); err != nil {
 				return fmt.Errorf("flush the data directory: %w", err)
 			}
 			return tell(MarkerRolledBack)
@@ -110,20 +113,29 @@ func PutBack(dataDir, snapshot string, mark func(state string) error, after ...f
 	// snapshot has removed them all, and a write-ahead log that is there is then the snapshot's, moved already, and must
 	// stay. It cannot be that one while the snapshot's log is still beside the snapshot.
 	if liveExists || snap == "" || snapLogExists {
-		for _, f := range []struct{ path, step string }{
-			{live + "-wal", "remove the restored write-ahead log"},
-			{live + "-shm", "remove the restored shared memory"},
-			{live, "remove the restored database"},
+		for _, f := range []struct {
+			path, step string
+			flush      bool
+		}{
+			{live + "-wal", "remove the restored write-ahead log", false},
+			// A write-ahead log that a power cut brings back without its database would be taken for the snapshot's.
+			{live + "-shm", "remove the restored shared memory", true},
+			{live, "remove the restored database", false},
 		} {
 			if err := os.Remove(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return fmt.Errorf("remove %s: %w", f.path, err)
+			}
+			if f.flush {
+				if err := flushFolder(dataDir); err != nil {
+					return fmt.Errorf("flush the data directory: %w", err)
+				}
 			}
 			if err := done(f.step); err != nil {
 				return err
 			}
 		}
 		// Flushed before anything takes their names.
-		if err := syncFile(dataDir); err != nil {
+		if err := flushFolder(dataDir); err != nil {
 			return fmt.Errorf("flush the data directory: %w", err)
 		}
 	}
@@ -138,7 +150,7 @@ func PutBack(dataDir, snapshot string, mark func(state string) error, after ...f
 			return err
 		}
 	}
-	if err := syncFile(dataDir); err != nil {
+	if err := flushFolder(dataDir); err != nil {
 		return fmt.Errorf("flush the data directory: %w", err)
 	}
 	// The snapshot goes first and its write-ahead log after it: while the snapshot is there, another attempt copies both

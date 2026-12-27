@@ -185,8 +185,10 @@ func removePartialPreUpdates(dir string) error {
 
 // PrunePreUpdate keeps the newest keep snapshots from before an update, by the time in their names, and removes the
 // rest (D-17). It matches only preupdate-<version>-<time>.db, so it never removes another snapshot, a backup or any
-// other file. A missing directory is not an error. It is called only after an update that ended well.
-func PrunePreUpdate(dataDir string, keep int) error {
+// other file. The snapshot own, of the update that has just ended, stays whatever its time says: the clock may have been
+// put back since the others were made. A missing directory is not an error. It is called only after an update that ended
+// well.
+func PrunePreUpdate(dataDir string, keep int, own string) error {
 	dir := filepath.Join(dataDir, backupsDir)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -208,7 +210,9 @@ func PrunePreUpdate(dataDir string, keep int) error {
 	slices.SortStableFunc(snaps, func(a, b snapshot) int { return a.at.Compare(b.at) })
 	var errs []error
 	for _, s := range snaps[:max(len(snaps)-keep, 0)] {
-		errs = append(errs, os.Remove(filepath.Join(dir, s.name)))
+		if s.name != own {
+			errs = append(errs, os.Remove(filepath.Join(dir, s.name)))
+		}
 	}
 	return errors.Join(errs...)
 }

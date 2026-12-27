@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 )
@@ -144,5 +145,28 @@ func TestPutBackAcrossMountsFails(t *testing.T) {
 	}
 	if got := there(t, dir); !maps.Equal(got, map[string]string{"tierplan.db": "old"}) {
 		t.Errorf("files %v", got)
+	}
+}
+
+// A power cut can bring back a file whose removal is not on disk yet. A write-ahead log of the new version that came back
+// without its database would be taken for the snapshot's and stay beside the old one.
+func TestPutBackFlushesBeforeTheDatabaseGoes(t *testing.T) {
+	before := flushFolder
+	t.Cleanup(func() { flushFolder = before })
+	dir := t.TempDir()
+	const snapshot = "preupdate-v0.5.0-20270102T100000Z.db"
+	writeAll(t, dir, "tierplan.db", "tierplan.db-wal", "tierplan.db-shm")
+	writeAll(t, filepath.Join(dir, backupsDir), snapshot)
+	var atFlush [][]string
+	flushFolder = func(path string) error {
+		atFlush = append(atFlush, listNames(t, path))
+		return before(path)
+	}
+	if err := PutBack(dir, snapshot, func(string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{"backups", "tierplan.db"}, {"backups"}, {"backups", "tierplan.db"}}
+	if !slices.EqualFunc(atFlush, want, slices.Equal) {
+		t.Errorf("at the flushes the directory held %q, want %q", atFlush, want)
 	}
 }
