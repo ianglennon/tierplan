@@ -59,6 +59,7 @@ const (
 	PermUsersManage           Perm = "users.manage"
 	PermTeamsManage           Perm = "teams.manage"
 	PermBackupManage          Perm = "backup.manage"
+	PermSelfUpdateManage      Perm = "self_update.manage"
 	PermContainersExec        Perm = "containers.exec"
 	PermSecretsReveal         Perm = "secrets.reveal"
 	PermVolumesDelete         Perm = "volumes.delete"
@@ -137,6 +138,7 @@ var defaultRegistry = Registry{
 	{Name: PermUsersManage, Scope: ScopeGlobal, TokenClass: TokenNever, Description: "Create, change, disable and delete users"},
 	{Name: PermTeamsManage, Scope: ScopeGlobal, TokenClass: TokenNever, Description: "Create teams and change their members"},
 	{Name: PermBackupManage, Scope: ScopeGlobal, Dangerous: true, TokenClass: TokenNever, Description: "Back up and restore TierPlan"},
+	{Name: PermSelfUpdateManage, Scope: ScopeGlobal, Dangerous: true, TokenClass: TokenNever, Description: "Update TierPlan itself"},
 	{Name: PermContainersExec, Scope: ScopeEnvironment, MinRole: RoleOperator, Extra: true, Dangerous: true, TokenClass: TokenNever, Description: "Open a shell in a container"},
 	{Name: PermSecretsReveal, Scope: ScopeEnvironment, MinRole: RoleOperator, Extra: true, Dangerous: true, TokenClass: TokenNever, Description: "Reveal secret values"},
 	{Name: PermVolumesDelete, Scope: ScopeEnvironment, MinRole: RoleOperator, Extra: true, Dangerous: true, TokenClass: TokenNever, Description: "Delete volumes"},

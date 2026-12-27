@@ -11,6 +11,7 @@ export const GLOBAL_PERMISSIONS = [
   "environments.token",
   "git.instance",
   "registries.instance",
+  "self_update.manage",
   "settings.read",
   "settings.write",
   "teams.manage",
@@ -93,6 +94,7 @@ export const DANGEROUS_PERMISSIONS = [
   "janitor.policy",
   "registries.instance",
   "secrets.reveal",
+  "self_update.manage",
   "volumes.delete",
   "vulns.override",
 ] as const;
@@ -147,6 +149,7 @@ export const PERMISSION_REQUIREMENTS: Record<PermissionName, PermissionRequireme
   "secrets.manage": { kind: "role", role: "admin" },
   "secrets.read": { kind: "role", role: "viewer" },
   "secrets.reveal": { kind: "extra", role: "operator" },
+  "self_update.manage": { kind: "instance" },
   "services.control": { kind: "role", role: "operator" },
   "services.manage": { kind: "role", role: "admin" },
   "services.read": { kind: "role", role: "viewer" },

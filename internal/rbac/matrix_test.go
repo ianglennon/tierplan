@@ -40,6 +40,7 @@ func TestRequirementOfEveryRegisteredPermission(t *testing.T) {
 		rbac.PermUsersManage:           {Kind: rbac.NeedInstance},
 		rbac.PermTeamsManage:           {Kind: rbac.NeedInstance},
 		rbac.PermBackupManage:          {Kind: rbac.NeedInstance},
+		rbac.PermSelfUpdateManage:      {Kind: rbac.NeedInstance},
 		rbac.PermContainersExec:        {Kind: rbac.NeedExtra, Role: rbac.RoleOperator},
 		rbac.PermSecretsReveal:         {Kind: rbac.NeedExtra, Role: rbac.RoleOperator},
 		rbac.PermVolumesDelete:         {Kind: rbac.NeedExtra, Role: rbac.RoleOperator},

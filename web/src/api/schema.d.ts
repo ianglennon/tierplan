@@ -6486,6 +6486,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update TierPlan itself
+         * @description Starts the one-click update of this TierPlan to the release on offer. The body is the caller's password and the confirmation value of GET /api/settings/update-readiness, and nothing else: no version, image or registry can be named, and nothing can be forced. Changes are held, the work in progress is waited for and the readiness checks are made again; then TierPlan closes and a helper replaces it. 202 with the update's job; the server closes right after it. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, image_settings_unreadable, data_volume_unsupported or self_update_unavailable; a start that is refused changes nothing. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin's permission. No API token can call it, so it takes no Idempotency-Key: there is no script that would send it again, and a second start is refused while the first one runs. It takes no wait: the server that would answer is the one that is replaced.
+         */
+        post: operations["startSelfUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -19070,6 +19090,60 @@ export interface components {
             items: components["schemas"]["StackVolumeResourceBody"][] | null;
             /** @description The nodes that should have answered and did not. Their volumes are left out of Items */
             notReporting: string[] | null;
+        };
+        StartSelfUpdateBody: {
+            /** @description The confirmation value of GET /api/settings/update-readiness, read with the release that was shown */
+            confirmation: string;
+            /** @description The caller's own password, asked for again. At most 1024 bytes */
+            currentPassword: string;
+        };
+        StartSelfUpdateProblem: {
+            /** @description All five readiness checks as they were made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready */
+            checks?: components["schemas"]["ReadinessCheckBody"][];
+            /**
+             * @description A human-readable explanation specific to this occurrence of the problem.
+             * @example Property foo is required but is missing.
+             */
+            detail?: string;
+            /** @description Optional list of individual error details */
+            errors?: components["schemas"]["ErrorDetail"][] | null;
+            /**
+             * Format: uri
+             * @description A URI reference that identifies the specific occurrence of the problem.
+             * @example https://example.com/error-log/abc123
+             */
+            instance?: string;
+            /**
+             * Format: int64
+             * @description HTTP status code
+             * @example 400
+             */
+            status?: number;
+            /**
+             * @description A short, human-readable summary of the problem type. This value should not change between occurrences of the error.
+             * @example Bad Request
+             */
+            title?: string;
+            /**
+             * Format: uri
+             * @description A URI reference to human-readable documentation for the error.
+             * @default about:blank
+             * @example https://example.com/errors/example
+             */
+            type: string;
+        };
+        StartedSelfUpdateBody: {
+            /**
+             * Format: int64
+             * @description How long a page may wait for the update to end before it says that something is wrong
+             */
+            giveUpAfterSeconds: number;
+            /** @description The job of the update. After TierPlan has started again it is read at statusUrl */
+            jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
+            /** @description The update's ID. GET /api/settings/self-update tells how this update ended under it */
+            updateId: string;
         };
         StatusCountsBody: {
             /**
@@ -36585,6 +36659,51 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelfUpdateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startSelfUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSelfUpdateBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartedSelfUpdateBody"];
+                };
+            };
+            /** @description The start was refused and nothing changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["StartSelfUpdateProblem"];
                 };
             };
             /** @description Error */

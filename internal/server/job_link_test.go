@@ -32,9 +32,10 @@ var jobLinkNotAJob = map[string]string{
 }
 
 // jobLinkMinChecked is how many single-job 202 operations the walk must have checked: the 18 starts of
-// the 43-AK3 spike's Table B, createService's 202 among them, the two certificate run starts (49-03) and the
-// restore of a backup from Settings (49-07). The fleet route is checked on its own.
-const jobLinkMinChecked = 21
+// the 43-AK3 spike's Table B, createService's 202 among them, the two certificate run starts (49-03), the
+// restore of a backup from Settings (49-07) and the start of an update of TierPlan (52-20). The fleet route is checked
+// on its own.
+const jobLinkMinChecked = 22
 
 // jobLinkFleet is the multi-job start route (D-22).
 const jobLinkFleet = "runFleetUpdates"
@@ -43,11 +44,14 @@ const jobLinkFleet = "runFleetUpdates"
 var jobStartNoWait = map[string]string{
 	"applyRestore": "a restore stops the server, so no wait could see it end",
 	jobLinkFleet:   "it starts several jobs, each with its own statusUrl",
+	// The server that would answer a wait is the one the update replaces.
+	"startSelfUpdate": "an update replaces the server, so no wait could see it end",
 }
 
 // jobStartNoKey are the start routes that take no Idempotency-Key, for good (D-15). Every other start route does.
 var jobStartNoKey = map[string]string{
-	"applyRestore": "the restore restarts the server and replaces the database, the stored keys with it",
+	"applyRestore":    "the restore restarts the server and replaces the database, the stored keys with it",
+	"startSelfUpdate": "no API token can call it, and a second start is refused while the first one runs",
 }
 
 // TestJobStartRoutesDocumentTheStatusLink walks every route the server registers and fails when a start

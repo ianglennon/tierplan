@@ -285,11 +285,18 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 }
 
 func readinessBody(p selfupdate.Preflight) ReadinessBody {
-	b := ReadinessBody{Capability: string(p.Capability.Verdict), NoTarget: string(p.NoTarget), Checks: []ReadinessCheckBody{}}
+	b := ReadinessBody{Capability: string(p.Capability.Verdict), NoTarget: string(p.NoTarget)}
 	if p.Target != nil {
 		b.Target = Some(ReadinessTargetBody{Version: p.Target.Version, Skipped: p.Target.Skipped})
 	}
-	for _, c := range p.Checks {
+	b.Checks = readinessChecks(p.Checks)
+	return b
+}
+
+// readinessChecks is the checks as the API tells them, of the readiness answer and of a start that was refused.
+func readinessChecks(checks []selfupdate.Check) []ReadinessCheckBody {
+	out := []ReadinessCheckBody{}
+	for _, c := range checks {
 		check := ReadinessCheckBody{
 			ID: string(c.ID), State: string(c.State), Reason: string(c.Reason),
 			Free: int64(min(c.Free, math.MaxInt64)), Needed: int64(min(c.Needed, math.MaxInt64)), //nolint:gosec // bounded just before
@@ -298,9 +305,9 @@ func readinessBody(p selfupdate.Preflight) ReadinessBody {
 		for _, busy := range c.Busy {
 			check.Busy = append(check.Busy, ReadinessBusyBody{Kind: string(busy.Kind), Count: busy.Count})
 		}
-		b.Checks = append(b.Checks, check)
+		out = append(out, check)
 	}
-	return b
+	return out
 }
 
 func manualBody(m selfupdate.Manual) ManualBody {

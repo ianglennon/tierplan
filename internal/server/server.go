@@ -343,6 +343,8 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterAuth(r, d.Auth)
 	api.RegisterAccount(r, d.Account)
 	api.RegisterAccess(r, d.Access)
+	// The start of an update asks for the password again with what the access routes ask with: one budget for both.
+	d.Settings.Access = d.Access
 	api.RegisterSettings(r, d.Settings)
 	api.RegisterVulnDB(r, d.VulnDB)
 	api.RegisterVulnScan(r, d.VulnScan)
