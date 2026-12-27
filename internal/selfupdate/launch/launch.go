@@ -10,8 +10,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +21,8 @@ import (
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
@@ -31,7 +35,8 @@ var ErrStranger = errors.New("a container with the update helper's name is not t
 
 // Start makes sure that the helper of plan's update runs, and returns its container's ID: a helper that is there is
 // taken over and started when it stands, and else one is made and started. self is the inspect of the server that asks.
-// A helper that was made and could not be started is removed again. ctx should have a time limit.
+// A helper that was made and could not be started is removed again. Before one is made, those that earlier updates left
+// behind are removed. ctx should have a time limit.
 func Start(ctx context.Context, engine *dockerx.Client, plan selfupdatewire.Plan, self container.InspectResponse) (string, error) {
 	// The mounts are looked up by the paths the data and the socket really have, as the capability check does.
 	at := plan
@@ -52,6 +57,7 @@ func Start(ctx context.Context, engine *dockerx.Client, plan selfupdatewire.Plan
 	case !dockerx.IsNotFound(err):
 		return "", fmt.Errorf("look for the update helper: %w", err)
 	}
+	removeLeft(ctx, engine, name, self, at.Server.DataDir)
 	id, _, err := engine.ContainerCreate(ctx, name, cfg, host, nil)
 	if dockerx.IsConflict(err) {
 		// Another server was faster.
@@ -70,6 +76,39 @@ func Start(ctx context.Context, engine *dockerx.Client, plan selfupdatewire.Plan
 		}
 	}
 	return id, nil
+}
+
+// removeLeft removes the helpers of other updates than the one whose helper is name: they have this data directory and
+// the socket, and their policy starts them again. A helper is known by its label, its name and the data it mounts, since
+// another TierPlan of the host can have one at work. One that stays is logged: it finds that its update is over.
+func removeLeft(ctx context.Context, engine *dockerx.Client, name string, self container.InspectResponse, dataDir string) {
+	data, ok := selfupdate.DocumentDataMount(self, dataDir)
+	if !ok || data.Source == "" {
+		return
+	}
+	rows, err := engine.ContainersWithLabel(ctx, scanwire.RoleLabel, updatehelper.Role)
+	if err != nil {
+		slog.Default().Warn("cannot look for update helpers that were left behind", "error", err)
+		return
+	}
+	for _, row := range rows {
+		if row.Name == name || !updatehelper.Is(row.Name, row.Labels) {
+			continue
+		}
+		in, err := engine.ContainerInspectFull(ctx, row.ID)
+		if err == nil && !slices.ContainsFunc(in.Mounts, func(m container.MountPoint) bool { return m.Type == data.Type && m.Source == data.Source }) {
+			continue
+		}
+		if err == nil {
+			err = engine.ContainerRemove(ctx, row.ID, dockerx.RemoveOptions{Force: true})
+		}
+		switch {
+		case err == nil:
+			slog.Default().Info("removed an update helper that an earlier update left behind", "container", row.Name)
+		case !dockerx.IsNotFound(err):
+			slog.Default().Warn("cannot remove an update helper that an earlier update left behind", "container", row.Name, "error", err)
+		}
+	}
 }
 
 // Remove removes the helper of plan's update, running or not, for a server that has taken the update back. A helper

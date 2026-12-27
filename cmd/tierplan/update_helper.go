@@ -18,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/helper"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 // newUpdateHelperCmd is the command of the update helper container, which a server starts from its own image (D-20).
@@ -53,7 +54,9 @@ func newUpdateHelperCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return helper.Run(ctx, helper.Options{Engine: client, Folder: exchange.Open(cfg.DataDir), Log: log})
+			return helper.Run(ctx, helper.Options{
+				Engine: client, Folder: exchange.Open(cfg.DataDir), UpdateID: os.Getenv(updatehelper.EnvUpdateID), Log: log,
+			})
 		},
 	}
 }

@@ -6,6 +6,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 var errDies = errors.New("the helper dies here")
@@ -466,5 +468,54 @@ func TestEngineErrors(t *testing.T) {
 		if got := s.verbs(); !slices.Equal(got, want) || len(lost) != 6 {
 			t.Errorf("writes %q, %d answers lost\n%s", got, len(lost), s.logs)
 		}
+	})
+}
+
+// A helper that an earlier update left behind finds the plan of a later one, or none. It has no part in either.
+func TestAnotherUpdatesHelper(t *testing.T) {
+	const earlier = "0199b7c2-1111-7000-8000-000000000001"
+	leftID := strings.Repeat("9", 64)
+	beside := func(t *testing.T) *scene {
+		t.Helper()
+		return newScene(t, func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) {
+			left := cfg.Containers[1]
+			left.ID, left.Names = leftID, []string{"/" + updatehelper.NamePrefix + earlier}
+			cfg.Containers = append(cfg.Containers, left)
+		})
+	}
+	run := func(t *testing.T, s *scene) {
+		t.Helper()
+		before := s.files()
+		o := s.options()
+		o.UpdateID = earlier
+		if err := Run(testsupport.Context(t), o); err != nil {
+			t.Fatalf("%v\n%s", err, s.logs)
+		}
+		if got, want := s.writes(), []string{"DELETE /containers/" + leftID + "?force=1"}; !slices.Equal(got, want) {
+			t.Errorf("writes %q, want %q", got, want)
+		}
+		if after := s.files(); !slices.Equal(after, before) {
+			t.Errorf("the folder changed: %q, was %q", after, before)
+		}
+	}
+	t.Run("the plan of a later update", func(t *testing.T) {
+		s := beside(t)
+		run(t, s)
+		// The rightful helper carries it out.
+		o := s.options()
+		o.UpdateID = updateID
+		if err := Run(testsupport.Context(t), o); err != nil {
+			t.Fatalf("%v\n%s", err, s.logs)
+		}
+		if res, _ := s.result(); res.Outcome != selfupdatewire.OutcomeUpdated {
+			t.Errorf("result %+v", res)
+		}
+	})
+	t.Run("no plan", func(t *testing.T) {
+		s := beside(t)
+		if err := os.Remove(s.folder.Path(selfupdatewire.PlanFile)); err != nil {
+			t.Fatal(err)
+		}
+		run(t, s)
 	})
 }

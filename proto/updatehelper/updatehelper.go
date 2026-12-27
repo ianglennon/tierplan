@@ -11,7 +11,8 @@
 // container, and so is the name alone.
 //
 // Both values are frozen: agents and servers of different 0.x versions will rely
-// on them to recognise each other's helper.
+// on them to recognise each other's helper. So is EnvUpdateID, which a server sets
+// and a helper of an older version reads.
 package updatehelper
 
 import (
@@ -26,6 +27,9 @@ const (
 	// NamePrefix starts the name of the update helper. The name is the prefix and
 	// at least one more character.
 	NamePrefix = "tierplan-update-helper-"
+	// EnvUpdateID is the variable that tells the helper which update it was made
+	// for. What follows NamePrefix in its name is the same ID.
+	EnvUpdateID = "TIERPLAN_UPDATE_ID"
 )
 
 // Is says whether a container with this name and these labels is TierPlan's

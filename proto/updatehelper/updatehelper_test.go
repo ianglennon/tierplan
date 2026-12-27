@@ -19,6 +19,9 @@ func TestTheValuesAreFrozen(t *testing.T) {
 	if updatehelper.NamePrefix != "tierplan-update-helper-" {
 		t.Errorf("NamePrefix = %q, want tierplan-update-helper-", updatehelper.NamePrefix)
 	}
+	if updatehelper.EnvUpdateID != "TIERPLAN_UPDATE_ID" {
+		t.Errorf("EnvUpdateID = %q, want TIERPLAN_UPDATE_ID", updatehelper.EnvUpdateID)
+	}
 }
 
 // The name prefix and the role label together make the update helper. A label can be set by anyone, and so can a

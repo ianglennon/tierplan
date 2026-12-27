@@ -87,7 +87,7 @@ func expected() (*container.Config, *container.HostConfig) {
 		Image: oldImageID, User: "1000:1000",
 		Entrypoint:  []string{"/usr/local/bin/tierplan"},
 		Cmd:         []string{"update-helper"},
-		Env:         []string{"DOCKER_HOST=unix:///var/run/docker.sock", "TIERPLAN_DATA_DIR=/data"},
+		Env:         []string{"DOCKER_HOST=unix:///var/run/docker.sock", "TIERPLAN_DATA_DIR=/data", "TIERPLAN_UPDATE_ID=" + updateID},
 		Labels:      map[string]string{"tierplan.role": "update-helper", "tierplan.keep": "true"},
 		Healthcheck: &container.HealthConfig{Test: []string{"NONE"}},
 	}, &container.HostConfig{
@@ -467,7 +467,7 @@ func TestStartHelper(t *testing.T) {
 			t.Fatalf("%d creates", len(creates))
 		}
 		c := creates[0]
-		if len(c.Config.Env) != 2 {
+		if len(c.Config.Env) != 3 {
 			t.Fatalf("the variables are %q", c.Config.Env)
 		}
 		if c.Config.Image != oldImageID || !slices.Equal(c.HostConfig.GroupAdd, []string{s.gid}) || c.NetworkingConfig != nil {
@@ -541,6 +541,52 @@ func TestStartHelper(t *testing.T) {
 		id, err := start(s, t)
 		if err != nil || id == "" || len(s.fake.Writes()) != 2 {
 			t.Errorf("id %q, error %v, writes %q", id, err, s.fake.Writes())
+		}
+	})
+}
+
+// A helper that an earlier update left behind has the socket and this data directory, and its policy starts it again and
+// again.
+func TestStartRemovesHelpersOfOtherUpdates(t *testing.T) {
+	t.Parallel()
+	const earlier = "0199b7c2-1111-7000-8000-000000000001"
+	other := func(n string, name string, labels map[string]string, volume string) dockertest.FakeContainer {
+		return dockertest.FakeContainer{
+			ID: strings.Repeat(n, 64), Names: []string{"/" + name}, Image: oldImageID, ImageID: oldImageID, State: "running", Labels: labels,
+			Inspect: dockertest.FakeInspect{ImageID: oldImageID, Document: &container.InspectResponse{
+				Config: &container.Config{Labels: labels}, HostConfig: &container.HostConfig{},
+				Mounts: []container.MountPoint{volumeAt(volume, "/data")},
+			}},
+		}
+	}
+	scene := func(t *testing.T, fault func(method, path string) dockertest.Fault) *launchScene {
+		t.Helper()
+		return newLaunchScene(t, func(cfg *dockertest.FakeConfig) { cfg.WriteFault = fault },
+			other("1", updatehelper.NamePrefix+earlier, helperLabels(), "data"),
+			// Another TierPlan of the same host may be in the middle of its own update.
+			other("2", updatehelper.NamePrefix+"another-tierplan", helperLabels(), "other-data"),
+			other("3", updatehelper.NamePrefix+"without-the-label", nil, "data"),
+			other("4", "with-the-label-alone", helperLabels(), "data"))
+	}
+	left := "DELETE /containers/" + strings.Repeat("1", 64) + "?force=1"
+
+	t.Run("before its own is started", func(t *testing.T) {
+		s := scene(t, nil)
+		id, err := Start(testsupport.Context(t), s.client, s.plan, s.self)
+		want := []string{left, "POST /containers/create?name=" + helperName, "POST /containers/" + id + "/start"}
+		if err != nil || !slices.Equal(s.fake.Writes(), want) {
+			t.Errorf("%v, the writes are %q, want %q", err, s.fake.Writes(), want)
+		}
+	})
+	t.Run("and one that stays does not stop it", func(t *testing.T) {
+		s := scene(t, func(method, _ string) dockertest.Fault {
+			if method == "DELETE" {
+				return dockertest.FaultStatus(500)
+			}
+			return dockertest.FaultNone
+		})
+		if id, err := Start(testsupport.Context(t), s.client, s.plan, s.self); err != nil || id == "" {
+			t.Errorf("id %q, error %v", id, err)
 		}
 	})
 }

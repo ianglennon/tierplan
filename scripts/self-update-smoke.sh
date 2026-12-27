@@ -291,7 +291,7 @@ start_by_script() {
   edocker run -d --name "${HELPER}" --user 1000:1000 --group-add "${GID}" $(userns) --network none --read-only \
     --cap-drop ALL --security-opt no-new-privileges --no-healthcheck --restart unless-stopped \
     --label tierplan.role=update-helper --label tierplan.keep=true \
-    -e "DOCKER_HOST=unix://${SOCKET}" -e TIERPLAN_DATA_DIR=/data -e "TIERPLAN_SELFUPDATE_TEST_STOP=$1" \
+    -e "DOCKER_HOST=unix://${SOCKET}" -e TIERPLAN_DATA_DIR=/data -e "TIERPLAN_UPDATE_ID=${UPDATE_ID}" -e "TIERPLAN_SELFUPDATE_TEST_STOP=$1" \
     -v "${SOCKET}:${SOCKET}" -v "${VOLUME}:/data" \
     "${ID[OLD_IMAGE]}" update-helper >/dev/null || return 1
   follow_helper

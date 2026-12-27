@@ -36,6 +36,9 @@ type Options struct {
 	Engine *dockerx.Client
 	// Folder is the exchange folder of the server's data directory.
 	Folder *exchange.Folder
+	// UpdateID is the update this helper was made for. With another one's plan in the folder, or none, it removes itself
+	// and does nothing else. Empty means whichever the plan is of.
+	UpdateID string
 	// Clock is what the helper waits by. Nil means the wall clock.
 	Clock stackops.Clock
 	// Timing is how often the helper looks.
@@ -131,10 +134,15 @@ func Run(ctx context.Context, o Options) (err error) {
 	r := &run{Options: o}
 
 	plan, there, err := o.Folder.ReadPlan()
-	if err != nil {
+	switch {
+	case err != nil:
 		return err
-	}
-	if !there {
+	case o.UpdateID != "" && (!there || plan.UpdateID != o.UpdateID):
+		// An earlier update left it behind, and another helper has the plan that is there.
+		r.plan.UpdateID = o.UpdateID
+		o.Log.Warn("this helper's update is over; it removes itself and changes nothing", "update", o.UpdateID, "plan_of", plan.UpdateID)
+		return r.removeSelf(ctx)
+	case !there:
 		return ErrNoPlan
 	}
 	r.plan = plan

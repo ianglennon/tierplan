@@ -30,7 +30,7 @@ const (
 
 // Spec is the helper's container: what it is called, and what the engine is asked to create. It is the most powerful
 // container that TierPlan makes, so it gets the least that works (D-20, D-55): the old image by its ID, the user
-// TierPlan drops to with the socket's group, two variables, the mounts that cover the data directory and the socket, no
+// TierPlan drops to with the socket's group, three variables, the mounts that cover the data directory and the socket, no
 // network, a read-only root, no capability and no health check. Nothing else of the server's container comes with it,
 // but its label and AppArmor options and its user namespace, without which it may not reach the socket there.
 //
@@ -59,7 +59,10 @@ func Spec(self container.InspectResponse, plan selfupdatewire.Plan, socketGID ui
 		User:       strconv.Itoa(privdrop.UID) + ":" + strconv.Itoa(privdrop.GID),
 		Entrypoint: []string{selfupdatewire.Binary},
 		Cmd:        []string{selfupdatewire.HelperCommand},
-		Env:        []string{selfupdatewire.EnvDockerHost + "=unix://" + socket, selfupdatewire.EnvDataDir + "=" + dataDir},
+		Env: []string{
+			selfupdatewire.EnvDockerHost + "=unix://" + socket, selfupdatewire.EnvDataDir + "=" + dataDir,
+			updatehelper.EnvUpdateID + "=" + plan.UpdateID,
+		},
 		// The keep label keeps the janitor and a filtered prune away from it.
 		Labels: map[string]string{scanwire.RoleLabel: updatehelper.Role, scanwire.KeepLabel: "true"},
 		// The image's health check asks a server, which the helper is not.
