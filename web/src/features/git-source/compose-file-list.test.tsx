@@ -83,6 +83,13 @@ async function openAdd() {
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 
 describe("ComposeFileList", () => {
+  it("says that a held read of the folder is paused, not that it failed", async () => {
+    world.tree = () => Response.json({ type: "updating", status: 503 }, { status: 503 });
+    mount(["compose.yaml"]);
+    expect(await screen.findByText("Paused while TierPlan is updated.")).toBeTruthy();
+    expect(screen.queryByText(/Couldn't/)).toBeNull();
+  });
+
   it("is an ordered list of the files, numbered, with the merge-order helper", async () => {
     mount(["compose.yaml", "override.yml"]);
     const list = await screen.findByRole("list", { name: "Compose files, in merge order" });
