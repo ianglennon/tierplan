@@ -486,6 +486,9 @@ If an update does not end, or TierPlan does not come back, see
   another one. Engine 25 to 29 keep it.
 - On an engine with `userns-remap`, TierPlan can use the Docker socket only when its container runs
   with `--userns=host`. Without it there is no button.
+- A TierPlan that shares another container's network (`--network container:…`) can't tell which
+  container is its own. It has no one-click update, doesn't mark that container as itself on its
+  pages, and can't publish itself through its ingress.
 
 The button was tried on Docker Engine 24 to 29 on linux/amd64. It was not tried on arm64, with
 SELinux, with rootless Docker, on slow disks or on network disks such as NFS.
@@ -771,6 +774,9 @@ docker run --rm --volumes-from "$OLD" alpine sh -c \
 `alpine` is a small image that Docker pulls if the host lacks it. Any image with `sh`, `ls`, `cat`,
 `tr`, `cp`, `mv` and `grep` does. On an engine with `userns-remap`, add `--userns=host` to every
 `docker run` of this page.
+
+Without a `plan.json` but with a `plan.json.unreadable`, TierPlan could not read the file and put it
+aside: read what you can from that one.
 
 Write these down from `plan.json`:
 
