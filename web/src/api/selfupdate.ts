@@ -6,12 +6,13 @@ import { queryOptions } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import type { components } from "@/api/schema";
 
-// The key both reads of the server about its own update sit under: how it was installed, and whether
-// it is ready to update. Reading the key reads both.
+// The key the reads of the server about its own update sit under: how it was installed, whether it
+// is ready to update and where an update stands. Reading the key reads all of them.
 export const SELF_UPDATE_KEY = ["settings", "self-update"] as const;
 
 export type InstallInfo = components["schemas"]["SelfInstallBody"];
 export type ReadinessInfo = components["schemas"]["ReadinessBody"];
+export type SelfUpdateInfo = components["schemas"]["SelfUpdateBody"];
 
 // How this TierPlan was installed. The server reads it from its own container at each request. It is
 // asked for when About is opened and when a person asks again: never on a timer, a window focus or a
@@ -43,9 +44,26 @@ export const readinessQuery = queryOptions({
   gcTime: 0,
 });
 
+// How often the state is read while an update or a download runs.
+export const UPDATE_POLL_MS = 5000;
+
+// Where an update of this TierPlan stands: whether there is a button, what runs now and how the last
+// one ended. Every section that shows any of it reads this one query. The server asks its engine at
+// each read, so it is read on a timer only while an update or a download runs, and otherwise as the
+// install is. A section that comes onto the page later shows the answer that is there.
 export const selfUpdateQuery = queryOptions({
   queryKey: [...SELF_UPDATE_KEY, "state"],
-  queryFn: async (): Promise<components["schemas"]["SelfUpdateBody"]> => {
-    throw new Error("not written yet");
+  queryFn: async () => {
+    const { data } = await api.GET("/api/settings/self-update");
+    if (!data) throw new Error("GET /api/settings/self-update failed");
+    return data;
   },
+  refetchInterval: (query) => {
+    const state = query.state.data;
+    return state?.inProgress || state?.download?.state === "running" ? UPDATE_POLL_MS : false;
+  },
+  refetchOnMount: false,
+  refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
+  gcTime: 0,
 });

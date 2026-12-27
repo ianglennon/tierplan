@@ -221,6 +221,52 @@
           "allReleasesAria": "All releases on GitHub (opens in a new tab)"
         }
       },
+      "update": {
+        "reason": {
+          "snapshot_failed": "TierPlan couldn't save a copy of its database before the update.",
+          "helper_unclaimed": "The helper container that does the update didn't start in time.",
+          "server_stopped": "TierPlan stopped before the update began.",
+          "stop_failed": "The running TierPlan container couldn't be stopped.",
+          "create_failed": "Docker couldn't create the new container.",
+          "connect_failed": "The new container couldn't be connected to all of its networks.",
+          "config_differs": "The new container's settings didn't match the old one's, so it wasn't started.",
+          "start_failed": "Docker couldn't start the new container.",
+          "exited": "The new version stopped while starting.",
+          "restarted": "The new version restarted while it was being checked.",
+          "unhealthy": "The new version didn't pass its health check.",
+          "ready_timeout": "The new version didn't become ready in time.",
+          "restore_failed": "TierPlan couldn't put the database back the way it was.",
+          "old_unhealthy": "The new version failed, and the old one didn't become healthy again straight away.",
+          "state_changed": "The update stopped partway: its helper was lost, or something else changed the containers.",
+          "other": "TierPlan has no description for what went wrong. The server log has more."
+        },
+        "refusal": {
+          "password_empty": "Enter your password.",
+          "password_wrong": "That password isn't right.",
+          "rate_limited": "Too many password attempts. Wait a minute and try again.",
+          "offer_changed": "The release on offer changed while this window was open. Nothing was started. Check the new version, then try again.",
+          "already_running": "An update is already running. Nothing more was started.",
+          "not_ready": "TierPlan isn't ready to update. Nothing was started.",
+          "busy": "Some requests didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
+          "not_verified": "TierPlan couldn't verify the signature of {{version}}, so it won't install it. Nothing was started.",
+          "shape_unsupported": "TierPlan can't update this kind of install in one click. Nothing was started.",
+          "image_settings_unreadable": "TierPlan couldn't read the settings of the image it runs from, so it can't copy your container safely. Nothing was started. Update by hand with the steps in About.",
+          "data_volume_unsupported": "The volume that holds TierPlan's data doesn't support something a one-click update needs. Nothing was started. Update by hand with the steps in About.",
+          "not_allowed": "You don't have permission to update TierPlan. Nothing was started.",
+          "other": "TierPlan couldn't start the update. Nothing was started. The server log has the error."
+        },
+        "outcome": {
+          "updated": "TierPlan was updated to {{to}}.",
+          "rolledBack": "The update to {{to}} didn't work, so TierPlan went back to {{from}}.",
+          "unchanged": "The update to {{to}} didn't start.",
+          "failed": "The update to {{to}} failed."
+        },
+        "data": {
+          "restored": "Your data is as it was before the update.",
+          "unchanged": "Nothing was changed.",
+          "unsure": "TierPlan can't say that everything is as it was. Check your environments and stacks."
+        }
+      },
       "install": {
         "heading": "How TierPlan was installed",
         "description": "Read from TierPlan's own container. Nothing on the host is changed.",
