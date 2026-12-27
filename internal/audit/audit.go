@@ -328,6 +328,7 @@ const (
 // the person who started the update, or SystemUpdate when that is not known. Every entry carries update_id, from, to,
 // from_digest and to_digest. The entry of an outcome adds, where there is one, step, reason (a word of the exchange
 // format's closed list, or unknown) and exit_code. No entry holds a line of a log or the words of the engine (D-40).
+// Reading the log of a version that failed writes ActionLogsViewed with the same target, its update_id and outcome.
 const (
 	// TargetTypeTierPlan is the target type of every row about TierPlan itself.
 	TargetTypeTierPlan = "tierplan"

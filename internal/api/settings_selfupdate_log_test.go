@@ -124,6 +124,36 @@ func TestUpdateLog(t *testing.T) {
 		f.wantNone(t, "with no log")
 	})
 
+	// C-IN-01: as every other read of a log, and only a read that gave the text.
+	t.Run("a read that gave the log is audited, and no other", func(t *testing.T) {
+		t.Parallel()
+		f := newLogFix(t)
+		f.wantNone(t, "with nothing")
+		f.ended(t, selfupdatewire.OutcomeRolledBack)
+		f.wantNone(t, "with no log")
+		if rows := f.audits(t, "logs.viewed"); len(rows) != 0 {
+			t.Fatalf("a log that was not given is recorded: %+v", rows)
+		}
+		f.write(t, text)
+		if a := f.log(t); a.code != http.StatusOK {
+			t.Fatalf("the log: %d", a.code)
+		}
+		rows := f.audits(t, "logs.viewed")
+		if len(rows) != 1 || rows[0].TargetID != "v0.5.1" || rows[0].Result != "success" || rows[0].ActorType != "user" || rows[0].ActorID == "" {
+			t.Fatalf("the rows of one read: %+v", rows)
+		}
+		var targetType, details string
+		if err := f.st.Read.QueryRow(`SELECT target_type, details FROM audit_log WHERE action = 'logs.viewed'`).Scan(&targetType, &details); err != nil {
+			t.Fatal(err)
+		}
+		if targetType != "tierplan" || !strings.Contains(details, `"update_id":"up-1"`) || !strings.Contains(details, `"outcome":"rolled_back"`) {
+			t.Errorf("the row is about %q with %s", targetType, details)
+		}
+		if strings.Contains(details, "canary-52-log") {
+			t.Error("the row holds a line of the log")
+		}
+	})
+
 	t.Run("not while the next update runs", func(t *testing.T) {
 		t.Parallel()
 		f := newLogFix(t)

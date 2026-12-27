@@ -63984,7 +63984,7 @@
     },
     "/api/settings/self-update/log": {
       "get": {
-        "description": "The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. 404 log_not_found when no log was kept, after an update that worked and while an update runs. The request reads only and writes no audit row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.",
+        "description": "The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. 404 log_not_found when no log was kept, after an update that worked and while an update runs. A request that answers 200 is audited as logs.viewed with target type tierplan; no other request writes a row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.",
         "operationId": "getSelfUpdateLog",
         "responses": {
           "200": {

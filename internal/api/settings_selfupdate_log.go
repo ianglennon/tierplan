@@ -47,6 +47,25 @@ type SelfUpdateLogOutput struct {
 	Body         SelfUpdateLogBody
 }
 
+// GetSelfUpdateLogInput carries what the audit row of a read records of its request.
+type GetSelfUpdateLogInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+}
+
+// auditUpdateLogViewed writes the logs.viewed row of a read that gives the log of the version that failed in the update
+// of res. It holds who read it and never what it held. The log is given also when the row cannot be written, as a
+// container's is.
+func auditUpdateLogViewed(ctx context.Context, d SettingsDeps, p *rbac.Principal, res selfupdatewire.Result, userAgent string) {
+	if err := d.Audit.Record(context.WithoutCancel(ctx), audit.Entry{
+		Actor: p.AuditActor(), Action: audit.ActionLogsViewed, TargetType: audit.TargetTypeTierPlan, TargetID: res.To.Version,
+		Result: audit.ResultSuccess, IP: httpx.ClientIP(ctx), UserAgent: userAgent,
+		Details: map[string]string{"update_id": res.UpdateID, "outcome": string(res.Outcome)},
+	}); err != nil {
+		d.Log.Error("could not audit a read of the log of the version that failed", "error", err)
+	}
+}
+
 // longestLogLine is the most bytes of one line that the helper writes, with its newline.
 const longestLogLine = 4*jobs.MaxDetailRunes + 1
 
@@ -163,10 +182,14 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 		Description: "The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. " +
 			"At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. " +
 			"404 " + problemLogNotFound + " when no log was kept, after an update that worked and while an update runs. " +
-			"The request reads only and writes no audit row. " +
+			"A request that answers 200 is audited as logs.viewed with target type " + audit.TargetTypeTierPlan + "; no other request writes a row. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.",
 		Tags: []string{"settings"},
-	}, manage, func(_ context.Context, _ *struct{}) (*SelfUpdateLogOutput, error) {
+	}, manage, func(ctx context.Context, in *GetSelfUpdateLogInput) (*SelfUpdateLogOutput, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
 		if d.UpdateFiles == nil {
 			return nil, httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
 		}
@@ -192,6 +215,7 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 		if !there {
 			return nil, none
 		}
+		auditUpdateLogViewed(ctx, d, p, res, in.UserAgent)
 		return &SelfUpdateLogOutput{CacheControl: "no-store", Body: SelfUpdateLogBody{Text: text, Truncated: truncated}}, nil
 	})
 }
