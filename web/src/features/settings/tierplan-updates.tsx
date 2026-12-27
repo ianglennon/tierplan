@@ -36,6 +36,8 @@ import {
 } from "@/features/settings/release-check-switch";
 import { ReleaseNotes } from "@/features/settings/release-notes";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
+import { UpdateButton, UpdateLine, useUpdateButtonView } from "@/features/settings/update-button";
+import { useLeaving } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastInfo, toastSuccess } from "@/lib/toast";
@@ -53,7 +55,7 @@ const UPGRADE_DOCS = `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md`;
 
 // The buttons that can go away under a person who has the focus on them: those of the action row,
 // and the switch's Save.
-type Action = "check" | "skip" | "undo" | "save";
+type Action = "update" | "check" | "skip" | "undo" | "save";
 
 // What an action button needs to hand its focus on: a button that leaves the page while it has the
 // focus says which it was.
@@ -103,13 +105,9 @@ function ActionButton<Result>({
     onPress?.();
     request.mutate();
   };
-  // Run while the button is still in the document, so that it can tell whether it had the focus.
-  useLayoutEffect(() => {
-    const button = buttonRef.current;
-    return () => {
-      if (document.activeElement === button) lost.current = action;
-    };
-  }, [action, buttonRef, lost]);
+  useLeaving(buttonRef, () => {
+    lost.current = action;
+  });
   return (
     <Button
       ref={buttonRef}
@@ -266,9 +264,13 @@ function Answer({
   heading,
   onCheckPress,
   onCheckAnswer,
+  updateButton,
+  onUpdate,
 }: {
   state: ReleaseState;
   heading: RefObject<HTMLHeadingElement | null>;
+  updateButton: RefObject<HTMLButtonElement | null>;
+  onUpdate: (version: string) => void;
   onCheckPress: () => void;
   onCheckAnswer: (result: CheckReleasesResult) => void;
 }) {
@@ -280,6 +282,9 @@ function Answer({
   const checkButton = useRef<HTMLButtonElement>(null);
   const skipButton = useRef<HTMLButtonElement>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
+  const update = useUpdateButtonView(
+    state.offer ? { version: state.offer.version, skipped: state.skip != null } : null,
+  );
   // A button that left with the focus hands it on once the new one is in the document: Skip and
   // Undo to each other, and otherwise to the heading, so that it is never lost to the page.
   useLayoutEffect(() => {
@@ -318,6 +323,16 @@ function Answer({
       ) : null}
       {actions.checkNow || actions.upgrade ? (
         <div className="flex flex-wrap items-center gap-2">
+          {update.kind === "button" ? (
+            <UpdateButton
+              version={update.version}
+              onOpen={onUpdate}
+              onLeave={() => {
+                lost.current = "update";
+              }}
+              buttonRef={updateButton}
+            />
+          ) : null}
           {actions.checkNow ? (
             <CheckNow
               checking={state.checking}
@@ -346,6 +361,7 @@ function Answer({
           ) : null}
         </div>
       ) : null}
+      <UpdateLine view={update} />
       {status.switch ? (
         <>
           <Separator />
@@ -372,6 +388,8 @@ function Body({
   heading: RefObject<HTMLHeadingElement | null>;
   onCheckPress: () => void;
   onCheckAnswer: (result: CheckReleasesResult) => void;
+  updateButton: RefObject<HTMLButtonElement | null>;
+  onUpdate: (version: string) => void;
 }) {
   const t = useT();
   // A later read that fails keeps the last answer on the page.
@@ -496,6 +514,7 @@ export function TierPlanUpdates() {
   const heading = useRef<HTMLHeadingElement>(null);
   useArrival(section, heading);
   const releases = useQuery(releasesQuery);
+  const updateButton = useRef<HTMLButtonElement>(null);
   const check = useCheckAnnouncements(releases.data);
   return (
     <section
@@ -523,6 +542,8 @@ export function TierPlanUpdates() {
         heading={heading}
         onCheckPress={check.onPress}
         onCheckAnswer={check.onAnswer}
+        updateButton={updateButton}
+        onUpdate={() => {}}
       />
       <span role="status" aria-live="polite" className="sr-only">
         {check.announcement}

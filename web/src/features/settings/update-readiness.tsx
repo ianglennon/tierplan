@@ -19,7 +19,12 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
-import { type CheckLine, type Line, readinessStatus } from "@/features/settings/readiness-status";
+import {
+  buttonWord,
+  type CheckLine,
+  type Line,
+  readinessStatus,
+} from "@/features/settings/readiness-status";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -121,12 +126,12 @@ function useCheckAgain(
   return { announcement, press };
 }
 
-// The state's word on the button, as it is true for this person: the button is drawn only for one
-// who may update TierPlan, so nobody else is told to press it.
-function useUpdateButton(): SelfUpdateInfo["button"] | undefined {
-  const button = useQuery(selfUpdateQuery).data?.button;
+// The state's word on the button, for this person, so that nobody is told to press a button that is
+// not there: there is none either while the state is not read and after a read that failed.
+export function useUpdateButton(): SelfUpdateInfo["button"] | undefined {
+  const state = useQuery(selfUpdateQuery);
   const mayUpdate = usePermission("self_update.manage");
-  return button === "show" && !mayUpdate ? "hidden" : button;
+  return buttonWord(state.isError ? undefined : state.data?.button, mayUpdate);
 }
 
 // The "Update readiness" section of Settings > About (SELF-02; D-24): what would stop an update right

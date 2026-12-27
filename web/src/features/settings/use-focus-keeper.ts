@@ -28,3 +28,16 @@ export function useFocusKeeper(heading: RefObject<HTMLHeadingElement | null>) {
     },
   };
 }
+
+// Tells of a button that leaves the page while it has the focus, so that its section can hand the
+// focus on. It runs while the button is still in the document.
+export function useLeaving(buttonRef: RefObject<HTMLElement | null>, leaving: () => void) {
+  const told = useRef(leaving);
+  told.current = leaving;
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      if (button !== null && document.activeElement === button) told.current();
+    };
+  }, [buttonRef]);
+}

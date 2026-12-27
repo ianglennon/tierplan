@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { queryClient } from "@/api/query-client";
 import { releasesQuery } from "@/api/releases";
-import { selfUpdateQuery } from "@/api/selfupdate";
+import { type SelfUpdateInfo, selfUpdateQuery } from "@/api/selfupdate";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import { updateButtonView } from "@/features/settings/update-button";
@@ -43,7 +43,7 @@ const UP_TO_DATE = {
 const OFFERED = { ...UP_TO_DATE, offer: { version: "v0.5.1" } };
 const SKIPPED = { ...OFFERED, skip: { version: "v0.5.1", userName: "Ada", at: CHECKED_AT } };
 
-const IDLE = { button: "show", inProgress: null, download: null, last: null };
+const IDLE: SelfUpdateInfo = { button: "show", inProgress: null, download: null, last: null };
 const RUNNING = {
   updateId: "up-1",
   from: "v0.5.0",
@@ -51,7 +51,7 @@ const RUNNING = {
   startedAt: CHECKED_AT,
   startedBy: "ian",
 };
-const UPDATING = { ...IDLE, button: "hidden", inProgress: RUNNING };
+const UPDATING: SelfUpdateInfo = { ...IDLE, button: "hidden", inProgress: RUNNING };
 
 const BUTTON = "Update to v0.5.1";
 const IN_PROGRESS = "An update to v0.5.1 is in progress.";
@@ -145,7 +145,13 @@ describe("when the button is drawn", () => {
       lines: [],
     },
     { name: "nothing is offered", releases: UP_TO_DATE, state: IDLE, me: ADMIN, lines: [] },
-    { name: "the offered version is skipped", releases: SKIPPED, state: IDLE, me: ADMIN, lines: [] },
+    {
+      name: "the offered version is skipped",
+      releases: SKIPPED,
+      state: IDLE,
+      me: ADMIN,
+      lines: [],
+    },
     {
       name: "an update is in progress",
       releases: OFFERED,
@@ -199,7 +205,9 @@ describe("when the button is drawn", () => {
     stateAnswer = () => new Promise<Response>(() => {});
     renderSection();
     await screen.findByText("Running version");
-    await waitFor(() => expect(calls.some((c) => c.path === "/api/settings/self-update")).toBe(true));
+    await waitFor(() =>
+      expect(calls.some((c) => c.path === "/api/settings/self-update")).toBe(true),
+    );
     await waitFor(() => expect(queryClient.getQueryData(["me"])).toBeTruthy());
     expect(button()).toBeNull();
     expect(lines()).toEqual([]);
@@ -269,7 +277,11 @@ describe("updateButtonView", () => {
       { state: IDLE, offer: { ...offer, skipped: true }, mayUpdate: true },
       { kind: "none" },
     ],
-    ["an update", { state: UPDATING, offer, mayUpdate: true }, { kind: "inProgress", version: "v0.5.1" }],
+    [
+      "an update",
+      { state: UPDATING, offer, mayUpdate: true },
+      { kind: "inProgress", version: "v0.5.1" },
+    ],
     ["show", { state: IDLE, offer, mayUpdate: true }, { kind: "button", version: "v0.5.1" }],
     [
       "unsupported_shape",

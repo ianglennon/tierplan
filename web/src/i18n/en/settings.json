@@ -222,6 +222,12 @@
         }
       },
       "update": {
+        "button": {
+          "label": "Update to {{version}}",
+          "inProgress": "An update to {{version}} is in progress.",
+          "unsupportedShape": "TierPlan can't yet update this kind of install in one click. Update it by hand, with the steps under {{link}}.",
+          "installLink": "How TierPlan was installed"
+        },
         "reason": {
           "snapshot_failed": "TierPlan couldn't save a copy of its database before the update.",
           "helper_unclaimed": "The helper container that does the update didn't start.",

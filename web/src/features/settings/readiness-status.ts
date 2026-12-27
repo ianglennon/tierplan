@@ -284,6 +284,24 @@ function counts(failedChecks: number, unknownChecks: number): Line {
   return line("summary.both", { failed: failedChecks, unknown: unknownChecks });
 }
 
+// The state's word on the button as it is true for this person: the button is drawn only for one who
+// may update TierPlan.
+export function buttonWord(
+  button: SelfUpdateInfo["button"] | undefined,
+  mayUpdate: boolean,
+): SelfUpdateInfo["button"] | undefined {
+  return button === "show" && !mayUpdate ? "hidden" : button;
+}
+
+// Whether the page shows the button that updates to the release on offer: the word for this person
+// says so and the version is not skipped. The button itself and the sentences that name it ask here.
+export function showsUpdateButton(
+  button: SelfUpdateInfo["button"] | undefined,
+  skipped: boolean | undefined,
+): boolean {
+  return button === "show" && !skipped;
+}
+
 // readinessStatus picks the one row for an answer of the server and words its checks. The rows are
 // tried from the top and the first that matches wins. button is the state's word on the button, for
 // this person: undefined while it is not read.
@@ -292,8 +310,7 @@ export function readinessStatus(
   button?: SelfUpdateInfo["button"],
 ): ReadinessStatus {
   const version = answer.noTarget ? "" : (answer.target?.version ?? "");
-  // A skipped version has no button.
-  const offered = button === "show" && !answer.target?.skipped;
+  const offered = showsUpdateButton(button, answer.target?.skipped);
   const checks = checkLines(answer.checks, version, offered);
   const count = (state: State) => checks.filter((c) => c.state === state).length;
   const failedChecks = count("failed");
