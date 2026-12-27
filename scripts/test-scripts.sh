@@ -2296,6 +2296,25 @@ for target in test-selfupdate test-go; do
   expect_out "${target} takes the list from the script" "scripts/tagged-packages.sh --run selfupdatetest"
 done
 
+# --- Lint sees both sides of the tag, and the browser tests' types (52 review E-IN-02, E-IN-03) ---
+expect pass "lint plan" mk lint
+expect_out "lint type checks the browser tests" "pnpm -C e2e exec tsc --noEmit"
+expect_out "lint runs the faults of a test build" "run --build-tags=selfupdatetest ./..."
+untagged_are_linted() {
+  local line dir
+  # golangci-lint adds a flag's tags to the config's, so the config must not name the tag.
+  ! grep -qx '    - selfupdatetest' .golangci.yml || { echo ".golangci.yml names the tag"; return 1; }
+  line="$(mk lint | grep -E 'golangci-lint@[^ ]+ run \./')" || { echo "no run without the tag"; return 1; }
+  for dir in $(grep -rlx '//go:build !selfupdatetest' --include='*.go' internal cmd | xargs -n1 dirname | sort -u); do
+    [[ "${line} " == *" ./${dir} "* ]] || { echo "${dir} is not linted without the tag"; return 1; }
+  done
+}
+expect pass "lint runs what only an ordinary build has" untagged_are_linted
+ci_lint_job_installs_e2e() {
+  awk '/^  lint:$/ { job = 1; next } job && /^  [a-z]/ { exit } job' .github/workflows/ci.yml | grep -qF 'pnpm -C e2e install --frozen-lockfile'
+}
+expect pass "the CI lint job installs the browser tests' packages" ci_lint_job_installs_e2e
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

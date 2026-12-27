@@ -454,12 +454,15 @@ lint-config:
 # golangci-lint has no -C flag, so each module is linted from inside a subshell.
 # The root module's ./... stops at the nested go.mod files, so no package is
 # linted twice. The TLS gate keeps the switch that turns off certificate
-# verification in the agent's one reviewed file (D-06).
+# verification in the agent's one reviewed file (D-06). The main run has the faults of a
+# test build (the tag selfupdatetest), so the two packages that have code for an ordinary
+# build only are linted once more without it (.golangci.yml).
 lint:
 	@set -e; for m in $(GO_MODULES); do \
 	  echo "lint: $$m"; \
-	  (cd $$m && $(GOLANGCI_LINT) run ./...); \
+	  (cd $$m && $(GOLANGCI_LINT) run --build-tags=selfupdatetest ./...); \
 	done
+	$(GOLANGCI_LINT) run ./internal/selfupdate/faults ./internal/server
 	@if (cd agent && go list -deps ./... | grep -q go-acme); then \
 	  echo "lint: the agent module depends on go-acme; ACME belongs to the server only (D-11)" >&2; exit 1; \
 	fi
@@ -478,6 +481,7 @@ lint:
 	scripts/docs-tests-check.sh
 	pnpm -C web exec biome ci .
 	pnpm -C web exec tsc --noEmit
+	pnpm -C e2e exec tsc --noEmit
 
 actionlint:
 	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) .github/workflows/*.yml

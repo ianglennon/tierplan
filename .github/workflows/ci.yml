@@ -172,6 +172,8 @@ jobs:
         with:
           node-version: 24
       - run: pnpm -C web install --frozen-lockfile
+      # make lint type checks the browser tests too, so their made-up answers follow the API.
+      - run: pnpm -C e2e install --frozen-lockfile
       - run: make lint-config lint actionlint
 
   test:
