@@ -114,6 +114,9 @@ type Driver struct {
 
 	// link makes the hard link of the check of the data volume.
 	link func(oldname, newname string) error
+	// beforePlan and beforeWithdraw, when set by a test, run between the snapshot and the plan, and before the
+	// update is taken back from the helper.
+	beforePlan, beforeWithdraw func()
 }
 
 // New makes a Driver. It makes no request and writes nothing.
