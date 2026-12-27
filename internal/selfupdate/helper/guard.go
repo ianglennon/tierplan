@@ -36,8 +36,14 @@ func (r *run) change(ctx context.Context, limit time.Duration, do func(context.C
 func (r *run) wait(ctx context.Context, limit time.Duration, do func(context.Context) error) error {
 	cctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
+	// The next sign is due BeatEvery after the last, not after the call began. One that is due within a poll is given now.
+	first := r.Timing.BeatEvery - r.sinceBeat()
+	if first <= r.Timing.Poll {
+		r.beat()
+		first = r.Timing.BeatEvery
+	}
 	// Both waits are armed before the call goes out.
-	end, next := r.Clock.After(limit), r.Clock.After(r.Timing.BeatEvery)
+	end, next := r.Clock.After(limit), r.Clock.After(first)
 	done := make(chan error, 1)
 	go func() { done <- do(cctx) }()
 	for {
@@ -113,6 +119,13 @@ func (r *run) record(set func(*selfupdatewire.Journal)) error {
 	}
 	r.journal.UpdateID, r.journal.BeatAt = r.plan.UpdateID, r.now()
 	return r.Folder.WriteJournal(r.journal)
+}
+
+// sinceBeat is how long ago the helper last wrote the journal, and with it its sign.
+func (r *run) sinceBeat() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.now().Sub(r.journal.BeatAt)
 }
 
 // beat is the helper's sign that it is at work. One that cannot be written is logged and changes nothing else: a server

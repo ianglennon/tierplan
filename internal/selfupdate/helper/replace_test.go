@@ -52,10 +52,13 @@ func (s *scene) failed(reason selfupdatewire.Reason) selfupdatewire.Result {
 	return res
 }
 
-// verbs are the writes as their method and the last part of their path.
+// verbs are the changes as their method and the last part of their path. Health checks change nothing and are left out.
 func (s *scene) verbs() []string {
 	out := []string{}
 	for _, w := range s.writes() {
+		if isCheck(w) {
+			continue
+		}
 		method, path, _ := strings.Cut(w, " ")
 		path, _, _ = strings.Cut(path, "?")
 		if method == "DELETE" {

@@ -138,11 +138,12 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 	if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
 		return err
 	}
-	if v := r.observe(ctx, id); v != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return r.fail(ctx, selfupdatewire.StepObserving, v.reason, v.exitCode, false, v.cause)
+	v, err := r.Observe(ctx, id)
+	if err != nil {
+		return err
+	}
+	if v != nil {
+		return r.fail(ctx, selfupdatewire.StepObserving, v.Reason, v.ExitCode, false, v.Cause)
 	}
 
 	if err := r.step(ctx, selfupdatewire.StepUpdated); err != nil {

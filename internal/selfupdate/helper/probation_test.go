@@ -50,6 +50,8 @@ func newWatched(t *testing.T, change func(*dockertest.FakeConfig, *selfupdatewir
 	w := &watched{limit: 2 * time.Hour, health: func() int { return 0 }}
 	w.scene = newScene(t, func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
 		cfg.Containers[0].Names = []string{"/tierplan-" + updateID}
+		// A server takes the helper for its own only when it runs the old image.
+		cfg.Containers[1].Inspect.ImageID = oldImageID
 		cfg.Containers = append(cfg.Containers, dockertest.FakeContainer{
 			ID: madeID, Names: []string{"/tierplan"}, Image: newRef, ImageID: newImageID, State: "running",
 			Inspect: dockertest.FakeInspect{ImageID: newImageID, StartedAt: sceneStart.Format(time.RFC3339Nano)},
@@ -184,7 +186,7 @@ func TestObserveGood(t *testing.T) {
 				t.Errorf("exec %s", body)
 			}
 		}
-		if got := w.writes(); len(got) != 0 {
+		if got := w.writes(); slices.ContainsFunc(got, func(w string) bool { return !isCheck(w) }) {
 			t.Errorf("the watch changed %q", got)
 		}
 		if j := w.journal(); !j.StartedAt.Equal(sceneStart) || j.RestartCount != 0 {
@@ -382,7 +384,7 @@ func TestObserveEngineAway(t *testing.T) {
 func TestObserveBeats(t *testing.T) {
 	supervisor := func(w *watched) (*launch.Supervisor, func()) {
 		s := &launch.Supervisor{Engine: w.client, Folder: w.folder, Plan: w.plan, Clock: w.clock, Log: w.r.Log}
-		var last time.Duration = -launch.SuperviseEvery
+		last := -launch.SuperviseEvery
 		return s, func() {
 			if w.elapsed()-last < launch.SuperviseEvery {
 				return
@@ -488,11 +490,10 @@ func TestObserveEndedByOther(t *testing.T) {
 			if readyFirst {
 				w.readyAt(seconds(2))
 			}
-			var execs int
-			var left []string
+			var sent, left []string
 			w.at(seconds(12), func() {
 				othersEnd["the server's result"](w.scene)
-				execs, left = len(w.fake.ExecCreateBodies()), w.files()
+				sent, left = w.writes(), w.files()
 			})
 			v, err := w.watch()
 			if v != nil || !errors.Is(err, errEnded) {
@@ -501,8 +502,8 @@ func TestObserveEndedByOther(t *testing.T) {
 			if got := w.elapsed(); got > seconds(17) {
 				t.Errorf("ended after %s", got)
 			}
-			if got := len(w.fake.ExecCreateBodies()); got != execs || len(w.writes()) != 0 {
-				t.Errorf("%d execs, %d at the end of the update; writes %q", got, execs, w.writes())
+			if got := w.writes(); !slices.Equal(got, sent) {
+				t.Errorf("writes %q, %q at the end of the update", got, sent)
 			}
 			if got := w.files(); !slices.Equal(got, left) {
 				t.Errorf("the folder was written: %q, was %q", got, left)

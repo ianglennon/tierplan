@@ -203,13 +203,13 @@ func newScene(t *testing.T, change func(*dockertest.FakeConfig, *selfupdatewire.
 	}
 	cfg.OnWrite = func(write string) {
 		// The new server says that it is up as soon as it is started.
-		if strings.Contains(write, "/start") && !strings.Contains(write, oldID) {
+		if strings.HasPrefix(write, "POST /containers/") && strings.Contains(write, "/start") && !strings.Contains(write, oldID) {
 			ready := selfupdatewire.Ready{UpdateID: s.plan.UpdateID, Version: s.plan.To.Version, At: sceneStart}
 			if err := s.folder.WriteReady(ready); err != nil {
 				t.Error(err)
 			}
 		}
-		if s.onWrite != nil {
+		if s.onWrite != nil && !isCheck(write) {
 			s.onWrite(write)
 		}
 	}
@@ -235,8 +235,17 @@ func (s *scene) options() Options {
 
 func (s *scene) run(ctx context.Context) error { return Run(ctx, s.options()) }
 
-// writes are the writes of the engine, without the helper's answer to a ping.
-func (s *scene) writes() []string { return s.fake.Writes() }
+// isCheck says whether the write is half of a health check, which the engine takes as a write and which changes nothing:
+// the exec is made in the container, and then started.
+func isCheck(write string) bool {
+	return strings.HasPrefix(write, "POST /exec/") || strings.HasSuffix(write, "/exec")
+}
+
+// writes are the writes of the engine, without the helper's answer to a ping. A health check is one write, the making
+// of its exec, so that each write of a run is one call that the helper looked before.
+func (s *scene) writes() []string {
+	return slices.DeleteFunc(s.fake.Writes(), func(w string) bool { return strings.HasPrefix(w, "POST /exec/") })
+}
 
 func (s *scene) result() (selfupdatewire.Result, bool) {
 	s.t.Helper()

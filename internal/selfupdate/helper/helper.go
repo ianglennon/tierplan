@@ -15,11 +15,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
-
-	"github.com/moby/moby/api/types/container"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
@@ -74,10 +71,6 @@ const (
 	createTimeout = 5 * time.Minute
 	stopMargin    = 30 * time.Second
 )
-
-// shortIDLen is the length of the short form of a container ID, which is what a server knows of itself when its mounts
-// do not give the whole one.
-const shortIDLen = 12
 
 var (
 	// ErrNoPlan is that the folder holds no plan, so that there is nothing to do.
@@ -182,96 +175,6 @@ func (r *run) carryOut(ctx context.Context) error {
 		}
 	}
 	return r.replace(ctx, old)
-}
-
-// verdict is why the new server did not pass.
-type verdict struct {
-	reason   selfupdatewire.Reason
-	exitCode *int
-	cause    error
-}
-
-// observe waits for the new server to say in ready.json that it runs this update's target, within the plan's limit, and
-// then for the plan's soak without an exit or a restart. Nil is that the new server passed. A cancelled context gives
-// a verdict that the caller does not record.
-func (r *run) observe(ctx context.Context, id string) *verdict {
-	var startedAt string
-	deadline := r.now().Add(time.Duration(r.plan.ReadyLimitSeconds) * time.Second)
-	var soakEnd time.Time
-	for {
-		cctx, cancel := bounded(ctx, callTimeout)
-		in, err := r.Engine.ContainerInspectFull(cctx, id)
-		cancel()
-		switch {
-		case dockerx.IsNotFound(err):
-			return &verdict{reason: selfupdatewire.ReasonStateChanged, cause: errors.New("the new container is gone")}
-		case err != nil:
-			r.Log.Warn("cannot read the new container", "error", err)
-		default:
-			if startedAt == "" && in.State != nil {
-				startedAt = in.State.StartedAt
-				at, _ := time.Parse(time.RFC3339Nano, startedAt)
-				if err := r.record(func(j *selfupdatewire.Journal) { j.StartedAt, j.RestartCount = at, in.RestartCount }); err != nil {
-					r.Log.Warn("cannot write when the new server was started", "error", err)
-				}
-				if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
-					return &verdict{reason: selfupdatewire.ReasonStateChanged, cause: err}
-				}
-			}
-			if v := fault(in, startedAt); v != nil {
-				return v
-			}
-		}
-
-		now := r.now()
-		switch {
-		case soakEnd.IsZero() && r.ready(id):
-			r.Log.Info("the new server is ready; watching it", "seconds", r.plan.SoakSeconds)
-			soakEnd = now.Add(time.Duration(r.plan.SoakSeconds) * time.Second)
-		case soakEnd.IsZero() && !now.Before(deadline):
-			return &verdict{reason: selfupdatewire.ReasonReadyTimeout, cause: errors.New("the new server did not become ready in time")}
-		case !soakEnd.IsZero() && err == nil && !now.Before(soakEnd):
-			return nil
-		case !soakEnd.IsZero() && now.After(soakEnd.Add(callTimeout)):
-			return &verdict{reason: selfupdatewire.ReasonStateChanged, cause: fmt.Errorf("the new container cannot be read: %w", err)}
-		}
-
-		select {
-		case <-ctx.Done():
-			return &verdict{cause: ctx.Err()}
-		case <-r.Clock.After(r.Timing.Poll):
-		}
-	}
-}
-
-// fault is what of the new container ends the update: any exit and any restart (D-29).
-func fault(in container.InspectResponse, startedAt string) *verdict {
-	if in.State == nil {
-		return &verdict{reason: selfupdatewire.ReasonExited, cause: errors.New("the new container has no state")}
-	}
-	code := in.State.ExitCode
-	switch {
-	case in.State.Restarting || in.RestartCount > 0 || in.State.StartedAt != startedAt:
-		return &verdict{reason: selfupdatewire.ReasonRestarted, exitCode: &code, cause: errors.New("the new server was restarted")}
-	case !in.State.Running:
-		return &verdict{reason: selfupdatewire.ReasonExited, exitCode: &code, cause: errors.New("the new server stopped")}
-	}
-	return nil
-}
-
-// ready says whether ready.json is the new server's: this update, the target version and the new container, which a
-// server that does not know its own ID leaves empty. A server that knows only the short ID names it that way.
-func (r *run) ready(id string) bool {
-	ready, there, err := r.Folder.ReadReady()
-	if err != nil {
-		r.Log.Warn("cannot read what the new server wrote", "error", err)
-		return false
-	}
-	if !there || ready.UpdateID != r.plan.UpdateID || ready.Version != r.plan.To.Version {
-		return false
-	}
-	return ready.ContainerID == "" || ready.ContainerID == id ||
-		(len(ready.ContainerID) == shortIDLen && strings.HasPrefix(id, ready.ContainerID))
 }
 
 // step writes down what the helper does next, before it does it. A cancelled context makes no step.
