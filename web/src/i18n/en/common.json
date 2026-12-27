@@ -33,7 +33,8 @@
       "over": "Changes are no longer paused.",
       "newVersion": "TierPlan is now running {{version}}. Reload this page to match it.",
       "reload": "Reload page",
-      "toast": "Changes are paused while TierPlan is updated. Nothing was saved."
+      "toast": "Changes are paused while TierPlan is updated. Nothing was saved.",
+      "signOut": "You're still signed in. TierPlan is being updated, so signing out didn't happen. Try again when it's done."
     }
   }
 }

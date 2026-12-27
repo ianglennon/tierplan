@@ -6,7 +6,8 @@ import { useRouter } from "@tanstack/react-router";
 import { api, getUnauthorizedHandler, setCsrfToken, setUnauthorizedHandler } from "@/api/client";
 import { queryClient } from "@/api/query-client";
 import { useT } from "@/i18n/use-t";
-import { toastError } from "@/lib/toast";
+import { toastError, toastUpdating } from "@/lib/toast";
+import { isPaused } from "@/lib/updating";
 
 // useSignOut is the one way the app ends a session, used by the user menu and
 // by the signed-in bar on the pages outside the shell.
@@ -16,7 +17,9 @@ import { toastError } from "@/lib/toast";
 // server confirms, with a 2xx or with a 401 (the session was already gone). A
 // 403, 429, 5xx or a network failure is reported with a toast and changes
 // nothing: the CSRF token and the cache stay, the expired-session handler is
-// armed again and the user stays where they were.
+// armed again and the user stays where they were. While TierPlan is updated it
+// refuses this like every change, and the toast says that the person is still
+// signed in.
 export function useSignOut(): () => Promise<void> {
   const t = useT();
   const router = useRouter();
@@ -27,13 +30,20 @@ export function useSignOut(): () => Promise<void> {
     const handler = getUnauthorizedHandler();
     setUnauthorizedHandler(null);
 
+    // A sign-out that did not happen. The general sentence of a paused TierPlan
+    // ("nothing was saved") would not say the one thing that matters here.
+    function stayed(message: string) {
+      setUnauthorizedHandler(handler);
+      if (isPaused()) toastUpdating(t("common.updating.signOut"));
+      else toastError(message);
+    }
+
     let status: number;
     try {
       const { response } = await api.POST("/api/auth/logout");
       status = response.ok ? 204 : response.status;
     } catch {
-      setUnauthorizedHandler(handler);
-      toastError(t("common.errors.unreachable"));
+      stayed(t("common.errors.unreachable"));
       return;
     }
 
@@ -46,7 +56,6 @@ export function useSignOut(): () => Promise<void> {
       return;
     }
 
-    setUnauthorizedHandler(handler);
-    toastError(t("common.mutationFailed"));
+    stayed(t("common.mutationFailed"));
   };
 }
