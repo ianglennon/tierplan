@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
+import { reportAnswer, resetUpdatingForTests } from "@/lib/updating";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
@@ -32,6 +33,7 @@ beforeEach(() => {
   sent = [];
   meStatus = 200;
   setCsrfToken(null);
+  resetUpdatingForTests();
   logoutAnswer = () => {
     meStatus = 401;
     return new Response(null, { status: 204 });
@@ -97,6 +99,10 @@ async function clickLogOut() {
 
 const logoutCalls = () => sent.filter((s) => s.path === "/api/auth/logout").length;
 
+const STILL_SIGNED_IN =
+  "You're still signed in. TierPlan is being updated, so signing out didn't happen. Try again when it's done.";
+const UPDATING = { "Content-Type": "application/problem+json", "X-TierPlan-Updating": "1" };
+
 describe("sign out from the user menu (WR-17)", () => {
   for (const status of [204, 401]) {
     it(`leaves the signed-in state when the server answers ${status}`, async () => {
@@ -156,8 +162,53 @@ describe("sign out from the user menu (WR-17)", () => {
     expect(queryClient.getQueryData(["me"])).toBeTruthy();
   });
 
-  it("treats a 429 and a 500 as a refusal too", async () => {
-    for (const status of [429, 500]) {
+  it("stays signed in and says so when the sign-out is held for an update", async () => {
+    logoutAnswer = () =>
+      Response.json({ status: 503, type: "updating" }, { status: 503, headers: UPDATING });
+    const router = renderAt("/");
+    await screen.findByText("No environments yet");
+    const navigate = vi.spyOn(router, "navigate");
+    const clear = vi.spyOn(queryClient, "clear");
+    await clickLogOut();
+    expect(await screen.findByText(STILL_SIGNED_IN)).toBeTruthy();
+    await settled(queryClient);
+    expect(logoutCalls()).toBe(1);
+    // One toast, and it is this one: the general sentence of a refused change gives way to it.
+    expect(document.querySelectorAll("[data-sonner-toast]")).toHaveLength(1);
+    expect(router.state.location.pathname).toBe("/environments");
+    expect(navigate).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    expect(queryClient.getQueryData(["me"])).toBeTruthy();
+    clear.mockRestore();
+    sent = [];
+    await api.POST("/api/environments", { body: { name: "x", kind: "local" } as never });
+    expect(sent.find((s) => s.path === "/api/environments")?.csrf).toBe("csrf-1");
+    // The expired-session handler is armed again.
+    meStatus = 401;
+    await api.GET("/api/me");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/login"));
+    expect(router.state.location.search).toMatchObject({ expired: true });
+  });
+
+  it("says the same of a sign-out that gets no answer while TierPlan is updating", async () => {
+    logoutAnswer = () => {
+      throw new TypeError("network down");
+    };
+    const router = renderAt("/");
+    await screen.findByText("No environments yet");
+    await reportAnswer(
+      { method: "GET", url: "/api/me" },
+      new Response(null, { headers: UPDATING }),
+    );
+    await clickLogOut();
+    expect(await screen.findByText(STILL_SIGNED_IN)).toBeTruthy();
+    await settled(queryClient);
+    expect(router.state.location.pathname).toBe("/environments");
+    expect(queryClient.getQueryData(["me"])).toBeTruthy();
+  });
+
+  it("treats a 429, a 500 and a proxy's 503 as a refusal too", async () => {
+    for (const status of [429, 500, 503]) {
       logoutAnswer = () => Response.json({ status }, { status });
       const router = renderAt("/");
       await screen.findByText("No environments yet");
