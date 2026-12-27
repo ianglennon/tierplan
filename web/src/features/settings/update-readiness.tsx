@@ -5,7 +5,13 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import { CircleCheck, CircleQuestionMark, CircleX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { type ReadinessInfo, readinessQuery, SELF_UPDATE_KEY } from "@/api/selfupdate";
+import {
+  type ReadinessInfo,
+  readinessQuery,
+  SELF_UPDATE_KEY,
+  type SelfUpdateInfo,
+  selfUpdateQuery,
+} from "@/api/selfupdate";
 import { CopyableCode } from "@/components/copyable-code";
 import { RelativeTime } from "@/components/relative-time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -15,6 +21,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { rich } from "@/features/https/sentence";
 import { type CheckLine, type Line, readinessStatus } from "@/features/settings/readiness-status";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
+import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -76,7 +83,10 @@ function Item({ check }: { check: CheckLine }) {
 // answer is there, the same answer as before included. A read nobody pressed for is silent, and a
 // failed one is left to the alert, which announces itself. It reads again what the server says about
 // its own update, and starts no release check and no download (D-21).
-function useCheckAgain(readiness: UseQueryResult<ReadinessInfo>) {
+function useCheckAgain(
+  readiness: UseQueryResult<ReadinessInfo>,
+  button: SelfUpdateInfo["button"] | undefined,
+) {
   const t = useT();
   const client = useQueryClient();
   const [announcement, setAnnouncement] = useState("");
@@ -94,7 +104,7 @@ function useCheckAgain(readiness: UseQueryResult<ReadinessInfo>) {
     }
     if (readiness.isError) setAnnouncement("");
     else if (awaited.current && readiness.data) {
-      const { key, values } = readinessStatus(readiness.data).summary;
+      const { key, values } = readinessStatus(readiness.data, button).summary;
       setAnnouncement(t(`${KEY}.announce.checked`, { summary: t(key, values) }));
     }
     awaited.current = false;
@@ -111,15 +121,24 @@ function useCheckAgain(readiness: UseQueryResult<ReadinessInfo>) {
   return { announcement, press };
 }
 
+// The state's word on the button, as it is true for this person: the button is drawn only for one
+// who may update TierPlan, so nobody else is told to press it.
+function useUpdateButton(): SelfUpdateInfo["button"] | undefined {
+  const button = useQuery(selfUpdateQuery).data?.button;
+  const mayUpdate = usePermission("self_update.manage");
+  return button === "show" && !mayUpdate ? "hidden" : button;
+}
+
 // The "Update readiness" section of Settings > About (SELF-02; D-24): what would stop an update right
 // now. It draws what readinessStatus returns. The heading and the description depend on no request,
-// and its read is its own: a failure of it hides nothing of the other sections (D-26). There is no
-// button that updates (D-09).
+// and its reads are its own: a failure of them hides nothing of the other sections (D-26). There is
+// no button here that updates (D-09).
 export function UpdateReadiness() {
   const t = useT();
   const readiness = useQuery(readinessQuery);
   const heading = useRef<HTMLHeadingElement>(null);
-  const { announcement, press } = useCheckAgain(readiness);
+  const button = useUpdateButton();
+  const { announcement, press } = useCheckAgain(readiness, button);
   const focusKeeper = useFocusKeeper(heading);
 
   // The alert takes the place of the results as long as the last read failed, so that an old Ready
@@ -128,7 +147,7 @@ export function UpdateReadiness() {
   const broken = readiness.isError || (!readiness.data && readiness.errorUpdateCount > 0);
   const loading = !broken && !readiness.data;
   // The summary, the checks and the time come from one answer.
-  const status = !broken && readiness.data ? readinessStatus(readiness.data) : null;
+  const status = !broken && readiness.data ? readinessStatus(readiness.data, button) : null;
   const reading = readiness.isFetching;
 
   return (

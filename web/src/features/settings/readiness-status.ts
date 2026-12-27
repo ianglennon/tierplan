@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import type { ReadinessInfo } from "@/api/selfupdate";
+import type { ReadinessInfo, SelfUpdateInfo } from "@/api/selfupdate";
 import { formatBytes } from "@/lib/format";
 
 // The state table of Settings > About, "Update readiness" (51-UI-SPEC, "Update readiness": the
@@ -13,6 +13,9 @@ import { formatBytes } from "@/lib/format";
 // A wrong Ready leads to an update that fails half way. So ready is the last row and needs every
 // fact: five checks the page knows, all passed, a release with its version and the capability yes.
 // Whatever is missing or not understood is not ready.
+//
+// What the state of an update says of the button changes two sentences (52-UI-SPEC, "Changes to the
+// sections of Phases 50 and 51"; D-73). Until it is read, neither names a button or a shape.
 
 const KEY = "settings.about.readiness";
 
@@ -21,6 +24,7 @@ export type ReadinessRow =
   | "notReady" // row 4
   | "notCapable" // row 5
   | "capabilityUnknown" // row 6
+  | "unsupportedShape" // row 7, of an install that this version does not update in one click
   | "ready"; // row 7
 
 export interface Line {
@@ -187,7 +191,9 @@ function verifiedWords(check: Check, version: string): Words {
   );
 }
 
-function pulledWords(check: Check, version: string): Words {
+// button says whether the page shows the button that updates to this version, which downloads the
+// image too.
+function pulledWords(check: Check, version: string, button: boolean): Words {
   if (check.state === "passed") {
     return version ? passed(line("checks.pulled.passed", { version })) : GENERAL.pulled();
   }
@@ -199,9 +205,10 @@ function pulledWords(check: Check, version: string): Words {
     const sentence = line("checks.pulled.failed.not_pulled", { version });
     // Without a command there is nothing to ask the person to run.
     if (!check.command) return failed(sentence, line("checks.pulled.unknownFix.other"));
-    const run = check.node
+    let run = check.node
       ? line("checks.pulled.fix.not_pulled_node", { node: check.node })
       : line("checks.pulled.fix.not_pulled");
+    if (button) run = line("checks.pulled.fix.not_pulled_button", { version });
     return { ...failed(sentence, run), command: check.command };
   }
   if (check.reason === "no_release") {
@@ -221,7 +228,7 @@ function pulledWords(check: Check, version: string): Words {
   return GENERAL.pulled();
 }
 
-const WORDS: Record<Id, (check: Check, version: string) => Words> = {
+const WORDS: Record<Id, (check: Check, version: string, button: boolean) => Words> = {
   socket: socketWords,
   space: spaceWords,
   idle: idleWords,
@@ -250,7 +257,7 @@ function extraLine(check: Check, index: number): CheckLine {
 
 // The lines of every check: the five the page knows, whether the answer has them or not, then what
 // else did not pass.
-function checkLines(checks: readonly Check[], version: string): CheckLine[] {
+function checkLines(checks: readonly Check[], version: string, button: boolean): CheckLine[] {
   const known = new Map<string, Check>();
   const extra: Check[] = [];
   for (const check of checks) {
@@ -263,7 +270,7 @@ function checkLines(checks: readonly Check[], version: string): CheckLine[] {
   const lines = [
     ...IDS.map((id) => {
       const check = known.get(id);
-      return checkLine(id, check ? WORDS[id](check, version) : GENERAL[id]());
+      return checkLine(id, check ? WORDS[id](check, version, button) : GENERAL[id]());
     }),
     ...extra.map(extraLine),
   ];
@@ -278,10 +285,16 @@ function counts(failedChecks: number, unknownChecks: number): Line {
 }
 
 // readinessStatus picks the one row for an answer of the server and words its checks. The rows are
-// tried from the top and the first that matches wins.
-export function readinessStatus(answer: ReadinessInfo): ReadinessStatus {
+// tried from the top and the first that matches wins. button is the state's word on the button, for
+// this person: undefined while it is not read.
+export function readinessStatus(
+  answer: ReadinessInfo,
+  button?: SelfUpdateInfo["button"],
+): ReadinessStatus {
   const version = answer.noTarget ? "" : (answer.target?.version ?? "");
-  const checks = checkLines(answer.checks, version);
+  // A skipped version has no button.
+  const offered = button === "show" && !answer.target?.skipped;
+  const checks = checkLines(answer.checks, version, offered);
   const count = (state: State) => checks.filter((c) => c.state === state).length;
   const failedChecks = count("failed");
   const unknownChecks = count("unknown");
@@ -319,10 +332,9 @@ export function readinessStatus(answer: ReadinessInfo): ReadinessStatus {
       checks,
     };
   }
-  return {
-    row: "ready",
-    summary: line("summary.ready", { version }),
-    muted: answer.target?.skipped ? line("note.skipped") : null,
-    checks,
-  };
+  const muted = answer.target?.skipped ? line("note.skipped") : null;
+  if (button === "unsupported_shape") {
+    return { row: "unsupportedShape", summary: line("summary.unsupportedShape"), muted, checks };
+  }
+  return { row: "ready", summary: line("summary.ready", { version }), muted, checks };
 }

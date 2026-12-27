@@ -311,6 +311,7 @@
         "capability": {
           "heading": "One-click update",
           "yes": "This install supports one-click updates.",
+          "unsupportedShape": "This install can be updated in one click, but not yet by this version of TierPlan.",
           "no": "This install doesn't support one-click updates.",
           "unknown": "TierPlan can't tell whether this install supports one-click updates.",
           "notRead": "Part of the install couldn't be read.",
@@ -529,6 +530,7 @@
           "both": "Not ready. {{failed}} failed, {{unknown}} couldn't be checked.",
           "notCapable": "Every check passed, but this install doesn't support one-click updates.",
           "capabilityUnknown": "Every check passed, but TierPlan can't tell whether this install supports one-click updates.",
+          "unsupportedShape": "Every check passed, but TierPlan can't yet update this kind of install in one click.",
           "ready": "Ready to update to {{version}}."
         },
         "note": {
@@ -612,8 +614,9 @@
               "other": "The image check failed."
             },
             "fix": {
-              "not_pulled": "TierPlan doesn't download it. Run this on the host where TierPlan runs, then choose Check again.",
-              "not_pulled_node": "TierPlan doesn't download it. Run this on {{node}}, then choose Check again."
+              "not_pulled": "Run this on the host where TierPlan runs, then choose Check again.",
+              "not_pulled_node": "Run this on {{node}}, then choose Check again.",
+              "not_pulled_button": "Choose Update to {{version}} under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again."
             },
             "unknown": {
               "no_release": "There's no release to download.",

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import type { InstallInfo } from "@/api/selfupdate";
+import { type InstallInfo, selfUpdateQuery } from "@/api/selfupdate";
 import { rich } from "@/features/https/sentence";
 import { useT } from "@/i18n/use-t";
 
@@ -64,7 +65,8 @@ const BY_HAND: readonly string[] = ["update", "fresh_install"];
 
 // Whether this install supports one-click updates, and every reason why not, in the server's order
 // (D-07, D-08). It is about the install and not about this moment, and it tells nobody to press
-// anything (D-09). unmanaged is the reason of the shape, socketPath the socket the server reads,
+// anything (D-09). An install that could be updated, of a shape that this version does not update in
+// one click, is told so, by the state of an update (D-73). unmanaged is the reason of the shape, socketPath the socket the server reads,
 // manual the steps that follow in the section, and retry the Try again of a section that does not
 // show one already.
 export function InstallCapability({
@@ -85,6 +87,8 @@ export function InstallCapability({
   // A verdict a newer server sends, which this page has no words for, is one it can't tell.
   const verdict =
     capability.verdict === "yes" || capability.verdict === "no" ? capability.verdict : "unknown";
+  const button = useQuery(selfUpdateQuery).data?.button;
+  const said = verdict === "yes" && button === "unsupported_shape" ? "unsupportedShape" : verdict;
   const under: string[] = [];
   if (partial) under.push(t(`${KEY}.partial`));
   if (reasons.some((r) => r.code === "swarm_worker")) under.push(t(`${KEY}.worker`));
@@ -95,7 +99,7 @@ export function InstallCapability({
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex flex-col gap-1">
         <h3 className="font-semibold">{t(`${KEY}.heading`)}</h3>
-        <p className="font-semibold">{t(`${KEY}.${verdict}`)}</p>
+        <p className="font-semibold">{t(`${KEY}.${said}`)}</p>
       </div>
       {verdict === "no" ? (
         <>
