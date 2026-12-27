@@ -94,7 +94,7 @@ func newUpdatable(t *testing.T, opts ...Option) *updatable {
 			Ended: func(o release.Outcome) { rounds <- o },
 		}),
 	}, noSchedules()...)
-	u.ctx, u.stop = context.WithCancel(testsupport.Context(t))
+	u.ctx, u.stop = context.WithCancel(t.Context())
 	t.Cleanup(u.stop)
 	srv, err := Build(u.ctx, testConfig(t, engineEnv(u.dir, u.fake)), slog.New(slog.DiscardHandler), append(all, opts...)...)
 	check(t, err)

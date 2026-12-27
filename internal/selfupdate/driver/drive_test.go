@@ -86,6 +86,8 @@ func newDriving(t *testing.T, set func(*dockertest.FakeConfig)) *driving {
 	return &driving{scene: s, d: d, clock: clock, folder: exchange.Open(s.dir), started: started, plan: *d.plan}
 }
 
+// drive takes a context with no deadline of its own, such as the test's: a walk through minutes of the clock makes
+// thousands of calls, which a slow machine does not do within one wait's limit. mostWaits ends a Drive that would not.
 func (s *driving) drive(ctx context.Context) error { return s.d.Drive(ctx) }
 
 func (s *driving) helperName() string { return updatehelper.NamePrefix + s.plan.UpdateID }
@@ -217,7 +219,7 @@ func TestDriveHandsOver(t *testing.T) {
 		}
 		s.end(selfupdatewire.OutcomeFailed, selfupdatewire.PartyHelper, true)
 	}
-	if err := s.drive(testsupport.Context(t)); err != nil {
+	if err := s.drive(t.Context()); err != nil {
 		t.Fatalf("Drive = %v", err)
 	}
 
@@ -280,7 +282,7 @@ func TestDriveSnapshotFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.dir, "backups"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.drive(testsupport.Context(t)); err != nil {
+	if err := s.drive(t.Context()); err != nil {
 		t.Fatalf("Drive = %v, want the server to start again", err)
 	}
 	s.wantEndedByServer(selfupdatewire.ReasonSnapshotFailed)
@@ -298,7 +300,7 @@ func TestDriveSnapshotFails(t *testing.T) {
 func TestDriveUnclaimed(t *testing.T) {
 	t.Run("no claim", func(t *testing.T) {
 		s := newDriving(t, nil)
-		if err := s.drive(testsupport.Context(t)); err != nil {
+		if err := s.drive(t.Context()); err != nil {
 			t.Fatalf("Drive = %v", err)
 		}
 		s.wantEndedByServer(selfupdatewire.ReasonHelperUnclaimed)
@@ -326,7 +328,7 @@ func TestDriveUnclaimed(t *testing.T) {
 				return dockertest.FaultNone
 			}
 		})
-		if err := s.drive(testsupport.Context(t)); err != nil {
+		if err := s.drive(t.Context()); err != nil {
 			t.Fatalf("Drive = %v", err)
 		}
 		s.wantEndedByServer(selfupdatewire.ReasonHelperUnclaimed)
@@ -352,7 +354,7 @@ func TestDriveClaimRace(t *testing.T) {
 			}
 		}
 	}
-	if err := s.drive(testsupport.Context(t)); err != nil {
+	if err := s.drive(t.Context()); err != nil {
 		t.Fatalf("Drive = %v", err)
 	}
 	res, _ := s.result()
@@ -398,7 +400,7 @@ func TestDriveBlocksUntilTheEnd(t *testing.T) {
 					s.end(c.outcome, selfupdatewire.PartyHelper, c.outcome == selfupdatewire.OutcomeFailed)
 				}
 			}
-			if err := s.drive(testsupport.Context(t)); err != nil {
+			if err := s.drive(t.Context()); err != nil {
 				t.Fatalf("Drive = %v", err)
 			}
 			if waited := s.clock.Now().Sub(beganAt); waited < 20*time.Minute {
@@ -413,7 +415,7 @@ func TestDriveBlocksUntilTheEnd(t *testing.T) {
 	// An update that ended as updated has stopped this server: it waits for that.
 	t.Run("updated", func(t *testing.T) {
 		s := newDriving(t, nil)
-		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		claimed := false
 		s.clock.onWait = func() {
@@ -456,7 +458,7 @@ func TestDriveLosesTheHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.drive(testsupport.Context(t)); err != nil {
+	if err := s.drive(t.Context()); err != nil {
 		t.Fatalf("Drive = %v", err)
 	}
 	res, there := s.result()
@@ -485,7 +487,7 @@ func TestDriveLosesTheHelper(t *testing.T) {
 func TestDriveStopped(t *testing.T) {
 	stopped := func(t *testing.T, s *driving, set func(cancel context.CancelFunc), files ...string) {
 		t.Helper()
-		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		set(cancel)
 		if err := s.drive(ctx); !errors.Is(err, context.Canceled) {
