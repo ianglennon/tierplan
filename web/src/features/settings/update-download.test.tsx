@@ -83,7 +83,8 @@ const READY: ReadinessInfo = {
 const MISSING: ReadinessInfo = { ...READY, checks: checks(NOT_PULLED) };
 
 const IDLE: SelfUpdateInfo = { button: "show", inProgress: null, download: null, last: null };
-const downloadIs = (state: string, jobId = "job-1"): SelfUpdateInfo => ({
+type State = NonNullable<SelfUpdateInfo["download"]>["state"];
+const downloadIs = (state: State, jobId = "job-1"): SelfUpdateInfo => ({
   ...IDLE,
   download: { jobId, version: "v0.5.1", state },
 });
@@ -96,11 +97,11 @@ interface Item {
   total?: number;
 }
 
-const job = (state: string, item: Item = {}, jobId = "job-1"): JobInfo => ({
+const job = (state: State, item: Item = {}, jobId = "job-1"): JobInfo => ({
   id: jobId,
   kind: "self_update_download",
   envId: "",
-  state: state as JobInfo["state"],
+  state,
   createdAt: CHECKED_AT,
   finishedAt: state === "running" ? "" : CHECKED_AT,
   items: [
@@ -141,7 +142,7 @@ const dropped: Answer = () => Promise.reject(new TypeError("connection dropped")
 const never: Answer = () => new Promise<Response>(() => {});
 
 // What the server holds from now on: the state route and the job route tell the same.
-function serverHas(state: string, item: Item = {}, jobId = "job-1") {
+function serverHas(state: State, item: Item = {}, jobId = "job-1") {
   stateAnswer = answer(downloadIs(state, jobId));
   jobAnswer = answer(job(state, item, jobId));
 }
@@ -233,9 +234,9 @@ const sent = () => calls.filter((c) => c.method !== "GET").map((c) => `${c.metho
 const reads = (path: string) => calls.filter((c) => c.method === "GET" && c.path === path).length;
 const jobReads = () => reads("/api/jobs/job-1");
 
-const readState = () => act(() => queryClient.refetchQueries({ queryKey: selfUpdateQuery.queryKey }));
-const readJob = () =>
-  act(() => queryClient.refetchQueries({ queryKey: downloadJobKey("job-1") }));
+const readState = () =>
+  act(() => queryClient.refetchQueries({ queryKey: selfUpdateQuery.queryKey }));
+const readJob = () => act(() => queryClient.refetchQueries({ queryKey: downloadJobKey("job-1") }));
 
 const NEEDED =
   "TierPlan needs to download the image first. Nothing changes until you start the update.";
@@ -245,8 +246,7 @@ const CANCELLED = "Download cancelled.";
 const FINISHED = "Download finished.";
 const FINISHED_PASSWORD = "Download finished. Enter your password to start the update.";
 const LOST = "Lost touch with TierPlan. Checking again…";
-const UNCONFIRMED =
-  "TierPlan didn't confirm the cancel. Choose Cancel download to send it again.";
+const UNCONFIRMED = "TierPlan didn't confirm the cancel. Choose Cancel download to send it again.";
 
 const ROW_8 = ["Keep v0.5.0", "Download v0.5.1"];
 const ROW_8_AGAIN = ["Keep v0.5.0", "Download again"];
@@ -362,13 +362,7 @@ describe("a download", () => {
 
   it.each([
     ["while the signature is checked", { phase: "signature" }, SIGNATURE, null, null],
-    [
-      "with no total known",
-      { phase: "download", current: 0, total: 0 },
-      DOWNLOADING,
-      null,
-      null,
-    ],
+    ["with no total known", { phase: "download", current: 0, total: 0 }, DOWNLOADING, null, null],
     [
       "with a total",
       { phase: "download", current: 1048576, total: 4194304 },
@@ -476,7 +470,7 @@ describe("cancel", () => {
     await waitFor(() => expect(footer()).toEqual(ROW_8));
     await idle();
     expect(sent()).toEqual([START, CANCEL]);
-    expect(inDialog(CANCELLED)).not.toBeNull();
+    expect(within(block() as HTMLElement).queryByText(CANCELLED)).not.toBeNull();
     expect(alerts()).toEqual([]);
     expect(said()).toBe(CANCELLED);
     // Not on the button that would start it again.
@@ -493,7 +487,7 @@ describe("cancel", () => {
     fireEvent.click(button("Cancel download"));
     await waitFor(() => expect(footer()).toEqual(ROW_8));
     await idle();
-    expect(inDialog(CANCELLED)).not.toBeNull();
+    expect(within(block() as HTMLElement).queryByText(CANCELLED)).not.toBeNull();
     expect(alerts()).toEqual([]);
   });
 
@@ -528,7 +522,7 @@ describe("cancel", () => {
     serverHas("cancelled", { code: "cancelled" });
     await readJob();
     await waitFor(() => expect(footer()).toEqual(ROW_8));
-    expect(inDialog(CANCELLED)).not.toBeNull();
+    expect(within(block() as HTMLElement).queryByText(CANCELLED)).not.toBeNull();
     expect(sent()).toEqual([START]);
   });
 });

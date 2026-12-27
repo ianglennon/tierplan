@@ -260,6 +260,26 @@
           "close": "Close",
           "keep": "Keep {{from}}"
         },
+        "download": {
+          "needed": "TierPlan needs to download the image first. Nothing changes until you start the update.",
+          "signature": "Checking the signature…",
+          "downloading": "Downloading {{version}}…",
+          "barLabel": "Download of {{version}}",
+          "count": "{{current}} of {{total}}",
+          "button": "Download {{version}}",
+          "again": "Download again",
+          "cancel": "Cancel download",
+          "cancelled": "Download cancelled.",
+          "lost": "Lost touch with TierPlan. Checking again…",
+          "finished": "Download finished.",
+          "finishedPassword": "Download finished. Enter your password to start the update.",
+          "noAnswer": "TierPlan didn't answer. Choose Download again.",
+          "cancelUnconfirmed": "TierPlan didn't confirm the cancel. Choose Cancel download to send it again.",
+          "failed": "Couldn't download {{version}}. {{why}}",
+          "why": {
+            "other": "The server log has the error."
+          }
+        },
         "start": {
           "password": "Your password",
           "helper": "Enter your current password to start the update.",

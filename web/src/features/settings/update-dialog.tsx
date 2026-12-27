@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CircleCheck, TriangleAlert } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 
@@ -27,6 +27,11 @@ import { Spinner } from "@/components/ui/spinner";
 import { CHECK_IDS, readinessStatus } from "@/features/settings/readiness-status";
 import { ReleaseNotes } from "@/features/settings/release-notes";
 import {
+  DownloadButton,
+  UpdateDownload,
+  useUpdateDownload,
+} from "@/features/settings/update-download";
+import {
   Item as CheckItem,
   useCheckAgain,
   useUpdateButton,
@@ -36,11 +41,12 @@ import { reasonKey, refusalKey } from "@/features/settings/update-words";
 import { useT } from "@/i18n/use-t";
 import { formatAbsolute } from "@/lib/format";
 
-// The dialog of a one-click update: what will happen, what is lost if it goes wrong, and the checks
-// (SELF-03, SELF-09; D-09, D-42, D-46). Opening it reads readiness again and sends nothing else:
-// no download and no update starts by itself.
+// The dialog of a one-click update: what will happen, what is lost if it goes wrong, the checks, the
+// download and the password (SELF-03, SELF-09; D-09, D-42, D-46). Opening it reads readiness and the
+// state again and sends nothing else: no download and no update starts by itself.
 
 const KEY = "settings.about.update.dialog";
+const DOWNLOAD = "settings.about.update.download";
 const READINESS = "settings.about.readiness";
 
 // Buttons are 44px high under 768px.
@@ -176,18 +182,24 @@ function Consequences({ version, from }: { version: string; from: string }) {
 // readiness draws them. It has no request of its own: it follows the dialog's readiness read.
 function Checks({
   readiness,
+  without,
   reading,
   onAgain,
 }: {
   readiness: ReadinessInfo | undefined;
+  // A check that the dialog tells of in another way.
+  without?: string;
   reading: boolean;
   onAgain: () => void;
 }) {
   const t = useT();
   // The button that downloads is in this dialog, so no line sends a person to the one that opened it.
-  const listed = readiness
+  const open = readiness
     ? readinessStatus(readiness, "hidden").checks.filter((c) => c.state !== "passed")
     : [];
+  const listed = open.filter((c) => c.id !== without);
+  // With nothing left to list it can't be said that all passed either.
+  if (listed.length === 0 && open.length > 0) return null;
   let body: ReactNode;
   if (!readiness) {
     body = (
@@ -265,11 +277,18 @@ interface FlowProps {
   onClose: () => void;
   // Set while the request that starts the update is out.
   sending: RefObject<boolean>;
+  // The dialog itself, which takes the focus when nothing in it should have it.
+  content: RefObject<HTMLDivElement | null>;
 }
 
 // Everything inside the dialog. It is mounted when the dialog opens and dropped when it closes.
-function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
+function Flow({ pressed, from, checking, onClose, sending, content }: FlowProps) {
   const t = useT();
+  const client = useQueryClient();
+  // A download can have begun on another page since the state was read.
+  useEffect(() => {
+    void client.invalidateQueries({ queryKey: selfUpdateQuery.queryKey });
+  }, [client]);
   const readiness = useQuery(readinessQuery);
   const state = useQuery(selfUpdateQuery);
   const button = useUpdateButton();
@@ -285,6 +304,7 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
   const start = useUpdateStart({ confirmation, sending, onStarted: onClose });
   const { refusal, pending } = start;
   const { version, changed, seen } = useShownTarget(pressed, answer, start.forget);
+  const download = useUpdateDownload({ state: state.data, version });
 
   // The checks that a refused start carries are the ones shown, until a person asks again.
   const checked = answer && refusal?.checks ? { ...answer, checks: refusal.checks } : answer;
@@ -292,7 +312,7 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
     readiness: checked,
     failed,
     held,
-    state: state.data,
+    state: download.state,
     starting: pending,
     refused: refusal?.closes,
   });
@@ -301,6 +321,8 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
   const image = answer?.target?.image;
   const form = useId();
   const withPassword = stage === "password" || stage === "starting";
+  const downloading = stage === "downloading";
+  const downloads = downloading || stage === "download";
 
   const close = useRef<HTMLButtonElement>(null);
   const update = useRef<HTMLButtonElement>(null);
@@ -321,9 +343,32 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
     start.reread(refusal);
   });
 
+  // What is told of a download: once when one runs and once at its end.
+  const [said, setSaid] = useState("");
+  useEffect(() => {
+    if (download.active) setSaid(t(`${DOWNLOAD}.downloading`, { version }));
+  }, [download.active, version, t]);
+  // The end of a download sends nothing. The focus goes on to what is asked of the person now.
+  const ended = useRef<typeof download.end>(null);
+  useEffect(() => {
+    const end = download.end;
+    if (!end || download.active || ended.current === end) return;
+    ended.current = end;
+    if (end.state === "done") {
+      const password = stage === "password";
+      setSaid(t(`${DOWNLOAD}.${password ? "finishedPassword" : "finished"}`));
+      (password ? start.field : content).current?.focus();
+    } else {
+      setSaid(end.state === "cancelled" ? t(`${DOWNLOAD}.cancelled`) : "");
+      if (!content.current?.contains(document.activeElement)) content.current?.focus();
+    }
+  });
+
   const again = () => {
     if (pending) return;
     start.forget();
+    download.forget();
+    setSaid("");
     press();
   };
   // Its words say that nothing was started, so it is not drawn while the start is out.
@@ -346,6 +391,8 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
     block = <p>{t(`${KEY}.inProgress`)}</p>;
   } else if (stage === "unavailable" && answer?.capability !== "yes") {
     block = <p>{t(`${KEY}.notOneClick`)}</p>;
+  } else if (downloads) {
+    block = <UpdateDownload download={download} running={downloading} version={version} />;
   } else if (withPassword) {
     block = (
       // A field of its own for each release: nothing typed for another one can be sent.
@@ -407,7 +454,12 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
             />
             <Consequences version={version} from={from} />
             {WITH_CHECKS.has(stage) ? (
-              <Checks readiness={checked} reading={reading} onAgain={again} />
+              <Checks
+                readiness={checked}
+                without={downloads ? "pulled" : undefined}
+                reading={reading}
+                onAgain={again}
+              />
             ) : null}
           </>
         )}
@@ -419,7 +471,7 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
         {block}
       </div>
       <span role="status" aria-live="polite" className="sr-only">
-        {stage === "loading" ? t(`${READINESS}.announce.checking`) : announcement}
+        {stage === "loading" ? t(`${READINESS}.announce.checking`) : said || announcement}
       </span>
       <DialogFooter className="shrink-0">
         <Button
@@ -431,8 +483,11 @@ function Flow({ pressed, from, checking, onClose, sending }: FlowProps) {
           disabled={pending}
           onClick={onClose}
         >
-          {withPassword ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
+          {withPassword || stage === "download" ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
         </Button>
+        {downloads ? (
+          <DownloadButton download={download} running={downloading} version={version} />
+        ) : null}
         {stage === "failed" ? (
           <Button
             type="button"
@@ -471,7 +526,7 @@ export function UpdateDialog({
   returnFocus,
   onClose,
   ...flow
-}: Omit<FlowProps, "sending"> & {
+}: Omit<FlowProps, "sending" | "content"> & {
   open: boolean;
   // Puts the focus back where the dialog was opened from.
   returnFocus: () => void;
@@ -501,7 +556,7 @@ export function UpdateDialog({
           returnFocus();
         }}
       >
-        <Flow {...flow} onClose={onClose} sending={sending} />
+        <Flow {...flow} onClose={onClose} sending={sending} content={content} />
       </DialogContent>
     </Dialog>
   );
