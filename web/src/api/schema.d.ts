@@ -6497,7 +6497,7 @@ export interface paths {
         put?: never;
         /**
          * Dismiss the notice of how the last update of TierPlan ended
-         * @description Takes the update_outcome warning out of the bell, for every instance admin and also after a restart; the next outcome is listed again. It changes nothing else: GET /api/settings/self-update, the audit log and the job still say how the update ended. 409 update_outcome_changed when updateId is not the update of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.
+         * @description Takes the update_outcome warning out of the bell, for every instance admin and also after a restart; the next outcome is listed again. It changes nothing else: GET /api/settings/self-update, the audit log and the job still say how the update ended. The body names the warning that was shown, by its updateId and outcome. 409 update_outcome_changed when they are not those of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away, also not the later outcome of the same update. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.
          */
         post: operations["dismissSelfUpdateOutcome"];
         delete?: never;
@@ -9202,6 +9202,8 @@ export interface components {
             endpoint: string;
         };
         DismissSelfUpdateOutcomeInputBody: {
+            /** @description update.outcome of the update_outcome warning that was shown */
+            outcome?: string;
             /** @description update.updateId of the update_outcome warning that was shown */
             updateId?: string;
         };

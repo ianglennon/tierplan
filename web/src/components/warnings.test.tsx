@@ -55,6 +55,7 @@ interface Sent {
 let sent: Sent[] = [];
 let me = ADMIN;
 let items: Array<Record<string, unknown>> = [];
+let dismissals: unknown[] = [];
 let ackStatus = 204;
 // What GET /api/environments/warnings answers, how, and when (a gate holds the
 // answer back to show the first-load state).
@@ -73,6 +74,7 @@ let myTokens: Array<Record<string, unknown>> = [];
 let afterRotate: (tokenId: string) => void = () => {};
 
 beforeEach(() => {
+  dismissals = [];
   sent = [];
   me = ADMIN;
   items = [];
@@ -130,10 +132,16 @@ beforeEach(() => {
         });
       }
       if (path === "/api/settings/self-update/dismiss" && req.method === "POST") {
-        const { updateId } = (await req.json()) as { updateId: string };
-        items = items.filter(
-          (w) => (w.update as { updateId?: string } | undefined)?.updateId !== updateId,
-        );
+        const asked = (await req.json()) as { updateId: string; outcome: string };
+        dismissals.push(asked);
+        // As the server does: only the outcome that is listed now can be put away.
+        const listed = items.find((w) => w.id === "update_outcome")?.update as
+          | { updateId?: string; outcome?: string }
+          | undefined;
+        if (listed?.updateId !== asked.updateId || listed?.outcome !== asked.outcome) {
+          return Response.json({ status: 409, type: "update_outcome_changed" }, { status: 409 });
+        }
+        items = items.filter((w) => w.id !== "update_outcome");
         return new Response(null, { status: 204 });
       }
       if (path === "/api/warnings/key-backup/ack") {
@@ -3964,6 +3972,28 @@ describe("HealthBell update outcome", () => {
     expect(bellBadge()).toBeNull();
     const posts = sent.filter((s) => s.path === "/api/settings/self-update/dismiss");
     expect(posts.map((s) => [s.method, s.csrf])).toEqual([["POST", "csrf-1"]]);
+  });
+
+  // C-WR-01: the rollback of an update can turn into a failure while the list is open. The press on
+  // the older entry puts nothing away, and the failure is then shown and can be put away itself.
+  it("shows the later outcome of an update instead of putting it away with the first", async () => {
+    items = [wentBack()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const press = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss the TierPlan update notice" }));
+    await screen.findByText("TierPlan went back to v0.5.0");
+    items = [outcome({ outcome: "failed" })];
+    press();
+    expect(await screen.findByText("The TierPlan update failed")).toBeTruthy();
+    expect(screen.queryByText("TierPlan went back to v0.5.0")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector("[data-slot=popover-content]"));
+    press();
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(dismissals).toEqual([
+      { updateId: "update-1", outcome: "rolled_back" },
+      { updateId: "update-1", outcome: "failed" },
+    ]);
   });
 
   it("closes the list when the link to About is followed", async () => {

@@ -69,7 +69,7 @@ export function UpdateOutcomeItem({
     if (sending.current) return;
     sending.current = true;
     setBusy(true);
-    const answer = await dismissUpdateOutcome(update.updateId);
+    const answer = await dismissUpdateOutcome(update);
     if (answer === "failed") {
       toastError(t(`${KEY}.dismissFailed`));
     } else {
@@ -77,7 +77,9 @@ export function UpdateOutcomeItem({
       // Gone at once, whatever comes of the read that follows.
       if (answer === "dismissed") {
         queryClient.setQueryData<Warning[]>(WARNINGS_KEY, (items) =>
-          items?.filter((w) => w.update?.updateId !== update.updateId),
+          items?.filter(
+            (w) => w.update?.updateId !== update.updateId || w.update.outcome !== update.outcome,
+          ),
         );
       }
       await queryClient.invalidateQueries({ queryKey: WARNINGS_KEY });

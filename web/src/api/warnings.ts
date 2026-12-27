@@ -17,15 +17,22 @@ export const ENV_WARNINGS_KEY = ["environment-warnings"] as const;
 // revoking a token reads it again, so an item goes as soon as the expiry moves out.
 export const TOKEN_WARNINGS_KEY = ["token-warnings"] as const;
 
-// What came of putting the notice of an update away. changed: a newer update has ended since the
-// entry was read, so nothing was dismissed and the list is to be read again.
+// What came of putting the notice of an update away. changed: the server has another outcome than
+// the entry that was read, a newer update's or the same update's later one, so nothing was dismissed
+// and the list is to be read again.
 export type DismissAnswer = "dismissed" | "changed" | "failed";
 
 // Takes the update_outcome warning of this update out of the bell, for every instance admin (D-63).
-export async function dismissUpdateOutcome(updateId: string): Promise<DismissAnswer> {
+export async function dismissUpdateOutcome({
+  updateId,
+  outcome,
+}: {
+  updateId: string;
+  outcome: string;
+}): Promise<DismissAnswer> {
   try {
     const { error, response } = await api.POST("/api/settings/self-update/dismiss", {
-      body: { updateId },
+      body: { updateId, outcome },
     });
     if (response.ok) return "dismissed";
     if (response.status === 409 && readProblem(error, response).type === "update_outcome_changed") {

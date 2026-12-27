@@ -790,7 +790,7 @@ func TestSelfUpdateNoticeWhileHeld(t *testing.T) {
 	if a.code != http.StatusOK || a.header.Get(httpx.UpdatingHeader) != "1" {
 		t.Errorf("the log: %d %v", a.code, a.header)
 	}
-	a = send(t, ts.Client(), http.MethodPost, ts.URL+selfUpdatePath+"/dismiss", caller{cookie: admin}, `{"updateId":"`+plan.UpdateID+`"}`)
+	a = send(t, ts.Client(), http.MethodPost, ts.URL+selfUpdatePath+"/dismiss", caller{cookie: admin}, `{"updateId":"`+plan.UpdateID+`","outcome":"rolled_back"}`)
 	if typ, _ := a.problem(t); a.code != http.StatusServiceUnavailable || typ != httpx.ProblemUpdating {
 		t.Errorf("the dismissal: %d %s, want 503 updating", a.code, a.body)
 	}

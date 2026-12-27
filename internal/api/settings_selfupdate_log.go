@@ -103,6 +103,9 @@ type DismissSelfUpdateOutcomeInput struct {
 	Body      struct {
 		// UpdateID may be left out as far as the schema goes: the answer to none is the answer to another one.
 		UpdateID string `json:"updateId,omitempty" maxLength:"64" doc:"update.updateId of the update_outcome warning that was shown"`
+		// Outcome may be left out in the same way. One update can have two outcomes, so the ID alone does not say
+		// which warning was read.
+		Outcome string `json:"outcome,omitempty" maxLength:"16" doc:"update.outcome of the update_outcome warning that was shown"`
 	}
 }
 
@@ -122,7 +125,8 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 		Summary:     "Dismiss the notice of how the last update of TierPlan ended",
 		Description: "Takes the update_outcome warning out of the bell, for every instance admin and also after a restart; the next outcome is listed again. " +
 			"It changes nothing else: GET /api/settings/self-update, the audit log and the job still say how the update ended. " +
-			"409 " + problemUpdateOutcomeChanged + " when updateId is not the update of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away. " +
+			"The body names the warning that was shown, by its updateId and outcome. " +
+			"409 " + problemUpdateOutcomeChanged + " when they are not those of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away, also not the later outcome of the same update. " +
 			"Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.",
 		DefaultStatus: http.StatusNoContent,
 		Tags:          []string{"settings"},
@@ -131,7 +135,7 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 		if p == nil {
 			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
 		}
-		err := outcome.Dismiss(ctx, outcome.Deps{Store: d.Store, Audit: d.Audit}, in.Body.UpdateID, audit.Entry{
+		err := outcome.Dismiss(ctx, outcome.Deps{Store: d.Store, Audit: d.Audit}, in.Body.UpdateID, selfupdatewire.Outcome(in.Body.Outcome), audit.Entry{
 			Actor:      p.AuditActor(),
 			Action:     audit.ActionWarningAcknowledged,
 			TargetType: targetUpdateOutcome,
@@ -139,6 +143,8 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 			Result:     audit.ResultSuccess,
 			IP:         httpx.ClientIP(ctx),
 			UserAgent:  in.UserAgent,
+			// The row is written only when this is the outcome that is listed, so it is one of the format's words.
+			Details: map[string]string{"outcome": in.Body.Outcome},
 		})
 		switch {
 		case errors.Is(err, outcome.ErrNotLast):

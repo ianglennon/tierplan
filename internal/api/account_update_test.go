@@ -225,12 +225,12 @@ func TestBellDismiss(t *testing.T) {
 		}
 		return rec.Code, problemType(t, rec)
 	}
-	if code, typ := dismiss(`{"updateId":"up-1"}`); code != http.StatusConflict || typ != "update_outcome_changed" {
+	if code, typ := dismiss(`{"updateId":"up-1","outcome":"rolled_back"}`); code != http.StatusConflict || typ != "update_outcome_changed" {
 		t.Errorf("with no outcome: %d %q, want 409 update_outcome_changed", code, typ)
 	}
 
 	deliver(t, records, updateResult("up-1", selfupdatewire.OutcomeRolledBack))
-	for _, body := range []string{`{"updateId":"up-0"}`, `{"updateId":""}`, `{}`} {
+	for _, body := range []string{`{"updateId":"up-0","outcome":"rolled_back"}`, `{"updateId":"","outcome":"rolled_back"}`, `{}`} {
 		if code, typ := dismiss(body); code != http.StatusConflict || typ != "update_outcome_changed" {
 			t.Errorf("%s: %d %q, want 409 update_outcome_changed", body, code, typ)
 		}
@@ -242,7 +242,7 @@ func TestBellDismiss(t *testing.T) {
 		"not an admin":     {cookie: nobody, csrf: nobodyCSRF},
 		"an admin's token": {headers: map[string]string{"Authorization": "Bearer " + token}},
 	} {
-		req.method, req.path, req.body = http.MethodPost, dismissPath, `{"updateId":"up-1"}`
+		req.method, req.path, req.body = http.MethodPost, dismissPath, `{"updateId":"up-1","outcome":"rolled_back"}`
 		if rec := f.call(t, req); rec.Code != http.StatusForbidden && rec.Code != http.StatusUnauthorized {
 			t.Errorf("%s: %d %s, want a refusal", name, rec.Code, rec.Body)
 		}
@@ -254,7 +254,7 @@ func TestBellDismiss(t *testing.T) {
 		t.Errorf("a refused dismissal was audited: %v", got)
 	}
 
-	if code, typ := dismiss(`{"updateId":"up-1"}`); code != http.StatusNoContent {
+	if code, typ := dismiss(`{"updateId":"up-1","outcome":"rolled_back"}`); code != http.StatusNoContent {
 		t.Fatalf("dismiss: %d %q, want 204", code, typ)
 	}
 	for name, c := range map[string]string{"the one who dismissed": cookie, "another admin": cookie2} {
@@ -265,7 +265,7 @@ func TestBellDismiss(t *testing.T) {
 	if got := f.acknowledgements(t); !slices.Equal(got, []string{"id-admin update_outcome up-1"}) {
 		t.Errorf("audit = %v", got)
 	}
-	if code, typ := dismiss(`{"updateId":"up-1"}`); code != http.StatusNoContent {
+	if code, typ := dismiss(`{"updateId":"up-1","outcome":"rolled_back"}`); code != http.StatusNoContent {
 		t.Errorf("a second dismissal: %d %q, want 204", code, typ)
 	}
 
@@ -277,11 +277,52 @@ func TestBellDismiss(t *testing.T) {
 
 	// A page that still shows the old entry does not take the newer one away.
 	deliver(t, records, updateResult("up-2", selfupdatewire.OutcomeFailed))
-	if code, typ := dismiss(`{"updateId":"up-1"}`); code != http.StatusConflict || typ != "update_outcome_changed" {
+	if code, typ := dismiss(`{"updateId":"up-1","outcome":"rolled_back"}`); code != http.StatusConflict || typ != "update_outcome_changed" {
 		t.Errorf("the old ID: %d %q, want 409", code, typ)
 	}
 	if got := f.listedUpdate(t, cookie); got != "up-2" {
 		t.Errorf("the entry is %q, want up-2", got)
+	}
+}
+
+// One update can have two outcomes: a rollback whose old server then does not pass its watch is failed afterwards. A
+// page that still shows the first one does not put the second away (C-WR-01).
+func TestBellDismissNamesTheOutcome(t *testing.T) {
+	t.Parallel()
+	f := newAuthFixture(t, config.Config{})
+	cookie, csrf := f.signIn(t, "admin", false)
+	records := f.updateRecords(t)
+	dismiss := func(body string) (int, string) {
+		t.Helper()
+		rec := f.call(t, authReq{method: http.MethodPost, path: dismissPath, cookie: cookie, csrf: csrf, body: body})
+		if rec.Code == http.StatusNoContent {
+			return rec.Code, ""
+		}
+		return rec.Code, problemType(t, rec)
+	}
+	deliver(t, records, updateResult("up-1", selfupdatewire.OutcomeRolledBack))
+	deliver(t, records, updateResult("up-1", selfupdatewire.OutcomeFailed))
+	for _, body := range []string{`{"updateId":"up-1"}`, `{"updateId":"up-1","outcome":"rolled_back"}`} {
+		if code, typ := dismiss(body); code != http.StatusConflict || typ != "update_outcome_changed" {
+			t.Errorf("%s: %d %q, want 409 update_outcome_changed", body, code, typ)
+		}
+	}
+	it := f.updateEntry(t, cookie)
+	if body, _ := it["update"].(map[string]any); body["outcome"] != "failed" {
+		t.Fatalf("the entry is %v, want the failure still listed", it)
+	}
+	if code, typ := dismiss(`{"updateId":"up-1","outcome":"failed"}`); code != http.StatusNoContent {
+		t.Fatalf("the outcome that is listed: %d %q, want 204", code, typ)
+	}
+	if got := f.listedUpdate(t, cookie); got != "" {
+		t.Errorf("after its dismissal %s is listed", got)
+	}
+	var details string
+	if err := f.st.Read.QueryRow(`SELECT details FROM audit_log WHERE action = 'warning.acknowledged'`).Scan(&details); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(details, `"outcome":"failed"`) {
+		t.Errorf("the row of the dismissal says %s, want the outcome", details)
 	}
 }
 
@@ -290,22 +331,22 @@ func TestBellNewOutcomeShowsAgain(t *testing.T) {
 	f := newAuthFixture(t, config.Config{})
 	cookie, csrf := f.signIn(t, "admin", false)
 	records := f.updateRecords(t)
-	dismiss := func(id string) {
+	dismiss := func(id, out string) {
 		t.Helper()
-		rec := f.call(t, authReq{method: http.MethodPost, path: dismissPath, cookie: cookie, csrf: csrf, body: `{"updateId":"` + id + `"}`})
+		rec := f.call(t, authReq{method: http.MethodPost, path: dismissPath, cookie: cookie, csrf: csrf, body: `{"updateId":"` + id + `","outcome":"` + out + `"}`})
 		if rec.Code != http.StatusNoContent {
 			t.Fatalf("dismiss %s: %d %s", id, rec.Code, rec.Body)
 		}
 	}
 	deliver(t, records, updateResult("up-1", selfupdatewire.OutcomeUpdated))
-	dismiss("up-1")
+	dismiss("up-1", "updated")
 	deliver(t, records, updateResult("up-2", selfupdatewire.OutcomeRolledBack))
 	if got := f.listedUpdate(t, cookie); got != "up-2" {
 		t.Fatalf("the next update's entry is %q, want up-2", got)
 	}
 
 	// The helper's second word about the same update, after its rollback was dismissed.
-	dismiss("up-2")
+	dismiss("up-2", "rolled_back")
 	deliver(t, records, updateResult("up-2", selfupdatewire.OutcomeFailed))
 	it := f.updateEntry(t, cookie)
 	if body, _ := it["update"].(map[string]any); body["outcome"] != "failed" {

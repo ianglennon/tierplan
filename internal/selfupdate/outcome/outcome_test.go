@@ -775,9 +775,9 @@ func (f *fixture) last(t *testing.T) (outcome.Summary, bool) {
 	return s, there
 }
 
-func (f *fixture) dismiss(t *testing.T, updateID string) error {
+func (f *fixture) dismiss(t *testing.T, updateID string, out selfupdatewire.Outcome) error {
 	t.Helper()
-	return outcome.Dismiss(context.Background(), f.deps, updateID, audit.Entry{
+	return outcome.Dismiss(context.Background(), f.deps, updateID, out, audit.Entry{
 		Actor: audit.Actor{Type: audit.ActorUser, ID: "u-2", Name: "bob"}, Action: audit.ActionWarningAcknowledged,
 		TargetType: "update_outcome", TargetID: updateID, Result: audit.ResultSuccess,
 	})
@@ -846,7 +846,8 @@ func TestDeliverKeepsTheLast(t *testing.T) {
 func TestDismiss(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	if err := f.dismiss(t, "up-1"); !errors.Is(err, outcome.ErrNotLast) {
+	const back, failed = selfupdatewire.OutcomeRolledBack, selfupdatewire.OutcomeFailed
+	if err := f.dismiss(t, "up-1", back); !errors.Is(err, outcome.ErrNotLast) {
 		t.Errorf("with no outcome: %v, want ErrNotLast", err)
 	}
 	f.begin(t, "up-1")
@@ -854,19 +855,24 @@ func TestDismiss(t *testing.T) {
 	f.write(t, res)
 	f.deliver(t, res)
 	for _, id := range []string{"", "up-0"} {
-		if err := f.dismiss(t, id); !errors.Is(err, outcome.ErrNotLast) {
+		if err := f.dismiss(t, id, back); !errors.Is(err, outcome.ErrNotLast) {
 			t.Errorf("dismiss %q: %v, want ErrNotLast", id, err)
+		}
+	}
+	for _, out := range []selfupdatewire.Outcome{"", failed} {
+		if err := f.dismiss(t, "up-1", out); !errors.Is(err, outcome.ErrNotLast) {
+			t.Errorf("dismiss the outcome %q: %v, want ErrNotLast", out, err)
 		}
 	}
 	f.wantActions(t, audit.ActionUpdateStarted, audit.ActionUpdateRolledBack)
 
-	if err := f.dismiss(t, "up-1"); err != nil {
+	if err := f.dismiss(t, "up-1", back); err != nil {
 		t.Fatalf("dismiss: %v", err)
 	}
 	if s, there := f.last(t); there {
 		t.Errorf("Last after the dismissal = %+v", s)
 	}
-	if err := f.dismiss(t, "up-1"); err != nil {
+	if err := f.dismiss(t, "up-1", back); err != nil {
 		t.Errorf("a second dismissal: %v", err)
 	}
 	// A start of the server tells the same result again, which brings nothing back.
@@ -887,8 +893,16 @@ func TestDismiss(t *testing.T) {
 		t.Errorf("Last after the second outcome = %+v, %v", s, there)
 	}
 
+	// The older entry does not put the second away.
+	if err := f.dismiss(t, "up-1", back); !errors.Is(err, outcome.ErrNotLast) {
+		t.Errorf("the first outcome after the second: %v, want ErrNotLast", err)
+	}
+	if _, there := f.last(t); !there {
+		t.Error("the second outcome is gone")
+	}
+
 	// So is the next update, and nothing is said while it runs.
-	if err := f.dismiss(t, "up-1"); err != nil {
+	if err := f.dismiss(t, "up-1", failed); err != nil {
 		t.Fatal(err)
 	}
 	f.begin(t, "up-2")

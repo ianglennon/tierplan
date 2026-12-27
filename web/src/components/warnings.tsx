@@ -573,8 +573,9 @@ export function bellEntries(
     if (!update) continue;
     entries.push({
       kind: "update_outcome",
-      // An entry of its own per update, so that a button never passes to a newer one.
-      key: `update_outcome:${update.updateId}`,
+      // An entry of its own per outcome, so that a button never passes to a newer one: a newer
+      // update's, or the failure that the same update's rollback turned into.
+      key: `update_outcome:${update.updateId}:${update.outcome}`,
       severity: updateSeverity(update),
       since: update.finishedAt,
       update,

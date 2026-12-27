@@ -103,7 +103,7 @@ function Host() {
       <ItemGroup>
         {(data ?? []).map((w) => (
           <UpdateOutcomeItem
-            key={`${w.id}:${w.update.updateId}`}
+            key={`${w.id}:${w.update.updateId}:${w.update.outcome}`}
             update={w.update}
             close={(sameTab) => closed.push(sameTab)}
             onDismissed={() => content.current?.focus()}
@@ -284,7 +284,7 @@ describe("UpdateOutcomeItem", () => {
     expect(dismiss().textContent).toBe("Dismiss");
   });
 
-  it("sends one dismissal with the update's ID and is aria-disabled while it is out", async () => {
+  it("sends one dismissal with the update's ID and outcome and is aria-disabled while it is out", async () => {
     let finish = () => {};
     answer = () =>
       new Promise<Response>((resolve) => {
@@ -305,7 +305,7 @@ describe("UpdateOutcomeItem", () => {
     fireEvent.click(dismiss());
     finish();
     await waitFor(() => expect(shown()).toBeNull());
-    expect(dismissals).toEqual([{ updateId: "update-1" }]);
+    expect(dismissals).toEqual([{ updateId: "update-1", outcome: "updated" }]);
     expect(document.activeElement).toBe(screen.getByTestId("content"));
   });
 

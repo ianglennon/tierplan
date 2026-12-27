@@ -306,19 +306,20 @@ func lastKept(ctx context.Context, q *sqlc.Queries) (Summary, bool, error) {
 	return s, true, nil
 }
 
-// ErrNotLast is a dismissal of an update whose outcome is not the last one.
-var ErrNotLast = errors.New("the update is not the last one")
+// ErrNotLast is a dismissal of an outcome that is not the last one.
+var ErrNotLast = errors.New("the outcome is not the last one")
 
-// Dismiss takes the outcome of the update updateID out of the bell, for every admin and for good, and writes e with it:
-// both or neither. An updateID that is not the last outcome's is ErrNotLast and changes nothing, so that a page that
-// shows an older entry never takes a newer one away. Dismissing the same outcome again is no error.
-func Dismiss(ctx context.Context, d Deps, updateID string, e audit.Entry) error {
+// Dismiss takes the outcome out of the bell that the update updateID ended with, for every admin and for good, and writes e with
+// it: both or neither. An updateID or an outcome that is not the last one's is ErrNotLast and changes nothing, so that a
+// page that shows an older entry never takes a newer one away. One update can have two outcomes, a rollback that then
+// failed, so the ID alone does not say which was read. Dismissing the same outcome again is no error.
+func Dismiss(ctx context.Context, d Deps, updateID string, out selfupdatewire.Outcome, e audit.Entry) error {
 	err := d.inTx(ctx, func(tx *sql.Tx) error {
 		s, there, err := lastKept(ctx, d.Store.Q.WithTx(tx))
 		if err != nil {
 			return err
 		}
-		if !there || updateID == "" || s.UpdateID != updateID {
+		if !there || updateID == "" || s.UpdateID != updateID || s.Outcome != out {
 			return ErrNotLast
 		}
 		if err := d.setMeta(ctx, tx, metaDismissed, updateID); err != nil {
