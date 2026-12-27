@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/acme"
+	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/janitor"
@@ -153,6 +154,25 @@ var idempotentStarts = []struct {
 		changed := req
 		changed.body = `{"ref":"alpine:3.20"}`
 		return keyedStart{f: f.authFixture, kind: "pull", req: req, changed: changed, hold: func(*testing.T) func() { return release }}
+	}},
+	{"download of TierPlan", "downloadSelfUpdate", func(t *testing.T) keyedStart {
+		f := &downloadFix{authFixture: newAuthFixture(t, config.Config{})}
+		recordJobs(t, f.authFixture)
+		// The hold of a download that the row's hold function sets before the first start.
+		f.downloads = &fakeDownloads{hub: func() *jobs.Hub { return f.jobHub }}
+		f.updateDownloads = f.downloads
+		f.h = f.build(t)
+		f.cookie, f.csrf = f.signIn(t, "admin", false)
+		req := authReq{method: http.MethodPost, path: selfUpdateDownloadPath, cookie: f.cookie, csrf: f.csrf}
+		changed := req
+		changed.path += "?again=1"
+		return keyedStart{f: f.authFixture, kind: "self_update_download", req: req, changed: changed, hold: func(t *testing.T) func() {
+			hold := make(chan struct{})
+			release := sync.OnceFunc(func() { close(hold) })
+			t.Cleanup(release)
+			f.downloads.hold = hold
+			return release
+		}}
 	}},
 	{"deploy", "deployStack", func(t *testing.T) keyedStart {
 		k := newKeyedStack(t, nil)

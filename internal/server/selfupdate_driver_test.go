@@ -43,6 +43,9 @@ type updatable struct {
 	ts     *httptest.Server
 	cookie *http.Cookie
 	csrf   string
+	// cfg is what the engine was last told to be, and registry the registry of the releases.
+	cfg      dockertest.FakeConfig
+	registry *releasetest.Registry
 	// ctx is the context of the process's stop signal, which stop sends.
 	ctx  context.Context
 	stop context.CancelFunc
@@ -91,12 +94,13 @@ func newUpdatableLogged(t *testing.T, log *slog.Logger, opts ...Option) *updatab
 	doc.HostConfig.RestartPolicy.Name = "unless-stopped"
 	cfg.Containers[0].Inspect.Document = doc
 	u.fake.Reconfigure(cfg)
+	u.cfg, u.registry = cfg, releasetest.NewRegistry()
 
 	rounds := make(chan release.Outcome, 8)
 	all := append([]Option{
 		WithSelfContainerID(oldServerID), WithoutReleaseScheduler(),
 		WithReleaseCheck(ReleaseCheckOptions{
-			Transport: releasetest.NewRegistry(), EmbeddedRoot: releasetest.TrustedRoot(),
+			Transport: u.registry, EmbeddedRoot: releasetest.TrustedRoot(),
 			Ended: func(o release.Outcome) { rounds <- o },
 		}),
 	}, noSchedules()...)

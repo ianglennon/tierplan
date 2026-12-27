@@ -96,6 +96,11 @@ type SettingsDeps struct {
 	SelfUpdate *selfupdate.Service
 	// UpdateDriver starts a one-click update of TierPlan. Nil means none: the route that starts one answers 409.
 	UpdateDriver UpdateStarter
+	// UpdateDownloads downloads the image of the release on offer. Nil means none: its routes answer 409.
+	UpdateDownloads UpdateDownloader
+	// Starts is what the routes that start a job share. Nil means the download takes its wait and its key without the
+	// record of jobs.
+	Starts *JobStarts
 	// Access is what the start of an update asks for the caller's password again with: the value the access routes
 	// have, so that both spend one budget.
 	Access AccessDeps

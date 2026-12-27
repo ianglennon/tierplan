@@ -33,9 +33,9 @@ var jobLinkNotAJob = map[string]string{
 
 // jobLinkMinChecked is how many single-job 202 operations the walk must have checked: the 18 starts of
 // the 43-AK3 spike's Table B, createService's 202 among them, the two certificate run starts (49-03), the
-// restore of a backup from Settings (49-07) and the start of an update of TierPlan (52-20). The fleet route is checked
-// on its own.
-const jobLinkMinChecked = 22
+// restore of a backup from Settings (49-07), the start of an update of TierPlan (52-20) and the download of its image
+// (52-22). The fleet route is checked on its own.
+const jobLinkMinChecked = 23
 
 // jobLinkFleet is the multi-job start route (D-22).
 const jobLinkFleet = "runFleetUpdates"
