@@ -40,6 +40,12 @@ type Options struct {
 	beforeLook func()
 	// beforeResult, when set, runs between that question and the writing of the result updated. It is for the tests.
 	beforeResult func()
+	// After, when set, is called after each write of the journal and before and after each change of a container or of
+	// the data. An error from it ends the run there, with nothing more done or written, as a crash would. It is for the
+	// tests.
+	After func(step string) error
+	// BootID names the run of the host that the helper is in. Empty means the kernel's own.
+	BootID string
 }
 
 // Timing is the helper's intervals. A field that is zero has the value named with it.
@@ -76,6 +82,8 @@ const (
 var (
 	// ErrNoPlan is that the folder holds no plan, so that there is nothing to do.
 	ErrNoPlan = errors.New("there is no plan of an update")
+	// ErrAnotherHelper is that another run of the helper is at work on this data directory.
+	ErrAnotherHelper = errors.New("another update helper is at work")
 	// errNotThePlans is that the container the plan names is not there as the plan describes it.
 	errNotThePlans = errors.New("the server's container is not the one the plan names")
 )
