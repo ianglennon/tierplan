@@ -731,9 +731,13 @@ describe("a failed download", () => {
     expect(footer()).toEqual(ROW_8_AGAIN);
   });
 
-  it("is not claimed when the request got no answer", async () => {
+  it.each([
+    ["the connection dropped", dropped],
+    // D-WR-02: a proxy can word its timeout as a problem, which is not TierPlan's refusal.
+    ["a proxy words its timeout as a problem", answer({ title: "Gateway Timeout", status: 504 }, 504)],
+  ])("is not claimed when %s", async (_name, got) => {
     await open();
-    startAnswer = dropped;
+    startAnswer = got;
     const before = reads("/api/settings/self-update");
     fireEvent.click(button("Download v0.5.1"));
     await waitFor(() =>

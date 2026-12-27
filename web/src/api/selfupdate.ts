@@ -5,7 +5,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
 import { api } from "@/api/client";
-import { isProblemBody, type ProblemField, readProblem } from "@/api/problem";
+import { isNoAnswer, isProblemBody, type ProblemField, readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 
 // The key the reads of the server about its own update sit under: how it was installed, whether it
@@ -130,7 +130,10 @@ export async function startSelfUpdate(body: {
       if (typeof updateId !== "string") return { kind: "noAnswer" };
       return { kind: "started", updateId, giveUpAfterSeconds };
     }
-    if (!isProblemBody(error)) return { kind: "noAnswer" };
+    // A proxy can word its 504 as a problem, so the status is asked first.
+    if (isNoAnswer(response.status, isProblemBody(error)) || !isProblemBody(error)) {
+      return { kind: "noAnswer" };
+    }
     const { status, type, fields } = readProblem(error, response);
     const checks = error && "checks" in error ? error.checks : undefined;
     return { kind: "refused", status, type, fields, checks };
@@ -148,7 +151,9 @@ export type DownloadRefused =
   | { kind: "noAnswer" };
 
 function refusedOr(error: unknown, response: Response): DownloadRefused {
-  if (!isProblemBody(error)) return { kind: "noAnswer" };
+  if (isNoAnswer(response.status, isProblemBody(error)) || !isProblemBody(error)) {
+    return { kind: "noAnswer" };
+  }
   const { status, type } = readProblem(error, response);
   return { kind: "refused", status, type };
 }

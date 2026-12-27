@@ -556,6 +556,8 @@ describe("what follows the start", () => {
   it.each([
     ["the connection dropped", () => Promise.reject(new TypeError("offline"))],
     ["a proxy stopped waiting", () => new Response("", { status: 504 })],
+    // D-WR-02: a proxy can word its timeout as a problem, which is not TierPlan's refusal.
+    ["a proxy words its timeout as a problem", problem(504, undefined, { title: "Gateway Timeout" })],
     ["a proxy had no server", () => new Response("<h1>Bad gateway</h1>", { status: 502 })],
     ["a proxy failed by itself", () => new Response("<h1>Error</h1>", { status: 500 })],
     ["a proxy answered 202 by itself", () => new Response("<p>ok</p>", { status: 202 })],
