@@ -46,9 +46,12 @@ const PROBE_EVERY_MS = 2000;
 const BANNER_ASKS_MS = 5000;
 const JOB_READ_MS = 1000;
 const CALM_MS = 30_000;
+const LOST_CALM_MS = 3 * 60_000;
 
 const PAUSED = "TierPlan is being updated, changes are paused.";
-const REFUSED = "Changes are paused while TierPlan is updated. Nothing was saved.";
+const REFUSED = "Changes are paused while TierPlan is updated. This change was refused.";
+// What a form says of a failed change meanwhile.
+const HELD = "TierPlan is being updated, so changes are paused.";
 const GUIDE = /\/blob\/main\/docs\/upgrade\.md#if-a-one-click-update-does-not-finish$/;
 
 const card = (page: Page) => page.locator("[data-updating-card]");
@@ -610,7 +613,7 @@ test("the waiting screen in each stage and at each end fits, at 200 % zoom too",
   // The start gets no answer, and TierPlan shows no sign that anything began.
   await start("drop");
   await stage("checking", "TierPlan didn't answer. Checking whether the update started…");
-  await later(page, CALM_MS + 1000);
+  await later(page, LOST_CALM_MS + 1000);
   await tick();
   await expect(card(page)).toHaveCount(0);
   const dialog = updateDialog(page, LONG.to);
@@ -709,7 +712,7 @@ for (const { width, viewport } of [
       await button(team, "Create team").click();
       await expect(banner(other)).toHaveText(PAUSED);
       await expect(toasts(other)).toHaveText(REFUSED);
-      await expect(team.getByRole("alert")).toHaveText(REFUSED);
+      await expect(team.getByRole("alert")).toHaveText(HELD);
       await button(team, "Create team").click();
       await expect(toasts(other)).toHaveCount(1);
       await expect(other.getByText(PAUSED, { exact: true })).toHaveCount(1);

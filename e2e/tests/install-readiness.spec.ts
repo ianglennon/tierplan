@@ -241,9 +241,10 @@ const check = (id: string, state: string, more: Record<string, unknown> = {}) =>
 });
 const readiness = (checks: ReturnType<typeof check>[]) => ({
   capability: "yes",
-  target: { version: VERSION, skipped: false },
+  target: { version: VERSION, skipped: false, image: IMAGE, rolledBack: null },
   noTarget: "",
   checks,
+  confirmation: "confirm-1",
 });
 
 const PULL = `docker pull ${IMAGE}`;
@@ -607,8 +608,10 @@ test("Check again keeps the focus and only reads", async ({ page }) => {
   });
   const again = section.getByRole("button", { name: "Check again: update readiness" });
   await again.focus();
+  // The state of updates is read again too: the button of TierPlan updates follows it.
   const read = Promise.all([
     page.waitForResponse(/\/api\/settings\/install$/),
+    page.waitForResponse(/\/api\/settings\/self-update$/),
     page.waitForResponse(/\/api\/settings\/update-readiness$/),
   ]);
   await page.keyboard.press("Enter");
@@ -617,7 +620,11 @@ test("Check again keeps the focus and only reads", async ({ page }) => {
     "Readiness checked. Not ready. 1 check failed.",
   );
   await expect(again).toBeFocused();
-  expect(sent.sort()).toEqual(["GET /api/settings/install", "GET /api/settings/update-readiness"]);
+  expect(sent.sort()).toEqual([
+    "GET /api/settings/install",
+    "GET /api/settings/self-update",
+    "GET /api/settings/update-readiness",
+  ]);
 });
 
 test("the focus stays on the download command when a new answer moves its check", async ({

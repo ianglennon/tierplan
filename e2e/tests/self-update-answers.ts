@@ -513,6 +513,12 @@ export class UpdateServer {
       return this.answer(route, this.job);
     }
     if (name === "POST /api/settings/self-update/dismiss") {
+      const body = request.postDataJSON() as Schemas["DismissSelfUpdateOutcomeInputBody"];
+      // It names the notice that was shown, by its update and its outcome.
+      const shown = this.warnings.some(
+        (w) => w.update?.updateId === body.updateId && w.update?.outcome === body.outcome,
+      );
+      if (!shown) return this.refuse(route, method, `${path} with another body`);
       this.changes.push(name);
       this.warnings = [];
       return route.fulfill({ status: 204 });
