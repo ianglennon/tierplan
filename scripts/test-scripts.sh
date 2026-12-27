@@ -2145,6 +2145,33 @@ if ! grep -qE '^[[:space:]]+sort: asc' <<<"${changelog_block}"; then
   failures=$((failures + 1))
 fi
 
+# --- release-tags-check: no published binary is a test build (D-56) ---
+# Three tiny Go programs: a plain one, one built with the tag, and one without the tag that names the
+# helper's test variable all the same. The last input is no Go binary.
+tags_dir="${scratch}/release-tags"
+mkdir -p "${tags_dir}/plain" "${tags_dir}/seam"
+for program in plain seam; do
+  printf 'module example.invalid/%s\n\ngo 1.26\n' "${program}" >"${tags_dir}/${program}/go.mod"
+done
+printf 'package main\n\nfunc main() { println("ordinary") }\n' >"${tags_dir}/plain/main.go"
+printf 'package main\n\nfunc main() { println("TIERPLAN_SELFUPDATE_TEST_STOP") }\n' >"${tags_dir}/seam/main.go"
+tags_build() { (cd "${tags_dir}/$1" && CGO_ENABLED=0 GOWORK=off GOFLAGS= go build -trimpath -ldflags '-s -w' "${@:3}" -o "../$2" .); }
+expect pass "release-tags-build-plain" tags_build plain plain-bin
+expect pass "release-tags-build-tagged" tags_build plain tagged-bin -tags=netgo,selfupdatetest
+expect pass "release-tags-build-seam" tags_build seam seam-bin
+printf 'not a binary\n' >"${tags_dir}/text-bin"
+expect pass "release-tags-check-plain" scripts/release-tags-check.sh "${tags_dir}/plain-bin"
+expect fail "release-tags-check-tagged" scripts/release-tags-check.sh "${tags_dir}/plain-bin" "${tags_dir}/tagged-bin"
+expect_out "release-tags-check-tagged names the binary" "tagged-bin was built with the tag selfupdatetest"
+expect fail "release-tags-check-seam" scripts/release-tags-check.sh "${tags_dir}/seam-bin"
+expect_out "release-tags-check-seam says so" "seam-bin holds TIERPLAN_SELFUPDATE_TEST_STOP"
+expect fail "release-tags-check-no-go-binary" scripts/release-tags-check.sh "${tags_dir}/text-bin"
+expect_out "release-tags-check-no-go-binary says so" "text-bin: no build information"
+expect fail "release-tags-check-missing" scripts/release-tags-check.sh "${tags_dir}/nothing"
+expect fail "release-tags-check-no-argument" scripts/release-tags-check.sh
+expect pass "release-check runs release-tags-check on the three release binaries" grep -qx \
+  $'\tscripts/release-tags-check.sh bin/tierplan-release bin/tierplan-agent-release bin/tierplan-ingress-release' Makefile
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1
