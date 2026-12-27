@@ -6,9 +6,12 @@ package backup
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -23,6 +26,10 @@ const movingSuffix = ".moving"
 // and shared memory go with it, so nothing of it is replayed into the old one, and a write-ahead log beside the
 // snapshot moves with the snapshot. It only deletes and renames: it needs no free space, and the database keeps the
 // owner and mode of the snapshot's file.
+//
+// When backups/ is a mount of its own, which a rename cannot cross, the snapshot is copied beside the database, flushed,
+// given its name and only then removed. That needs room for the copy, which the removed database has left, and the copy
+// has the snapshot's mode and the owner of this process.
 //
 // PutBack takes no lock: the caller holds the data directory's lock and knows that no server runs (D-18).
 //
@@ -50,9 +57,18 @@ func PutBack(dataDir, snapshot string, mark func(state string) error, after ...f
 		}
 		return done("marker " + state)
 	}
+	// copied are the files that were copied out of a mount of their own and are still to be removed there.
+	var copied []string
 	// move renames a file of the snapshot into place; one that is not there was moved before.
 	move := func(from, to, step string) error {
-		if err := renameFile(from, to); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		err := renameFile(from, to)
+		if errors.Is(err, syscall.EXDEV) {
+			var made bool
+			if made, err = copyInto(from, to); made {
+				copied = append(copied, from)
+			}
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("move %s back: %w", from, err)
 		}
 		return done(step)
@@ -125,5 +141,54 @@ func PutBack(dataDir, snapshot string, mark func(state string) error, after ...f
 	if err := syncFile(dataDir); err != nil {
 		return fmt.Errorf("flush the data directory: %w", err)
 	}
+	// The snapshot goes first and its write-ahead log after it: while the snapshot is there, another attempt copies both
+	// again, and once it is gone there is nothing left to do. A file that cannot be removed stays and does no harm, since
+	// the database is in its place already.
+	for _, from := range slices.Backward(copied) {
+		if err := os.Remove(from); err == nil {
+			if err := done("remove the copied " + filepath.Base(from)); err != nil {
+				return err
+			}
+		}
+	}
 	return tell(MarkerRolledBack)
+}
+
+// copyInto writes a copy of the file from as to, whole and flushed: beside to first, then renamed. It says whether it
+// made one; a from that is not there is fs.ErrNotExist.
+func copyInto(from, to string) (made bool, err error) {
+	src, err := os.Open(from) //nolint:gosec // a checked name in backups/
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = src.Close() }()
+	info, err := src.Stat()
+	if err != nil {
+		return false, err
+	}
+	part := to + movingSuffix
+	dst, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, info.Mode().Perm()) //nolint:gosec // beside the database
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if !made {
+			_ = os.Remove(part)
+		}
+	}()
+	// The mode of the snapshot, whatever the umask or a file left behind says.
+	err = dst.Chmod(info.Mode().Perm())
+	if err == nil {
+		_, err = io.Copy(dst, src)
+	}
+	if err == nil {
+		err = dst.Sync()
+	}
+	if err = errors.Join(err, dst.Close()); err != nil {
+		return false, err
+	}
+	if err := os.Rename(part, to); err != nil {
+		return false, err
+	}
+	return true, nil
 }

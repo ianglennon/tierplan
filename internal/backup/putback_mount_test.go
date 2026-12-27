@@ -103,7 +103,13 @@ func TestPutBackAcrossMounts(t *testing.T) {
 					put(dir, first)
 					put(dir, second)
 					put(dir, 0)
-					if got := there(t, dir); !maps.Equal(got, want) {
+					got := there(t, dir)
+					// A death right after the copied snapshot was removed leaves its log in backups/, where it does no
+					// harm: the database is whole and in its place.
+					if got["tierplan.db-wal"] == files[snap+walSuffix] {
+						delete(got, snap+walSuffix)
+					}
+					if !maps.Equal(got, want) {
 						t.Errorf("died after steps %d and %d of %q: %v, want %v", first, second, all, got, want)
 					}
 				}
