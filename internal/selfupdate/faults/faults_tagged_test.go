@@ -17,11 +17,12 @@ import (
 
 func TestChooseTurnsOnOneFault(t *testing.T) {
 	for _, c := range []struct {
-		name                     string
-		exits, slow, never, sick bool
+		name                           string
+		exits, dies, slow, never, sick bool
 	}{
 		{name: ""},
 		{name: "exit", exits: true},
+		{name: "exit_ready", dies: true},
 		{name: "slow", slow: true},
 		{name: "never_ready", never: true},
 		{name: "sick", sick: true},
@@ -29,8 +30,8 @@ func TestChooseTurnsOnOneFault(t *testing.T) {
 		if err := choose(c.name); err != nil {
 			t.Fatalf("choose(%q): %v", c.name, err)
 		}
-		got := [4]bool{ExitsAfterMigration, SlowMigration, NeverReady, Sick}
-		if want := [4]bool{c.exits, c.slow, c.never, c.sick}; got != want {
+		got := [5]bool{ExitsAfterMigration, DiesWhenReady, SlowMigration, NeverReady, Sick}
+		if want := [5]bool{c.exits, c.dies, c.slow, c.never, c.sick}; got != want {
 			t.Errorf("choose(%q) = %v, want %v", c.name, got, want)
 		}
 	}
@@ -52,7 +53,7 @@ func TestMigrationsAddsOneAboveTheNewest(t *testing.T) {
 			t.Errorf("fault %q: migrations %v", name, got)
 		}
 	}
-	for _, name := range []string{"exit", "slow"} {
+	for _, name := range []string{"exit", "exit_ready", "slow"} {
 		if err := choose(name); err != nil {
 			t.Fatal(err)
 		}
@@ -99,6 +100,45 @@ func TestDelayWaitsOnlyInASlowBuild(t *testing.T) {
 	}
 	if len(waited) != 1 || waited[0] != 100*time.Second {
 		t.Errorf("waited %v, want once 100s", waited)
+	}
+}
+
+func TestDieLaterEndsOnlyABuildThatDies(t *testing.T) {
+	var waited []time.Duration
+	after := make(chan time.Time, 1)
+	ended := make(chan int, 1)
+	oldTimer, oldExit := Timer, exit
+	t.Cleanup(func() { Timer, exit = oldTimer, oldExit; _ = choose("") })
+	Timer = func(d time.Duration) <-chan time.Time {
+		waited = append(waited, d)
+		return after
+	}
+	exit = func(code int) { ended <- code }
+
+	for _, name := range []string{"", "exit", "slow", "sick"} {
+		if err := choose(name); err != nil {
+			t.Fatal(err)
+		}
+		DieLater()
+	}
+	if len(waited) != 0 {
+		t.Fatalf("a build without the fault waits to end: %v", waited)
+	}
+	if err := choose("exit_ready"); err != nil {
+		t.Fatal(err)
+	}
+	DieLater()
+	if len(waited) != 1 || waited[0] != 10*time.Second {
+		t.Fatalf("waited %v, want once 10s", waited)
+	}
+	select {
+	case <-ended:
+		t.Fatal("ended before its time")
+	default:
+	}
+	after <- time.Time{}
+	if code := <-ended; code != 1 {
+		t.Errorf("exit code %d, want 1", code)
 	}
 }
 

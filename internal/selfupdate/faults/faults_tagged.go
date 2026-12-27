@@ -4,7 +4,7 @@
 //go:build selfupdatetest
 
 // Package faults is the ways in which a test build of TierPlan can fail on purpose, for the runs of its own update on
-// real engines (scripts/self-update-smoke.sh). This is the build with the tag selfupdatetest. No published binary is
+// real engines (scripts/self-update-smoke.sh, scripts/self-update-route-smoke.sh). This is the build with the tag selfupdatetest. No published binary is
 // built with it: scripts/release-tags-check.sh holds a release to that.
 package faults
 
@@ -22,12 +22,13 @@ import (
 )
 
 // Server is the fault of this build's server, set with -ldflags -X: empty for none, else "exit" (applies one more
-// migration and ends), "slow" (takes SlowFor over one more migration), "never_ready" or "sick" (the health command fails
-// once the server has said that it is ready).
+// migration and ends), "exit_ready" (applies one more migration, serves, says that it is ready and ends ServesFor later),
+// "slow" (takes SlowFor over one more migration), "never_ready" or "sick" (the health command fails once the server has
+// said that it is ready).
 var Server = ""
 
 // The faults of the server, as Server names them. They are variables so that tests can turn one on.
-var ExitsAfterMigration, SlowMigration, NeverReady, Sick bool
+var ExitsAfterMigration, DiesWhenReady, SlowMigration, NeverReady, Sick bool
 
 func init() {
 	if err := choose(Server); err != nil {
@@ -38,9 +39,10 @@ func init() {
 // choose turns on the fault name and every other off. A name that is not known is an error, so that a build with a
 // spelling mistake does not pass for one without a fault.
 func choose(name string) error {
-	ExitsAfterMigration, SlowMigration, NeverReady, Sick = name == "exit", name == "slow", name == "never_ready", name == "sick"
+	ExitsAfterMigration, DiesWhenReady = name == "exit", name == "exit_ready"
+	SlowMigration, NeverReady, Sick = name == "slow", name == "never_ready", name == "sick"
 	switch name {
-	case "", "exit", "slow", "never_ready", "sick":
+	case "", "exit", "exit_ready", "slow", "never_ready", "sick":
 		return nil
 	}
 	return fmt.Errorf("unknown test fault %q", name)
@@ -51,6 +53,9 @@ const (
 	ExtraVersion = 99999
 	// SlowFor is how long the slow migration takes: longer than Docker needs to call the server unhealthy.
 	SlowFor = 100 * time.Second
+	// ServesFor is how long a server that dies when ready still serves: less than the time it is watched for, and long
+	// enough for changes to be sent to it.
+	ServesFor = 10 * time.Second
 
 	extraName = "99999_selfupdate_test_fault.sql"
 	extraSQL  = `-- +goose Up
@@ -62,7 +67,7 @@ INSERT INTO selfupdate_test_fault (id, note) VALUES (1, 'one'), (2, 'two');
 // Migrations are the migrations a server applies: the ones it was built with and, for a fault that needs a changed
 // schema, one more above them.
 func Migrations(built fs.FS) (fs.FS, error) {
-	if !ExitsAfterMigration && !SlowMigration {
+	if !ExitsAfterMigration && !DiesWhenReady && !SlowMigration {
 		return built, nil
 	}
 	all := fstest.MapFS{extraName: {Data: []byte(extraSQL)}}
@@ -80,7 +85,7 @@ func Migrations(built fs.FS) (fs.FS, error) {
 	return all, nil
 }
 
-// Timer is how the slow migration waits.
+// Timer is how the slow migration and a server that dies when ready wait.
 var Timer = time.After
 
 // Delay is what a slow migration waits. It does nothing in a build without that fault.
@@ -95,6 +100,23 @@ func Delay(ctx context.Context) error {
 	case <-Timer(SlowFor):
 		return nil
 	}
+}
+
+// exit ends the process.
+var exit = os.Exit
+
+// DieLater is called once a watched server has said that it is ready. It does nothing in a build without that fault;
+// with it the process ends ServesFor later, with a changed schema behind it and requests answered meanwhile.
+func DieLater() {
+	if !DiesWhenReady {
+		return
+	}
+	slog.Warn("test fault: this build serves and then ends; the database is at schema version "+strconv.Itoa(ExtraVersion), "after", ServesFor)
+	after := Timer(ServesFor)
+	go func() {
+		<-after
+		exit(1)
+	}()
 }
 
 // HelperStopEnv is the variable of the helper's container that says after which step it stops and waits to be killed:

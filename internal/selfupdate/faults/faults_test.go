@@ -14,7 +14,7 @@ import (
 // The build that is published has no fault, whatever its environment says.
 func TestNoFaultWithoutTheTag(t *testing.T) {
 	t.Setenv("TIERPLAN_SELFUPDATE_TEST_STOP", "stopped")
-	if ExitsAfterMigration || SlowMigration || NeverReady || Sick {
+	if ExitsAfterMigration || DiesWhenReady || SlowMigration || NeverReady || Sick {
 		t.Error("a build without the tag has a fault")
 	}
 	if HelperStop(t.TempDir()) != nil {
@@ -31,4 +31,5 @@ func TestNoFaultWithoutTheTag(t *testing.T) {
 	if err := Delay(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	DieLater() // returns, and the test goes on: nothing ends the process
 }

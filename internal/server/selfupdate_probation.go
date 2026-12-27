@@ -77,6 +77,7 @@ func (p *probation) run(ctx context.Context, ask func(context.Context) error) {
 		if err == nil {
 			p.log.Info("told the update helper that this server is ready", "version", p.version)
 			close(p.reported)
+			faults.DieLater() // nothing, but in a test build that is to die now
 			return
 		}
 		if ctx.Err() != nil {

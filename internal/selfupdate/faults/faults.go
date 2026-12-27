@@ -17,6 +17,8 @@ import (
 const (
 	// ExitsAfterMigration is a server that applies one more migration and then ends.
 	ExitsAfterMigration = false
+	// DiesWhenReady is a server that applies one more migration, serves, says that it is ready and ends soon after.
+	DiesWhenReady = false
 	// SlowMigration is a server whose one more migration takes a long time.
 	SlowMigration = false
 	// NeverReady is a server that never says that it is ready.
@@ -30,6 +32,9 @@ func Migrations(fsys fs.FS) (fs.FS, error) { return fsys, nil }
 
 // Delay is what a slow migration waits.
 func Delay(context.Context) error { return nil }
+
+// DieLater is called once a watched server has said that it is ready: nothing.
+func DieLater() {}
 
 // HelperStop is what an update helper is told after each of its steps: nil, nothing.
 func HelperStop(string) func(string) error { return nil }
