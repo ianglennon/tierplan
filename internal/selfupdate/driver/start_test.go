@@ -369,13 +369,14 @@ func (s *scene) nothingChanged(files ...string) {
 	}
 }
 
-func refusedWith(t *testing.T, err error, code Code) *Refusal {
+// refusedWith fails unless err is the refusal code, and returns the checks it carries.
+func refusedWith(t *testing.T, err error, code Code) []selfupdate.Check {
 	t.Helper()
 	var r *Refusal
 	if !errors.As(err, &r) || r.Code != code {
 		t.Fatalf("Start = %v, want the refusal %s", err, code)
 	}
-	return r
+	return r.Checks
 }
 
 func TestStartRefuses(t *testing.T) {
@@ -434,12 +435,12 @@ func TestStartRefuses(t *testing.T) {
 				o.DrainLimit = time.Nanosecond
 			}
 			started, err := New(o).Start(context.Background(), req)
-			r := refusedWith(t, err, c.code)
+			checks := refusedWith(t, err, c.code)
 			if started != (Started{}) {
 				t.Errorf("started %+v", started)
 			}
-			if c.code == CodeNotReady && !reflect.DeepEqual(r.Checks, failing) {
-				t.Errorf("checks %+v, want the five of the preflight", r.Checks)
+			if c.code == CodeNotReady && !reflect.DeepEqual(checks, failing) {
+				t.Errorf("checks %+v, want the five of the preflight", checks)
 			}
 			if got := slices.Contains(s.r.list(), "begin"); got != c.held {
 				t.Errorf("held = %t, want %t (%v)", got, c.held, s.r.list())
