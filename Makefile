@@ -658,6 +658,7 @@ scanner-context:
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
 			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
 	done
+	scripts/release-tags-check.sh $(SCANNER_CTX)/linux/amd64/tierplan-scanner $(SCANNER_CTX)/linux/arm64/tierplan-scanner
 
 scanner-image: scanner-context
 	docker buildx build --platform linux/$(SCANNER_ARCH) -f scanner/Dockerfile -t $(SCANNER_TAG) --load $(SCANNER_CTX)
@@ -673,7 +674,6 @@ scanner-image-multiarch: scanner-context
 	for arch in amd64 arm64; do \
 		docker buildx build --platform linux/$$arch -f scanner/Dockerfile -t tierplan-scanner:dev-$$arch --load $(SCANNER_CTX) || exit 1; \
 	done
-	scripts/release-tags-check.sh $(SCANNER_CTX)/linux/amd64/tierplan-scanner $(SCANNER_CTX)/linux/arm64/tierplan-scanner
 
 # Checks the scanner image (D-14, SCAN-07): labels, user and entrypoint; Trivy reports
 # 0.77.0; there is no shell; the sandbox as the agent runs it, seen from inside; a new
