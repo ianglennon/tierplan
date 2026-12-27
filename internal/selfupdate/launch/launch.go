@@ -72,6 +72,25 @@ func Start(ctx context.Context, engine *dockerx.Client, plan selfupdatewire.Plan
 	return id, nil
 }
 
+// Remove removes the helper of plan's update, running or not, for a server that has taken the update back. A helper
+// that is not there is no error, and a container that only has its name stays: ErrStranger.
+func Remove(ctx context.Context, engine *dockerx.Client, plan selfupdatewire.Plan) error {
+	there, err := engine.ContainerInspectFull(ctx, updatehelper.NamePrefix+plan.UpdateID)
+	switch {
+	case dockerx.IsNotFound(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("look for the update helper: %w", err)
+	case !isHelper(there, plan):
+		return ErrStranger
+	}
+	err = engine.ContainerRemove(ctx, there.ID, dockerx.RemoveOptions{Force: true})
+	if err != nil && !dockerx.IsNotFound(err) {
+		return fmt.Errorf("remove the update helper: %w", err)
+	}
+	return nil
+}
+
 // afterFailedStart removes the helper id that was made and did not start, and returns why it did not. One that runs all
 // the same, its start's answer lost, stays and is no error: it may have claimed the update already. The removal is
 // never forced, so that the engine keeps one that runs.

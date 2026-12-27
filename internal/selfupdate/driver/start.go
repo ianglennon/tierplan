@@ -120,6 +120,7 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	}
 
 	now := d.clock.Now().UTC()
+	plan.Actor = req.Actor
 	if err := d.identify(&plan, now); err != nil {
 		return Started{}, err
 	}
