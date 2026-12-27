@@ -205,8 +205,10 @@ function Sidebar({
   }
 
   return (
+    // overflow-anchor: the sidebar stays put when the page grows, so a browser that held on to it
+    // would let what is on screen be pushed away, the section an address led to for one.
     <div
-      className="group peer hidden text-sidebar-foreground md:block"
+      className="group peer hidden text-sidebar-foreground [overflow-anchor:none] md:block"
       data-state={state}
       data-collapsible={state === "collapsed" ? collapsible : ""}
       data-variant={variant}

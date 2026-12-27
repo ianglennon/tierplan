@@ -443,9 +443,20 @@ describe("the waiting screen", () => {
     expect(card()).not.toBeNull();
 
     calls = [];
+    // Whether what took the focus was still behind the screen then: a browser focuses nothing there.
+    const focused: [string, boolean][] = [];
+    const note = (event: Event) => {
+      const target = event.target as HTMLElement;
+      focused.push([target.id, target.closest("[inert]") !== null]);
+    };
+    document.addEventListener("focusin", note);
     await press("See what happened");
+    document.removeEventListener("focusin", note);
     expect(router.state.location.pathname).toBe("/settings/about");
     expect(router.state.location.hash).toBe("last-update");
+    // The arrival puts the person on the record of the update.
+    expect(document.activeElement?.id).toBe("last-update-heading");
+    expect(focused.at(-1)).toEqual(["last-update-heading", false]);
     // Everything is read again.
     expect(calls).toContain("GET /api/settings/releases");
     expect(calls).toContain("GET /api/settings/self-update");

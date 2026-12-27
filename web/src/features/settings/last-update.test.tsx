@@ -465,6 +465,15 @@ describe("Settings > About at #last-update", () => {
     expect(headings.indexOf("Last update")).toBeLessThan(headings.length - 1);
   });
 
+  // jsdom lays nothing out, so this holds the one style the arrival needs at desktop width: as the
+  // sections above fill, the browser holds the page at the section and not at the sidebar.
+  it("keeps the sidebar out of the browser's scroll anchoring", async () => {
+    await open("/settings/about#last-update");
+    await screen.findByRole("heading", { name: "Last update" });
+    const sidebar = document.querySelector('[data-slot="sidebar"]');
+    expect(sidebar?.classList.contains("[overflow-anchor:none]")).toBe(true);
+  });
+
   it("takes the focus on a full load of the address, before the state is there", async () => {
     const scrolled = watchScroll();
     const held = later();
