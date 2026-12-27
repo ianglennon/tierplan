@@ -52,6 +52,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/shells"
@@ -210,7 +211,8 @@ type Server struct {
 	// the re-exec, which drops the lock by closing its close-on-exec descriptor.
 	keepLock atomic.Bool
 	// restart carries a restore's request to restart the process.
-	restart *restarter
+	restart      *restarter
+	updateDriver *driver.Driver
 
 	// listening is closed by Run once its address is bound, and never when the
 	// bind fails. listeningOnce keeps a second Run from closing it twice.

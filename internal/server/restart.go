@@ -36,6 +36,8 @@ type RestartRequest struct {
 	// Swap replaces the database while nothing has it open and nothing else can
 	// take the data-directory lock. A nil Swap means there is nothing to do.
 	Swap func(context.Context) error
+	// Drive carries an update on.
+	Drive func(context.Context) error
 }
 
 // RestartError carries the request out of Run. errors.Is(err, ErrRestart) is true.
@@ -104,7 +106,7 @@ var execImage = syscall.Exec
 // part of the old state survives. The data-directory lock is on a close-on-exec
 // descriptor, so it is held until that moment and released by it. In mode "exit"
 // it returns nil and the caller exits 0, leaving the start to a restart policy.
-func Restart(mode string, req RestartRequest) error {
+func Restart(_ context.Context, mode string, req RestartRequest) error {
 	if req.Swap != nil {
 		// The process is going away either way, so a cancelled signal context must
 		// not stop the swap half way.
