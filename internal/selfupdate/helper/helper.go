@@ -39,6 +39,8 @@ type Options struct {
 	Log *slog.Logger
 	// beforeLook, when set, runs right before the helper asks whether a change is still its own. It is for the tests.
 	beforeLook func()
+	// beforeResult, when set, runs between that question and the writing of the result updated. It is for the tests.
+	beforeResult func()
 }
 
 // Timing is the helper's intervals. A field that is zero has the value named with it.

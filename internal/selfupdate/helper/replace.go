@@ -152,6 +152,9 @@ func (r *run) replace(ctx context.Context, old container.InspectResponse) error 
 	if err := r.look(ctx); err != nil {
 		return err
 	}
+	if r.beforeResult != nil {
+		r.beforeResult()
+	}
 	won, err := r.Folder.WriteFirstResult(r.result(selfupdatewire.OutcomeUpdated, selfupdatewire.StepUpdated, ""))
 	if err != nil {
 		return err

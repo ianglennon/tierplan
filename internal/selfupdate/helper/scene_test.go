@@ -90,6 +90,8 @@ type scene struct {
 	logs   *logBuffer
 	// beforeLook, when set, runs right before the helper asks whether its change is still its own.
 	beforeLook func()
+	// beforeResult, when set, runs between that and the writing of the result updated.
+	beforeResult func()
 	// onWrite, when set, is told each write of the engine before it takes effect.
 	onWrite func(write string)
 }
@@ -229,7 +231,7 @@ func newScene(t *testing.T, change func(*dockertest.FakeConfig, *selfupdatewire.
 func (s *scene) options() Options {
 	return Options{
 		Engine: s.client, Folder: s.folder, Clock: s.clock, Log: slog.New(slog.NewTextHandler(s.logs, nil)),
-		Timing: Timing{Poll: testPoll}, beforeLook: s.beforeLook,
+		Timing: Timing{Poll: testPoll}, beforeLook: s.beforeLook, beforeResult: s.beforeResult,
 	}
 }
 
