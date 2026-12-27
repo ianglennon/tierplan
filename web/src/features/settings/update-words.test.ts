@@ -39,10 +39,10 @@ const say = (key: string | null, values: Record<string, string> = {}) =>
 
 const OTHER_REASON = "TierPlan has no description for what went wrong. The server log has more.";
 const STATE_CHANGED =
-  "The update stopped partway: its helper was lost, or something else changed the containers.";
+  "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed the containers.";
 const REASONS: Record<string, string> = {
   snapshot_failed: "TierPlan couldn't save a copy of its database before the update.",
-  helper_unclaimed: "The helper container that does the update didn't start in time.",
+  helper_unclaimed: "The helper container that does the update didn't start.",
   server_stopped: "TierPlan stopped before the update began.",
   stop_failed: "The running TierPlan container couldn't be stopped.",
   create_failed: "Docker couldn't create the new container.",
@@ -160,7 +160,7 @@ const REFUSALS: [string, string][] = [
   ["not_ready", "TierPlan isn't ready to update. Nothing was started."],
   [
     "busy",
-    "Some requests didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
+    "Some work didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
   ],
   [
     "release_not_verified",
