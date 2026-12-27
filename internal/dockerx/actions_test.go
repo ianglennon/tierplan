@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -176,10 +177,12 @@ func TestContainerOwnershipReadsTheContainersOwnStopSettings(t *testing.T) {
 
 // The update helper waits for an engine that is away and ends a step on one that refuses, so the two must not mix.
 func TestIsUnreachable(t *testing.T) {
-	fault := dockertest.FaultNone
+	// The fake reads it in its own goroutine.
+	var fault atomic.Pointer[dockertest.Fault]
+	fault.Store(&dockertest.FaultNone)
 	fake := dockertest.NewFake(t, dockertest.FakeConfig{
 		Containers: []dockertest.FakeContainer{{ID: strings.Repeat("a", 64), Names: []string{"/web"}, State: "exited"}},
-		WriteFault: func(string, string) dockertest.Fault { return fault },
+		WriteFault: func(string, string) dockertest.Fault { return *fault.Load() },
 	})
 	c, err := dockerx.New(fake)
 	if err != nil {
@@ -200,12 +203,12 @@ func TestIsUnreachable(t *testing.T) {
 		"403":                {dockertest.FaultStatus(403), false},
 		"409":                {dockertest.FaultStatus(409), false},
 	} {
-		fault = f.fault
+		fault.Store(&f.fault)
 		if err := start("web"); err == nil || dockerx.IsUnreachable(err) != f.want {
 			t.Errorf("%s: %v, unreachable %v, want %v", name, err, dockerx.IsUnreachable(err), f.want)
 		}
 	}
-	fault = dockertest.FaultNone
+	fault.Store(&dockertest.FaultNone)
 	if err := start("nobody"); err == nil || dockerx.IsUnreachable(err) {
 		t.Errorf("not found: %v", err)
 	}
