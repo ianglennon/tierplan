@@ -86,6 +86,12 @@ const RELEASES = {
 let readinessAnswer: () => Response | Promise<Response>;
 let releases: typeof RELEASES;
 let calls: string[];
+// Where an update stands, and whether the person may start one.
+let stateAnswer: () => Response;
+let permissions: string[];
+const state = (button: string) => () =>
+  Response.json({ button, inProgress: null, download: null, last: null });
+const stateReads = () => calls.filter((c) => c === "GET /api/settings/self-update").length;
 
 const reads = (path: string) => calls.filter((c) => c === `GET /api/settings/${path}`).length;
 
@@ -93,6 +99,8 @@ beforeEach(() => {
   calls = [];
   releases = RELEASES;
   readinessAnswer = () => Response.json(READY);
+  stateAnswer = state("show");
+  permissions = ["settings.read", "self_update.manage"];
   toast.toastError.mockClear();
   toast.toastInfo.mockClear();
   toast.toastSuccess.mockClear();
@@ -106,6 +114,14 @@ beforeEach(() => {
       // Only that the install was read matters here: the section does not draw it.
       if (path === "/api/settings/install") return Response.json({ shape: "docker_run" });
       if (path === "/api/settings/releases") return Response.json(releases);
+      if (path === "/api/settings/self-update") return stateAnswer();
+      if (path === "/api/me") {
+        return Response.json({
+          csrfToken: "csrf",
+          user: { instanceAdmin: permissions.includes("self_update.manage") },
+          permissions: { global: permissions, environments: {} },
+        });
+      }
       return Response.json({}, { status: 404 });
     }),
   );
@@ -500,5 +516,44 @@ describe("Update readiness: the focus", () => {
     await screen.findByText("Not ready. 2 checks failed.");
     expect(it.isConnected).toBe(true);
     expect(document.activeElement).toBe(it);
+  });
+});
+
+describe("Update readiness: with the state of an update", () => {
+  const BUTTON_OR_HOST =
+    "Choose Update to v0.5.0 under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again.";
+  const HOST = "Run this on the host where TierPlan runs, then choose Check again.";
+  const NOT_YET =
+    "Every check passed, but TierPlan can't yet update this kind of install in one click.";
+
+  it("names the button that downloads the image, to one who is shown it", async () => {
+    await opened(withChecks(NOT_PULLED));
+    await screen.findByText(BUTTON_OR_HOST);
+    expect(screen.queryByText(HOST)).toBeNull();
+    expect(section().querySelector("pre")?.textContent).toBe(PULL);
+    // One read of the state, and the section has no button that updates (D-09).
+    expect(stateReads()).toBe(1);
+    expect(within(section()).queryByRole("button", { name: /^Update to/ })).toBeNull();
+  });
+
+  it.each([
+    ["the person may not update", () => (permissions = ["settings.read"])],
+    ["no button shows", () => (stateAnswer = state("hidden"))],
+    ["the state could not be read", () => (stateAnswer = failing)],
+  ])("names no button when %s", async (_what, given) => {
+    given();
+    await opened(withChecks(NOT_PULLED));
+    expect(screen.getByText(HOST)).toBeTruthy();
+    expect(screen.queryByText(BUTTON_OR_HOST)).toBeNull();
+  });
+
+  it("says and announces that this kind of install can't be updated yet", async () => {
+    stateAnswer = state("unsupported_shape");
+    await opened();
+    await screen.findByText(NOT_YET);
+    expect(screen.queryByText(READY_SENTENCE)).toBeNull();
+    await press();
+    await waitFor(() => expect(announced()).toBe(`Readiness checked. ${NOT_YET}`));
+    expect(stateReads()).toBe(2);
   });
 });
