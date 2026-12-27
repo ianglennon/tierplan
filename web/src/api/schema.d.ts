@@ -6486,6 +6486,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the notice of how the last update of TierPlan ended
+         * @description Takes the update_outcome warning out of the bell, for every instance admin and also after a restart; the next outcome is listed again. It changes nothing else: GET /api/settings/self-update, the audit log and the job still say how the update ended. 409 update_outcome_changed when updateId is not the update of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        post: operations["dismissSelfUpdateOutcome"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/self-update/download": {
         parameters: {
             query?: never;
@@ -7485,7 +7505,7 @@ export interface paths {
         };
         /**
          * List the instance warnings that need an admin's attention
-         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
+         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
          */
         get: operations["listWarnings"];
         put?: never;
@@ -9160,6 +9180,10 @@ export interface components {
             at: string;
             /** @description The Docker API path the agent refused */
             endpoint: string;
+        };
+        DismissSelfUpdateOutcomeInputBody: {
+            /** @description update.updateId of the update_outcome warning that was shown */
+            updateId?: string;
         };
         DownloadSelfUpdateBody: {
             /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
@@ -22135,7 +22159,7 @@ export interface components {
              * @description Which warning this is
              * @enum {string}
              */
-            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "release_available";
+            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "update_outcome" | "release_available";
             /** @description For the ingress_ warnings: the facts the bell turns into a headline and a sentence */
             ingress?: components["schemas"]["WarningIngressCertBody"];
             /** @description For ingress_render_failed: the route TierPlan could not render and why, as a code */
@@ -22157,6 +22181,8 @@ export interface components {
             since?: string;
             /** @description For refusal_burst: the username that was refused. For backup_failed: why the last scheduled backup failed */
             subject?: string;
+            /** @description For update_outcome: how the last update of TierPlan ended */
+            update?: components["schemas"]["WarningUpdate"];
             /** @description For proxy_url_mismatch: the public URL the request should have matched */
             url?: string;
             /** @description For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code */
@@ -22293,6 +22319,24 @@ export interface components {
         WarningRelease: {
             /** @description The newer release, as vX.Y.Z */
             version: string;
+        };
+        WarningUpdate: {
+            /** @description True when the database from just before the update was put back. False also when that is not known */
+            dataRestored: boolean;
+            /** Format: date-time */
+            finishedAt: string;
+            /** @description The version before the update, with its v */
+            from: string;
+            /** @description True when the server, its container and its data are as before the update was started. False also when that is not known */
+            nothingChanged: boolean;
+            /** @description updated, rolled_back or failed */
+            outcome: string;
+            /** @description The user name of who started the update; null when it is not known */
+            startedBy: string | null;
+            /** @description The version the update was to, with its v */
+            to: string;
+            /** @description The update's ID, which POST /api/settings/self-update/dismiss takes */
+            updateId: string;
         };
         WarningVulnDBBody: {
             /**
@@ -36752,6 +36796,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SelfUpdateBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    dismissSelfUpdateOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DismissSelfUpdateOutcomeInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {

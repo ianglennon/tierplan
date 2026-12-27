@@ -4119,6 +4119,17 @@
         ],
         "type": "object"
       },
+      "DismissSelfUpdateOutcomeInputBody": {
+        "additionalProperties": false,
+        "properties": {
+          "updateId": {
+            "description": "update.updateId of the update_outcome warning that was shown",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "DownloadSelfUpdateBody": {
         "additionalProperties": false,
         "properties": {
@@ -35494,6 +35505,7 @@
               "ingress_certs_paused",
               "ingress_render_failed",
               "vuln_db_stale",
+              "update_outcome",
               "release_available"
             ],
             "type": "string"
@@ -35534,6 +35546,10 @@
           "subject": {
             "description": "For refusal_burst: the username that was refused. For backup_failed: why the last scheduled backup failed",
             "type": "string"
+          },
+          "update": {
+            "$ref": "#/components/schemas/WarningUpdate",
+            "description": "For update_outcome: how the last update of TierPlan ended"
           },
           "url": {
             "description": "For proxy_url_mismatch: the public URL the request should have matched",
@@ -35769,6 +35785,57 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "WarningUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "dataRestored": {
+            "description": "True when the database from just before the update was put back. False also when that is not known",
+            "type": "boolean"
+          },
+          "finishedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "from": {
+            "description": "The version before the update, with its v",
+            "type": "string"
+          },
+          "nothingChanged": {
+            "description": "True when the server, its container and its data are as before the update was started. False also when that is not known",
+            "type": "boolean"
+          },
+          "outcome": {
+            "description": "updated, rolled_back or failed",
+            "type": "string"
+          },
+          "startedBy": {
+            "description": "The user name of who started the update; null when it is not known",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The version the update was to, with its v",
+            "type": "string"
+          },
+          "updateId": {
+            "description": "The update's ID, which POST /api/settings/self-update/dismiss takes",
+            "type": "string"
+          }
+        },
+        "required": [
+          "updateId",
+          "outcome",
+          "nothingChanged",
+          "dataRestored",
+          "from",
+          "to",
+          "startedBy",
+          "finishedAt"
         ],
         "type": "object"
       },
@@ -63630,6 +63697,47 @@
         "x-tierplan-token": "never"
       }
     },
+    "/api/settings/self-update/dismiss": {
+      "post": {
+        "description": "Takes the update_outcome warning out of the bell, for every instance admin and also after a restart; the next outcome is listed again. It changes nothing else: GET /api/settings/self-update, the audit log and the job still say how the update ended. 409 update_outcome_changed when updateId is not the update of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "dismissSelfUpdateOutcome",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DismissSelfUpdateOutcomeInputBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Dismiss the notice of how the last update of TierPlan ended",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
     "/api/settings/self-update/download": {
       "post": {
         "description": "Downloads the image of the release on offer onto the host, so that an update has nothing left to download. The signature of the release is checked first, and the image is pulled by exactly the digest that was signed. No container is changed. The request has no body: no version, image or registry can be named. 202 with the download's job; while one runs, a further request is given that one and nothing is pulled twice. The job is read at GET /api/jobs/{jobId} by a signed-in instance admin only. Its one item says in result.phase whether the signature is checked or the image is downloaded, and counts the bytes. A job that fails has a code on its item: not_verified, signature_unavailable, offer_changed, no_space, engine_unreachable or the code of a pull, such as image_not_found, rate_limited or registry_unreachable. 409 shape_unsupported, offer_changed (nothing is on offer), update_in_progress or self_update_unavailable. 422 validation_failed for a request with a body. 429 too_many_jobs with a Retry-After header while you already have the most jobs running. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin's permission. No API token can call it. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.",
@@ -67364,7 +67472,7 @@
     },
     "/api/warnings": {
       "get": {
-        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.",
+        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.",
         "operationId": "listWarnings",
         "responses": {
           "200": {

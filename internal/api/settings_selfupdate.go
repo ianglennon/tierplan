@@ -16,6 +16,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
+	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
@@ -239,10 +240,12 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 	if err != nil {
 		return b, err
 	}
+	// The bell says the same of the outcome, by the same rule.
+	s := outcome.SummaryOf(res)
 	b.Last = Some(SelfUpdateLastBody{
-		UpdateID: res.UpdateID, Outcome: string(res.Outcome), NothingChanged: res.NothingChanged, DataRestored: res.DataRestored,
-		Reason: knownReason(res.Reason), From: res.From.Version, To: res.To.Version, StartedBy: nameOrNull(res.Actor.Name),
-		StartedAt: res.StartedAt, FinishedAt: res.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
+		UpdateID: s.UpdateID, Outcome: string(s.Outcome), NothingChanged: s.NothingChanged, DataRestored: s.DataRestored,
+		Reason: knownReason(res.Reason), From: s.From, To: s.To, StartedBy: nameOrNull(s.StartedBy),
+		StartedAt: res.StartedAt, FinishedAt: s.FinishedAt, ExitCode: res.ExitCode, HasLog: len(log) > 0,
 	})
 	return b, nil
 }
@@ -355,6 +358,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 	if d.Log == nil {
 		d.Log = slog.Default()
 	}
+	registerSelfUpdateNotice(r, d)
 	unavailable := func() error {
 		return httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
 	}

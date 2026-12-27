@@ -11,6 +11,10 @@
 // write nothing, and since it lies in the database it describes, a restored snapshot, which does not hold it, is told.
 // The note and the marks are rows of app_meta.
 //
+// The same transaction keeps a Summary of the outcome, which is what the bell of an instance admin says until one of
+// them dismisses it (Last and Dismiss). It is read from the database alone: every open page reads the bell every few
+// seconds, and this row is committed with the audit row, so there is never one without the other.
+//
 // result.json is a file on the data volume. Nothing of it that is free text reaches the database: a reason or a step that
 // the exchange format does not list is written as unknown (D-40).
 //
@@ -37,10 +41,14 @@ import (
 )
 
 // The keys in app_meta. The note is a Start as JSON, and empty when no update is unfinished. A mark is set for each
-// outcome of each update that the database was told: metaDelivered, the update's ID, a colon and the outcome.
+// outcome of each update that the database was told: metaDelivered, the update's ID, a colon and the outcome. Under
+// metaLast is the Summary of the outcome that was told last, as JSON, and under metaDismissed the ID of the update whose
+// outcome an admin has dismissed, empty since a newer one was told.
 const (
 	metaPending   = "selfupdate_pending"
 	metaDelivered = "selfupdate_delivered:"
+	metaLast      = "selfupdate_last"
+	metaDismissed = "selfupdate_dismissed"
 )
 
 // outcomes are the outcomes of the exchange format.
@@ -48,7 +56,8 @@ var outcomes = []selfupdatewire.Outcome{
 	selfupdatewire.OutcomeUpdated, selfupdatewire.OutcomeRolledBack, selfupdatewire.OutcomeFailed,
 }
 
-// Deps is what the records of an update are written with. Every field but Now and Log is needed.
+// Deps is what the records of an update are written with. Every field but Now and Log is needed, except that Last needs
+// only Store and Dismiss only Store and Audit.
 type Deps struct {
 	Store  *store.Store
 	Audit  *audit.Writer
@@ -217,7 +226,103 @@ func (d Deps) tell(ctx context.Context, tx *sql.Tx, res selfupdatewire.Result) (
 	if err := d.setMeta(ctx, tx, mark(out), d.now().UTC().Format(time.RFC3339)); err != nil {
 		return false, err
 	}
+	if err := d.keepLast(ctx, tx, SummaryOf(res)); err != nil {
+		return false, err
+	}
 	return true, nil
+}
+
+// keepLast writes s as what the bell says next. A dismissal of what it said before does not reach it, also not the one
+// of an earlier outcome of the same update: a rollback that turned into a failure is news.
+func (d Deps) keepLast(ctx context.Context, tx *sql.Tx, s Summary) error {
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return fmt.Errorf("keep the outcome for the bell: %w", err)
+	}
+	if err := d.setMeta(ctx, tx, metaLast, string(raw)); err != nil {
+		return err
+	}
+	return d.setMeta(ctx, tx, metaDismissed, "")
+}
+
+// Summary is how an update ended, as the bell says it. It holds no reason and no text of a log (D-40).
+type Summary struct {
+	UpdateID       string                 `json:"updateId"`
+	Outcome        selfupdatewire.Outcome `json:"outcome"`
+	NothingChanged bool                   `json:"nothingChanged"`
+	DataRestored   bool                   `json:"dataRestored"`
+	// From and To are the versions, each with its v.
+	From string `json:"from"`
+	To   string `json:"to"`
+	// StartedBy is the user name of who started the update, empty when the result does not name one.
+	StartedBy  string    `json:"startedBy"`
+	FinishedAt time.Time `json:"finishedAt"`
+}
+
+// SummaryOf is what res says of how the update ended. It is the one rule for the bell and for About, so that the two
+// never disagree. An outcome that is not the format's is failed.
+func SummaryOf(res selfupdatewire.Result) Summary {
+	return Summary{
+		UpdateID: res.UpdateID, Outcome: known(res.Outcome), NothingChanged: res.NothingChanged, DataRestored: res.DataRestored,
+		From: res.From.Version, To: res.To.Version, StartedBy: res.Actor.Name, FinishedAt: res.FinishedAt,
+	}
+}
+
+// Last is the outcome that the bell has to tell of: the last one the database was told. It is false when there is none,
+// when an admin has dismissed it, and while an update runs.
+func Last(ctx context.Context, d Deps) (Summary, bool, error) {
+	q := d.Store.RQ
+	note, _, err := getMeta(ctx, q, metaPending)
+	if err != nil || note != "" {
+		return Summary{}, false, err
+	}
+	s, there, err := lastKept(ctx, q)
+	if err != nil || !there {
+		return Summary{}, false, err
+	}
+	dismissed, _, err := getMeta(ctx, q, metaDismissed)
+	if err != nil || dismissed == s.UpdateID {
+		return Summary{}, false, err
+	}
+	return s, true, nil
+}
+
+func lastKept(ctx context.Context, q *sqlc.Queries) (Summary, bool, error) {
+	raw, there, err := getMeta(ctx, q, metaLast)
+	if err != nil || !there {
+		return Summary{}, false, err
+	}
+	var s Summary
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return Summary{}, false, fmt.Errorf("read the outcome of the last update: %w", err)
+	}
+	return s, true, nil
+}
+
+// ErrNotLast is a dismissal of an update whose outcome is not the last one.
+var ErrNotLast = errors.New("the update is not the last one")
+
+// Dismiss takes the outcome of the update updateID out of the bell, for every admin and for good, and writes e with it:
+// both or neither. An updateID that is not the last outcome's is ErrNotLast and changes nothing, so that a page that
+// shows an older entry never takes a newer one away. Dismissing the same outcome again is no error.
+func Dismiss(ctx context.Context, d Deps, updateID string, e audit.Entry) error {
+	err := d.inTx(ctx, func(tx *sql.Tx) error {
+		s, there, err := lastKept(ctx, d.Store.Q.WithTx(tx))
+		if err != nil {
+			return err
+		}
+		if !there || updateID == "" || s.UpdateID != updateID {
+			return ErrNotLast
+		}
+		if err := d.setMeta(ctx, tx, metaDismissed, updateID); err != nil {
+			return err
+		}
+		return d.Audit.RecordTx(ctx, tx, e)
+	})
+	if err != nil {
+		return fmt.Errorf("dismiss the notice of an update: %w", err)
+	}
+	return nil
 }
 
 // markDelivered puts deliveredAt into result.json. The file is read again and only its deliveredAt is set, so that a
@@ -368,23 +473,3 @@ func knownStep(s selfupdatewire.Step) selfupdatewire.Step {
 	}
 	return "unknown"
 }
-
-// Summary is how an update ended, as the bell says it.
-type Summary struct {
-	UpdateID       string
-	Outcome        selfupdatewire.Outcome
-	NothingChanged bool
-	DataRestored   bool
-	From, To       string
-	StartedBy      string
-	FinishedAt     time.Time
-}
-
-// ErrNotLast is a dismissal of an update whose outcome is not the last one.
-var ErrNotLast = errors.New("the update is not the last one")
-
-// Last is not written yet.
-func Last(context.Context, Deps) (Summary, bool, error) { return Summary{}, false, nil }
-
-// Dismiss is not written yet.
-func Dismiss(context.Context, Deps, string, audit.Entry) error { return nil }
