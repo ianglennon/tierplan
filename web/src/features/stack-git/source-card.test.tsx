@@ -20,6 +20,7 @@ import {
   type World,
 } from "@/features/git-source/test-fixture";
 import { SourceCard } from "@/features/stack-git/source-card";
+import { resetUpdatingForTests } from "@/lib/updating";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 
@@ -107,6 +108,7 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   client.clear();
+  resetUpdatingForTests();
 });
 
 function Where() {
@@ -283,6 +285,23 @@ describe("SourceCard", () => {
       "Couldn't change the source. That branch or tag isn't in homelab any more.",
     );
     expect(screen.getByRole("combobox", { name: "Branch" })).toBeTruthy();
+  });
+
+  it("says changes are paused, and not to try again, for a change held for an update", async () => {
+    sourceAnswer = () =>
+      Response.json(
+        { type: "updating", title: "x", status: 503, detail: "d" },
+        { status: 503, headers: { "X-TierPlan-Updating": "1" } },
+      );
+    mount();
+    await edit();
+    await chooseBranch("dev");
+    fireEvent.click(reviewButton());
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Couldn't change the source. Changes are paused while TierPlan is updated. Nothing was saved.",
+    );
+    // The choices stay.
+    expect(screen.getByRole("combobox", { name: "Branch" }).textContent).toContain("dev");
   });
 
   it("says a repository that went away is not available", async () => {
