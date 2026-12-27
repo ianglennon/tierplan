@@ -165,7 +165,10 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
-      calls.push({ method: req.method, path, body: await req.clone().text() });
+      // Recorded at once, so that a count made right after the clock moved has it.
+      const call = { method: req.method, path, body: "" };
+      calls.push(call);
+      call.body = await req.clone().text();
       if (path === "/api/me") return Response.json(ADMIN);
       if (path === "/api/settings/releases") return Response.json(RELEASES);
       if (path === "/api/settings/releases/notes") {
