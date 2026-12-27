@@ -247,12 +247,12 @@ func (w *updateWatch) look(ctx context.Context, st updateStart) {
 	}
 }
 
-// goOn runs start, unless the server has begun to close.
+// goOn runs start, unless the server has begun to close. Close waits in stop while start runs, so that no worker is
+// started after it began. start therefore asks nothing of w that takes mu.
 func (w *updateWatch) goOn(start func()) {
 	w.mu.Lock()
-	closed := w.closed
-	w.mu.Unlock()
-	if closed {
+	defer w.mu.Unlock()
+	if w.closed {
 		return
 	}
 	start()
