@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -99,6 +99,16 @@ test: test-go test-web
 # per-binary caveat.
 TEST_GO_BUDGET := 80m
 
+# The tests that only a test build has, behind the build tag selfupdatetest: the faults the self-update
+# runs rely on (internal/selfupdate/faults) and the releases read from a file. Only the packages with such
+# tests run, and only those tests, both lists derived (scripts/tagged-packages.sh), so a new one is never
+# missed. make test-go runs them with what is left of its budget, so CI's test job does. $(1) is go test's
+# -timeout.
+TAGGED_SELFUPDATE_TEST = pkgs="$$(scripts/tagged-packages.sh selfupdatetest)" && run="$$(scripts/tagged-packages.sh --run selfupdatetest)" && $(GOTESTSUM) --format pkgname --jsonfile $(CURDIR)/$(TEST_RESULTS)/go-selfupdatetest.json -- -tags=selfupdatetest -run "$$run" -race -count=1 -shuffle=on -timeout $(1) $$pkgs
+
+test-selfupdate:
+	@mkdir -p $(TEST_RESULTS); $(call TAGGED_SELFUPDATE_TEST,10m)
+
 # The ingress no-new-privileges test (D-06) needs AllThreadsSyscall, which a cgo build refuses, and -race
 # forces cgo, so under -race it skips. The step after the module loop runs that one test once with cgo off
 # and fails unless it passes, so the hardening is proved by a unit test and not only by the image smoke.
@@ -115,6 +125,11 @@ test-go:
 	  echo "test-go: $$m ($${left}s left of the $$TEST_BUDGET budget)"; \
 	  (cd $$m && $(GOTESTSUM) --format pkgname --jsonfile $(CURDIR)/$(TEST_RESULTS)/go-$$name.json -- ./... -race -count=1 -shuffle=on -timeout $${left}s) || rc=1; \
 	done; \
+	left=$$(( end - $$(date +%s) )); \
+	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the tests of a test build" >&2; rc=1; else \
+	  echo "test-go: the tests behind the tag selfupdatetest ($${left}s left of the $$TEST_BUDGET budget)"; \
+	  { $(call TAGGED_SELFUPDATE_TEST,$${left}s); } || rc=1; \
+	fi; \
 	left=$$(( end - $$(date +%s) )); \
 	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the ingress no-new-privileges test" >&2; rc=1; else \
 	  echo "test-go: ingress no-new-privileges test, cgo off and without -race ($${left}s left of the $$TEST_BUDGET budget)"; \

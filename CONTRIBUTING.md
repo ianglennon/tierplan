@@ -37,14 +37,15 @@ No tool is added to `go.mod` for development: golangci-lint, sqlc, goreleaser, a
 | `make dev` | The development loop: Go with live reload plus Vite with hot reload (see below). |
 | `make build` | Builds the SPA, then `bin/tierplan` (static, CGO off, SPA embedded). Pass `VERSION=v0.1.0` to stamp a version. |
 | `make test` | The Go modules (`make test-go`: race, shuffled, through gotestsum) and then the web unit tests (`make test-web`). |
-| `make test-go` | Every Go module with `-race -count=1 -shuffle=on`; the failing tests are listed at the end and the shuffle seed is printed. It then runs the ingress no-new-privileges test once with cgo off and without `-race` (that test skips under `-race`) and fails unless it passes. |
+| `make test-go` | Every Go module with `-race -count=1 -shuffle=on`; the failing tests are listed at the end and the shuffle seed is printed. It then runs the tests behind the build tag `selfupdatetest` (`make test-selfupdate`), and the ingress no-new-privileges test once with cgo off and without `-race` (that test skips under `-race`), and fails unless it passes. |
+| `make test-selfupdate` | The tests that only a test build has (the faults of the self-update and the releases read from a file, build tag `selfupdatetest`). `make test-go` runs them too. |
 | `make test-web` | The Vitest suite in shuffled order. It prints its seed; `make test-web WEB_SEED=<seed>` reproduces a run. |
 | `make test-summary` | Lists the failing and hung tests from the result files in `.devdata/test`. CI runs it after every test job. |
 | `make test-stress` | The stability bar (20 shuffled race runs, then `-cpu=1` and `-cpu=4`) for one share of the suite: `STRESS_SHARD=api`, `core`, `rest` or `agent-web`. Takes hours; run by hand, for example before a release or when chasing a flake. |
 | `make test-int` | Real-engine Go tests (build tag `integration`) against a Docker daemon. Set `TIERPLAN_TEST_DOCKER_HOST` to use one, otherwise each run starts a `docker:<N>-dind` container (`TIERPLAN_TEST_ENGINE`, default 29). Needs Docker. |
 | `make test-swarm` | The multi-node suite (build tag `swarm`): real agents in dind swarms of 3 managers and a worker (`TIERPLAN_TEST_ENGINE`, default 29; CI runs 24 and 29). Builds the images it needs first. Needs Docker with buildx. `make test-swarm SWARM_SHARD=shared` or `SWARM_SHARD=rest` runs one shard (`shared` is `TestSwarmShared` alone, `rest` everything else); with no `SWARM_SHARD` the whole suite runs. CI runs `shared` on Engine 24 and Engine 29 first and then `rest` on the same two runners. |
 | `make dev-swarm`, `make dev-swarm-down` | A local swarm for the development loop, and its removal (see "Local swarm" below). Need Docker with buildx. |
-| `make lint` | golangci-lint, Biome and `tsc --noEmit`. `make lint-config` and `make actionlint` check the linter and workflow files. |
+| `make lint` | golangci-lint, Biome, and `tsc --noEmit` for the web app and the browser tests (run `pnpm -C e2e install` once first). `make lint-config` and `make actionlint` check the linter and workflow files. |
 | `make gen` | Regenerates `openapi.json`, the TypeScript API types, the sqlc code and `web/public/third-party-notices.json`. Run it whenever you change an API route, a SQL query or a dependency. |
 | `make gen-check` | Runs `make gen` and fails if anything changed. CI runs it. The first run needs network access. |
 | `make spdx` | Checks SPDX headers (below). |

@@ -2279,6 +2279,23 @@ expect pass "scanner-context-checks-both-binaries" mk scanner-context
 expect_out "scanner-context-checks-both-binaries runs release-tags-check" \
   "scripts/release-tags-check.sh .devdata/scanner-image/linux/amd64/tierplan-scanner .devdata/scanner-image/linux/arm64/tierplan-scanner"
 
+# --- The tests behind the tag selfupdatetest run (52 review E-WR-05) ---
+expect pass "tagged-packages-selfupdatetest" scripts/tagged-packages.sh selfupdatetest
+expect_out "tagged-packages-selfupdatetest lists faults" "internal/selfupdate/faults"
+expect_out "tagged-packages-selfupdatetest lists server" "internal/server"
+expect_out "tagged-packages-selfupdatetest lists store" "internal/store"
+expect pass "tagged-tests-selfupdatetest" scripts/tagged-packages.sh --run selfupdatetest
+expect_out "tagged-tests-selfupdatetest is anchored" '^('
+for name in TestTaggedReleases TestFaultSlowMigration TestFaultSickHealthFailsAfterReady TestHelperStopHoldsOncePerContainer; do
+  expect_out "tagged-tests-selfupdatetest names ${name}" "${name}"
+done
+expect fail "tagged-tests-unused-tag" scripts/tagged-packages.sh --run no-such-tag
+for target in test-selfupdate test-go; do
+  expect pass "${target} plan" mk "${target}"
+  expect_out "${target} runs the tagged self-update tests" "-tags=selfupdatetest"
+  expect_out "${target} takes the list from the script" "scripts/tagged-packages.sh --run selfupdatetest"
+done
+
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"
   exit 1

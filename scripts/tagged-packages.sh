@@ -10,12 +10,21 @@
 # never written down, so a newly tagged package cannot be missed, and an empty
 # list is an error so a typo in a tag cannot turn the target into a no-op.
 #
-# Usage: scripts/tagged-packages.sh TAG
+# With --run it prints instead one go test -run pattern that names the tests of
+# the files that only the tag adds. `make test-selfupdate` and `make test-go` use
+# it: the other tests of those packages are the unit suite.
+#
+# Usage: scripts/tagged-packages.sh [--run] TAG
 # Exit codes: 0 list printed, 1 no package has tests under the tag, 2 usage.
 set -euo pipefail
 
+want=packages
+if [ "${1:-}" = --run ]; then
+  want=tests
+  shift
+fi
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
-  echo "usage: scripts/tagged-packages.sh TAG" >&2
+  echo "usage: scripts/tagged-packages.sh [--run] TAG" >&2
   exit 2
 fi
 TAG="$1"
@@ -36,4 +45,21 @@ if [ -z "${changed}" ]; then
   echo "tagged-packages: no package has tests under the build tag ${TAG}" >&2
   exit 1
 fi
-printf '%s\n' "${changed}"
+if [ "${want}" = packages ]; then
+  printf '%s\n' "${changed}"
+  exit 0
+fi
+
+# Every test file of those packages, one path per line.
+files() {
+  # shellcheck disable=SC2086
+  go list "$@" -f '{{$d := .Dir}}{{range .TestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}{{range .XTestGoFiles}}{{$d}}/{{.}}{{"\n"}}{{end}}' ${changed} | grep . | sort
+}
+only="$(comm -13 <(files) <(files -tags="${TAG}"))"
+# shellcheck disable=SC2086
+names="$(sed -n 's/^func \(Test[A-Za-z0-9_]*\)([a-z]* \*testing\.T).*/\1/p' ${only} | sort -u | paste -sd'|' -)"
+if [ -z "${names}" ]; then
+  echo "tagged-packages: the files of the build tag ${TAG} hold no test" >&2
+  exit 1
+fi
+printf '^(%s)$\n' "${names}"
