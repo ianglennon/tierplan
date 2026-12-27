@@ -27,9 +27,11 @@ type Evidence struct {
 // FetchEvidence reads the signatures of the server image with digest from the registry and checks
 // that they are those of release version, with the trust root in the order of a check. An error that
 // is ErrUnverified says that the image is not signed as that release; any other says that nothing is
-// known about it, the registry not having answered for example. It works while the release check is
-// switched off, since a person asked for it, and ctx bounds it. It does not touch the database. A
-// build that does not check for releases answers ErrUnavailable.
+// known about it, the registry not having answered for example. A person asked for it, so its
+// requests are not held by the release check's switch (D-62), and ctx bounds them. With the check
+// off nothing is offered (Target), so no update and no download gets here; this tells only when the
+// switch is turned off while the request runs, which then goes on. It does not touch the database.
+// A build that does not check for releases answers ErrUnavailable.
 func (s *Service) FetchEvidence(ctx context.Context, version, digest string) (Evidence, error) {
 	if !s.Checks() {
 		return Evidence{}, ErrUnavailable
@@ -48,9 +50,9 @@ func (s *Service) FetchEvidence(ctx context.Context, version, digest string) (Ev
 
 // VerifyEvidence checks kept signatures again, for an update that is about to start (D-08, D-62): the
 // bytes are verified, and no stored verdict is looked at. It asks the registry nothing, and sigstore's
-// mirror only when neither the cached nor the built-in trust root is usable, so it works while the
-// release check is switched off too. It takes the version and the digest from e: the caller has
-// compared them with what it is about to run. The errors are FetchEvidence's.
+// mirror only when neither the cached nor the built-in trust root is usable; the switch does not hold
+// that request either, as for FetchEvidence. It takes the version and the digest from e: the caller
+// has compared them with what it is about to run. The errors are FetchEvidence's.
 func (s *Service) VerifyEvidence(ctx context.Context, e Evidence) error {
 	return s.verifyEvidence(askedByPerson(ctx), s.trust.LoadLocal, e)
 }
