@@ -68,6 +68,9 @@ func (s *Server) startObservers(bg context.Context, d backgroundDeps) error {
 	// and service events, so the overview, the health and the last-seen times of networks stay current
 	// when nobody has the page open (D-09).
 	s.background.Go(func() { d.addressSpaces.Run(bg) })
+	// After a rollback the helper can still say that it failed; this reads result.json until the helper is gone, and
+	// does nothing for every other start (D-36).
+	s.background.Go(func() { s.update.follow(bg, s.update.start) })
 	// Monitoring resumes for the environments an admin already added. The
 	// monitors live as long as bg, and Close waits for them.
 	return s.envs.StartAll(bg)
@@ -146,13 +149,17 @@ func (s *Server) startWorkers(bg context.Context, d backgroundDeps) {
 // result is told it starts the workers and lifts the hold, in this order (D-34, D-39).
 func (s *Server) startHeld(bg context.Context, d backgroundDeps) {
 	s.background.Go(func() {
-		if !s.update.await(bg) {
+		st, ended := s.update.await(bg)
+		if !ended {
 			return
 		}
 		s.update.goOn(func() {
 			s.startWorkers(bg, d)
+			s.update.reached("workers")
 			s.jobs.ReleaseStarts()
 			s.hold.Lift()
+			s.update.reached("lifted")
 		})
+		s.update.follow(bg, st)
 	})
 }

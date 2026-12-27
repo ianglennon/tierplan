@@ -52,7 +52,11 @@ func (st updateStart) held(why error) updateStart {
 }
 
 // finished is the start beside an update that has ended, or beside none.
-func (st updateStart) finished() updateStart {
+func (st updateStart) finished(version string) updateStart {
+	// The helper watches the old server too, after it has rolled the update back (D-37).
+	st.reports = st.planRead && st.result != nil && st.result.UpdateID == st.plan.UpdateID &&
+		st.result.Outcome == selfupdatewire.OutcomeRolledBack && st.result.By == selfupdatewire.PartyHelper &&
+		version == st.plan.From.Version
 	if st.result != nil && st.result.DeliveredAt.IsZero() {
 		st.part = partTell
 	}
@@ -85,14 +89,14 @@ func (s starter) role() updateStart {
 		return st.held(err)
 	case !there:
 		st.why = resErr
-		return st.finished()
+		return st.finished(s.version)
 	}
 	st.plan, st.planRead = plan, true
 	switch {
 	case resErr != nil:
 		return st.held(resErr)
 	case st.result != nil && st.result.UpdateID == plan.UpdateID:
-		return st.finished()
+		return st.finished(s.version)
 	}
 	// The plan has no result yet.
 	if _, _, err := s.folder.ReadJournal(); err != nil {

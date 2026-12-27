@@ -468,12 +468,12 @@ func TestHeldServerLosesTheHelper(t *testing.T) {
 			if !os.SameFile(file, now) {
 				t.Error("the database file was moved")
 			}
-			for _, write := range s.fake.Writes() {
+			for _, write := range s.writes() {
 				if strings.Contains(write, "/stop") || strings.Contains(write, "/rename") || strings.HasPrefix(write, "DELETE ") {
 					t.Errorf("the server sent %q", write)
 				}
 			}
-			given := slices.Contains(s.fake.Writes(), "POST /containers/"+oldServerID+"/update")
+			given := slices.Contains(s.writes(), "POST /containers/"+oldServerID+"/update")
 			if want := c.version == "v0.5.0"; given != want {
 				t.Errorf("restart policy given back = %v, want %v", given, want)
 			}
@@ -563,7 +563,7 @@ func TestHeldServerWaitsForASlowHelper(t *testing.T) {
 	if _, there := readResult(t, s.folder); there || !srv.hold.Held() {
 		t.Errorf("after 25 minutes with a sign: result %v, held %v", there, srv.hold.Held())
 	}
-	if writes := s.fake.Writes(); len(writes) != 0 {
+	if writes := s.writes(); len(writes) != 0 {
 		t.Errorf("the server sent %q", writes)
 	}
 }

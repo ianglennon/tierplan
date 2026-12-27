@@ -42,6 +42,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/tunnel"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -259,7 +260,41 @@ func Start(t testing.TB, o Options) *Server {
 	t.Cleanup(s.http.CloseIdleConnections)
 	s.waitReady()
 	s.signIn()
+	if len(o.UpdateFiles) > 0 {
+		s.stop()
+		s.writeUpdateFiles(o.UpdateFiles)
+		// No login: a server that holds changes would refuse it. The session is in the database.
+		s.serveAgain()
+		s.waitReady()
+	}
 	return s
+}
+
+// writeUpdateFiles puts files into the update folder of the data directory.
+func (s *Server) writeUpdateFiles(files map[string][]byte) {
+	s.t.Helper()
+	dir := filepath.Join(s.DataDir, selfupdatewire.Dir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		s.t.Fatal(err)
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			s.t.Fatal(err)
+		}
+	}
+}
+
+// serveAgain starts the server on the address it had.
+func (s *Server) serveAgain() {
+	s.t.Helper()
+	// The listening port is released as the old server stops; a kernel that has not
+	// finished with it makes Run fail to listen, so boot is retried until it can.
+	testsupport.Poll(s.t, testsupport.Deadline, "the restarted server to listen on its old address", func() (bool, string) { // testsupport: external, the kernel releasing the old listening port
+		if s.boot() {
+			return true, ""
+		}
+		return false, "the address was still taken"
+	})
 }
 
 // releaseOptions is what Start gives the release check: given, with the refusing transport where it
@@ -416,14 +451,7 @@ func (s *Server) Restart(version string) {
 	if version != "" {
 		buildinfo.Version = version
 	}
-	// The listening port is released as the old server stops; a kernel that has not
-	// finished with it makes Run fail to listen, so boot is retried until it can.
-	testsupport.Poll(s.t, testsupport.Deadline, "the restarted server to listen on its old address", func() (bool, string) { // testsupport: external, the kernel releasing the old listening port
-		if s.boot() {
-			return true, ""
-		}
-		return false, "the address was still taken"
-	})
+	s.serveAgain()
 	s.waitReady()
 	s.login()
 }

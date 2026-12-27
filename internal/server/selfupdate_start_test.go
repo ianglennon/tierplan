@@ -288,7 +288,7 @@ func (r startRow) verify(t *testing.T, srv *Server, f *exchange.Folder, before m
 func TestStartRole(t *testing.T) {
 	for _, r := range startRows() {
 		t.Run(r.name, func(t *testing.T) {
-			dir, f := r.prepare(t)
+			_, f := r.prepare(t)
 			version := r.version
 			if version == "" {
 				version = "v0.5.1"
@@ -297,7 +297,7 @@ func TestStartRole(t *testing.T) {
 				t.Errorf("startRole = %v, want %v", got, r.part)
 			}
 			// A start of its own on a folder of its own, since the rule may write.
-			dir, f = r.prepare(t)
+			dir, f := r.prepare(t)
 			before := folderBytes(t, dir)
 			r.verify(t, buildOn(t, dir, emptyEngine(t)), f, before)
 		})

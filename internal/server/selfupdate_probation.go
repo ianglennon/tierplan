@@ -6,6 +6,8 @@ package server
 import (
 	"context"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
 )
 
 const (
@@ -79,11 +82,20 @@ func (p *probation) run(ctx context.Context, ask func(context.Context) error) {
 			return
 		case <-p.after(probationRetry):
 		}
-		// What cannot be read counts as unfinished, so the next try is made.
-		if unfinished, _ := exchange.Unfinished(p.dataDir); !unfinished {
+		if !p.waitedFor() {
 			return
 		}
 	}
+}
+
+// waitedFor is whether the helper may still be waiting for this server: the update is unfinished, or was rolled back and
+// the old server is watched (D-37). What cannot be read counts as waited for, so the next try is made.
+func (p *probation) waitedFor() bool {
+	if unfinished, _ := exchange.Unfinished(p.dataDir); unfinished {
+		return true
+	}
+	res, there, err := p.folder.ReadResult()
+	return err != nil || (there && res.UpdateID == p.updateID && res.Outcome == selfupdatewire.OutcomeRolledBack)
 }
 
 // reportReady runs the probation's report beside the listener on addr. The returned function ends it and waits for it.
@@ -105,6 +117,7 @@ func (s *Server) reportReady(ctx context.Context, addr string) (stop func()) {
 type updateWatch struct {
 	starter     starter
 	start       updateStart
+	dataDir     string
 	socketPath  string
 	containerID string
 	deps        outcome.Deps
@@ -117,13 +130,25 @@ type updateWatch struct {
 	lifted chan struct{}
 	// followed is closed once the result of a rolled back update is not followed any more.
 	followed chan struct{}
+	// step is called at each step of the end of a hold, when a test set it.
+	step func(string)
 
 	// mu guards closed and engine.
 	mu     sync.Mutex
 	closed bool
 	engine *dockerx.Client
-	// sup looks after the helper. Only await uses it.
-	sup *launch.Supervisor
+	// sup looks after the helper, and unreadPlan is the wait beside a plan that cannot be read. Only await uses them.
+	sup        *launch.Supervisor
+	unreadPlan struct {
+		lastLook, beat time.Time
+		silent         time.Duration
+	}
+}
+
+func (w *updateWatch) reached(step string) {
+	if w.step != nil {
+		w.step(step)
+	}
 }
 
 // docker is the client of the server's own engine, which is made when first needed.
@@ -141,12 +166,13 @@ func (w *updateWatch) docker() (*dockerx.Client, error) {
 }
 
 // await is the loop of a held server: until there is a result it reads the folder every updatePass and looks after the
-// helper every launch.SuperviseEvery. It then tells the result, and is false when the server stops first. It writes
-// nothing to the engine but what brings the helper back and the restart policy of the server's own container.
-func (w *updateWatch) await(ctx context.Context) bool {
+// helper every launch.SuperviseEvery. It then tells the result and returns what it found, and is false when the server
+// stops first. It writes nothing to the engine but what brings the helper back and the restart policy of the server's
+// own container.
+func (w *updateWatch) await(ctx context.Context) (updateStart, bool) {
 	select {
 	case <-ctx.Done():
-		return false
+		return updateStart{}, false
 	case <-w.settled:
 	}
 	st := w.start
@@ -159,7 +185,7 @@ func (w *updateWatch) await(ctx context.Context) bool {
 		}
 		select {
 		case <-ctx.Done():
-			return false
+			return updateStart{}, false
 		case <-w.clock.After(updatePass):
 		}
 		st = w.starter.role()
@@ -171,7 +197,8 @@ func (w *updateWatch) await(ctx context.Context) bool {
 	}
 	w.log.Info("the update has ended; TierPlan accepts changes again")
 	w.tell(ctx, st)
-	return ctx.Err() == nil
+	w.reached("told")
+	return st, ctx.Err() == nil
 }
 
 func reason(err error) string {
@@ -184,6 +211,7 @@ func reason(err error) string {
 // look brings the helper back when it needs it, and ends the update without it when it is lost (D-22, D-74).
 func (w *updateWatch) look(ctx context.Context, st updateStart) {
 	if !st.planRead {
+		w.lookWithoutPlan(ctx)
 		return
 	}
 	engine, err := w.docker()
@@ -209,7 +237,11 @@ func (w *updateWatch) look(ctx context.Context, st updateStart) {
 		w.log.Warn("could not look after the update helper", "update", st.plan.UpdateID, "error", err)
 	}
 	if w.sup.Lost() {
-		if _, err := w.sup.EndLost(ctx); err != nil && ctx.Err() == nil {
+		err := w.clearTheWay(ctx, st.plan.UpdateID)
+		if err == nil {
+			_, err = w.sup.EndLost(ctx)
+		}
+		if err != nil && ctx.Err() == nil {
 			w.log.Error("could not end the update without its helper", "update", st.plan.UpdateID, "error", err)
 		}
 	}
@@ -241,4 +273,162 @@ func (w *updateWatch) release() {
 	if w.engine != nil {
 		_ = w.engine.Close()
 	}
+}
+
+// clearTheWay puts aside a result.json that is in the way of the one that ends the update updateID: one that cannot be
+// read, or one of another update, which is told first.
+func (w *updateWatch) clearTheWay(ctx context.Context, updateID string) error {
+	res, there, err := w.starter.folder.ReadResult()
+	switch {
+	case err != nil:
+		w.log.Warn("the result of an update cannot be read, so it is put aside", "error", err)
+	case !there || res.UpdateID == updateID:
+		return nil
+	default:
+		if err := outcome.Deliver(ctx, w.deps, res); err != nil {
+			return err
+		}
+	}
+	return w.starter.folder.SetAside(selfupdatewire.ResultFile)
+}
+
+// lookWithoutPlan waits beside a plan that cannot be read. There is no helper to bring back, so the server waits for the
+// helper's result and its signs alone, and ends the update when none has come for launch.LostAfter. A sign is counted as
+// launch.Supervisor counts it: by what the server has seen itself.
+func (w *updateWatch) lookWithoutPlan(ctx context.Context) {
+	f := w.starter.folder
+	claim, claimed, claimErr := f.ReadClaim()
+	journal, journaled, journalErr := f.ReadJournal()
+	claimed, journaled = claimed && claimErr == nil, journaled && journalErr == nil
+	id := claim.UpdateID
+	if !claimed {
+		id = journal.UpdateID
+	}
+	// The helper read the plan and has ended the update.
+	if res, there, err := f.ReadResult(); id != "" && there && err == nil && res.UpdateID == id {
+		if err := f.SetAside(selfupdatewire.PlanFile); err != nil {
+			w.log.Error("could not put the plan aside", "update", id, "error", err)
+		}
+		return
+	}
+
+	wait := &w.unreadPlan
+	now := w.clock.Now()
+	if !wait.lastLook.IsZero() {
+		wait.silent += min(max(0, now.Sub(wait.lastLook)), launch.SuperviseEvery+lookTimeout)
+	}
+	wait.lastLook = now
+	if journaled && !journal.BeatAt.Equal(wait.beat) {
+		wait.beat, wait.silent = journal.BeatAt, 0
+	}
+	if wait.silent < launch.LostAfter {
+		return
+	}
+	if err := w.endWithoutPlan(ctx, id, journal); err != nil {
+		w.log.Error("could not end the update whose plan cannot be read", "update", id, "error", err)
+		return
+	}
+	w.log.Error("the plan of an update cannot be read and the helper gave no sign: the update ended and nothing was put back",
+		"update", id, "claimed_by", string(claim.By), "step", string(journal.Step), "new_container", journal.NewContainerID,
+		"snapshots", w.snapshots())
+}
+
+// endWithoutPlan writes the result of the update id, if anything names it, and puts the plan aside. id comes from the
+// claim or the journal, and else from the database's note of the unfinished update.
+func (w *updateWatch) endWithoutPlan(ctx context.Context, id string, journal selfupdatewire.Journal) error {
+	note, noted, err := outcome.Pending(ctx, w.deps)
+	if err != nil {
+		return err
+	}
+	if id == "" && noted {
+		id = note.UpdateID
+	}
+	if id != "" {
+		res := selfupdatewire.Result{
+			UpdateID: id, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer, Step: journal.Step,
+			Reason: selfupdatewire.ReasonStateChanged, FinishedAt: w.clock.Now().UTC(),
+		}
+		if res.Step == "" {
+			res.Step = selfupdatewire.StepClaim
+		}
+		if noted && note.UpdateID == id {
+			res.From, res.To, res.JobID, res.Actor, res.StartedAt = note.From, note.To, note.JobID, note.Actor, note.StartedAt
+		}
+		if err := w.clearTheWay(ctx, id); err != nil {
+			return err
+		}
+		if _, err := w.starter.folder.WriteFirstResult(res); err != nil {
+			return err
+		}
+	}
+	return w.starter.folder.SetAside(selfupdatewire.PlanFile)
+}
+
+// snapshots are the names of the files in backups/, where the snapshot of an update is.
+func (w *updateWatch) snapshots() []string {
+	entries, err := os.ReadDir(filepath.Join(w.dataDir, selfupdatewire.BackupsDir))
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// follow reads the result of a rolled back update for as long as its helper is there, which can still turn it into
+// failed, and tells that too (D-36). st is what the server started with or ended its hold on.
+func (w *updateWatch) follow(ctx context.Context, st updateStart) {
+	if !st.planRead || st.result == nil || st.result.UpdateID != st.plan.UpdateID ||
+		st.result.Outcome != selfupdatewire.OutcomeRolledBack {
+		return
+	}
+	defer close(w.followed)
+	select {
+	case <-ctx.Done():
+		return
+	case <-w.settled:
+	}
+	var looked time.Time
+	for {
+		gone := false
+		if now := w.clock.Now(); looked.IsZero() || now.Sub(looked) >= launch.SuperviseEvery {
+			looked = now
+			gone = w.helperGone(ctx, st.plan.UpdateID)
+		}
+		// Read after the look, so that what a helper wrote before it removed itself is not missed.
+		res, there, err := w.starter.folder.ReadResult()
+		switch {
+		case err != nil:
+			w.log.Debug("cannot read the result of the update", "update", st.plan.UpdateID, "error", err)
+		case !there || res.UpdateID != st.plan.UpdateID:
+			return
+		case res.Outcome != selfupdatewire.OutcomeRolledBack:
+			if err = outcome.Deliver(ctx, w.deps, res); err == nil {
+				return
+			}
+			w.log.Error("could not record how the update ended; trying again", "update", res.UpdateID, "error", err)
+		}
+		if gone && err == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-w.clock.After(updatePass):
+		}
+	}
+}
+
+// helperGone is whether the engine says that the helper of the update is not there.
+func (w *updateWatch) helperGone(ctx context.Context, updateID string) bool {
+	engine, err := w.docker()
+	if err != nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, lookTimeout)
+	defer cancel()
+	_, err = engine.ContainerInspectFull(cctx, updatehelper.NamePrefix+updateID)
+	return dockerx.IsNotFound(err)
 }

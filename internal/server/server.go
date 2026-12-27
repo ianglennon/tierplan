@@ -1874,7 +1874,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		hold:             hold,
 		update: &updateWatch{
 			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
-			socketPath: socketPath, containerID: selfID, clock: updateClock, log: log,
+			dataDir: info.Path, socketPath: socketPath, containerID: selfID, clock: updateClock, step: bo.heldStep, log: log,
 			deps:    outcome.Deps{Store: st, Audit: aud, Jobs: jobStore, Folder: exchange.Open(info.Path), Log: log},
 			settled: make(chan struct{}), lifted: make(chan struct{}), followed: make(chan struct{}),
 		},

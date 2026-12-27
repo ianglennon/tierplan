@@ -187,8 +187,22 @@ func (f *Folder) Clear() error {
 	return nil
 }
 
-// SetAside moves name out of the way.
-func (f *Folder) SetAside(name string) error { return nil }
+// SetAside renames name to name.unreadable, so that a file that cannot be read is out of the way and can still be looked
+// at. A file that is not there is no error. Clear removes what was put aside.
+func (f *Folder) SetAside(name string) error {
+	path := filepath.Join(f.dir, name)
+	err := os.Rename(path, path+".unreadable")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		err = syncDir(f.dir)
+	}
+	if err != nil {
+		return fmt.Errorf("put %s aside: %w", name, err)
+	}
+	return nil
+}
 
 // Unfinished says whether dataDir holds an update that has not ended: a plan without its result. What cannot be read
 // counts as unfinished and is returned with the error.

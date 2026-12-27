@@ -50,6 +50,8 @@ type heldScene struct {
 	cookie *http.Cookie
 	csrf   string
 	envID  string
+	// writesBefore is how many writes the engine had had before the server of the update was built.
+	writesBefore int
 	// usual is what the server answered the admin's GET routes before the update.
 	usual map[string]int
 	clock *acmetest.Clock
@@ -128,8 +130,13 @@ func newScene(t *testing.T, version string, change func(*heldScene)) *heldScene 
 	beginUpdate(t, s.dir, s.plan.UpdateID, s.plan.JobID)
 	check(t, s.folder.WritePlan(s.plan))
 	writeClaim(t, s.folder, selfupdatewire.PartyHelper)
+	s.writesBefore = len(s.fake.Writes())
 	return s
 }
+
+// writes are the writes the engine has had since the scene was made. The server before the update asks the engine whether
+// its socket takes changes, with requests that can change nothing.
+func (s *heldScene) writes() []string { return s.fake.Writes()[s.writesBefore:] }
 
 // before is the server as it was before the update: the admin signs in and adds the local environment.
 func (s *heldScene) before(t *testing.T) {
@@ -386,7 +393,7 @@ func TestHeldServerOnlyReadsTheEngine(t *testing.T) {
 		"POST /containers/create?name=" + helperName,
 		"POST /containers/" + creates[0].ID + "/start", "POST /containers/" + creates[0].ID + "/restart",
 	}
-	writes := s.fake.Writes()
+	writes := s.writes()
 	for _, write := range writes {
 		if !slices.Contains(own, write) {
 			t.Errorf("a held server sent %q", write)
