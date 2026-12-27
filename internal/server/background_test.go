@@ -30,10 +30,11 @@ import (
 func observersOnly() Option { return func(o *buildOptions) { o.observersOnly = true } }
 
 // The functions that may start background work. (*vulnScan).start is the scan service's list of its own loops, which
-// startWorkers hands the server's Go to.
+// startWorkers hands the server's Go to. startHeld is what a server that holds every change runs beside its observers.
 const (
 	observersFunc = "(*Server).startObservers"
 	workersFunc   = "(*Server).startWorkers"
+	heldFunc      = "(*Server).startHeld"
 	scanFunc      = "(*vulnScan).start"
 )
 
@@ -141,7 +142,7 @@ func startedElsewhere(fset *token.FileSet, files []*ast.File) []string {
 				continue
 			}
 			name := funcName(d)
-			if name == observersFunc || name == workersFunc || name == scanFunc {
+			if name == observersFunc || name == workersFunc || name == heldFunc || name == scanFunc {
 				continue
 			}
 			ast.Inspect(d.Body, func(n ast.Node) bool {
@@ -171,8 +172,8 @@ func startedElsewhere(fset *token.FileSet, files []*ast.File) []string {
 	return out
 }
 
-// A loop that is started anywhere but in startObservers or startWorkers would run on a server that may only look, so
-// there is no other place (D-14).
+// A loop that is started anywhere but in startObservers, startWorkers or startHeld would run on a server that may only
+// look, so there is no other place (D-14).
 func TestBackgroundStartsInTwoPlaces(t *testing.T) {
 	t.Run("a loop elsewhere is seen", func(t *testing.T) {
 		const bad = `package server
@@ -212,22 +213,26 @@ func (s *Server) startWorkers(bg context.Context) {
 
 	fset, files := parseSources(t, serverSources(t))
 	for _, at := range startedElsewhere(fset, files) {
-		t.Errorf("background work started outside startObservers and startWorkers: %s", at)
+		t.Errorf("background work started outside startObservers, startWorkers and startHeld: %s", at)
 	}
 
-	// The rules above know the background context by its name, so Build has to hand that name to both, observers first.
+	// The rules above know the background context by its name, so Build has to hand that name to all three, observers
+	// first. What startHeld hands on once the hold ends is in the lists.
 	var handed []string
 	for _, f := range files {
 		ast.Inspect(f, func(n ast.Node) bool {
+			if d, ok := n.(*ast.FuncDecl); ok && funcName(d) == heldFunc {
+				return false
+			}
 			if call, ok := n.(*ast.CallExpr); ok && takesBackground(call) {
-				if c := callee(call); c == "startObservers" || c == "startWorkers" {
+				if c := callee(call); c == "startObservers" || c == "startWorkers" || c == "startHeld" {
 					handed = append(handed, c)
 				}
 			}
 			return true
 		})
 	}
-	if want := []string{"startObservers", "startWorkers"}; !slices.Equal(handed, want) {
+	if want := []string{"startObservers", "startHeld", "startWorkers"}; !slices.Equal(handed, want) {
 		t.Errorf("Build hands bg to %v, want %v", handed, want)
 	}
 }
@@ -270,9 +275,10 @@ func loopsOf(t *testing.T, files []*ast.File, fn string) []string {
 	return out
 }
 
-// The two lists, complete: a loop that is in neither fails this test, and so does one that moved. An observer only
+// The lists, complete: a loop that is in none of them fails this test, and so does one that moved. An observer only
 // looks at hosts or writes to TierPlan's own database. A worker reaches a host or an outside service, or removes
-// something (D-12, D-67; 52-RESEARCH.md Q2).
+// something (D-12, D-67; 52-RESEARCH.md Q2). What is held runs only while the server holds every change: it writes to
+// nothing but the helper's container and the restart policy of the server's own, and then starts the workers.
 func TestBackgroundLists(t *testing.T) {
 	observers := []string{
 		"addressSpaces.Run", "agentAudit.Run", "anonAudit.Run", "broker.Run", "clusters.Run", "envs.StartAll",
@@ -289,11 +295,12 @@ func TestBackgroundLists(t *testing.T) {
 		"v.holderWatch.Run", "v.periodic.Run", "v.reconciler.Run", "v.rematch.Run", "v.revoker.Run", "v.service.Run",
 		"vulnscan.RunAlertSweep", "vulnscan.RunGC",
 	}
+	held := []string{"startWorkers", "update.await"}
 	_, files := parseSources(t, serverSources(t))
 	for _, tc := range []struct {
 		fn   string
 		want []string
-	}{{observersFunc, observers}, {workersFunc, workers}, {scanFunc, scans}} {
+	}{{observersFunc, observers}, {workersFunc, workers}, {heldFunc, held}, {scanFunc, scans}} {
 		if got := loopsOf(t, files, tc.fn); !slices.Equal(got, tc.want) {
 			t.Errorf("%s starts\n%q\nwant\n%q", tc.fn, got, tc.want)
 		}

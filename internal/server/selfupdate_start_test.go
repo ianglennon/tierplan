@@ -320,7 +320,7 @@ func TestStartRole(t *testing.T) {
 func TestStartTwice(t *testing.T) {
 	for _, r := range startRows() {
 		t.Run(r.name, func(t *testing.T) {
-			dir, f := r.prepare(t)
+			dir, _ := r.prepare(t)
 			first := buildOn(t, dir, emptyEngine(t))
 			rows := updateRows(t, first)
 			check(t, first.Close())
@@ -336,7 +336,6 @@ func TestStartTwice(t *testing.T) {
 			if held := second.hold.Held(); held != (r.part == partHeld) {
 				t.Errorf("held = %v after the second start, want %v", held, r.part == partHeld)
 			}
-			_ = f
 		})
 	}
 }

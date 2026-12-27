@@ -140,3 +140,19 @@ func (s *Server) startWorkers(bg context.Context, d backgroundDeps) {
 	// The environments are being watched, so what a restart left half done can be put back (an offline one is tried again later).
 	s.background.Go(func() { d.updateRecovery.Run(bg) })
 }
+
+// startHeld runs what a server runs only while it holds every change: it waits for the result of the update and looks
+// after the helper meanwhile, writing to nothing but the helper's container and the restart policy of its own. Once the
+// result is told it starts the workers and lifts the hold, in this order (D-34, D-39).
+func (s *Server) startHeld(bg context.Context, d backgroundDeps) {
+	s.background.Go(func() {
+		if !s.update.await(bg) {
+			return
+		}
+		s.update.goOn(func() {
+			s.startWorkers(bg, d)
+			s.jobs.ReleaseStarts()
+			s.hold.Lift()
+		})
+	})
+}

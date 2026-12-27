@@ -53,6 +53,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -198,8 +199,9 @@ type Server struct {
 
 	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
 	probation *probation
-	hold      *httpx.Hold
-	update    *updateWatch
+	// hold refuses every change while an update is under way, and update is what ends it.
+	hold   *httpx.Hold
+	update *updateWatch
 
 	// unlock releases the data-directory lock; Close calls it last.
 	unlock func() error
@@ -227,6 +229,8 @@ type Server struct {
 // routes with no database or socket, which is what the `openapi` subcommand and
 // the router-walk tests use.
 type RouterDeps struct {
+	// Hold refuses every change while an update is under way. It is always there on a built server.
+	Hold          *httpx.Hold
 	Options       httpx.Options
 	System        api.SystemDeps
 	Setup         api.SetupDeps
@@ -309,6 +313,7 @@ type RouterDeps struct {
 
 // NewRouter wires every operation.
 func NewRouter(d RouterDeps) *httpx.Router {
+	d.Options.Hold = d.Hold
 	r := httpx.New(d.Options)
 	agentConnect := d.AgentConnect
 	if agentConnect == nil {
@@ -419,8 +424,11 @@ type buildOptions struct {
 	// observersOnly keeps the workers from starting. Only a test of this package sets it.
 	observersOnly bool
 	// freeBytes replaces the free-space reader of the update readiness (WithFreeBytes); nil asks the volume.
-	freeBytes   func(string) (uint64, error)
+	freeBytes func(string) (uint64, error)
+	// updateClock replaces the clock a held server waits and counts by. Only a test of this package sets it.
 	updateClock stackops.Clock
+	// updateStart is what Build found in the update folder.
+	updateStart updateStart
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }
@@ -661,6 +669,16 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		log.Warn("could not clear the restore staging directory", "error", err)
 	}
 
+	// What the update folder says is read after the restore marker is settled and before anything is built, so that a
+	// server in the middle of an update holds changes before it serves anything (D-25, D-34).
+	bo.updateStart = startRole(exchange.Open(info.Path), buildinfo.Get().Version)
+	switch st := bo.updateStart; {
+	case st.part == partHeld:
+		log.Warn("an update is under way: TierPlan holds every change until it has ended", "update", st.plan.UpdateID, "error", st.why)
+	case st.why != nil:
+		log.Error("the outcome of an update cannot be read", "error", st.why)
+	}
+
 	srv, err = assemble(ctx, cfg, log, bo, info, unlock, socketPath)
 	// Only a failure caused by the restored data goes back to the snapshot. A bad
 	// TLS pair, a mistyped key variable or a cancelled start says nothing about
@@ -696,6 +714,11 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 			log.Info("restore completed", "snapshot", marker.Snapshot)
 		}
 	}
+	// The restore is settled, so an outcome is told into the database that is live. A held server tells it later.
+	if bo.updateStart.part != partHeld {
+		srv.update.tell(ctx, bo.updateStart)
+	}
+	close(srv.update.settled)
 	return srv, nil
 }
 
@@ -1244,6 +1267,17 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// running job and records its end before the database closes (D-26). A job cut off by the server stopping ends interrupted:
 	// the signal context and a requested restart say that it is, before anything closes the hub (D-43).
 	jobHub := jobs.New(jobs.Options{Store: jobStore, Stopping: func() bool { return ctx.Err() != nil || restart.pending() }})
+	// Held before anything can ask for a job or for a change: both stay held until the update has ended.
+	held := bo.updateStart.part == partHeld
+	hold := httpx.NewHold()
+	if held {
+		hold.Begin()
+		jobHub.HoldStarts()
+	}
+	updateClock := bo.updateClock
+	if updateClock == nil {
+		updateClock = stackops.RealClock()
+	}
 	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
 	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
@@ -1605,6 +1639,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		log.Warn("release check: the skip of an installed release was not removed", "error", err)
 	}
 	router := NewRouter(RouterDeps{
+		Hold: hold,
 		Options: httpx.Options{
 			Fallback:       spa,
 			Checker:        checker,
@@ -1834,9 +1869,14 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressCertStore: certStore,
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
-		hold:             httpx.NewHold(),
-		update:           &updateWatch{lifted: make(chan struct{})},
-		probation:        newProbation(info.Path, buildinfo.Get().Version, bo.self.ContainerID, log),
+		hold:             hold,
+		update: &updateWatch{
+			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
+			socketPath: socketPath, containerID: selfID, clock: updateClock, log: log,
+			deps:    outcome.Deps{Store: st, Audit: aud, Jobs: jobStore, Folder: exchange.Open(info.Path), Log: log},
+			settled: make(chan struct{}), lifted: make(chan struct{}),
+		},
+		probation: newProbation(info.Path, bo.updateStart, buildinfo.Get().Version, bo.self.ContainerID, log),
 	}
 
 	// bg is the context of the background work, which background.go starts.
@@ -1873,7 +1913,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		_ = st.Close()
 		return nil, fmt.Errorf("start environment monitors: %w", err)
 	}
-	if !bo.observersOnly {
+	switch {
+	case held:
+		srv.startHeld(bg, work)
+	case !bo.observersOnly:
 		srv.startWorkers(bg, work)
 	}
 	return srv, nil
@@ -1971,8 +2014,10 @@ func (s *Server) Close() error {
 	// First, so that the jobs the background work ends as it stops read interrupted, not cancelled. A server can be closed
 	// without ever having had a stop signal.
 	s.jobs.BeginStop()
+	s.update.stop()
 	s.stopBackground()
 	s.background.Wait()
+	s.update.release()
 	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the
 	// database closes.
 	s.vulnDB.mirror.Wait()

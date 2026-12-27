@@ -75,7 +75,10 @@ func TestServerReportsReadyForItsPlan(t *testing.T) {
 	selfID := strings.Repeat("ef", 32)
 	build := func(t *testing.T, dir string) *Server {
 		t.Helper()
-		cfg := testConfig(t, map[string]string{"TIERPLAN_DATA_DIR": dir, "TIERPLAN_LISTEN": "127.0.0.1:0"})
+		// No engine: a server that holds changes looks after a helper, and must not ask the host's own Docker.
+		cfg := testConfig(t, map[string]string{
+			"TIERPLAN_DATA_DIR": dir, "TIERPLAN_LISTEN": "127.0.0.1:0", "DOCKER_HOST": "unix://" + dir + "/no-engine.sock",
+		})
 		srv, err := Build(context.Background(), cfg, slog.New(slog.DiscardHandler), WithSelfContainerID(selfID))
 		check(t, err)
 		return srv
@@ -153,7 +156,7 @@ func TestServerReportsReadyForItsPlan(t *testing.T) {
 	t.Run("asks again after a failure", func(t *testing.T) {
 		dir, f := probationFolder(t, planAndClaim(t, selfupdatewire.PartyHelper))
 		asked, waits := 0, []time.Duration{}
-		p := newProbation(dir, "v0.5.1", selfID, slog.New(slog.DiscardHandler))
+		p := newProbation(dir, startRole(f, "v0.5.1"), "v0.5.1", selfID, slog.New(slog.DiscardHandler))
 		p.after = func(d time.Duration) <-chan time.Time {
 			waits = append(waits, d)
 			c := make(chan time.Time, 1)
@@ -176,7 +179,7 @@ func TestServerReportsReadyForItsPlan(t *testing.T) {
 
 	t.Run("stops asking when the update has ended", func(t *testing.T) {
 		dir, f := probationFolder(t, planAndClaim(t, selfupdatewire.PartyHelper))
-		p := newProbation(dir, "v0.5.1", selfID, slog.New(slog.DiscardHandler))
+		p := newProbation(dir, startRole(f, "v0.5.1"), "v0.5.1", selfID, slog.New(slog.DiscardHandler))
 		p.after = func(time.Duration) <-chan time.Time {
 			c := make(chan time.Time, 1)
 			c <- time.Time{}
