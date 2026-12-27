@@ -220,17 +220,17 @@ export function UpdateDownload({
 }) {
   const t = useT();
   const block = useRef<HTMLDivElement>(null);
-  const { problem, started, end, failure } = download;
+  const { problem, started, end, failure, current, total } = download;
   // The block is the last thing of a long body. What a press here leads to is brought into view; a
   // dialog that was only opened stays at its top.
-  const shown =
-    started || end !== null ? `${running} ${failure} ${problem?.key ?? problem?.why ?? ""}` : "";
+  // A line that comes later makes the block higher: the count, the lost line or an alert.
+  const lines = [running, total > 0, download.lost, failure, problem?.key ?? problem?.why];
+  const shown = started || end !== null ? lines.join(" ") : "";
   useEffect(() => {
     if (shown) block.current?.scrollIntoView({ block: "nearest" });
   }, [shown]);
 
   const why = (key: string) => t(`${KEY}.failed`, { version, why: t(key) });
-  const { current, total } = download;
   let body = null;
   if (running) {
     body = (
