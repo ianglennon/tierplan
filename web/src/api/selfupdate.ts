@@ -80,3 +80,20 @@ export const selfUpdateQuery = queryOptions({
   refetchOnReconnect: false,
   gcTime: 0,
 });
+
+export type StartAnswer = { kind: "noAnswer" };
+
+export async function startSelfUpdate(_body: {
+  currentPassword: string;
+  confirmation: string;
+}): Promise<StartAnswer> {
+  return { kind: "noAnswer" };
+}
+
+export type WatchedUpdate = { unknown: true; version: string };
+
+export function watchUpdate(_next: WatchedUpdate | null): void {}
+
+export function useWatchedUpdate(): WatchedUpdate | null {
+  return null;
+}
