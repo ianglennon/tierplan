@@ -37,6 +37,10 @@ func TestDataMount(t *testing.T) {
 		{Name: "in-memory", Driver: "local", Options: map[string]string{"type": "tmpfs", "device": "tmpfs"}},
 		{Name: "in-ramfs", Driver: "local", Options: map[string]string{"type": "ramfs", "device": "ramfs"}},
 		{Name: "on-a-share", Driver: "local", Options: map[string]string{"type": "nfs", "device": ":/srv/tierplan"}},
+		// These name their server in the device, so that no addr= among the options says that they mount from elsewhere.
+		{Name: "on-ceph", Driver: "local", Options: map[string]string{"type": "ceph", "device": "10.0.0.5:6789:/tierplan"}},
+		{Name: "on-gluster", Driver: "local", Options: map[string]string{"type": "glusterfs", "device": "server:/tierplan"}},
+		{Name: "on-9p", Driver: "local", Options: map[string]string{"type": "9p", "o": "trans=virtio", "device": "tierplan"}},
 	}
 	// volume is what is known of a volume that was read.
 	volume := func(name, destination string, anonymous bool) dataMount {
@@ -70,6 +74,10 @@ func TestDataMount(t *testing.T) {
 			dataMount{Kind: mountTmpfs, Destination: "/data"}},
 		{"a local volume on a share", "/data", documentWith(nil, volumeAt("on-a-share", "/data")),
 			elsewhere("on-a-share", "/data")},
+		{"a local volume on Ceph", "/data", documentWith(nil, volumeAt("on-ceph", "/data")), elsewhere("on-ceph", "/data")},
+		{"a local volume on GlusterFS", "/data", documentWith(nil, volumeAt("on-gluster", "/data")),
+			elsewhere("on-gluster", "/data")},
+		{"a local volume on 9p", "/data", documentWith(nil, volumeAt("on-9p", "/data")), elsewhere("on-9p", "/data")},
 		{"a bind mount", "/data", documentWith(nil, bindAt("/srv/tierplan", "/data")),
 			dataMount{Kind: mountBind, Source: "/srv/tierplan", Destination: "/data"}},
 		{"a volume above the data directory", "/data/tierplan",
