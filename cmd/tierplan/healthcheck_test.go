@@ -4,11 +4,13 @@
 package main
 
 import (
+	"encoding/pem"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"maps"
-	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,24 +53,21 @@ func asItIs(t *testing.T, dir string) map[string]string {
 // directory (D-46).
 func TestHealthcheckCommandReadsTheNoteAndWritesNothing(t *testing.T) {
 	const own = "1111111111111111111111111111111111111111111111111111111111111111"
-	// A server that takes the connection and says nothing.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
+	// A server that does not say that it is healthy, and its certificate where a TierPlan keeps its own.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "tls"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.Close()
-		}
-	}()
-	dir := t.TempDir()
+	crt := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(filepath.Join(dir, "tls", "server.crt"), crt, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("TIERPLAN_DATA_DIR", dir)
-	t.Setenv("TIERPLAN_LISTEN", ln.Addr().String())
+	t.Setenv("TIERPLAN_LISTEN", srv.Listener.Addr().String())
 	// The command compares the note with the real time, so the note is of now.
 	end := quiesce.Keep(t.Context(), dir, own, acmetest.NewClock(time.Now()), slog.New(slog.DiscardHandler))
 	t.Cleanup(end)

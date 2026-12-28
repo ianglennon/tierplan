@@ -201,7 +201,7 @@ Run these with `docker exec <container> tierplan ...`. Each drops to UID 1000 fi
 
 | Command | What it does |
 |---------|--------------|
-| `tierplan healthcheck` | Exits 0 when the local server answers `/healthz`. This is the image's `HEALTHCHECK`. |
+| `tierplan healthcheck` | Exits 0 when the local server answers `/healthz`, or while the server of this container has stopped serving to update itself. This is the image's `HEALTHCHECK`. |
 | `tierplan setup-token` | Prints the active setup token. Exits 1 once setup is complete. |
 | `tierplan user unlock <name>` | Clears a locked account, for when the only admin is locked out. Recorded in the audit log as `system:cli`. Exits 1 if there is no such user. |
 | `tierplan user reset-password <name>` | Ends every session of a user and prints a one-time link that lets them choose a new password, for when the only admin has forgotten theirs. The link is built from the stored public URL and base path; with none stored it is printed as `/invite#token=…` to open on your TierPlan address. Recorded in the audit log as `system:cli`. Exits 1 if there is no such user or the user is disabled. |
