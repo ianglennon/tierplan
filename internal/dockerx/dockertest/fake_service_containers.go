@@ -333,6 +333,12 @@ func (w *following) observe() {
 				code = *run.exitCode
 			}
 			w.tell(w.s.options.OnStop, t)
+			// A task that swarm was removing goes with its container once it has ended, however it ended.
+			if t.task.DesiredState == swarm.TaskStateRemove {
+				t.started = false
+				w.remove(t)
+				continue
+			}
 			w.exited(t, code)
 			continue
 		}

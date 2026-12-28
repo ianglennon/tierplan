@@ -384,6 +384,15 @@ func TestFakeServiceScaleToZero(t *testing.T) {
 		s.want("gone", []string{}, []string{})
 	})
 
+	t.Run(rowScaleZero+": the process ends by itself after it was told to", func(t *testing.T) {
+		s := newFollowed(t, dockertest.ServiceContainers{}, nil)
+		s.f.HoldServiceStops(svcName)
+		s.write(replicas(0))
+		s.f.Exit(s.running(), 0)
+		s.saw("ended", "stop 0.5.0")
+		s.want("gone", []string{}, []string{})
+	})
+
 	t.Run(rowScaleZero+": in a crash loop", func(t *testing.T) {
 		s := newFollowed(t, dockertest.ServiceContainers{Images: map[string]dockertest.ServiceImage{newImage: {Outcome: dockertest.TaskExits}}}, nil)
 		s.write(image(newImage))
