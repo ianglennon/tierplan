@@ -47,11 +47,16 @@ var CheckIDs = []CheckID{SocketCheck, SwarmCheck, SpaceCheck, IdleCheck, Verifie
 // checksOf are the checks of the install in, in the order of CheckIDs. The swarm's is for a swarm service (D-13), and
 // not for one on a worker, which cannot be asked about the swarm and is not updated from here anyway (D-14).
 func checksOf(in Install) []CheckID {
-	worker := func(r CapabilityReason) bool { return r.Code == CodeSwarmWorker }
-	if (in.Shape == SwarmStack || in.Shape == SwarmService) && !slices.ContainsFunc(in.Capability.Reasons, worker) {
+	if (in.Shape == SwarmStack || in.Shape == SwarmService) && !onWorker(in.Capability) {
 		return slices.Clone(CheckIDs)
 	}
 	return slices.DeleteFunc(slices.Clone(CheckIDs), func(id CheckID) bool { return id == SwarmCheck })
+}
+
+// onWorker reports whether c says that the server is on a swarm worker, which cannot be asked about the swarm or about
+// a service.
+func onWorker(c Capability) bool {
+	return slices.ContainsFunc(c.Reasons, func(r CapabilityReason) bool { return r.Code == CodeSwarmWorker })
 }
 
 // State is how a check came out.
@@ -195,7 +200,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	} else {
 		defer func() { _ = cli.Close() }()
 	}
-	socket := s.checkSocket(engineCtx, cli)
+	socket := s.checkSocket(engineCtx, cli, in)
 
 	// The server's own reads have a time of their own, so that an engine that used all of the first does not hide them.
 	ownCtx, cancelOwn := context.WithTimeout(ctx, s.o.Timeout)
@@ -246,7 +251,7 @@ func (s *Service) warnCheck(id CheckID, step string, err error) {
 // checkSocket asks whether this process may write to the socket and whether what answers on it lets through every kind
 // of change an update makes (D-17, D-41, D-59). The mount's read-only flag is not looked at, since it does not stop
 // writes to a socket.
-func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
+func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client, in Install) Check {
 	c := Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}
 	missing := Check{ID: SocketCheck, State: Failed, Reason: CheckSocketMissing, Path: s.o.SocketPath}
 	if s.o.SocketPath == "" {
@@ -275,7 +280,7 @@ func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
 	// The worst answer counts. A refusal ends the questions at once. An answer that says neither is kept, and warned of
 	// once, while the others are still asked, since one of them may be refused.
 	unknown := false
-	for _, call := range helperCalls {
+	for _, call := range helperCalls(in.Shape, onWorker(in.Capability)) {
 		err := call.ask(ctx, cli)
 		step := "probe the socket with " + call.name
 		switch {

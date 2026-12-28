@@ -21,7 +21,7 @@ const pingFallback = "the ping's fallback"
 // allowedReads is every request that reading the install and its readiness may send (D-29, D-42), by what it is for.
 // Each names the fixture's own values, so that the inspect of another container or image does not match. A request that
 // is not here is a fault of the code: change the code, not this list.
-func allowedReads(in *install) map[string]string {
+func allowedReads(in *install, asked []question) map[string]string {
 	list := map[string]string{
 		"the ping":               "HEAD /_ping",
 		pingFallback:             "GET /_ping",
@@ -32,8 +32,8 @@ func allowedReads(in *install) map[string]string {
 		"the swarm nodes":        "GET /nodes",
 	}
 	// The requests that are no reads: the questions of the socket check, letter for letter (D-41, D-59). Each names
-	// something that cannot exist.
-	for _, q := range questions {
+	// something that cannot exist, and they are those of the install's shape (D-56).
+	for _, q := range asked {
 		list["the question about "+q.call] = q.line()
 	}
 	// Only for an install whose data mounts the names do not settle (D-40).
@@ -112,11 +112,13 @@ func TestReadsOnly(t *testing.T) {
 				t.Fatalf("the engine was not read through: %+v", got.Checks)
 			}
 
-			list := allowedReads(in)
+			// The install with the mounts that the names do not settle is a docker run.
+			asked := questionsOf(name)
+			list := allowedReads(in, asked)
 			if other := unlisted(all, list); len(other) != 0 {
 				t.Errorf("requests that are not on the list: %q", other)
 			}
-			for _, q := range questions {
+			for _, q := range asked {
 				if n := times(install, q.line()); n != 0 {
 					t.Errorf("Install sent the question about %s %d times", q.call, n)
 				}
@@ -125,8 +127,11 @@ func TestReadsOnly(t *testing.T) {
 				}
 			}
 			// The only writes the engine was sent are the questions, and they made, renamed and changed nothing.
-			if w := fake.Writes(); len(w) != len(questions) {
-				t.Errorf("writes = %q, want the %d questions alone", w, len(questions))
+			if w := fake.Writes(); len(w) != len(asked) {
+				t.Errorf("writes = %q, want the %d questions alone", w, len(asked))
+			}
+			if u := fake.ServiceUpdates(); len(u) != 0 {
+				t.Errorf("a service was updated: %v", u)
 			}
 			if c, r, u := fake.ContainerCreates(), fake.ContainerRenames(), fake.ContainerUpdates(); len(c)+len(r)+len(u) != 0 {
 				t.Errorf("made %v, renamed %v, updated %v", c, r, u)
@@ -168,8 +173,10 @@ func TestReadsOnly(t *testing.T) {
 		bad := []string{
 			"POST /containers/" + in.doc.ID + "/stop", "DELETE /containers/" + in.doc.ID,
 			"GET /containers/OTHER/json", "HEAD /containers/" + in.doc.ID + "/archive",
+			// The questions of another shape are no part of this one's list, and no other service is one to write.
+			tagQuestion.line(), serviceQuestion.line(), "POST /services/OTHER/update",
 		}
-		if got := unlisted(append([]string{questions[0].line(), "GET /info"}, bad...), allowedReads(in)); !slices.Equal(got, bad) {
+		if got := unlisted(append([]string{questions[0].line(), "GET /info"}, bad...), allowedReads(in, questions)); !slices.Equal(got, bad) {
 			t.Errorf("unlisted = %q, want %q", got, bad)
 		}
 	})

@@ -37,32 +37,34 @@ type helperCall struct {
 // helperCalls is one question per kind of call the update and its helper make that changes something, in the order in
 // which they are asked (D-47, D-59). A new kind of call of the helper gets its question here, and the request its
 // entry in the list of TestReadsOnly.
-var helperCalls = []helperCall{
-	{"POST /containers/create", askCreate},
-	{"POST /containers/" + probeName + "/start", askAction(dockerx.VerbStart)},
-	{"POST /containers/" + probeName + "/stop", askAction(dockerx.VerbStop)},
-	// A server that waits for the helper restarts one that gives no sign.
-	{"POST /containers/" + probeName + "/restart", askAction(dockerx.VerbRestart)},
-	{"POST /containers/" + probeName + "/rename", func(ctx context.Context, cli *dockerx.Client) error {
-		return cli.ContainerRename(ctx, probeName, probeName)
-	}},
-	{"POST /containers/" + probeName + "/update", func(ctx context.Context, cli *dockerx.Client) error {
-		// A policy with no name is sent as "no".
-		return cli.ContainerRestartPolicy(ctx, probeName, container.RestartPolicy{})
-	}},
-	{"POST /containers/" + probeName + "/exec", func(ctx context.Context, cli *dockerx.Client) error {
-		return cli.ProbeExecCreate(ctx, probeName)
-	}},
-	// The helper's exec is two requests, and a proxy's rules by path can let the first through and not the second.
-	{"POST /exec/" + probeName + "/start", func(ctx context.Context, cli *dockerx.Client) error {
-		return cli.ProbeExecStart(ctx, probeName)
-	}},
-	{"POST /networks/" + probeName + "/connect", func(ctx context.Context, cli *dockerx.Client) error {
-		return cli.NetworkConnectEndpoint(ctx, probeName, probeName, nil)
-	}},
-	{"DELETE /containers/" + probeName, func(ctx context.Context, cli *dockerx.Client) error {
-		return cli.ContainerRemove(ctx, probeName, dockerx.RemoveOptions{})
-	}},
+func helperCalls(Shape, bool) []helperCall {
+	return []helperCall{
+		{"POST /containers/create", askCreate},
+		{"POST /containers/" + probeName + "/start", askAction(dockerx.VerbStart)},
+		{"POST /containers/" + probeName + "/stop", askAction(dockerx.VerbStop)},
+		// A server that waits for the helper restarts one that gives no sign.
+		{"POST /containers/" + probeName + "/restart", askAction(dockerx.VerbRestart)},
+		{"POST /containers/" + probeName + "/rename", func(ctx context.Context, cli *dockerx.Client) error {
+			return cli.ContainerRename(ctx, probeName, probeName)
+		}},
+		{"POST /containers/" + probeName + "/update", func(ctx context.Context, cli *dockerx.Client) error {
+			// A policy with no name is sent as "no".
+			return cli.ContainerRestartPolicy(ctx, probeName, container.RestartPolicy{})
+		}},
+		{"POST /containers/" + probeName + "/exec", func(ctx context.Context, cli *dockerx.Client) error {
+			return cli.ProbeExecCreate(ctx, probeName)
+		}},
+		// The helper's exec is two requests, and a proxy's rules by path can let the first through and not the second.
+		{"POST /exec/" + probeName + "/start", func(ctx context.Context, cli *dockerx.Client) error {
+			return cli.ProbeExecStart(ctx, probeName)
+		}},
+		{"POST /networks/" + probeName + "/connect", func(ctx context.Context, cli *dockerx.Client) error {
+			return cli.NetworkConnectEndpoint(ctx, probeName, probeName, nil)
+		}},
+		{"DELETE /containers/" + probeName, func(ctx context.Context, cli *dockerx.Client) error {
+			return cli.ContainerRemove(ctx, probeName, dockerx.RemoveOptions{})
+		}},
+	}
 }
 
 // askCreate asks whether a create is let through.
