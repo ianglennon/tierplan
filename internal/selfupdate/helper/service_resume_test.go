@@ -73,6 +73,9 @@ func TestServiceResumeTable(t *testing.T) {
 		"observing, the task gone after a reboot: wait for the next one": {
 			cut: atPointWhen("journal observing", watching), reboot: true, want: selfupdatewire.StepObserving, writes: 1,
 		},
+		"started, and a reboot before the new task was seen: wait for the next one": {
+			cut: atPoint("after started"), reboot: true, want: selfupdatewire.StepObserving, writes: 1,
+		},
 		"updated, no result yet: the result": {cut: atPoint("journal updated"), want: selfupdatewire.StepUpdated, writes: 1},
 		"a result updated, and the settings not back: the settings": {
 			cut: atPoint("before updated"), want: selfupdatewire.StepUpdated, written: true, writes: 1,

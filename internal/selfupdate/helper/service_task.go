@@ -230,10 +230,14 @@ func (r *run) lookForTask(ctx context.Context) (string, *Verdict, error) {
 	// The one that the journal names is the one that is watched, also when swarm has made others since.
 	watched := r.journal.NewContainerID
 	named := func(t dockerx.TaskRow) bool { return t.ContainerID == watched }
+	// only says that the host has started again, the journal names no container, and there is just one: it may be the
+	// task the host took down, which the helper had not seen yet.
+	only := false
 	switch {
 	case r.heldBoot != "":
 		// The host has started again: only a task made since then starts the watch again (D-48).
 		made = slices.DeleteFunc(made, named)
+		only = watched == "" && len(made) == 1
 		made = made[max(len(made)-1, 0):]
 	case watched != "":
 		if i := slices.IndexFunc(made, named); i >= 0 {
@@ -266,6 +270,10 @@ func (r *run) lookForTask(ctx context.Context) (string, *Verdict, error) {
 				continue
 			}
 			return "", nil, nil
+		case only && !running(in):
+			// Swarm still has to make a task of this boot (D-48). Once it has, there are two, and one that does not run is
+			// then a new server that failed.
+			continue
 		case !r.onItsData(in):
 			return "", &Verdict{Reason: selfupdatewire.ReasonConfigDiffers, Cause: errors.New("the new task has another data directory")}, nil
 		}
