@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
+	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
@@ -30,8 +32,10 @@ import (
 // gets one replica and the old server is watched. The plan's old container has no part in it: swarm has removed it.
 //
 // Somebody else may change the service at any moment. Before the files are moved that ends the way back with the
-// snapshot named; after it the data is back and the service is theirs (D-07). While the service cannot be read or
-// written nothing is moved, since swarm starts a task again once it can (D-50).
+// snapshot named; after it the data is back and the service is theirs (D-07). A helper that was stopped between two
+// moves finds a database that is neither the old one nor the new one, and finishes the move also where the service is
+// somebody else's by now, on the same three things. While the service cannot be read or written nothing is moved, since
+// swarm starts a task again once it can (D-50).
 
 const (
 	// swarmServiceLabel is the label swarm gives the containers of a service's tasks, with the service's ID.
@@ -66,7 +70,16 @@ func (r *run) serviceBack(ctx context.Context, f failure) error {
 		return err
 	}
 	if _, err := r.writeSpec(ctx, atEmptied, r.scaleAway()); err != nil {
-		return r.dataStays(ctx, f, err)
+		switch {
+		case !errors.Is(err, errForeign) || r.restoreState() != backup.MarkerRollingBack:
+			return r.dataStays(ctx, f, err)
+		case r.allMoved():
+			// Nothing is left to move: the database is the snapshot, whoever runs on it now.
+			_ = r.mark(backup.MarkerRolledBack)
+			return r.dataStays(ctx, f, err)
+		}
+		r.Log.Warn("the service was changed by someone else while the data was half put back; the move is finished, "+
+			"once no server can run on it", "error", err)
 	}
 	if err := r.awaitIdle(ctx); err != nil {
 		return r.dataStays(ctx, f, err)
@@ -79,6 +92,14 @@ func (r *run) serviceBack(ctx context.Context, f failure) error {
 	defer func() { _ = release() }()
 	r.dataBack(release)
 	return r.serviceBringBack(ctx, f, res, written)
+}
+
+// allMoved says that no file is left to move: the snapshot is gone and there is a database, which is how PutBack reads
+// it too.
+func (r *run) allMoved() bool {
+	_, snap := os.Stat(filepath.Join(r.dataDir(), selfupdatewire.BackupsDir, filepath.Base(r.plan.Snapshot)))
+	_, live := os.Stat(filepath.Join(r.dataDir(), store.DatabaseFile))
+	return r.plan.Snapshot != "" && errors.Is(snap, fs.ErrNotExist) && live == nil
 }
 
 // dataStays ends a way back that cannot go on before the old image is written.
@@ -243,10 +264,14 @@ func (r *run) serviceTasks(ctx context.Context) (rows []dockerx.TaskRow, err err
 var atItsEnd = []string{"complete", "shutdown", "failed", "rejected", "orphaned", "remove"}
 
 // busy says why a server of the service could still start or run on this node, and why is nil when none can (D-50). It
-// reads the service, the node's containers of it and swarm's tasks of it. What cannot be read is err, never "none".
+// reads the service, the node's containers of it and swarm's tasks of it. What cannot be read is err, never "none". A
+// replica that somebody has given the service ends the way back, unless the files are half moved: then what runs, and
+// the lock, decide alone.
 func (r *run) busy(ctx context.Context) (why, err error) {
 	svc := r.plan.Server.Service
+	half := r.restoreState() == backup.MarkerRollingBack
 	switch _, at, err := r.own(ctx); {
+	case half && (err == nil || errors.Is(err, errForeign)):
 	case err != nil:
 		return nil, err
 	case !at.is(atEmptied):
