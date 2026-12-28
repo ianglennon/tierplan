@@ -14,6 +14,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode"
+
+	cerrdefs "github.com/containerd/errdefs"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -102,6 +106,186 @@ func TestServiceSpecUpdateSends(t *testing.T) {
 			}
 			if n := len(writes()); n != 1 {
 				t.Errorf("%d writes, want one: a refusal is not sent again", n)
+			}
+		})
+	}
+}
+
+// secretValue stands for a value of the spec's environment, which no error may hold.
+const secretValue = "canary-4f1c9a7e2b"
+
+// secretSpec is a spec with the canary in its environment.
+var secretSpec = json.RawMessage(`{"Name":"tierplan_tierplan","TaskTemplate":{"ContainerSpec":{"Image":"x","Env":["TIERPLAN_SECRET=` + secretValue + `"]}}}`)
+
+// Each answer to the raw write of a service means one thing, which the caller tells apart without reading text (D-05,
+// D-50, D-56). The messages are those of the spike record of the phase's research.
+func TestServiceSpecUpdateErrors(t *testing.T) {
+	const leaderless = "rpc error: code = Unknown desc = The swarm does not have a leader. It's possible that too few managers are online. Make sure more than half of the managers are online."
+	const worker = "This node is not a swarm manager. Worker nodes can't be used to view or modify cluster state. Please run this command on a manager node or promote the current node to a manager."
+	is := func(want error) func(error) bool { return func(err error) bool { return errors.Is(err, want) } }
+
+	for name, tc := range map[string]struct {
+		status  int
+		message string
+		means   []func(error) bool
+		not     []func(error) bool
+	}{
+		"a stale version": {
+			status: http.StatusInternalServerError, message: "rpc error: code = Unknown desc = update out of sequence",
+			means: []func(error) bool{is(dockerx.ErrServiceChanged)},
+			not:   []func(error) bool{is(dockerx.ErrNoLeader), dockerx.IsUnreachable},
+		},
+		"no such service": {
+			status: http.StatusNotFound, message: "service svc1 not found",
+			means: []func(error) bool{is(dockerx.ErrServiceNotFound), dockerx.IsNotFound},
+		},
+		"a request the engine calls wrong": {
+			status: http.StatusBadRequest, message: "rpc error: code = InvalidArgument desc = mismatched Runtime",
+			means: []func(error) bool{cerrdefs.IsInvalidArgument},
+			not:   []func(error) bool{dockerx.IsUnreachable},
+		},
+		"a refusal by a proxy": {
+			status: http.StatusForbidden, message: "forbidden",
+			means: []func(error) bool{cerrdefs.IsPermissionDenied},
+			not:   []func(error) bool{dockerx.IsUnreachable},
+		},
+		"a method that a proxy does not let through": {
+			status: http.StatusMethodNotAllowed, message: "method not allowed",
+			means: []func(error) bool{dockerx.IsMethodNotAllowed},
+			not:   []func(error) bool{dockerx.IsUnreachable},
+		},
+		"a node that is no manager": {
+			status: http.StatusServiceUnavailable, message: worker,
+			means: []func(error) bool{is(dockerx.ErrNotManager)},
+			not:   []func(error) bool{is(dockerx.ErrNoLeader)},
+		},
+		"a swarm without a leader": {
+			status: http.StatusInternalServerError, message: leaderless,
+			means: []func(error) bool{is(dockerx.ErrNoLeader), dockerx.IsQuorumLoss},
+			not:   []func(error) bool{is(dockerx.ErrNotManager), is(dockerx.ErrServiceChanged)},
+		},
+		"a proxy that is away": {
+			status: http.StatusServiceUnavailable, message: "no server is available",
+			means: []func(error) bool{dockerx.IsUnreachable},
+			not:   []func(error) bool{is(dockerx.ErrNotManager)},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, writes := specEngine(t, tc.status, tc.message)
+			err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+			if err == nil {
+				t.Fatalf("status %d: no error", tc.status)
+			}
+			for i, means := range tc.means {
+				if !means(err) {
+					t.Errorf("status %d: meaning %d is not given by %v", tc.status, i, err)
+				}
+			}
+			for i, not := range tc.not {
+				if not(err) {
+					t.Errorf("status %d: the error %v has the meaning %d that it must not have", tc.status, err, i)
+				}
+			}
+			if text := err.Error(); !strings.Contains(text, "svc1") || strings.Contains(text, secretValue) {
+				t.Errorf("status %d: the error %q does not name the service or holds the canary", tc.status, text)
+			}
+			if n := len(writes()); n != 1 {
+				t.Errorf("status %d: %d writes, want one", tc.status, n)
+			}
+		})
+	}
+
+	// The message is cut, and nothing in it can move a terminal or start a line of a log.
+	t.Run("a long message with control characters", func(t *testing.T) {
+		c, _ := specEngine(t, http.StatusBadRequest, "bad \x1b[31m\r\nspec "+strings.Repeat("y", 1000))
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+		if err == nil {
+			t.Fatal("no error")
+		}
+		text := err.Error()
+		if strings.ContainsFunc(text, unicode.IsControl) {
+			t.Errorf("control characters in %q", text)
+		}
+		if n := strings.Count(text, "y"); n == 0 || n > 300 {
+			t.Errorf("%d characters of the message's tail, want it cut at 300 in all", n)
+		}
+		if !strings.Contains(text, "bad ") {
+			t.Errorf("the engine's message is missing from %q", text)
+		}
+	})
+
+	// Something in the engine's place may answer with a page that quotes the request, which holds the spec.
+	t.Run("a page that quotes the request", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("API-Version", "1.52")
+			if strings.HasSuffix(r.URL.Path, "/_ping") {
+				_, _ = w.Write([]byte("OK"))
+				return
+			}
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.Copy(w, r.Body)
+		}))
+		t.Cleanup(srv.Close)
+		c := newClient(t, dockertest.TCPTransport{Addr: srv.Listener.Addr().String()})
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+		if !cerrdefs.IsPermissionDenied(err) || strings.Contains(err.Error(), secretValue) {
+			t.Errorf("err = %v, want a refusal that does not quote the page", err)
+		}
+	})
+
+	// No answer at all: the write may or may not have arrived.
+	t.Run("a closed connection", func(t *testing.T) {
+		f := dockertest.NewFake(t, dockertest.FakeConfig{WriteFault: func(string, string) dockertest.Fault { return dockertest.FaultBefore }})
+		c := newClient(t, f)
+		// The write is not the first request: the client has agreed on a version with the engine by then.
+		if _, err := c.Probe(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+		if !dockerx.IsUnreachable(err) || strings.Contains(err.Error(), secretValue) {
+			t.Errorf("err = %v, want the engine away", err)
+		}
+	})
+	t.Run("an engine that is not there", func(t *testing.T) {
+		f := dockertest.NewFake(t, dockertest.FakeConfig{})
+		c := newClient(t, f)
+		f.Stop()
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+		if !dockerx.IsUnreachable(err) {
+			t.Errorf("err = %v, want the engine away", err)
+		}
+	})
+	t.Run("a limit that ran out", func(t *testing.T) {
+		c, writes := specEngine(t, http.StatusOK, "")
+		ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+		defer cancel()
+		err := c.ServiceSpecUpdate(ctx, "svc1", 12, secretSpec)
+		if !errors.Is(err, context.DeadlineExceeded) || len(writes()) != 0 {
+			t.Errorf("err = %v after %d writes, want the context's error and none", err, len(writes()))
+		}
+	})
+}
+
+// The reads of a service and of its tasks say the same of a swarm without a leader and of a node that is no manager as
+// the write does.
+func TestServiceReadNoLeader(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status  int
+		message string
+		want    error
+	}{
+		"no leader": {http.StatusInternalServerError, "rpc error: code = Unknown desc = The swarm does not have a leader. It's possible that too few managers are online.", dockerx.ErrNoLeader},
+		"a worker":  {http.StatusServiceUnavailable, "This node is not a swarm manager. Worker nodes can't be used to view or modify cluster state.", dockerx.ErrNotManager},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := specEngine(t, tc.status, tc.message)
+			_, _, err := c.ServiceInspect(context.Background(), "svc1")
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.message) {
+				t.Errorf("ServiceInspect: status %d read as %v, want %v with the engine's words", tc.status, err, tc.want)
+			}
+			_, err = c.Tasks(context.Background(), dockerx.TaskFilter{ServiceIDs: []string{"svc1"}})
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), tc.message) {
+				t.Errorf("Tasks: status %d read as %v, want %v with the engine's words", tc.status, err, tc.want)
 			}
 		})
 	}

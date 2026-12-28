@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -15,6 +16,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+)
+
+var (
+	// ErrNoLeader means the engine is a manager of a swarm that has no leader, so it can neither read nor change anything
+	// of the cluster until one is there again. Nothing was decided about what was asked.
+	ErrNoLeader = errors.New("dockerx: the swarm has no leader")
+	// ErrNotManager means the engine refused a question about the cluster because it is not a manager of the swarm. It
+	// is what an engine answers a request with; ErrNotSwarmManager is what SwarmSettings makes of the engine's info.
+	ErrNotManager = errors.New("dockerx: the engine is not a manager of the swarm")
 )
 
 // serviceSpecUpdateTimeout bounds one update of a service from its raw spec.
