@@ -6,15 +6,20 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math"
 	"os"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/selfupdate/helper"
 )
 
 // checkServerHealthcheck returns what is wrong with the HEALTHCHECK of a server
-// Dockerfile's text, or nil when it is the one D-14 settled on: exactly one
-// HEALTHCHECK, probing every second while the container starts and every 30 s
-// afterwards, running the binary's own healthcheck command.
+// Dockerfile's text, or nil when it is the one D-14 and D-45 settled on: exactly
+// one HEALTHCHECK, probing every second while the container starts, counting no
+// failure before 35 minutes, probing every 30 s after the first success, and
+// running the binary's own healthcheck command.
 func checkServerHealthcheck(text string) []string {
 	var problems []string
 	// A Dockerfile continues a line with a trailing backslash, so join before matching.
@@ -32,7 +37,7 @@ func checkServerHealthcheck(text string) []string {
 	for _, flag := range []string{
 		"--interval=30s",
 		"--timeout=5s",
-		"--start-period=20s",
+		"--start-period=35m",
 		"--start-interval=1s",
 		"--retries=3",
 	} {
@@ -58,11 +63,13 @@ func hasWord(s, flag string) bool {
 }
 
 // TestServerDockerfileHealthcheck pins the server image's HEALTHCHECK. During
-// the 20 s start period the engine probes every second, so after a restart the
-// swarm VIP admits the new task about a second after TierPlan answers, instead
-// of at the engine's default 5 s start probe. Measured on Engine 29 in Phase 36
-// (D-14): 5.0 s without the flag, 1.0 s with it. The steady 30 s interval stays,
-// so a busy single-writer manager is not probed more often once it is up.
+// the start period the engine probes every second until the first success, so
+// after a restart the swarm VIP admits the new task about a second after
+// TierPlan answers, instead of at the engine's default 5 s start probe. Measured
+// on Engine 29 in Phase 36 (D-14): 5.0 s without the flag, 1.0 s with it. The
+// start period itself is 35 minutes, so that swarm does not replace a new
+// version that is still migrating (D-45). The steady 30 s interval stays, so a
+// busy single-writer manager is not probed more often once it is up.
 func TestServerDockerfileHealthcheck(t *testing.T) {
 	raw, err := os.ReadFile("../../Dockerfile")
 	if err != nil {
@@ -82,6 +89,52 @@ func TestServerDockerfileHealthcheck(t *testing.T) {
 	problems := checkServerHealthcheck(seeded)
 	if len(problems) != 1 || !strings.Contains(problems[0], "--start-interval=1s") {
 		t.Errorf("the matcher on a Dockerfile without the start interval = %v, want one problem naming --start-interval=1s", problems)
+	}
+
+	// And the start period of before D-45.
+	seeded = strings.Replace(text, "--start-period=35m", "--start-period=20s", 1)
+	if seeded == text {
+		t.Fatal("the seeded copy changed nothing; the Dockerfile has no --start-period=35m to replace")
+	}
+	problems = checkServerHealthcheck(seeded)
+	if len(problems) != 1 || !strings.Contains(problems[0], "--start-period=35m") {
+		t.Errorf("the matcher on a Dockerfile with a start period of 20 s = %v, want one problem naming --start-period=35m", problems)
+	}
+}
+
+// startPeriod is the start period that the HEALTHCHECK of a Dockerfile's text names.
+func startPeriod(t *testing.T, text string) time.Duration {
+	t.Helper()
+	joined := strings.ReplaceAll(text, "\\\n", " ")
+	for _, line := range strings.Split(joined, "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "HEALTHCHECK ") {
+			continue
+		}
+		for _, word := range strings.Fields(line) {
+			if value, ok := strings.CutPrefix(word, "--start-period="); ok {
+				d, err := time.ParseDuration(value)
+				if err != nil {
+					t.Fatalf("the start period %q: %v", value, err)
+				}
+				return d
+			}
+		}
+	}
+	t.Fatal("the Dockerfile's HEALTHCHECK has no --start-period")
+	return 0
+}
+
+// An update gives the new version helper.ReadyLimit to migrate and say that it is ready. Swarm replaces a task whose
+// health check has failed once the start period is over, so the period must be the longer of the two, also for the
+// largest database (D-45).
+func TestStartPeriodIsAboveTheReadyLimit(t *testing.T) {
+	raw, err := os.ReadFile("../../Dockerfile")
+	if err != nil {
+		t.Fatalf("read the Dockerfile: %v", err)
+	}
+	longest := helper.ReadyLimit(math.MaxInt64)
+	if period := startPeriod(t, string(raw)); period <= longest {
+		t.Errorf("the start period is %s, want more than %s, the longest time an update gives a new version", period, longest)
 	}
 }
 
