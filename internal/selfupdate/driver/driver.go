@@ -141,7 +141,9 @@ func New(o Options) *Driver {
 	if o.ClaimLimit <= 0 {
 		o.ClaimLimit = ClaimLimit
 	}
-	d := &Driver{o: o, folder: exchange.Open(o.DataDir), clock: o.Clock, log: o.Log, link: os.Link}
+	d := &Driver{
+		o: o, folder: exchange.Open(o.DataDir), clock: o.Clock, log: o.Log, link: os.Link, noteClock: stackops.RealClock(),
+	}
 	if d.clock == nil {
 		d.clock = stackops.RealClock()
 	}
