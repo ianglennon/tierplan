@@ -391,11 +391,12 @@ func outcomeDepsOf(srv *Server, f *exchange.Folder) outcome.Deps {
 }
 
 // beginUpdate writes into the database of dir what the old server writes before the snapshot.
-func beginUpdate(t *testing.T, dir, updateID, jobID string) {
+func beginUpdate(t *testing.T, dir, updateID, jobID string, service ...bool) {
 	t.Helper()
 	srv := buildOn(t, dir, emptyEngine(t))
 	p := startPlan()
 	check(t, outcome.Begin(context.Background(), outcomeDepsOf(srv, exchange.Open(dir)), outcome.Start{
+		Service: slices.Contains(service, true),
 		UpdateID: updateID, JobID: jobID, Actor: p.Actor, From: p.From, To: p.To, StartedAt: updateStartedAt,
 	}))
 	check(t, srv.Close())

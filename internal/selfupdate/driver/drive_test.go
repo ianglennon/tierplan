@@ -456,6 +456,25 @@ func TestDriveSnapshotFails(t *testing.T) {
 	}
 }
 
+// What the server ends before any helper had it says whether it was of a service.
+func TestDriveEndsAServiceUpdate(t *testing.T) {
+	s := newDriving(t, nil)
+	s.d.plan.Server.Service = &selfupdatewire.Service{ID: "svc1", Name: "tp_tierplan"}
+	// A file where the folder of the backups belongs: there is no snapshot, so there is no update.
+	if err := os.RemoveAll(filepath.Join(s.dir, "backups")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "backups"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.drive(t.Context()); err != nil {
+		t.Fatalf("Drive = %v", err)
+	}
+	if res, there := s.result(); !there || !res.Service {
+		t.Errorf("result = %+v, %t, want one of a service", res, there)
+	}
+}
+
 func TestDriveUnclaimed(t *testing.T) {
 	t.Run("no claim", func(t *testing.T) {
 		s := newDriving(t, nil)

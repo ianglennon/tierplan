@@ -127,7 +127,7 @@ func newScene(t *testing.T, version string, change func(*heldScene)) *heldScene 
 	}
 	s.fake.Reconfigure(s.cfg)
 	s.before(t)
-	beginUpdate(t, s.dir, s.plan.UpdateID, s.plan.JobID)
+	beginUpdate(t, s.dir, s.plan.UpdateID, s.plan.JobID, s.plan.Server.Service != nil)
 	check(t, s.folder.WritePlan(s.plan))
 	writeClaim(t, s.folder, selfupdatewire.PartyHelper)
 	s.writesBefore = len(s.fake.Writes())

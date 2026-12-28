@@ -92,6 +92,8 @@ type Start struct {
 	From      selfupdatewire.Release `json:"from"`
 	To        selfupdatewire.Release `json:"to"`
 	StartedAt time.Time              `json:"startedAt"`
+	// Service says that the update is of a swarm service, for a result that is written without the plan.
+	Service bool `json:"service,omitempty"`
 	// IP and UserAgent are the client's, for the audit row of the start only.
 	IP        string `json:"-"`
 	UserAgent string `json:"-"`

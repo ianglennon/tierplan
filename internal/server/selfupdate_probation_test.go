@@ -853,3 +853,31 @@ func TestOldTaskReplacedBeforeTheSwitch(t *testing.T) {
 		t.Errorf("the server set a restart policy on a task: %q", got)
 	}
 }
+
+// What a server ends itself says whether it was of a service: a plan that no helper claimed by the plan, and an update
+// whose plan cannot be read by the note of the unfinished update.
+func TestServerEndsAServiceUpdate(t *testing.T) {
+	t.Run("no helper claimed it", func(t *testing.T) {
+		s := newScene(t, "v0.5.0", ofAService)
+		check(t, os.Remove(s.folder.Path(selfupdatewire.ClaimFile)))
+		s.start(t)
+		res, there := readResult(t, s.folder)
+		if !there || res.Reason != selfupdatewire.ReasonHelperUnclaimed || !res.Service {
+			t.Errorf("result = %+v, %t, want one of a service", res, there)
+		}
+	})
+	t.Run("the plan cannot be read", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", ofAService)
+		damage(t, s.folder, selfupdatewire.PlanFile)
+		srv := s.start(t)
+		for range looksUntilLost {
+			s.next(t, launch.SuperviseEvery)
+		}
+		s.next(t, updatePass)
+		testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+		res, there := readResult(t, s.folder)
+		if !there || res.Reason != selfupdatewire.ReasonStateChanged || !res.Service {
+			t.Errorf("result = %+v, %t, want one of a service", res, there)
+		}
+	})
+}
