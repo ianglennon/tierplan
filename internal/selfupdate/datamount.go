@@ -92,7 +92,7 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 }
 
 // networkTypes are the types of a volume of the local driver that mounts from another machine.
-var networkTypes = []string{"nfs", "nfs4", "cifs", "smb3"}
+var networkTypes = []string{"nfs", "nfs4", "cifs", "smb3", "ceph", "glusterfs", "9p"}
 
 // staysOnNode reports whether a volume of driver with options is the node's own: of the local driver, of no network
 // type and with no address among its mount options. The options can hold a password, and no part of them leaves this
