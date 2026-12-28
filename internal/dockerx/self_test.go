@@ -76,6 +76,13 @@ func TestSelfHost(t *testing.T) {
 			dockerx.SelfHost{Name: "node-1", NodeID: "n1", SwarmState: "active", Control: true},
 		},
 		{
+			"a manager whose swarm has no leader",
+			dockertest.FakeConfig{Hostname: "node-1", SwarmState: "active", SwarmControl: true, SwarmNodeID: "n1",
+				SwarmError: "The swarm does not have a leader."},
+			dockerx.SelfHost{Name: "node-1", NodeID: "n1", SwarmState: "active", Control: true,
+				SwarmError: "The swarm does not have a leader."},
+		},
+		{
 			"worker",
 			dockertest.FakeConfig{Hostname: "node-2", SwarmState: "active", SwarmNodeID: "n2"},
 			dockerx.SelfHost{Name: "node-2", NodeID: "n2", SwarmState: "active"},

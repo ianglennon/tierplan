@@ -116,6 +116,8 @@ type FakeConfig struct {
 	SwarmState string
 	// SwarmControl is Info.Swarm.ControlAvailable.
 	SwarmControl bool
+	// SwarmError is Info.Swarm.Error, which a manager of a swarm without a leader reports beside ControlAvailable.
+	SwarmError string
 	// EngineID is Info.ID. Default "FAKE:ID".
 	EngineID string
 	// SwarmNodeID is Info.Swarm.NodeID.
@@ -1319,6 +1321,7 @@ func (c FakeConfig) swarmInfo() swarm.Info {
 		NodeID:           c.SwarmNodeID,
 		LocalNodeState:   swarm.LocalNodeState(c.SwarmState),
 		ControlAvailable: c.SwarmControl,
+		Error:            c.SwarmError,
 	}
 	for i, id := range c.SwarmRemoteManagers {
 		addr := fmt.Sprintf("10.0.0.%d:2377", i+1)

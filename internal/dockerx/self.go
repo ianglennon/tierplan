@@ -137,6 +137,9 @@ type SelfHost struct {
 	SwarmState string
 	// Control is true when the node serves the swarm's management API: an active manager.
 	Control bool
+	// SwarmError is what the engine says is wrong with its swarm, empty when nothing is. A manager that controls its
+	// swarm has one when the swarm has no leader.
+	SwarmError string
 }
 
 // SelfHost reads /info of the server's own host, and nothing else. Probe reads the same and more, but it also asks for

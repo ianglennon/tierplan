@@ -182,9 +182,13 @@ func (f *fakeInstall) Preflight(context.Context) selfupdate.Preflight {
 	}
 }
 
+// allPassed is the checks of a plain container, which the fake install of these tests is: all but the swarm's.
 func allPassed() []selfupdate.Check {
 	var checks []selfupdate.Check
 	for _, id := range selfupdate.CheckIDs {
+		if id == selfupdate.SwarmCheck {
+			continue
+		}
 		checks = append(checks, selfupdate.Check{ID: id, State: selfupdate.Passed})
 	}
 	return checks
@@ -515,6 +519,87 @@ func TestStartRefuses(t *testing.T) {
 }
 
 // A restore asked for its restart first: the update is recorded already, so its end is recorded too.
+// managerOfAService turns the scene's engine into the manager node-a, on which the server is the one task of a swarm
+// service that is pinned there, and returns the install as the server's own reader tells it.
+func (s *scene) managerOfAService() *selfupdate.Service {
+	labels := map[string]string{
+		"com.docker.swarm.service.id": "svc1", "com.docker.swarm.service.name": "tierplan", "com.docker.swarm.node.id": "node-a",
+	}
+	s.engine.SwarmState, s.engine.SwarmControl, s.engine.SwarmNodeID, s.engine.Hostname = "active", true, "node-a", "node-1"
+	s.engine.Containers[0].Inspect.Document.Config.Labels = labels
+	s.engine.ServiceRows = []dockertest.FakeService{
+		{ID: "svc1", Name: "tierplan", Replicas: 1, Desired: 1, Constraints: []string{"node.id == node-a"}},
+	}
+	s.engine.NodeRows = []dockertest.FakeNode{{ID: "node-a", Hostname: "node-1", Role: "manager"}}
+	s.engine.Volumes = []dockertest.FakeVolume{{Name: "tierplan-data", Driver: "local"}}
+	s.fake.Reconfigure(s.engine)
+	return selfupdate.New(selfupdate.Options{
+		SocketPath: s.socket, SelfID: selfID, DataDir: s.dir, RunningVersion: "v0.5.0",
+		Target:       s.releases.Target,
+		DatabaseSize: func() (int64, error) { return 200 << 20, nil },
+		FreeBytes:    func(string) (uint64, error) { return 1 << 40, nil },
+		Busy:         func(context.Context) ([]selfupdate.Busy, error) { return nil, nil },
+		Log:          slog.New(slog.DiscardHandler), Timeout: time.Minute,
+	})
+}
+
+// The page said that an update could start, and the node is a worker by the time it is asked for: it is refused by what
+// the capability says now, and neither the gate is closed nor anything written (D-14).
+func TestStartOnADemotedNode(t *testing.T) {
+	demoted := func(t *testing.T) (*scene, *selfupdate.Service) {
+		t.Helper()
+		s := newScene(t)
+		install := s.managerOfAService()
+		page := install.Preflight(context.Background())
+		swarmPassed := slices.ContainsFunc(page.Checks, func(c selfupdate.Check) bool {
+			return c.ID == selfupdate.SwarmCheck && c.State == selfupdate.Passed
+		})
+		if !page.Ready() || !swarmPassed {
+			t.Fatalf("the page before the demotion: ready %t, %+v %+v", page.Ready(), page.Capability, page.Checks)
+		}
+		s.engine.SwarmControl = false
+		s.fake.Reconfigure(s.engine)
+		return s, install
+	}
+
+	t.Run("at the start", func(t *testing.T) {
+		s, install := demoted(t)
+		written := len(s.fake.Writes())
+		o := s.options()
+		o.Install = install
+
+		_, err := New(o).Start(context.Background(), s.request())
+
+		refusedWith(t, err, CodeShapeUnsupported)
+		want := []selfupdate.CapabilityReason{{Code: selfupdate.CodeSwarmWorker, Node: "node-1"}}
+		if got := install.Install(context.Background()).Capability; !reflect.DeepEqual(got.Reasons, want) {
+			t.Errorf("capability = %+v, want the reason %+v", got, want)
+		}
+		if calls := s.r.list(); slices.Contains(calls, "begin") || slices.Contains(calls, "drain") {
+			t.Errorf("the changes were held: %q", calls)
+		}
+		if got := len(s.fake.Writes()); got != written {
+			t.Errorf("the engine was written to: %q", s.fake.Writes()[written:])
+		}
+		s.nothingChanged()
+	})
+
+	// A demotion that comes after the first look is found by the checks that are made again, with everything held.
+	t.Run("after the first look", func(t *testing.T) {
+		s, install := demoted(t)
+		o := s.options()
+		o.Install = install
+
+		err := New(o).checkAgain(context.Background(), s.request(), &selfupdatewire.Plan{})
+
+		checks := refusedWith(t, err, CodeNotReady)
+		if slices.ContainsFunc(checks, func(c selfupdate.Check) bool { return c.ID == selfupdate.SwarmCheck }) {
+			t.Errorf("a worker was asked about the swarm: %+v", checks)
+		}
+		s.nothingChanged()
+	})
+}
+
 func TestStartRestartTaken(t *testing.T) {
 	s := newScene(t)
 	s.refuseRestart = true

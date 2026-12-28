@@ -107,7 +107,8 @@ func TestReadsOnly(t *testing.T) {
 			install := fake.RequestLines()
 			got := s.Preflight(testsupport.Context(t))
 			all := fake.RequestLines()
-			if got.Checks[0].State != Passed || got.Checks[4].State != Passed {
+			notPassed := func(c Check) bool { return c.State != Passed && (c.ID == SocketCheck || c.ID == PulledCheck) }
+			if slices.ContainsFunc(got.Checks, notPassed) {
 				t.Fatalf("the engine was not read through: %+v", got.Checks)
 			}
 

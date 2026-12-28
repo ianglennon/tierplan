@@ -37,6 +37,8 @@ const (
 	VerifiedCheck CheckID = "verified"
 	// PulledCheck is that the engine holds the server image under exactly the verified digest.
 	PulledCheck CheckID = "pulled"
+	// SwarmCheck is that the swarm can carry an update of TierPlan's service out now (D-13).
+	SwarmCheck CheckID = "swarm"
 )
 
 // CheckIDs are all the checks, in the order in which they are made and listed.
@@ -70,6 +72,12 @@ const (
 	CheckNoRelease         CheckReason = "no_release"
 	CheckReleaseUnreadable CheckReason = "release_unreadable"
 	CheckNotPulled         CheckReason = "not_pulled"
+	// CheckNoQuorum is that the swarm has no leader, CheckNodeNotReady and CheckNodeNotActive that swarm would not place
+	// a new task on this node, and CheckUpdateRunning that it is still updating the service.
+	CheckNoQuorum      CheckReason = "no_quorum"
+	CheckNodeNotReady  CheckReason = "node_not_ready"
+	CheckNodeNotActive CheckReason = "node_not_active"
+	CheckUpdateRunning CheckReason = "update_running"
 	// CheckEngineNoAnswer is that the engine did not answer as expected, and CheckUnreadable that something of the
 	// server's own could not be read. The log says more.
 	CheckEngineNoAnswer CheckReason = "engine_no_answer"
@@ -110,6 +118,8 @@ type Check struct {
 	// Node is the swarm node on which an image that is not pulled has to be pulled, and Command the docker pull
 	// command. There is a command for a verified release only.
 	Node, Command string
+	// Service is the swarm service that is being updated, and Node then the one that would not take its new task.
+	Service string
 	// Busy is what is in progress.
 	Busy []Busy
 }
@@ -126,6 +136,8 @@ type Preflight struct {
 	// Capability is whether this install can be updated in one click at all, so that Ready cannot disagree with a
 	// refusal (D-52).
 	Capability Capability
+	// Shape is how TierPlan was installed, which says which checks there are.
+	Shape Shape
 	// Target is the release there is to move to, nil when there is none or it could not be read. NoTarget says why
 	// there is none, and is empty when it could not be read.
 	Target   *OfferedRelease
