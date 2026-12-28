@@ -514,6 +514,7 @@ tell.
 | `data_not_mounted` | The data directory is on no volume or bind mount | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
 | `data_tmpfs` | The data directory is in memory: a `--tmpfs` mount, or a `local` volume of `type=tmpfs` or `type=ramfs` | [Back it up and restore](#when-you-must-not-replace-the-container) into an install with a named volume |
 | `data_anonymous` | The data directory is on an anonymous volume, which is easy to lose | Restore a backup into an install with a named volume |
+| `data_not_local` | Only for a swarm service: the data directory is on a volume that every node can reach, such as NFS or CIFS, or on one of another driver than `local`, so its data can't be shown to stay on this node | Update by hand. For one click, take a backup and restore it into a service whose data is on a plain `local` volume or a bind mount |
 
 ### The readiness checks
 

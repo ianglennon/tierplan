@@ -29,11 +29,11 @@ func TestDataMount(t *testing.T) {
 		inMemory = "a local volume that is a tmpfs"
 	)
 	volumes := []dockertest.FakeVolume{
-		{Name: "tp-data", Labels: map[string]string{"com.docker.compose.project": "tp"}},
-		{Name: digits},
-		{Name: "anon-empty", Labels: map[string]string{anonKey: ""}},
-		{Name: "anon-value", Labels: map[string]string{anonKey: "true"}},
-		{Name: "cluster-data"},
+		{Name: "tp-data", Driver: "local", Labels: map[string]string{"com.docker.compose.project": "tp"}},
+		{Name: digits, Driver: "local"},
+		{Name: "anon-empty", Driver: "local", Labels: map[string]string{anonKey: ""}},
+		{Name: "anon-value", Driver: "local", Labels: map[string]string{anonKey: "true"}},
+		{Name: "cluster-data", Driver: "csi-plugin"},
 		{Name: "in-memory", Driver: "local", Options: map[string]string{"type": "tmpfs", "device": "tmpfs"}},
 		{Name: "in-ramfs", Driver: "local", Options: map[string]string{"type": "ramfs", "device": "ramfs"}},
 		{Name: "on-a-share", Driver: "local", Options: map[string]string{"type": "nfs", "device": ":/srv/tierplan"}},
@@ -42,8 +42,14 @@ func TestDataMount(t *testing.T) {
 	volume := func(name, destination string, anonymous bool) dataMount {
 		return dataMount{
 			Kind: mountVolume, Name: name, Source: rootPath + name + "/_data", Destination: destination,
-			Anonymous: anonymous, AnonymousKnown: true,
+			Anonymous: anonymous, AnonymousKnown: true, Plain: true, LocalKnown: true,
 		}
+	}
+	// elsewhere is a volume that is not the node's own.
+	elsewhere := func(name, destination string) dataMount {
+		d := volume(name, destination, false)
+		d.Plain, d.NotLocal = false, true
+		return d
 	}
 	for _, tc := range []struct {
 		name, dataDir string
@@ -57,13 +63,13 @@ func TestDataMount(t *testing.T) {
 			volume("anon-value", "/data", true)},
 		{"a cluster volume", "/data",
 			documentWith(nil, container.MountPoint{Type: mount.TypeCluster, Name: "cluster-data", Source: rootPath + "cluster-data/_data", Destination: "/data"}),
-			volume("cluster-data", "/data", false)},
+			elsewhere("cluster-data", "/data")},
 		{inMemory, "/data", documentWith(nil, volumeAt("in-memory", "/data")),
 			dataMount{Kind: mountTmpfs, Destination: "/data"}},
 		{"a local volume that is a ramfs", "/data", documentWith(nil, volumeAt("in-ramfs", "/data")),
 			dataMount{Kind: mountTmpfs, Destination: "/data"}},
 		{"a local volume on a share", "/data", documentWith(nil, volumeAt("on-a-share", "/data")),
-			volume("on-a-share", "/data", false)},
+			elsewhere("on-a-share", "/data")},
 		{"a bind mount", "/data", documentWith(nil, bindAt("/srv/tierplan", "/data")),
 			dataMount{Kind: mountBind, Source: "/srv/tierplan", Destination: "/data"}},
 		{"a volume above the data directory", "/data/tierplan",

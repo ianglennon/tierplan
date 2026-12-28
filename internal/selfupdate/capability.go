@@ -44,7 +44,7 @@ const (
 // CapabilityCodes are all the codes, in the order in which reasons are given.
 var CapabilityCodes = []CapabilityCode{
 	CodeUnmanaged, CodeSwarmWorker, CodeSwarmReplicas, CodeSwarmNotPinned, CodeOtherUser, CodeAutoRemove,
-	CodeDataNotMounted, CodeDataTmpfs, CodeDataAnonymous,
+	CodeDataNotMounted, CodeDataTmpfs, CodeDataAnonymous, CodeDataNotLocal,
 }
 
 // CapabilityReason is one reason, with the values its sentence needs. A value the code does not use is empty.
@@ -118,6 +118,8 @@ func capabilityOf(in Install, f capabilityFacts) Capability {
 	case SwarmStack, SwarmService:
 		c.judgeService(in, f)
 		c.judgeContainer(in, f)
+		// Last, as its reason is the last of CapabilityCodes.
+		c.judgeServiceData(f)
 	case Compose, DockerRun:
 		c.judgeContainer(in, f)
 	}
@@ -160,6 +162,20 @@ func (c *Capability) judgeService(in Install, f capabilityFacts) {
 		}
 	default:
 		c.Partial = true
+	}
+}
+
+// judgeServiceData is the rule of a swarm service's data: it has to stay on one node, which a volume of the node and a
+// bind mount do (D-12). Compose and docker run start on the host they are on, so they are not asked.
+func (c *Capability) judgeServiceData(f capabilityFacts) {
+	if f.data.Kind != mountVolume {
+		return
+	}
+	switch {
+	case !f.data.LocalKnown:
+		c.Partial = true
+	case f.data.NotLocal:
+		c.add(CapabilityReason{Code: CodeDataNotLocal, Dir: f.dataDir})
 	}
 }
 
