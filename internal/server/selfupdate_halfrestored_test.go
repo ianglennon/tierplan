@@ -167,6 +167,20 @@ func TestServerRefusesHalfRestoredData(t *testing.T) {
 		}
 	}
 
+	// A putting back that was given up leaves the files as they were at that moment.
+	t.Run("after a putting back that failed", func(t *testing.T) {
+		dir := updatedDir(t, fake, false)
+		putBack(t, dir, "remove the restored database")
+		writeResult(t, exchange.Open(dir), helperResult(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonRestoreFailed))
+		before := tree(t, dir)
+		if err := buildErr(t, dir, fake); !errors.Is(err, exchange.ErrHalfRestored) {
+			t.Errorf("Build = %v, want the refusal", err)
+		}
+		if got := tree(t, dir); !maps.Equal(got, before) {
+			t.Errorf("the refused start changed the data directory:\nbefore %v\nafter  %v", before, got)
+		}
+	})
+
 	// The lock is not asked for: the refusal is the same while another holds it.
 	t.Run("before the lock", func(t *testing.T) {
 		dir := updatedDir(t, fake, false)
@@ -205,9 +219,11 @@ func TestServerStartsBesideAnUpdateFolder(t *testing.T) {
 			writeResult(t, exchange.Open(dir), helperResult(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited))
 			return dir
 		}},
-		{"a result of the update", func(t *testing.T) string {
+		// As docs/upgrade.md has it: the plan is set aside, and the journal and the result stay.
+		{"data put back by hand", func(t *testing.T) string {
 			dir, f := half(t)
 			writeResult(t, f, helperResult(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonRestoreFailed))
+			check(t, os.Rename(f.Path(selfupdatewire.PlanFile), f.Path(selfupdatewire.PlanFile)+".ended"))
 			return dir
 		}},
 		{"an old update folder", func(t *testing.T) string {

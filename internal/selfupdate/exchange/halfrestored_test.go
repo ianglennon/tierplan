@@ -104,13 +104,35 @@ func TestRefuseHalfRestored(t *testing.T) {
 		{"a result of another update", func(h *halfFolder) { h.result("another", selfupdatewire.OutcomeRolledBack) }, oldVersion, true},
 		{"a result that cannot be read", func(h *halfFolder) { h.write(h.in(selfupdatewire.ResultFile)) }, oldVersion, true},
 		{"a plan that cannot be read", func(h *halfFolder) { h.write(h.in(selfupdatewire.PlanFile)) }, oldVersion, true},
-		{"no plan", func(h *halfFolder) { h.remove(h.in(selfupdatewire.PlanFile)) }, oldVersion, true},
+		{"a failed result of this update", func(h *halfFolder) { h.result(halfID, selfupdatewire.OutcomeFailed) }, oldVersion, true},
+		{"a failed result of this update, for the new server", func(h *halfFolder) { h.result(halfID, selfupdatewire.OutcomeFailed) }, newVersion, true},
 		// The files are moved and only the mark is missing: the data is whole, and it is the old server's.
 		{"all moved, for the old server", moved, oldVersion, false},
 		{"all moved, for the new server", moved, newVersion, true},
 
 		{"a result of this update", func(h *halfFolder) { h.result(halfID, selfupdatewire.OutcomeRolledBack) }, oldVersion, false},
-		{"a failed result of this update", func(h *halfFolder) { h.result(halfID, selfupdatewire.OutcomeFailed) }, newVersion, false},
+		{"a failed result of this update, all moved, for the old server", func(h *halfFolder) {
+			moved(h)
+			h.result(halfID, selfupdatewire.OutcomeFailed)
+		}, oldVersion, false},
+		{"a failed result, and the data is recorded as put back", func(h *halfFolder) {
+			h.journal(halfID, backup.MarkerRolledBack)
+			h.result(halfID, selfupdatewire.OutcomeFailed)
+		}, newVersion, false},
+		{"a failed result, and nothing was put back", func(h *halfFolder) {
+			h.journal(halfID, "")
+			h.result(halfID, selfupdatewire.OutcomeFailed)
+		}, newVersion, false},
+		// The guide's way back by hand copies the snapshot and sets the plan aside, and nothing else.
+		{"put back by hand without a result", func(h *halfFolder) {
+			h.write(selfupdatewire.DatabaseFile)
+			h.remove(h.in(selfupdatewire.PlanFile))
+		}, oldVersion, false},
+		{"put back by hand after a failed result", func(h *halfFolder) {
+			h.write(selfupdatewire.DatabaseFile)
+			h.result(halfID, selfupdatewire.OutcomeFailed)
+			h.remove(h.in(selfupdatewire.PlanFile))
+		}, oldVersion, false},
 		{"the data is recorded as put back", func(h *halfFolder) { h.journal(halfID, backup.MarkerRolledBack) }, newVersion, false},
 		{"nothing is being put back", func(h *halfFolder) { h.journal(halfID, "") }, newVersion, false},
 		{"the plan of another update", func(h *halfFolder) { h.plan(selfupdatewire.Plan{UpdateID: "another", Snapshot: halfSnap}) }, oldVersion, false},

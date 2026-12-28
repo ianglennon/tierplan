@@ -44,19 +44,24 @@ var ErrHalfRestored = errors.New("TierPlan does not start: an update was putting
 // remove again with what was written to it. It only reads, so a server asks it before it touches anything. It returns
 // nil or an error that wraps ErrHalfRestored and says what to do.
 //
-// Only a journal that says rolling_back and no result of that update make it refuse. A journal that cannot be read, a
-// result of that update, and the plan of another one do not. Neither does the state in which every file is moved and
-// only the record of it is missing, for the version the update came from, which is what the helper starts then.
+// Only a journal that says rolling_back makes it refuse, and a result of that update lifts it, but for one that says
+// that the update failed: with the files half moved that is a putting back which was given up. A journal that cannot be
+// read does not refuse, nor does the plan of another update, nor a plan that is not there: setting it aside is how a
+// person who has put the data back by hand says so, in docs/upgrade.md. Neither does the state in which every file is
+// moved and only the record of it is missing, for the version the update came from, which is what the helper starts then.
 func RefuseHalfRestored(dataDir, version string) error {
 	f := Open(dataDir)
 	journal, there, err := f.ReadJournal()
 	if err != nil || !there || journal.RestoreState != backup.MarkerRollingBack {
 		return nil
 	}
-	if res, there, err := f.ReadResult(); err == nil && there && res.UpdateID == journal.UpdateID {
+	if res, there, err := f.ReadResult(); err == nil && there && res.UpdateID == journal.UpdateID && res.Outcome != selfupdatewire.OutcomeFailed {
 		return nil
 	}
 	plan, planned, err := f.ReadPlan()
+	if err == nil && !planned {
+		return nil
+	}
 	planned = planned && err == nil
 	if planned && plan.UpdateID != journal.UpdateID {
 		return nil
