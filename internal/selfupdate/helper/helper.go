@@ -120,6 +120,9 @@ type run struct {
 	// on a new task, without that, and swarmUpdate the state of the service's update that was last logged.
 	serviceSpec swarm.ServiceSpec
 	taskError   string
+	// final says that a swarm service's update is final, so that the new image with the owner's update settings is a
+	// place of it.
+	final       bool
 	swarmUpdate string
 	// unheard says that this run took up an update and has not heard from the engine yet (sign).
 	unheard atomic.Bool

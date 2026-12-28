@@ -32,6 +32,21 @@ func ownsThem(s *selfupdatewire.UpdateSettings) func(serviceSetup) {
 	}
 }
 
+// askedOld says that the old server's health command has been run: since the last write of the service a command was
+// started.
+func (s *serviceScene) askedOld() bool {
+	asked := false
+	for _, w := range s.writes() {
+		switch {
+		case strings.Contains(w, "/services/"+svcID+"/update"):
+			asked = false
+		case strings.Contains(w, "/exec"):
+			asked = true
+		}
+	}
+	return asked
+}
+
 // previousImage is the image a docker service rollback would start.
 func (s *serviceScene) previousImage() string {
 	s.t.Helper()
@@ -108,7 +123,9 @@ func TestServiceSettingsBack(t *testing.T) {
 				if got := s.previousImage(); got != image {
 					t.Errorf("a rollback would start %s, want %s", got, image)
 				}
-				if got := len(s.started()); got != servers {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if got := s.starts; got != servers {
 					t.Errorf("%d servers were started, want %d: the write of the settings starts none", got, servers)
 				}
 				if w := s.writes(); w[len(w)-1] != removeOwn {
@@ -264,7 +281,9 @@ func TestServiceSettingsForeign(t *testing.T) {
 		// The last look at the old server's service has passed, and the write of the settings has not gone out.
 		"after a rollback": {
 			back: true, outcome: selfupdatewire.OutcomeRolledBack, reason: selfupdatewire.ReasonExited, change: aLabel,
-			now: func(s *serviceScene) bool { return s.journal().Step == selfupdatewire.StepOldWatched },
+			now: func(s *serviceScene) bool {
+				return s.journal().Step == selfupdatewire.StepOldWatched && s.askedOld()
+			},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -302,7 +321,7 @@ func TestServiceSettingsForeign(t *testing.T) {
 		s := newServiceScene(t, exits)
 		done := false
 		s.beforeLook = func() {
-			if !done && s.journal().Step == selfupdatewire.StepOldStarted && s.helperWrites() == 3 {
+			if !done && s.journal().Step == selfupdatewire.StepOldWatched && !s.askedOld() {
 				done = true
 				s.elsewise(anotherImage)
 			}

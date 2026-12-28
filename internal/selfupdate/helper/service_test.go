@@ -486,7 +486,8 @@ func TestServiceNoLeader(t *testing.T) {
 		s.fake.LoseQuorum()
 		outage(s, func() bool { return true }, 4*time.Minute)
 		s.updated()
-		if n, got := s.helperWrites(), s.elapsed(sceneStart); n != 1 || got < 4*time.Minute {
+		// The switch and, after the result, the owner's update settings.
+		if n, got := s.helperWrites(), s.elapsed(sceneStart); n != 2 || got < 4*time.Minute {
 			t.Errorf("%d writes, done after %s", n, got)
 		}
 	})

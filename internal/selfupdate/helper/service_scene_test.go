@@ -49,6 +49,8 @@ type serviceScene struct {
 	// health is how the health command ends, and newHealth how it ends in a container of the new image when that is
 	// not as in the others.
 	health, newHealth int
+	// starts is how many containers of the service swarm has started, of either image.
+	starts int
 	// silent says that the new server never says that it is ready.
 	silent bool
 	// after, when set, is Options.After of the runs.
@@ -119,6 +121,9 @@ func newServiceScene(t *testing.T, alter func(serviceSetup)) *serviceScene {
 		alter(serviceSetup{cfg: &cfg, spec: spec, plan: &s.plan, options: &options})
 	}
 	options.OnStart = func(c dockertest.ServiceContainer) {
+		s.mu.Lock()
+		s.starts++
+		s.mu.Unlock()
 		if c.Image != newPinned {
 			return
 		}

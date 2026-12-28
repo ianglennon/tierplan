@@ -44,6 +44,9 @@ const (
 	atBack
 	// atRestored is that with the owner's update settings again.
 	atRestored
+	// atKept is the new image with the owner's update settings again. It is a place only once the update is final:
+	// before that, somebody else has written it.
+	atKept
 )
 
 // is says whether the spec is at the place w.
@@ -78,6 +81,7 @@ func (r *run) placeOf(spec json.RawMessage) places {
 		atEmptied:  image == r.plan.To.Image && switching && replicas == 0,
 		atBack:     back && switching,
 		atRestored: back && owners,
+		atKept:     r.final && image == r.plan.To.Image && owners && replicas == svc.Replicas,
 	} {
 		if there {
 			at |= w
@@ -221,12 +225,19 @@ func (r *run) watchTask(ctx context.Context) (*Verdict, error) {
 	return r.Observe(ctx, id)
 }
 
-// writeSpec brings the service to the place to: it looks first, and where the service is not there yet it patches the
-// spec it has just read and sends that against the version it was read at. It is the one function of the helper that
-// writes a service (D-35). A spec that has moved on is looked at again and, at another spec than one of the update's, is
+// writeSpec brings the service to the place to, unless a look shows it there already.
+func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessage) (json.RawMessage, error)) (sent bool, err error) {
+	return r.writeSpecUntil(ctx, to, func(_ serviceNow, at places) bool { return at.is(to) }, patch)
+}
+
+// writeSpecUntil brings the service to the place to: it looks first, and until made says that the write is made it
+// patches the spec it has just read and sends that against the version it was read at. It is the one function of the
+// helper that writes a service (D-35). A spec that has moved on is looked at again and, at another spec than one of the update's, is
 // left alone. A swarm that does not answer is waited out. sent says that a write went out that the engine did not
 // refuse, so that the service may have been changed.
-func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessage) (json.RawMessage, error)) (sent bool, err error) {
+func (r *run) writeSpecUntil(ctx context.Context, to places, made func(serviceNow, places) bool,
+	patch func(json.RawMessage) (json.RawMessage, error),
+) (sent bool, err error) {
 	var gone time.Time
 	taken := false
 	for tries := 0; ; {
@@ -234,7 +245,7 @@ func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessa
 		switch {
 		case err != nil:
 			return sent, err
-		case at.is(to):
+		case made(now, at):
 			return sent, nil
 		case taken:
 			return sent, fmt.Errorf("%w: it is not as the helper wrote it", errForeign)

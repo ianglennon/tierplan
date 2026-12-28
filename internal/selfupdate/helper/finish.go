@@ -17,8 +17,8 @@ import (
 
 // The end of an update. The result updated is the one moment that makes it final (D-34): it is written before anything
 // is removed, and from then on the helper never goes back, whatever fails and however often it is started again. What is
-// left then is tidying: the old container goes, without its volumes, the older snapshots go, and last the helper's own
-// container. The old image stays (D-38).
+// left then is tidying: the old container goes, without its volumes, or a service gets its update settings back; the
+// older snapshots go, and last the helper's own container. The old image stays (D-38).
 
 // tidyTries is how often each thing that is left is tried.
 const tidyTries = 5
@@ -52,14 +52,19 @@ func (r *run) makeFinal(ctx context.Context) error {
 // every case the helper's own container. What cannot be removed is logged and stays; the update is as final as before.
 func (r *run) finish(ctx context.Context, updated bool) error {
 	if updated {
-		// A service has no old container to remove: swarm removes that of the old task.
+		// A service has no old container to remove: swarm removes that of the old task. What is left of it instead are
+		// the update settings the switch wrote.
+		var err error
 		if r.plan.Server.Service == nil {
-			if err := r.removeOld(ctx); err != nil {
-				return err
-			}
+			err = r.removeOld(ctx)
+		} else {
+			err = r.settingsBack(ctx, true)
+		}
+		if err != nil {
+			return err
 		}
 		dataDir := r.dataDir()
-		err := r.tidy(ctx, "the update worked, but older snapshots could not be removed", func(ctx context.Context) error {
+		err = r.tidy(ctx, "the update worked, but older snapshots could not be removed", func(ctx context.Context) error {
 			return r.change(ctx, callTimeout, func(context.Context) error {
 				return backup.PrunePreUpdate(dataDir, backup.KeepPreUpdate, r.plan.Snapshot)
 			})

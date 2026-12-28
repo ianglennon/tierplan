@@ -372,6 +372,17 @@ func (r *run) serviceBringBack(ctx context.Context, f failure, res selfupdatewir
 			return r.leftToUser(ctx, res, f.reason, true, errForeign)
 		}
 	}
+	// The owner's update settings, now that the old server has been watched, however it did (D-08). They go before a
+	// second result, so that a helper that is stopped between the two writes them all the same.
+	var settled error
+	if started == nil {
+		settled = r.settingsBack(ctx, false)
+	} else {
+		settled = r.settingsLeft(ctx, started)
+	}
+	if settled != nil {
+		return settled
+	}
 
 	if !good {
 		r.Log.Error("the old server does not answer either; it is left as it is and nothing more is tried. "+
@@ -400,6 +411,10 @@ func (r *run) leftToUser(ctx context.Context, res selfupdatewire.Result, reason 
 		}
 	}
 	if err := r.secondResult(ctx, selfupdatewire.ReasonStateChanged); err != nil {
+		return err
+	}
+	// The update settings are not written into a spec of somebody else's.
+	if err := r.setFlag(ctx); err != nil {
 		return err
 	}
 	return errors.Join(fmt.Errorf("the update was rolled back: %w", cause), r.removeSelf(ctx))
