@@ -283,7 +283,8 @@ test-int: agent-image agent-release-images ingress-image keepalived-image scanne
 # of 3 managers and 1 worker, for the engine TIERPLAN_TEST_ENGINE names (default
 # 29). Needs Docker it can reach, with buildx for the agent image; the virtual IP
 # case (Phase 26) also needs the ingress and keepalived images, so they are built
-# first and the case loads them into the nodes. Only the
+# first and the case loads them into the nodes. The tests of TierPlan's update
+# of itself need the server images of self-update-test-images. Only the
 # swarm-tagged package (internal/agents) runs, derived like test-int's list. The
 # suite took 3565 s on the dev host (TestSwarmShared 2138 s of it) and 62 to 78
 # minutes per CI leg, so CI runs it as shards (Phase 47). SWARM_SHARD picks one
@@ -319,7 +320,7 @@ endif
 SWARM_JSON := swarm-$(SWARM_SHARD).json
 SWARM_SHARD_FLAG := '$(SWARM_FLAGS)'
 endif
-test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image
+test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image self-update-test-images
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
 	echo "test-swarm: shard $(if $(SWARM_SHARD),$(SWARM_SHARD),all): $$pkgs"; \
@@ -948,11 +949,11 @@ self-update-reboot: web web-sbom
 	build schema v0.5.1 selfupdatetest exit; \
 	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run scripts/self-update-reboot.sh
 
-# The images that TestServerSelfUpdate (internal/agents, tag swarm) updates between: the old server
-# (v0.5.0), the new one (v0.5.1) and one whose new server ends after its migration (v0.5.2), all builds
-# of this tree with the tag selfupdatetest under fixed local tags. The runs use the API only, so no
-# pnpm is needed: web/dist is taken as it is, and the list of the web packages is an empty one. Not a
-# prerequisite of test-swarm yet (plan 53-14).
+# The images that TestServerSelfUpdate and TestServerSelfUpdateCompose (internal/agents, tag swarm)
+# update between, a prerequisite of test-swarm: the old server (v0.5.0), the new one (v0.5.1) and one
+# whose new server ends after its migration (v0.5.2), all builds of this tree with the tag
+# selfupdatetest under fixed local tags. The runs use the API only, so no pnpm is needed: web/dist is
+# taken as it is, and the list of the web packages is an empty one.
 SELF_UPDATE_TEST_DIST := .devdata/dist-selfupdate-test
 self-update-test-images:
 	@set -e; dist=$(SELF_UPDATE_TEST_DIST); \

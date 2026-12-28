@@ -5,32 +5,23 @@
 
 package agents_test
 
-// The update of TierPlan's own server on a real swarm (Phase 53). The server is the stack of the install guide on a
-// throwaway swarm of one node, and everything is done as a person does it: the setup, the sign-in, the download and the
-// start go over the API. In the node, and only there, a registry answers as ghcr.io with the images of
-// `make self-update-test-images`, and the server takes its releases from a file, which only a build with the tag
-// selfupdatetest does. The node reaches nothing outside it. No password and no token is printed.
+// The update of TierPlan's own server on a real swarm (Phase 53), forward and back: the stack of the install guide and a
+// service made by hand, on a throwaway swarm of one node. What the two real-engine tests share is in
+// server_selfupdate_host_test.go.
+//
+// A stack is the swarm service that stands for the failing image here, and one is enough on a real engine (D-38). The
+// helper branches on the plan's service block alone, which names a service by its ID and has no field for a stack;
+// `docker service create` and `docker stack deploy` give the same kind of object, and the stack's labels stay in the raw
+// spec like every other label. So the way back of a service made by hand is the same code with the same calls. The stack
+// is taken because it has one thing more that must survive, its labels, and because the file that drifts belongs to it.
+// TestServiceBack (internal/selfupdate/helper) runs without a stack's labels, and the dev swarm run of 53-24 shows the
+// hand-made one going back.
 
 import (
-	"bytes"
-	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"fmt"
-	"io"
-	"math/big"
-	"net"
+	"maps"
 	"net/http"
-	"net/http/cookiejar"
-	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -43,403 +34,254 @@ import (
 )
 
 const (
-	selfOldImage  = "tierplan-selfupdate-test:old"
-	selfNewImage  = "tierplan-selfupdate-test:new"
-	selfRepo      = "ghcr.io/ianglennon/tierplan"
-	selfStack     = "tierplan"
-	selfService   = "tierplan_tierplan"
-	selfOldTag    = "0.5.0"
-	selfNewTag    = "0.5.1"
-	selfPublicURL = "https://localhost:7480"
-	// selfMarker is a value of the service's spec that no file of the update may hold.
-	selfMarker = "marker-of-a-value-5f1c9a"
-	// selfData is the folder of the stack's data volume on the node.
-	selfData = "/var/lib/docker/volumes/tierplan_tierplan-data/_data"
+	selfStack   = "tierplan"
+	selfService = "tierplan_tierplan"
+	selfAgent   = "tierplan-agent"
+	selfHand    = "tierplan-hand"
+	// selfData is the folder of the stack's data volume on the node, selfHandData that of the hand-made service's.
+	selfData     = "/var/lib/docker/volumes/tierplan_tierplan-data/_data"
+	selfHandData = "/var/lib/docker/volumes/hand-data/_data"
+	selfFile     = "/tierplan.yml"
 )
 
+// TestServerSelfUpdate, the four updates with the node and its images, took on the dev host without -race: 212 s on
+// Engine 29 and 240 s on Engine 24. With TestServerSelfUpdateCompose that is seven updates in 332 s and 377 s.
 func TestServerSelfUpdate(t *testing.T) {
-	host := os.Getenv("DOCKER_HOST")
-	if host == "" {
-		host = "unix:///var/run/docker.sock"
-	}
-	images := dockertest.RawClient(t, host)
-	for _, ref := range []string{selfOldImage, selfNewImage} {
-		dockertest.RequireLocalImage(testsupport.Context(t), t, images, ref, "make self-update-test-images")
-	}
-	dockertest.RequireLocalImage(testsupport.Context(t), t, images, dockertest.LocalAgentImage, "make agent-image")
-
-	t.Run("stack updated", func(t *testing.T) {
-		s := newSelfSwarm(t)
-		s.deploy()
-		s.setUp()
-		s.makeRows()
-
-		was := s.service()
-		taskBefore := s.runningTask()
-		s.startUpdate(selfNewTag)
-		s.awaitUpdated("v" + selfNewTag)
-
-		// The same service, with one task more: the image by digest on the node it was on.
-		wantImage := selfRepo + ":" + selfNewTag + "@" + s.digests[selfNewTag]
-		var is selfServiceDoc
-		testsupport.Poll(t, 2*time.Minute, "swarm to call the update of the service completed", func() (bool, string) {
-			is = s.service()
-			return is.UpdateStatus.State == "completed", is.UpdateStatus.State
-		})
-		if is.ID != was.ID {
-			t.Errorf("the service is %s, was %s", is.ID, was.ID)
-		}
-		if got := specImage(is.Spec); got != wantImage {
-			t.Errorf("the service's image is %s, want %s", got, wantImage)
-		}
-		task := s.runningTask()
-		if task.ID == taskBefore.ID || task.NodeID != taskBefore.NodeID || task.Spec.ContainerSpec.Image != wantImage {
-			t.Errorf("the running task %s on %s has %s, want a new task on %s with %s",
-				task.ID, task.NodeID, task.Spec.ContainerSpec.Image, taskBefore.NodeID, wantImage)
-		}
-
-		// One write of the image and no more: had there been a second, the spec that swarm keeps as the one before would
-		// name the new image. Swarm gives that spec without some of its fields, so only the image is compared.
-		if got, want := specImage(is.PreviousSpec), specImage(was.Spec); got != want {
-			t.Errorf("the spec before the last update names %s, want %s: the service was written more than once", got, want)
-		}
-		changed := s.service().Spec
-		template, _ := changed["TaskTemplate"].(map[string]any)
-		cs, ok := template["ContainerSpec"].(map[string]any)
-		if !ok {
-			t.Fatal("the service's spec has no container spec")
-		}
-		cs["Image"] = specImage(was.Spec)
-		if !reflect.DeepEqual(changed, was.Spec) {
-			t.Error("the spec differs from the spec before in more than the image")
-		}
-		update, _ := is.Spec["UpdateConfig"].(map[string]any)
-		if update["Order"] != "stop-first" || update["Parallelism"] != float64(1) || update["FailureAction"] != "pause" {
-			t.Errorf("update settings %v, want stop-first, 1 and pause", update)
-		}
-
-		s.checkRows()
-		testsupport.Poll(t, time.Minute, "the helper to remove itself", func() (bool, string) {
-			left := strings.TrimSpace(s.sh("docker ps -aq --filter label=tierplan.role=update-helper"))
-			return left == "", left
-		})
-		s.checkFiles(was, taskBefore.NodeID)
-	})
-}
-
-// selfSwarm is a swarm of one node with TierPlan's stack on it, and the admin's session with that TierPlan.
-type selfSwarm struct {
-	t    *testing.T
-	node *dockertest.Node
-	// digests are the registry's digests of the published images, by their tag.
-	digests map[string]string
-
-	http     *http.Client
-	password string
-	csrf     string
-	envID    string
-	updateID string
-}
-
-// newSelfSwarm makes the node with its registry and the releases of the test.
-func newSelfSwarm(t *testing.T) *selfSwarm {
-	t.Helper()
-	sw := dockertest.StartSwarm(t, "", 1, 0)
-	s := &selfSwarm{t: t, node: sw.Managers[0], digests: map[string]string{}, password: randomHex(t, 16)}
-	t.Cleanup(s.dumpOnFailure)
-	dockertest.LoadImage(t, "registry:2", s.node)
-	dockertest.LoadImage(t, selfOldImage, s.node)
-	dockertest.LoadImage(t, selfNewImage, s.node)
-	dockertest.LoadImage(t, dockertest.LocalAgentImage, s.node)
-
-	// The node and everything in it reach nothing outside: a new connection out is refused, and what comes in is
-	// still answered. What runs here can only be what the test put here.
-	s.sh("iptables -I OUTPUT -o eth0 -m conntrack --ctstate NEW -j REJECT && " +
-		"iptables -I DOCKER-USER -o eth0 -m conntrack --ctstate NEW -j REJECT")
-	s.registry()
-	s.digests[selfOldTag] = s.publish(selfOldImage, selfRepo+":"+selfOldTag)
-	s.digests[selfNewTag] = s.publish(selfNewImage, selfRepo+":"+selfNewTag)
+	requireSelfImages(t)
+	host := dockertest.StartSwarm(t, "", 1, 0).Managers[0]
+	dockertest.LoadImage(t, dockertest.LocalAgentImage, host)
+	s := newSelfHost(t, host)
 	// The agent that the old server's install command names.
 	s.publish(dockertest.LocalAgentImage, selfRepo+"-agent:"+selfOldTag)
+
+	t.Run("stack_updated", func(t *testing.T) { s.on(t).stackUpdated() })
+	t.Run("stack_failed_after_schema_change", func(t *testing.T) { s.on(t).stackFailedAfterSchemaChange() })
+	t.Run("service_updated", func(t *testing.T) { s.on(t).serviceUpdated() })
+	t.Run("engine_restart_while_watching", func(t *testing.T) { s.on(t).engineRestartWhileWatching() })
+}
+
+func (s *selfHost) stackUpdated() {
+	t := s.t
+	s.deployStack(selfNewTag)
+	s.makeSwarmRows()
+
+	was := s.service(selfService)
+	before := s.runningTask(selfService)
+	sum := s.sums(selfFile)
+	s.download(selfNewTag)
+	s.start()
+	s.wantResult(s.awaitResult(s.noneRejected(selfService)), selfupdatewire.OutcomeUpdated)
+	if last := s.awaitEnd("v" + selfNewTag); last.Outcome != "updated" || last.To != "v"+selfNewTag || !last.Service {
+		t.Errorf("the state route says %+v", last)
+	}
+
+	s.wantUpdatedService(selfService, was, before)
+	s.ranImage(selfNewTag)
+	s.checkRows()
+	s.wantPlan(was, before.NodeID)
+	s.noMarker()
+	if got := s.sums(selfFile); got != sum {
+		t.Errorf("the stack file changed: %s, was %s", got, sum)
+	}
+}
+
+// The new server applies a migration and ends. Swarm has no registry from the end of the download to the end of the
+// update, so the new task and, after it, the task of the old image both start from what the node holds (D-19).
+func (s *selfHost) stackFailedAfterSchemaChange() {
+	t := s.t
+	s.deployStack(selfBadTag)
+	s.makeSwarmRows()
+
+	was := s.service(selfService)
+	before := s.runningTask(selfService)
+	sum := s.sums(selfFile)
+	schema := s.database()
+	s.download(selfBadTag)
+	s.registryAway(s.pinned(selfBadTag))
+	s.start()
+	res := s.awaitResult(s.noneRejected(selfService))
+	s.wantResult(res, selfupdatewire.OutcomeRolledBack)
+	last := s.awaitEnd("v" + selfOldTag)
+	s.registryBack()
+	s.noneRejected(selfService)()
+	s.ranImage(selfBadTag)
+
+	s.wantRolledBack(last, selfBadTag, true)
+	s.wantRolledBackService(selfService, was, before)
+	s.checkRows()
+	s.noMarker()
+	if got := s.sums(selfFile); got != sum {
+		t.Errorf("the stack file changed: %s, was %s", got, sum)
+	}
+	s.wantDatabaseAfterStop(selfService, schema)
+}
+
+// A service made with docker service create, with everything of its owner's that the two writes of an update must leave:
+// a secret, a config, labels, a health check and update settings that start the new task first.
+func (s *selfHost) serviceUpdated() {
+	t := s.t
+	s.wipeSwarm()
 	s.releases(selfOldTag, selfNewTag)
-	return s
-}
+	s.data, s.dump = selfHandData, swarmDump(selfHand)
+	s.sh("printf made-up-by-the-test | docker secret create hand-secret - >/dev/null && " +
+		"printf a-config | docker config create hand-config - >/dev/null")
+	s.sh("docker service create --detach --name " + selfHand + " --replicas 1 --constraint node.hostname==" + s.node.Hostname +
+		" --publish published=7480,target=7480,mode=host" +
+		" --mount type=volume,source=hand-data,target=/data" +
+		" --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock" +
+		" --mount type=bind,source=/selfupdatetest,target=/selfupdatetest,readonly" +
+		" --secret hand-secret --config source=hand-config,target=/hand-config" +
+		" --label com.example.owner=me --container-label com.example.mine=yes" +
+		" --env SELF_UPDATE_TEST_MARKER=" + selfMarker +
+		" --health-interval 20s --health-timeout 7s --health-retries 4 --health-start-period 35m" +
+		" --update-order start-first --update-parallelism 2 --update-failure-action continue --update-delay 3s" +
+		" --stop-grace-period 30s " + selfRepo + ":" + selfOldTag)
+	s.connect("docker service ps --no-trunc " + selfHand)
+	s.setUp("label=com.docker.swarm.service.name=" + selfHand)
+	s.makeEnvironment("agent", "this-swarm")
 
-func randomHex(t *testing.T, n int) string {
-	t.Helper()
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(b)
-}
-
-// sh runs a command line in the node. A line names no password and no token.
-func (s *selfSwarm) sh(line string) string {
-	s.t.Helper()
-	return sh(s.t, s.node, line)
-}
-
-func (s *selfSwarm) write(path string, content []byte) {
-	s.t.Helper()
-	if err := s.node.WriteFile(execCtx(s.t, time.Minute), path, content); err != nil {
-		s.t.Fatal(err)
-	}
-}
-
-// registry starts a registry that answers as ghcr.io, which the node's hosts file already leads to the node, with a
-// certificate authority of its own that the node's engine trusts.
-func (s *selfSwarm) registry() {
-	s.t.Helper()
-	caCert, cert, key := registryCertificates(s.t)
-	s.sh("mkdir -p /certs /etc/docker/certs.d/ghcr.io /selfupdatetest && chmod 755 /selfupdatetest")
-	s.write("/etc/docker/certs.d/ghcr.io/ca.crt", caCert)
-	s.write("/certs/registry.crt", cert)
-	s.write("/certs/registry.key", key)
-	s.sh("docker run -d --name tp-registry --network host -v /certs:/certs:ro -e REGISTRY_HTTP_ADDR=127.0.0.1:443 " +
-		"-e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/registry.crt -e REGISTRY_HTTP_TLS_KEY=/certs/registry.key registry:2")
-}
-
-// registryCertificates are a certificate authority and a certificate of it for ghcr.io with its key, all in PEM.
-func registryCertificates(t *testing.T) (ca, cert, key []byte) {
-	t.Helper()
-	newKey := func() *ecdsa.PrivateKey {
-		k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
+	was := s.service(selfHand)
+	before := s.runningTask(selfHand)
+	// What the comparison below is worth depends on the spec having all of it.
+	cs := containerSpec(was.Spec)
+	for _, field := range []string{"Secrets", "Configs", "Labels", "Healthcheck"} {
+		if cs[field] == nil {
+			t.Fatalf("the service's spec has no %s", field)
 		}
-		return k
 	}
-	from, to := time.Now().Add(-time.Hour), time.Now().Add(48*time.Hour)
-	caKey, leafKey := newKey(), newKey()
-	authority := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "self-update test CA"}, NotBefore: from, NotAfter: to,
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	if owner, _ := was.Spec["Labels"].(map[string]any); owner["com.example.owner"] != "me" {
+		t.Fatalf("the service's labels are %v", was.Spec["Labels"])
 	}
-	leaf := &x509.Certificate{
-		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "ghcr.io"}, NotBefore: from, NotAfter: to,
-		DNSNames: []string{"ghcr.io"}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	if update, _ := was.Spec["UpdateConfig"].(map[string]any); update["Order"] != "start-first" {
+		t.Fatalf("the service's update settings are %v", was.Spec["UpdateConfig"])
 	}
-	caDER, err := x509.CreateCertificate(rand.Reader, authority, authority, &caKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
+
+	s.download(selfNewTag)
+	s.registryAway(s.pinned(selfNewTag))
+	s.start()
+	s.wantResult(s.awaitResult(s.noneRejected(selfHand)), selfupdatewire.OutcomeUpdated)
+	last := s.awaitEnd("v" + selfNewTag)
+	s.registryBack()
+	if last.Outcome != "updated" || last.To != "v"+selfNewTag || !last.Service || last.SettingsNotRestored {
+		t.Errorf("the state route says %+v", last)
 	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, authority, &leafKey.PublicKey, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(leafKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := func(kind string, der []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}) }
-	return block("CERTIFICATE", caDER), block("CERTIFICATE", leafDER), block("EC PRIVATE KEY", keyDER)
+	s.noneRejected(selfHand)()
+	s.ranImage(selfNewTag)
+
+	s.wantUpdatedService(selfHand, was, before)
+	s.hasEnvironment("this-swarm")
+	s.noMarker()
 }
 
-var pushedDigest = regexp.MustCompile(`digest: (sha256:[0-9a-f]{64})`)
+// The engine is stopped while the helper watches the new server, and started again. That ends the new server's task, so
+// the update is usually rolled back (D-29); a watch that had passed by then ends as updated. Either way the data is right.
+func (s *selfHost) engineRestartWhileWatching() {
+	t := s.t
+	s.deployStack(selfNewTag)
+	s.makeEnvironment("agent", "this-swarm")
 
-// publish pushes the loaded image ref to the registry under name, removes it from the node, which then has it from the
-// registry only, and returns the registry's digest of it.
-func (s *selfSwarm) publish(ref, name string) string {
-	s.t.Helper()
-	s.sh("docker tag " + ref + " " + name)
-	// The registry may not listen yet.
-	var out string
-	testsupport.Poll(s.t, 2*time.Minute, "the registry to take "+name, func() (bool, string) {
-		var err error
-		out, err = s.node.Sh(execCtx(s.t, 3*time.Minute), "docker push "+name)
-		return err == nil, out
+	was := s.service(selfService)
+	before := s.runningTask(selfService)
+	sum := s.sums(selfFile)
+	schema := s.database()
+	s.download(selfNewTag)
+	s.start()
+	testsupport.Poll(t, 5*time.Minute, "the new server to be watched", func() (bool, string) {
+		j := s.journal()
+		return j.Step == selfupdatewire.StepObserving && j.NewContainerID != "", string(j.Step)
 	})
-	found := pushedDigest.FindStringSubmatch(out)
-	if found == nil {
-		s.t.Fatalf("no digest in the output of the push of %s:\n%s", name, out)
+	if res, there := s.result(); there {
+		t.Fatalf("the update had ended as %s before the engine was stopped", res.Outcome)
 	}
-	s.sh("docker rmi " + name + " " + ref)
-	return found[1]
+	if err := dockertest.StopNode(execCtx(t, 3*time.Minute), s.node); err != nil {
+		t.Fatal(err)
+	}
+	if err := dockertest.StartNode(execCtx(t, 3*time.Minute), s.node); err != nil {
+		t.Fatal(err)
+	}
+	s.cutOff()
+	s.registryBack()
+	s.followHelper()
+
+	res := s.awaitResult(nil)
+	t.Logf("after the restart of the engine the update ended as %s (%s)", res.Outcome, res.Reason)
+	switch res.Outcome {
+	case selfupdatewire.OutcomeUpdated:
+		s.awaitEnd("v" + selfNewTag)
+		s.wantUpdatedService(selfService, was, before)
+	case selfupdatewire.OutcomeRolledBack:
+		last := s.awaitEnd("v" + selfOldTag)
+		if last.Outcome != "rolled_back" || !last.DataRestored || last.SettingsNotRestored {
+			t.Errorf("the state route says %+v", last)
+		}
+		s.wantRolledBackService(selfService, was, before)
+	default:
+		t.Fatalf("the update ended as %s at %s (%s)", res.Outcome, res.Step, res.Reason)
+	}
+	s.hasEnvironment("this-swarm")
+	if got := s.sums(selfFile); got != sum {
+		t.Errorf("the stack file changed: %s, was %s", got, sum)
+	}
+	s.wantDatabaseAfterStop(selfService, schema)
 }
 
-// releases writes the file of releases that the server reads: the pushed digest of the server image of each tag, and
-// made-up ones for the three other images, which nothing pulls.
-func (s *selfSwarm) releases(tags ...string) {
-	s.t.Helper()
-	list := map[string]map[string]string{}
-	add := func(repo, tag, digest string) {
-		if list[repo] == nil {
-			list[repo] = map[string]string{}
-		}
-		list[repo][tag] = digest
+// swarmDump are the lines that say why a case on a swarm failed, for the service named.
+func swarmDump(service string) []string {
+	return []string{
+		"docker service ps --no-trunc " + service,
+		"docker service logs --tail 120 " + service + " 2>&1 | grep -viE 'token|password'",
+		"docker service logs --tail 20 " + selfAgent + " 2>&1 | grep -viE 'token|password'",
 	}
-	for _, tag := range tags {
-		add(selfRepo, tag, s.digests[tag])
-		for _, component := range []string{"agent", "ingress", "keepalived"} {
-			sum := sha256.Sum256([]byte(component + " " + tag))
-			add(selfRepo+"-"+component, tag, "sha256:"+hex.EncodeToString(sum[:]))
-		}
-	}
-	raw, err := json.Marshal(list)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.write("/selfupdatetest/releases.json", raw)
-	s.sh("chmod 644 /selfupdatetest/releases.json")
 }
 
-// stackFile is the stack file of the install guide, for the node named, with the old release, the test's releases
-// mounted and a variable whose value no file of an update may hold.
-func (s *selfSwarm) stackFile() []byte {
+// wipeSwarm removes what an earlier case left: every service, and with them their containers, the stack's network, the
+// data, the secret and the config. The registry and its images stay.
+func (s *selfHost) wipeSwarm() {
 	s.t.Helper()
-	guide, err := os.ReadFile("../../docs/install-in-swarm.md")
-	if err != nil {
-		s.t.Fatal(err)
+	s.sh("docker stack rm " + selfStack + " >/dev/null 2>&1; docker service rm " + selfAgent + " " + selfHand + " >/dev/null 2>&1; true")
+	testsupport.Poll(s.t, 3*time.Minute, "the services of the case before to be gone", func() (bool, string) {
+		left := strings.TrimSpace(s.sh("docker ps -a --filter label=com.docker.swarm.service.id --format '{{.Names}}'; " +
+			"docker network ls -q --filter label=com.docker.stack.namespace=" + selfStack))
+		return left == "", left
+	})
+	s.sh("docker ps -aq --filter label=tierplan.role=update-helper | xargs -r docker rm -f >/dev/null; " +
+		"docker volume prune -af >/dev/null; docker secret rm hand-secret >/dev/null 2>&1; docker config rm hand-config >/dev/null 2>&1; " +
+		"pkill -f '[d]ocker logs -f'; pkill -f '[d]ocker events'; rm -f /helper.log /started.log; true")
+	if left := strings.TrimSpace(s.sh("docker volume ls -q | grep -E 'tierplan|hand-data' || true")); left != "" {
+		s.t.Fatalf("volumes of the case before are left: %s", left)
 	}
-	_, after, ok := strings.Cut(string(guide), "## The stack file")
-	_, after, ok2 := strings.Cut(after, "```yaml\n")
-	file, _, ok3 := strings.Cut(after, "```")
-	if !ok || !ok2 || !ok3 {
-		s.t.Fatal("the install guide has no stack file where it was")
-	}
-	replace := func(pattern, with string) {
-		re := regexp.MustCompile(pattern)
-		if !re.MatchString(file) {
-			s.t.Fatalf("the guide's stack file has no %s:\n%s", pattern, file)
-		}
-		file = re.ReplaceAllString(file, with)
-	}
-	replace(`image: ghcr\.io/ianglennon/tierplan:\S+`, "image: "+selfRepo+":"+selfOldTag+
+}
+
+// deployStack deploys the stack anew with the old release, with the release of tag on offer, and finishes the setup.
+func (s *selfHost) deployStack(tag string) {
+	s.t.Helper()
+	s.wipeSwarm()
+	s.releases(selfOldTag, tag)
+	s.data, s.dump = selfData, swarmDump(selfService)
+	s.write(selfFile, s.stackFile())
+	s.sh("docker stack deploy -c " + selfFile + " " + selfStack)
+	s.connect("docker service ps --no-trunc " + selfService)
+	s.setUp("label=com.docker.swarm.service.name=" + selfService)
+}
+
+// stackFile is the stack file of the install guide, for this node, with the old release, the test's releases mounted, a
+// variable whose value no file of an update may hold, and update settings of the owner's that differ from those of the
+// switch, so that it shows that they come back.
+func (s *selfHost) stackFile() []byte {
+	s.t.Helper()
+	file := s.guideBlock("../../docs/install-in-swarm.md", "## The stack file")
+	file = s.replaced(file, `image: ghcr\.io/ianglennon/tierplan:\S+`, "image: "+selfRepo+":"+selfOldTag+
 		"\n    environment:\n      - SELF_UPDATE_TEST_MARKER="+selfMarker)
-	replace(`- /var/run/docker\.sock:/var/run/docker\.sock\n`,
+	file = s.replaced(file, `- /var/run/docker\.sock:/var/run/docker\.sock\n`,
 		"- /var/run/docker.sock:/var/run/docker.sock\n      - /selfupdatetest:/selfupdatetest:ro\n")
-	replace(`NODE-HOSTNAME`, s.node.Hostname)
+	file = s.replaced(file, `parallelism: 1\n`, "parallelism: 2\n        failure_action: rollback\n")
+	file = s.replaced(file, `NODE-HOSTNAME`, s.node.Hostname)
 	return []byte(file)
 }
 
-// deploy deploys the stack and waits for its server, whose own certificate is from then on the one thing the client
-// trusts.
-func (s *selfSwarm) deploy() {
-	s.t.Helper()
-	s.write("/tierplan.yml", s.stackFile())
-	s.sh("docker stack deploy -c /tierplan.yml " + selfStack)
-
-	var certificate string
-	testsupport.Poll(s.t, 3*time.Minute, "the server to have made its certificate", func() (bool, string) {
-		out, err := s.node.Sh(execCtx(s.t, time.Minute), "cat "+selfData+"/tls/server.crt")
-		certificate = out
-		if err != nil {
-			state, _ := s.node.Sh(execCtx(s.t, time.Minute), "docker service ps --no-trunc "+selfService)
-			return false, state
-		}
-		return strings.Contains(out, "END CERTIFICATE"), out
-	})
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM([]byte(certificate)) {
-		s.t.Fatal("the server's certificate cannot be read")
-	}
-	var dialer net.Dialer
-	s.http = &http.Client{
-		Timeout: time.Minute,
-		Transport: &http.Transport{
-			// The name of the server's certificate is localhost; the connection goes to the node's published port.
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				return dialer.DialContext(ctx, network, net.JoinHostPort(s.node.IP, "7480"))
-			},
-			TLSClientConfig:   &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-			DisableKeepAlives: true,
-		},
-	}
-	testsupport.Poll(s.t, 3*time.Minute, "the server to answer", func() (bool, string) {
-		code, _, body := s.api(http.MethodGet, "/api/version", nil)
-		return code == http.StatusOK, string(body)
-	})
-}
-
-// api sends one request of the session. A request that got no answer has the code 0 and says why in the body.
-func (s *selfSwarm) api(method, path string, body any) (code int, header http.Header, answer []byte) {
-	s.t.Helper()
-	var send io.Reader
-	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			s.t.Fatal(err)
-		}
-		send = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(s.t.Context(), method, selfPublicURL+path, send)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	req.Header.Set("Origin", selfPublicURL)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if s.csrf != "" {
-		req.Header.Set("X-CSRF-Token", s.csrf)
-	}
-	res, err := s.http.Do(req)
-	if err != nil {
-		return 0, nil, []byte(err.Error())
-	}
-	defer func() { _ = res.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return 0, nil, []byte(err.Error())
-	}
-	return res.StatusCode, res.Header, raw
-}
-
-// call sends a request that has to get the status want, and reads its answer into out.
-func (s *selfSwarm) call(method, path string, body any, want int, out any) {
-	s.t.Helper()
-	code, _, answer := s.api(method, path, body)
-	if code != want {
-		s.t.Fatalf("%s %s: status %d, want %d: %s", method, path, code, want, problemOf(answer))
-	}
-	if out != nil {
-		if err := json.Unmarshal(answer, out); err != nil {
-			s.t.Fatalf("%s %s: %v", method, path, err)
-		}
-	}
-}
-
-// problemOf is what an answer says went wrong. An answer of another kind is not printed: it may hold a token.
-func problemOf(answer []byte) string {
-	var problem struct{ Type, Title, Detail string }
-	if json.Unmarshal(answer, &problem) != nil || problem.Title == "" {
-		return fmt.Sprintf("(%d bytes)", len(answer))
-	}
-	return problem.Type + " " + problem.Title + " " + problem.Detail
-}
-
-// signIn begins a session of its own: a sign-in that carries the cookie of one that is there needs its CSRF token.
-func (s *selfSwarm) signIn() {
-	s.t.Helper()
-	jar, err := cookiejar.New(nil)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	s.http.Jar, s.csrf = jar, ""
-	var session struct {
-		CSRF string `json:"csrfToken"`
-	}
-	s.call(http.MethodPost, "/api/auth/login", map[string]string{"username": "admin", "password": s.password}, http.StatusOK, &session)
-	if session.CSRF == "" {
-		s.t.Fatal("the sign-in gave no CSRF token")
-	}
-	s.csrf = session.CSRF
-}
-
-// setUp makes the first admin with the setup token, as the guide has a person do it, and signs in.
-func (s *selfSwarm) setUp() {
-	s.t.Helper()
-	token := strings.TrimSpace(s.sh("docker exec $(docker ps -q --filter label=com.docker.swarm.service.name=" + selfService + ") tierplan setup-token"))
-	s.call(http.MethodPost, "/api/setup/complete", map[string]string{
-		"token": token, "username": "admin", "password": s.password, "instanceName": "Self-update swarm", "publicUrl": selfPublicURL,
-	}, http.StatusOK, nil)
-	s.signIn()
-}
-
-// makeRows makes rows that have to outlive the update: the environment of this swarm, which is added through agents
+// makeSwarmRows makes rows that have to outlive the update: the environment of this swarm, which is added through agents
 // as the server's own host is a node of it, and a stack in it.
-func (s *selfSwarm) makeRows() {
+func (s *selfHost) makeSwarmRows() {
 	s.t.Helper()
 	var added struct {
 		ID      string `json:"id"`
@@ -463,129 +305,7 @@ func (s *selfSwarm) makeRows() {
 	if _, err := s.node.Sh(execCtx(s.t, 3*time.Minute), command); err != nil {
 		s.t.Fatal("the install command of the agent failed")
 	}
-	stack := map[string]string{"name": "kept-stack", "compose": "services:\n  web:\n    image: nginx:alpine\n"}
-	testsupport.Poll(s.t, 3*time.Minute, "the swarm's agent to connect and the stack to be saved", func() (bool, string) {
-		code, _, answer := s.api(http.MethodPost, "/api/env/"+s.envID+"/stacks", stack)
-		return code == http.StatusCreated, fmt.Sprintf("status %d: %s", code, problemOf(answer))
-	})
-}
-
-// checkRows signs in anew and looks for the stack that was made before the update.
-func (s *selfSwarm) checkRows() {
-	s.t.Helper()
-	s.signIn()
-	var stacks struct {
-		Items []struct {
-			Name string `json:"name"`
-		} `json:"items"`
-	}
-	var seen []string
-	testsupport.Poll(s.t, time.Minute, "the stack that was made before", func() (bool, string) {
-		s.call(http.MethodGet, "/api/env/"+s.envID+"/stacks", nil, http.StatusOK, &stacks)
-		seen = seen[:0]
-		for _, item := range stacks.Items {
-			seen = append(seen, item.Name)
-			if item.Name == "kept-stack" {
-				return true, ""
-			}
-		}
-		return false, strings.Join(seen, ", ")
-	})
-}
-
-// startUpdate downloads the release of tag and starts the update to it with the password.
-func (s *selfSwarm) startUpdate(tag string) {
-	s.t.Helper()
-	var readiness struct {
-		Target *struct {
-			Version string `json:"version"`
-		} `json:"target"`
-		Checks []struct {
-			ID     string `json:"id"`
-			State  string `json:"state"`
-			Reason string `json:"reason"`
-		} `json:"checks"`
-		Confirmation string `json:"confirmation"`
-	}
-	testsupport.Poll(s.t, 3*time.Minute, "v"+tag+" to be offered", func() (bool, string) {
-		code, _, answer := s.api(http.MethodGet, "/api/settings/update-readiness", nil)
-		if code == http.StatusOK && json.Unmarshal(answer, &readiness) == nil && readiness.Target != nil && readiness.Target.Version == "v"+tag {
-			return true, ""
-		}
-		// A check is started at most once a minute, so this answers with a refusal in between.
-		s.api(http.MethodPost, "/api/settings/releases/check", nil)
-		return false, fmt.Sprintf("status %d: %s", code, answer)
-	})
-
-	var job struct {
-		JobID string `json:"jobId"`
-	}
-	s.call(http.MethodPost, "/api/settings/self-update/download", nil, http.StatusAccepted, &job)
-	testsupport.Poll(s.t, 5*time.Minute, "the download to end", func() (bool, string) {
-		var state struct {
-			State string `json:"state"`
-		}
-		s.call(http.MethodGet, "/api/jobs/"+job.JobID, nil, http.StatusOK, &state)
-		if state.State != "running" && state.State != "done" {
-			s.t.Fatalf("the download ended as %s", state.State)
-		}
-		return state.State == "done", state.State
-	})
-
-	testsupport.Poll(s.t, 2*time.Minute, "every readiness check to pass", func() (bool, string) {
-		s.call(http.MethodGet, "/api/settings/update-readiness", nil, http.StatusOK, &readiness)
-		var not []string
-		for _, c := range readiness.Checks {
-			if c.State != "passed" {
-				not = append(not, c.ID+" "+c.State+" "+c.Reason)
-			}
-		}
-		return len(not) == 0 && readiness.Confirmation != "", strings.Join(not, ", ")
-	})
-
-	var started struct {
-		UpdateID string `json:"updateId"`
-	}
-	s.call(http.MethodPost, "/api/settings/self-update/start",
-		map[string]string{"currentPassword": s.password, "confirmation": readiness.Confirmation}, http.StatusAccepted, &started)
-	s.updateID = started.UpdateID
-	helper := "tierplan-update-helper-" + s.updateID
-	// The helper's log is followed from the moment its container is there, since it removes itself.
-	s.sh("(i=0; until docker inspect " + helper + " >/dev/null 2>&1; do i=$((i+1)); [ $i -lt 600 ] || exit 0; sleep 0.1; done; " +
-		"docker logs -f " + helper + ") >/helper.log 2>&1 </dev/null &")
-}
-
-// awaitUpdated waits until the server of version answers, holds nothing any more and says that the update worked.
-func (s *selfSwarm) awaitUpdated(version string) {
-	s.t.Helper()
-	testsupport.Poll(s.t, 8*time.Minute, "the update to "+version+" to end", func() (bool, string) {
-		// An update that ended without success does not get better.
-		var res selfupdatewire.Result
-		if raw, err := s.node.Sh(execCtx(s.t, time.Minute), "cat "+selfData+"/selfupdate/result.json"); err == nil &&
-			json.Unmarshal([]byte(raw), &res) == nil && res.UpdateID == s.updateID && res.Outcome != selfupdatewire.OutcomeUpdated {
-			s.t.Fatalf("the update ended as %s at %s (%s)", res.Outcome, res.Step, res.Reason)
-		}
-		code, header, answer := s.api(http.MethodGet, "/api/version", nil)
-		var is struct {
-			Version string `json:"version"`
-		}
-		if code != http.StatusOK || header.Get("X-TierPlan-Updating") != "" || json.Unmarshal(answer, &is) != nil || is.Version != version {
-			return false, fmt.Sprintf("status %d, held %q: %s", code, header.Get("X-TierPlan-Updating"), answer)
-		}
-		code, _, answer = s.api(http.MethodGet, "/api/settings/self-update", nil)
-		var state struct {
-			Last *struct {
-				UpdateID string `json:"updateId"`
-				Outcome  string `json:"outcome"`
-				To       string `json:"to"`
-			} `json:"last"`
-		}
-		if code != http.StatusOK || json.Unmarshal(answer, &state) != nil || state.Last == nil {
-			return false, fmt.Sprintf("status %d: %s", code, problemOf(answer))
-		}
-		return state.Last.UpdateID == s.updateID && state.Last.Outcome == "updated" && state.Last.To == version,
-			state.Last.Outcome + " to " + state.Last.To
-	})
+	s.makeStack(3 * time.Minute)
 }
 
 // selfServiceDoc is what docker service inspect says, as far as the test reads it.
@@ -593,24 +313,46 @@ type selfServiceDoc struct {
 	ID           string
 	Spec         map[string]any
 	PreviousSpec map[string]any
-	UpdateStatus struct{ State string }
 }
 
-func (s *selfSwarm) service() selfServiceDoc {
+func (s *selfHost) service(name string) selfServiceDoc {
 	s.t.Helper()
 	var docs []selfServiceDoc
-	if err := json.Unmarshal([]byte(s.sh("docker service inspect "+selfService)), &docs); err != nil || len(docs) != 1 {
+	if err := json.Unmarshal([]byte(s.sh("docker service inspect "+name)), &docs); err != nil || len(docs) != 1 {
 		s.t.Fatalf("inspect the service: %v (%d services)", err, len(docs))
 	}
 	return docs[0]
 }
 
-// specImage is the image that a service's spec names, empty for a spec that names none.
-func specImage(spec map[string]any) string {
+func containerSpec(spec map[string]any) map[string]any {
 	task, _ := spec["TaskTemplate"].(map[string]any)
 	cs, _ := task["ContainerSpec"].(map[string]any)
-	image, _ := cs["Image"].(string)
+	return cs
+}
+
+// specImage is the image that a service's spec names, empty for a spec that names none.
+func specImage(spec map[string]any) string {
+	image, _ := containerSpec(spec)["Image"].(string)
 	return image
+}
+
+// withImage is spec with another image, spec itself unchanged.
+func withImage(t *testing.T, spec map[string]any, image string) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	cs := containerSpec(out)
+	if cs == nil {
+		t.Fatal("the service's spec has no container spec")
+	}
+	cs["Image"] = image
+	return out
 }
 
 type selfTask struct {
@@ -619,12 +361,14 @@ type selfTask struct {
 	Spec       struct{ ContainerSpec struct{ Image string } }
 }
 
-// runningTask is the one task of the service that runs.
-func (s *selfSwarm) runningTask() selfTask {
+// runningTask is the one task of the service that swarm wants running, once its container is started. It is not waited
+// to be healthy: below Engine 25 the image's first health probe comes 30 seconds after the start, and that the server
+// answers is asked of the server itself.
+func (s *selfHost) runningTask(service string) selfTask {
 	s.t.Helper()
 	var task selfTask
 	testsupport.Poll(s.t, 3*time.Minute, "one running task of the service", func() (bool, string) {
-		out := s.sh("ids=$(docker service ps -q --filter desired-state=running " + selfService + "); " +
+		out := s.sh("ids=$(docker service ps -q --filter desired-state=running " + service + "); " +
 			"if [ -n \"$ids\" ]; then docker inspect $ids; else echo '[]'; fi")
 		var tasks []selfTask
 		if err := json.Unmarshal([]byte(out), &tasks); err != nil {
@@ -634,14 +378,96 @@ func (s *selfSwarm) runningTask() selfTask {
 			return false, fmt.Sprintf("%d tasks", len(tasks))
 		}
 		task = tasks[0]
-		return task.Status.State == "running", task.Status.State
+		return task.Status.State == "running" || task.Status.State == "starting", task.Status.State
 	})
 	return task
 }
 
-// checkFiles reads what the update left in its folder: the plan names the service, and no file holds a value of the
-// service's spec besides the image, the update settings and the names.
-func (s *selfSwarm) checkFiles(was selfServiceDoc, node string) {
+// noneRejected fails the case when swarm has rejected a task of the service, as it does for an image it cannot get.
+func (s *selfHost) noneRejected(service string) func() {
+	return func() {
+		s.t.Helper()
+		if out := s.sh("docker service ps --no-trunc --format '{{.CurrentState}} {{.Error}}' " + service); strings.Contains(out, "Rejected") {
+			s.t.Fatalf("swarm rejected a task:\n%s", out)
+		}
+	}
+}
+
+// oneServer fails the case unless one container of the service runs.
+func (s *selfHost) oneServer(service string) {
+	s.t.Helper()
+	running := strings.Fields(s.sh("docker ps -q --filter label=com.docker.swarm.service.name=" + service))
+	if len(running) != 1 {
+		s.t.Errorf("%d containers of the service run", len(running))
+	}
+}
+
+// wantUpdatedService fails unless the service is the one it was, with one new task on the same node with the new image by
+// digest, and a spec that differs from the earlier one in the image alone. The helper wrote it twice: the new image with
+// the update settings of the switch, and then the owner's settings again.
+func (s *selfHost) wantUpdatedService(name string, was selfServiceDoc, before selfTask) {
+	t := s.t
+	t.Helper()
+	image := s.pinned(selfNewTag)
+	is := s.service(name)
+	if is.ID != was.ID {
+		t.Errorf("the service is %s, was %s", is.ID, was.ID)
+	}
+	if got := specImage(is.Spec); got != image {
+		t.Errorf("the service's image is %s, want %s", got, image)
+	}
+	if !reflect.DeepEqual(is.Spec, withImage(t, was.Spec, image)) {
+		t.Errorf("the spec differs from the spec before in more than the image: update settings %v, were %v",
+			is.Spec["UpdateConfig"], was.Spec["UpdateConfig"])
+	}
+	// Swarm gives the spec before without some of its fields, so only what the switch sets is compared.
+	update, _ := is.PreviousSpec["UpdateConfig"].(map[string]any)
+	got := map[string]any{"Order": update["Order"], "Parallelism": update["Parallelism"], "FailureAction": update["FailureAction"]}
+	want := map[string]any{"Order": "stop-first", "Parallelism": float64(1), "FailureAction": "pause"}
+	if specImage(is.PreviousSpec) != image || !maps.Equal(got, want) {
+		t.Errorf("the spec before the last write has %s and %v, want the switch: %s and %v", specImage(is.PreviousSpec), got, image, want)
+	}
+	task := s.runningTask(name)
+	if task.ID == before.ID || task.NodeID != before.NodeID || task.Spec.ContainerSpec.Image != image {
+		t.Errorf("the running task %s on %s has %s, want a new task on %s with %s",
+			task.ID, task.NodeID, task.Spec.ContainerSpec.Image, before.NodeID, image)
+	}
+	s.oneServer(name)
+}
+
+// wantRolledBackService fails unless the service's spec is the one it was, the old image as it was written before, one
+// replica and the owner's update settings included, and one task runs it on the node it was on.
+func (s *selfHost) wantRolledBackService(name string, was selfServiceDoc, before selfTask) {
+	t := s.t
+	t.Helper()
+	is := s.service(name)
+	if is.ID != was.ID || !reflect.DeepEqual(is.Spec, was.Spec) {
+		t.Errorf("the service's spec is not the one from before: image %s, was %s; mode %v, update settings %v, were %v",
+			specImage(is.Spec), specImage(was.Spec), is.Spec["Mode"], is.Spec["UpdateConfig"], was.Spec["UpdateConfig"])
+	}
+	task := s.runningTask(name)
+	if task.NodeID != before.NodeID || task.Spec.ContainerSpec.Image != specImage(was.Spec) {
+		t.Errorf("the running task %s on %s has %s", task.ID, task.NodeID, task.Spec.ContainerSpec.Image)
+	}
+	s.oneServer(name)
+}
+
+// wantDatabaseAfterStop takes the server's replica away and fails unless its database has the schema given.
+func (s *selfHost) wantDatabaseAfterStop(service, schema string) {
+	s.t.Helper()
+	s.sh("docker service scale --detach " + service + "=0")
+	testsupport.Poll(s.t, 3*time.Minute, "the server to have stopped", func() (bool, string) {
+		out := strings.TrimSpace(s.sh("docker ps -q --filter label=com.docker.swarm.service.name=" + service))
+		return out == "", out
+	})
+	if got := s.database(); got != schema {
+		s.t.Errorf("the database has %s, want %s as before the update", got, schema)
+	}
+}
+
+// wantPlan reads what the update left in its folder: the plan names the service with the owner's update settings, and the
+// result says that the update was of a service.
+func (s *selfHost) wantPlan(was selfServiceDoc, node string) {
 	s.t.Helper()
 	var plan selfupdatewire.Plan
 	if err := json.Unmarshal([]byte(s.sh("cat "+selfData+"/selfupdate/plan.json")), &plan); err != nil {
@@ -649,7 +475,7 @@ func (s *selfSwarm) checkFiles(was selfServiceDoc, node string) {
 	}
 	want := &selfupdatewire.Service{
 		ID: was.ID, Name: selfService, NodeID: node, Image: specImage(was.Spec), Replicas: 1,
-		UpdateSettings: &selfupdatewire.UpdateSettings{Parallelism: 1, FailureAction: "pause", Order: "stop-first"},
+		UpdateSettings: &selfupdatewire.UpdateSettings{Parallelism: 2, FailureAction: "rollback", Order: "stop-first"},
 		DataSource:     "tierplan_tierplan-data",
 	}
 	// The fingerprint is of the engine's own answer, which the CLI does not give: that it is the right one shows in the
@@ -662,35 +488,7 @@ func (s *selfSwarm) checkFiles(was selfServiceDoc, node string) {
 	if !reflect.DeepEqual(got, want) {
 		s.t.Errorf("the plan's service is %+v, want %+v", got, want)
 	}
-	var res selfupdatewire.Result
-	if err := json.Unmarshal([]byte(s.sh("cat "+selfData+"/selfupdate/result.json")), &res); err != nil {
-		s.t.Fatal(err)
-	}
-	if !res.Service {
+	if res, _ := s.result(); !res.Service {
 		s.t.Error("the result does not say that the update was of a service")
-	}
-	if found := strings.TrimSpace(s.sh("grep -rl " + selfMarker + " " + selfData + "/selfupdate || true")); found != "" {
-		s.t.Errorf("a value of the service's spec is in %s", found)
-	}
-}
-
-// dumpOnFailure prints what helps to see why a run failed. The lines of the logs that speak of a token or a password
-// are left out: the server logs its setup token.
-func (s *selfSwarm) dumpOnFailure() {
-	if !s.t.Failed() {
-		return
-	}
-	for _, line := range []string{
-		"docker service ps --no-trunc " + selfService,
-		"docker service logs --tail 30 tierplan-agent 2>&1 | grep -viE 'token|password'",
-		"docker ps -a",
-		"cat " + selfData + "/selfupdate/journal.json " + selfData + "/selfupdate/result.json",
-		"cat /helper.log | grep -viE 'token|password' | tail -n 80",
-		"docker service logs --tail 120 " + selfService + " 2>&1 | grep -viE 'token|password'",
-	} {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		out, err := s.node.Sh(ctx, line)
-		cancel()
-		s.t.Logf("--- %s\n%s%v", line, out, err)
 	}
 }
