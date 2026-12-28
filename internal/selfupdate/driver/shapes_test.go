@@ -1,11 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-//go:build selfupdatetest
-
-// Until plan 53-14 lifts the refusal of the other shapes in a published build, only a test build starts their update
-// (faults.EveryShape).
-
 package driver
 
 import (

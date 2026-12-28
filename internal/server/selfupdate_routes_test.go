@@ -509,12 +509,17 @@ func TestSelfUpdateButton(t *testing.T) {
 		change                func(*container.InspectResponse, *dockertest.FakeConfig)
 	}{
 		{"docker run", "docker-run.json", "show", nil},
-		{"compose", "compose.json", "unsupported_shape", nil},
-		{"a swarm service", "swarm-service.json", "unsupported_shape", nil},
-		{"a swarm stack", "swarm-stack.json", "unsupported_shape", nil},
+		{"compose", "compose.json", "show", nil},
+		{"a swarm service", "swarm-service.json", "show", nil},
+		{"a swarm stack", "swarm-stack.json", "show", nil},
 		{"a swarm worker, which cannot be updated", "swarm-worker.json", "hidden", nil},
 		{"data that is not mounted", "docker-run.json", "hidden", func(doc *container.InspectResponse, _ *dockertest.FakeConfig) {
 			doc.Mounts = nil
+		}},
+		{"data on a network volume", "swarm-stack.json", "hidden", func(_ *container.InspectResponse, cfg *dockertest.FakeConfig) {
+			for i := range cfg.Volumes {
+				cfg.Volumes[i].Options = map[string]string{"type": "nfs", "o": "addr=192.0.2.9,rw", "device": ":/export"}
+			}
 		}},
 		{"a container that cannot be read", "docker-run.json", "hidden", func(_ *container.InspectResponse, cfg *dockertest.FakeConfig) {
 			cfg.FailRead = func(path string) string {

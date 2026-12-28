@@ -105,10 +105,15 @@ func (j fakeJobs) ReleaseStarts() { j.r.add("releasestarts"); j.Hub.ReleaseStart
 type fakeGit struct {
 	r     *recorder
 	stuck bool
+	// onQuiet runs while the git checks are waited for, with everything held.
+	onQuiet func()
 }
 
 func (g *fakeGit) Quiet(ctx context.Context) error {
 	g.r.add("quiet")
+	if g.onQuiet != nil {
+		g.onQuiet()
+	}
 	if g.stuck {
 		<-ctx.Done()
 		return ctx.Err()
@@ -396,6 +401,19 @@ func refusedWith(t *testing.T, err error, code Code) []selfupdate.Check {
 	return r.Checks
 }
 
+// updatableShapes are the shapes of an install that TierPlan can update in one click, when it is capable of it.
+var updatableShapes = []selfupdate.Shape{selfupdate.SwarmStack, selfupdate.SwarmService, selfupdate.Compose, selfupdate.DockerRun}
+
+// startRefusal is a start that is refused.
+type startRefusal struct {
+	name  string
+	set   func(*scene)
+	code  Code
+	files []string
+	// held is that the refusal came after everything was held.
+	held bool
+}
+
 func TestStartRefuses(t *testing.T) {
 	shape := func(shape selfupdate.Shape, v selfupdate.Verdict) func(*scene) {
 		return func(s *scene) {
@@ -411,25 +429,13 @@ func TestStartRefuses(t *testing.T) {
 	}
 	failing := slices.Clone(allPassed())
 	failing[2] = selfupdate.Check{ID: selfupdate.IdleCheck, State: selfupdate.Failed, Reason: selfupdate.CheckBusy}
-	cases := []struct {
-		name  string
-		set   func(*scene)
-		code  Code
-		files []string
-		// held is that the refusal came after everything was held.
-		held bool
-	}{
-		{name: "swarm stack", set: shape(selfupdate.SwarmStack, selfupdate.Yes), code: CodeShapeUnsupported},
-		{name: "swarm service", set: shape(selfupdate.SwarmService, selfupdate.Yes), code: CodeShapeUnsupported},
-		{name: "compose", set: shape(selfupdate.Compose, selfupdate.Yes), code: CodeShapeUnsupported},
+	cases := []startRefusal{
 		{name: "unmanaged", set: shape(selfupdate.Unmanaged, selfupdate.No), code: CodeShapeUnsupported},
 		// Docker did not answer: nothing is said of the kind of install (C-WR-03).
 		{name: "unreadable", set: unreadable(selfupdate.EngineUnreachable), code: CodeInstallUnreadable},
 		{name: "a read that failed", set: unreadable(selfupdate.ReadFailed), code: CodeInstallUnreadable},
 		// Access that is refused does not come back by trying again.
 		{name: "a socket that is refused", set: unreadable(selfupdate.SocketRefused), code: CodeShapeUnsupported},
-		{name: "docker run that cannot", set: shape(selfupdate.DockerRun, selfupdate.No), code: CodeShapeUnsupported},
-		{name: "docker run of unknown capability", set: shape(selfupdate.DockerRun, selfupdate.Unknown), code: CodeInstallUnreadable},
 		{name: "another offer", code: CodeOfferChanged, set: func(s *scene) { s.releases.target.Digest = oldDigest }},
 		{name: "another version", code: CodeOfferChanged, set: func(s *scene) { s.releases.target.Version = "v0.5.2" }},
 		{name: "nothing on offer", code: CodeOfferChanged, set: func(s *scene) {
@@ -452,6 +458,18 @@ func TestStartRefuses(t *testing.T) {
 				s.releases.target.Digest = oldDigest
 			}
 		}},
+	}
+	// The verdict alone decides for every shape that can be updated: with yes the start goes on to the next question, which
+	// is what is on offer.
+	for _, of := range updatableShapes {
+		cases = append(cases, []startRefusal{
+			{name: string(of) + " that cannot", set: shape(of, selfupdate.No), code: CodeShapeUnsupported},
+			{name: string(of) + " of unknown capability", set: shape(of, selfupdate.Unknown), code: CodeInstallUnreadable},
+			{name: string(of) + " that can, with nothing on offer", code: CodeOfferChanged, set: func(s *scene) {
+				shape(of, selfupdate.Yes)(s)
+				s.releases.target = release.Target{None: release.NoTargetUpToDate}
+			}},
+		}...)
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -589,17 +607,26 @@ func TestStartOnADemotedNode(t *testing.T) {
 		s.nothingChanged()
 	})
 
-	// A demotion that comes after the first look is found by the checks that are made again, with everything held.
-	t.Run("after the first look", func(t *testing.T) {
-		s, install := demoted(t)
+	// A demotion that comes while the work in progress is waited for is found by the checks that are made again, with
+	// everything held.
+	t.Run("while the changes are held", func(t *testing.T) {
+		s := newScene(t)
+		install := s.managerOfAService()
+		s.git.onQuiet = func() {
+			s.engine.SwarmControl = false
+			s.fake.Reconfigure(s.engine)
+		}
 		o := s.options()
 		o.Install = install
 
-		err := New(o).checkAgain(context.Background(), s.request(), &selfupdatewire.Plan{})
+		_, err := New(o).Start(context.Background(), s.request())
 
 		checks := refusedWith(t, err, CodeNotReady)
 		if slices.ContainsFunc(checks, func(c selfupdate.Check) bool { return c.ID == selfupdate.SwarmCheck }) {
 			t.Errorf("a worker was asked about the swarm: %+v", checks)
+		}
+		if !slices.Contains(s.r.list(), "quiet") {
+			t.Errorf("the start was refused before anything was held: %q", s.r.list())
 		}
 		s.nothingChanged()
 	})

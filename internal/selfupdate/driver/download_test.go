@@ -329,23 +329,32 @@ func TestDownloadRefuses(t *testing.T) {
 			s.install.install = selfupdate.Install{Shape: shape, Capability: selfupdate.Capability{Verdict: v}}
 		}
 	}
-	cases := []struct {
+	type refusal struct {
 		name string
 		set  func(*scene)
 		code Code
-	}{
-		{"swarm service", shape(selfupdate.SwarmService, selfupdate.Yes), CodeShapeUnsupported},
-		{"compose", shape(selfupdate.Compose, selfupdate.Yes), CodeShapeUnsupported},
-		{"docker run that cannot", shape(selfupdate.DockerRun, selfupdate.No), CodeShapeUnsupported},
+	}
+	cases := []refusal{
+		{"unmanaged", shape(selfupdate.Unmanaged, selfupdate.No), CodeShapeUnsupported},
 		{"an engine that does not answer", func(s *scene) {
 			s.install.install = selfupdate.Install{
 				Shape: selfupdate.Unreadable, Reason: selfupdate.EngineUnreachable,
 				Capability: selfupdate.Capability{Verdict: selfupdate.Unknown},
 			}
 		}, CodeInstallUnreadable},
-		{"docker run of unknown capability", shape(selfupdate.DockerRun, selfupdate.Unknown), CodeInstallUnreadable},
 		{"nothing on offer", func(s *scene) { s.releases.target = release.Target{None: release.NoTargetUpToDate} }, CodeOfferChanged},
 		{"job starts are held", func(s *scene) { s.hub.HoldStarts() }, CodeUpdateInProgress},
+	}
+	// As for a start, the verdict alone decides for every shape that can be updated.
+	for _, of := range updatableShapes {
+		cases = append(cases,
+			refusal{string(of) + " that cannot", shape(of, selfupdate.No), CodeShapeUnsupported},
+			refusal{string(of) + " of unknown capability", shape(of, selfupdate.Unknown), CodeInstallUnreadable},
+			refusal{string(of) + " that can, with nothing on offer", func(s *scene) {
+				shape(of, selfupdate.Yes)(s)
+				s.releases.target = release.Target{None: release.NoTargetUpToDate}
+			}, CodeOfferChanged},
+		)
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
