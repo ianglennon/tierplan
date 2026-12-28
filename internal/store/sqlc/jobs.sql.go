@@ -284,6 +284,46 @@ func (q *Queries) InsertRestoreDone(ctx context.Context, arg InsertRestoreDonePa
 	return err
 }
 
+const latestJobOfKind = `-- name: LatestJobOfKind :one
+SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
+FROM jobs
+WHERE kind = ?
+ORDER BY created_at DESC, id DESC
+LIMIT 1
+`
+
+type LatestJobOfKindRow struct {
+	ID         string
+	Kind       string
+	EnvID      sql.NullString
+	Owner      string
+	TokenID    string
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Items      string
+	Shortened  int64
+}
+
+// The job of that kind that started last. The kinds asked for are started rarely, so a scan of the record is enough.
+func (q *Queries) LatestJobOfKind(ctx context.Context, kind string) (LatestJobOfKindRow, error) {
+	row := q.db.QueryRowContext(ctx, latestJobOfKind, kind)
+	var i LatestJobOfKindRow
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.EnvID,
+		&i.Owner,
+		&i.TokenID,
+		&i.State,
+		&i.CreatedAt,
+		&i.FinishedAt,
+		&i.Items,
+		&i.Shortened,
+	)
+	return i, err
+}
+
 const listJobsOfKey = `-- name: ListJobsOfKey :many
 SELECT id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened
 FROM jobs
@@ -419,6 +459,40 @@ func (q *Queries) UpsertRestoreRolledBack(ctx context.Context, arg UpsertRestore
 	_, err := q.db.ExecContext(ctx, upsertRestoreRolledBack,
 		arg.ID,
 		arg.Kind,
+		arg.State,
+		arg.CreatedAt,
+		arg.FinishedAt,
+		arg.Items,
+	)
+	return err
+}
+
+const upsertUpdateEnded = `-- name: UpsertUpdateEnded :exec
+INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
+VALUES (?, ?, NULL, ?, '', ?, ?, ?, ?, 0)
+ON CONFLICT (id) DO UPDATE SET
+  state = excluded.state, finished_at = excluded.finished_at, items = excluded.items, shortened = excluded.shortened
+WHERE jobs.kind = excluded.kind
+`
+
+type UpsertUpdateEndedParams struct {
+	ID         string
+	Kind       string
+	Owner      string
+	State      string
+	CreatedAt  int64
+	FinishedAt sql.NullInt64
+	Items      string
+}
+
+// The end of the job of an update of TierPlan, written into whichever database is live afterwards: its row reads running
+// or interrupted, or is not there (Phase 52, D-39). An ended row is written over too, since the helper can have a second
+// word. A row of another kind with the ID is left as it is.
+func (q *Queries) UpsertUpdateEnded(ctx context.Context, arg UpsertUpdateEndedParams) error {
+	_, err := q.db.ExecContext(ctx, upsertUpdateEnded,
+		arg.ID,
+		arg.Kind,
+		arg.Owner,
 		arg.State,
 		arg.CreatedAt,
 		arg.FinishedAt,

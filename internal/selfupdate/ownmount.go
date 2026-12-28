@@ -38,9 +38,9 @@ func resolvedDir(dir string) string {
 	return filepath.Clean(dir)
 }
 
-// documentDataMount is what an inspect document has mounted at dir or above it. A folder of --tmpfs is not among the
+// DocumentDataMount is what an inspect document has mounted at dir or above it. A folder of --tmpfs is not among the
 // Mounts, only in the host configuration, so both are asked.
-func documentDataMount(doc container.InspectResponse, dir string) (container.MountPoint, bool) {
+func DocumentDataMount(doc container.InspectResponse, dir string) (container.MountPoint, bool) {
 	at := map[string]container.MountPoint{}
 	if doc.HostConfig != nil {
 		for destination := range doc.HostConfig.Tmpfs {
@@ -105,7 +105,7 @@ func ownDataMount(mountinfo, dataDir string, doc container.InspectResponse, data
 		return ownMatch{same: true}
 	}
 	dir, at := resolvedDir(dataDir), ownMounts(mountinfo)
-	their, theyHave := documentDataMount(doc, dir)
+	their, theyHave := DocumentDataMount(doc, dir)
 	covering, weHave := coveringMount(slices.Collect(maps.Keys(at)), dir)
 	if !theyHave && !weHave {
 		return ownMatch{same: true}

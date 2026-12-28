@@ -6,7 +6,7 @@ package updates
 import (
 	"bytes"
 	"maps"
-	"reflect"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -43,17 +43,17 @@ var (
 	readonlyDefault = []string{"/proc/bus", "/proc/fs", "/proc/irq", "/proc/sys", "/proc/sysrq-trigger"}
 )
 
-// isDefaultMasked reports whether paths are the masked paths some engine from 24 on gives a container
+// IsDefaultMaskedPaths reports whether paths are the masked paths some engine from 24 on gives a container
 // nobody chose any for. A default this does not know is taken as chosen and kept, so an agent refuses
 // it and nothing is loosened.
-func isDefaultMasked(paths []string) bool {
+func IsDefaultMaskedPaths(paths []string) bool {
 	return containsAll(paths, maskedAlways) && !slices.ContainsFunc(paths, func(p string) bool {
 		return !slices.Contains(maskedAlways, p) && !slices.Contains(maskedLater, p) && !maskedCPU.MatchString(p)
 	})
 }
 
-// isDefaultReadonly reports whether paths are the engine's default read-only paths.
-func isDefaultReadonly(paths []string) bool {
+// IsDefaultReadonlyPaths reports whether paths are the engine's default read-only paths.
+func IsDefaultReadonlyPaths(paths []string) bool {
 	return containsAll(paths, readonlyDefault) && containsAll(readonlyDefault, paths)
 }
 
@@ -115,10 +115,10 @@ func RecreateSpec(old container.InspectResponse, image string) (cfg *container.C
 		cfg.Hostname = ""
 	}
 
-	if isDefaultMasked(host.MaskedPaths) {
+	if IsDefaultMaskedPaths(host.MaskedPaths) {
 		host.MaskedPaths = nil
 	}
-	if isDefaultReadonly(host.ReadonlyPaths) {
+	if IsDefaultReadonlyPaths(host.ReadonlyPaths) {
 		host.ReadonlyPaths = nil
 	}
 
@@ -149,10 +149,12 @@ func RecreateSpec(old container.InspectResponse, image string) (cfg *container.C
 
 // reattachAnonymousVolumes turns each volume the old container holds without having been asked
 // for it by a bind or a mount into an explicit mount of that same volume, and takes its target
-// off cfg.Volumes. A volume the container reaches through VolumesFrom is not in Config.Volumes
-// and is left to VolumesFrom. cfg and host are copies of the old container's: only the map and
-// the slice that change are cloned.
+// off cfg.Volumes. A mount that asked for a volume without naming one is given the name of the
+// volume it got, since as it is it would make a new, empty one. A volume the container reaches
+// through VolumesFrom is not in Config.Volumes and is left to VolumesFrom. cfg and host are
+// copies of the old container's: only the map and the slice that change are cloned.
 func reattachAnonymousVolumes(old container.InspectResponse, cfg *container.Config, host *container.HostConfig) {
+	nameUnnamedMounts(old, host)
 	asked := map[string]bool{}
 	for _, b := range host.Binds {
 		if t, ok := bindTarget(b); ok {
@@ -175,6 +177,27 @@ func reattachAnonymousVolumes(old container.InspectResponse, cfg *container.Conf
 		})
 		delete(cfg.Volumes, mp.Destination)
 		asked[mp.Destination] = true
+	}
+}
+
+// nameUnnamedMounts puts into each volume mount of host that names no volume the name of the one the old container has
+// at its target (--mount type=volume,target=/data).
+func nameUnnamedMounts(old container.InspectResponse, host *container.HostConfig) {
+	cloned := false
+	for i, m := range host.Mounts {
+		if m.Type != mount.TypeVolume || m.Source != "" {
+			continue
+		}
+		at := slices.IndexFunc(old.Mounts, func(mp container.MountPoint) bool {
+			return mp.Type == mount.TypeVolume && mp.Name != "" && path.Clean(mp.Destination) == path.Clean(m.Target)
+		})
+		if at < 0 {
+			continue
+		}
+		if !cloned {
+			host.Mounts, cloned = slices.Clone(host.Mounts), true
+		}
+		host.Mounts[i].Source = old.Mounts[at].Name
 	}
 }
 
@@ -252,9 +275,14 @@ func engineMAC(es *network.EndpointSettings) bool {
 // choose, so the replacement takes it from the new image instead of keeping the old image's
 // value. image is the config of the image the old container ran, which the inspect of that image
 // gives. A value counts as the image's when it is exactly what the image has: the same
-// environment entries, the same labels, the same entrypoint and command, health check, working
-// directory, user and stop signal. cfg is a copy of the old container's config (RecreateSpec);
-// only fields are replaced here and the old container's own maps and slices are never written.
+// environment entries, the same labels, the same entrypoint and command, the same settings of the
+// health check, working directory, user and stop signal. cfg is a copy of the old container's
+// config (RecreateSpec); only fields are replaced here and the old container's own maps, slices
+// and health check are never written.
+//
+// The health check is compared setting by setting (D-58). The inspect carries it as the engine
+// merged it from what the person set and what the image has, so to keep it whole because one
+// setting is the person's would carry all the old image's other settings to the new image.
 //
 // What the inspect cannot tell is a value the person set to the very value the image had: it is
 // read as the image's and follows the new image. A command the person gave stays, and so does an
@@ -295,9 +323,7 @@ func ForgetImageDefaults(cfg, image *container.Config) {
 		}
 		cfg.Labels = kept
 	}
-	if cfg.Healthcheck != nil && reflect.DeepEqual(cfg.Healthcheck, image.Healthcheck) {
-		cfg.Healthcheck = nil
-	}
+	cfg.Healthcheck = ownHealthcheck(cfg.Healthcheck, image.Healthcheck)
 	if cfg.WorkingDir == image.WorkingDir {
 		cfg.WorkingDir = ""
 	}
@@ -307,4 +333,35 @@ func ForgetImageDefaults(cfg, image *container.Config) {
 	if cfg.StopSignal == image.StopSignal {
 		cfg.StopSignal = ""
 	}
+}
+
+// ownHealthcheck is what of the health check hc is not the image's: a copy with every setting that equals the image's left
+// empty, which the engine takes from the image of a create, and nil when no setting is left. hc is not written.
+func ownHealthcheck(hc, image *container.HealthConfig) *container.HealthConfig {
+	if hc == nil || image == nil {
+		return hc
+	}
+	own := *hc
+	if slices.Equal(own.Test, image.Test) {
+		own.Test = nil
+	}
+	if own.Interval == image.Interval {
+		own.Interval = 0
+	}
+	if own.Timeout == image.Timeout {
+		own.Timeout = 0
+	}
+	if own.StartPeriod == image.StartPeriod {
+		own.StartPeriod = 0
+	}
+	if own.StartInterval == image.StartInterval {
+		own.StartInterval = 0
+	}
+	if own.Retries == image.Retries {
+		own.Retries = 0
+	}
+	if len(own.Test) == 0 && own.Interval == 0 && own.Timeout == 0 && own.StartPeriod == 0 && own.StartInterval == 0 && own.Retries == 0 {
+		return nil
+	}
+	return &own
 }

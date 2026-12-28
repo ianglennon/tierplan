@@ -309,6 +309,11 @@ type FakeConfig struct {
 	// prefix: true makes that read answer 403, as a socket proxy that allows no container reads does. It
 	// runs on the goroutine that serves the request and must not call the daemon's own client.
 	DenyRead func(path string) bool
+	// AlterInspect, when set, is given the document of every container inspect before it is sent, so that a test can
+	// stand for an engine that did not make what it was asked for. It runs on the goroutine that serves the request and
+	// must not call the daemon's own client. It may change the document's parts of a container made through the fake;
+	// those of a FakeInspect.Document are shared. Nil changes nothing.
+	AlterInspect func(doc *container.InspectResponse)
 	// ServiceLogs are the lines the tasks of each service wrote, by service ID, which
 	// /services/{id}/logs and /tasks/{id}/logs answer (fake_servicelogs.go).
 	ServiceLogs map[string][]FakeServiceLogLine
@@ -347,6 +352,19 @@ type FakeConfig struct {
 	// container has: starting an exec of one prints the runtime's "no such file or
 	// directory" message and ends with exit code 127 (fake_exec.go).
 	MissingExecutables []string
+	// WriteFault, when set, is asked about every request that changes something (any method but GET and HEAD) before
+	// it takes effect, with the method and the path without version prefix and query. What it returns is played on that
+	// request: FaultNone, FaultStatus, FaultBefore or FaultAfter. It runs on the goroutine that serves the request with
+	// no lock of the fake held, so a function that has not returned yet is a slow engine: the call stays open, the test
+	// may read and change the fake, and the write then meets the engine as it is by then. The test must let every held
+	// call go before it ends (fake_lifecycle.go).
+	WriteFault func(method, path string) Fault
+	// ExecResults, when set, is how an exec without a terminal ends: the exit code and what the command wrote. It is
+	// given the ID of the container and the command, and runs on the goroutine that serves the start, after the stream
+	// is open, so a function that has not returned yet is a command that still runs. A negative exit code closes the
+	// stream and leaves the engine with no exit code, as a lost answer does. Nil means exit code 0 and no output. It
+	// does not change an exec with a terminal (fake_exec.go).
+	ExecResults func(container string, cmd []string) (exitCode int, output string)
 	// PullStatus makes POST /images/create answer that status and message before any stream,
 	// as the engine on the containerd image store does for a registry's refusal (images.go).
 	// A zero Code answers normally.
@@ -360,6 +378,9 @@ type FakeConfig struct {
 	// PullHold holds every pull, after it is recorded and before it answers, until the
 	// channel is closed or the caller gives up, so a test can look at a pull in progress.
 	PullHold <-chan struct{}
+	// PullHalfway holds every pull that streams layers in its middle, once each layer has said how far half of its
+	// download is, until the channel is closed or the client gives up. A test uses it to look at a pull that runs.
+	PullHalfway <-chan struct{}
 	// ProbeHold holds every /_ping, after it is recorded and before it answers, until the
 	// channel is closed or the request's context ends, so a test can show a target whose first
 	// probe has not finished (an environment that reads online from another target while this
@@ -562,6 +583,10 @@ type FakeContainer struct {
 	// StopTimeout and StopSignal are the container's own, as inspect reports them.
 	StopTimeout *int
 	StopSignal  string
+	// made is what the create of a container made through the fake gave it, and run what the fake did to the container
+	// since (fake_writes.go, fake_lifecycle.go).
+	made *fakeMade
+	run  *fakeRun
 }
 
 // FakeEndpoint is one network attachment of a FakeContainer.
@@ -572,6 +597,8 @@ type FakeEndpoint struct {
 	MAC       string
 	// Aliases are the extra DNS names the container answers to on the network.
 	Aliases []string
+	// asked are the endpoint settings a create or a connect through the fake asked for.
+	asked *network.EndpointSettings
 }
 
 // FakePort is one published or exposed container port. IP is empty for a port
@@ -706,8 +733,10 @@ type Fake struct {
 	// writes is every write served, in order (fake_writes.go).
 	states map[string]fakeState
 	writes []string
-	// ctr is what container creates and renames left (fake_writes.go).
+	// ctr is what container creates, renames and updates left (fake_writes.go).
 	ctr fakeContainerWrites
+	// life is what became of the containers (fake_lifecycle.go).
+	life fakeLife
 	// inflight is how many container writes are being served now, and maxInflight
 	// the most there have been at once (fake_writes.go).
 	inflight, maxInflight int
@@ -1021,7 +1050,12 @@ func withEnvProbeDelay(cfg FakeConfig) (FakeConfig, error) {
 func (f *Fake) config() FakeConfig {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost)
+	return f.configLocked()
+}
+
+// configLocked is config with f.mu held.
+func (f *Fake) configLocked() FakeConfig {
+	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
@@ -1092,6 +1126,18 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		p = m[3]
+	}
+
+	if cfg.WriteFault != nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		answer, lose := f.playFault(w, r, cfg.WriteFault(r.Method, p))
+		if answer == nil {
+			return
+		}
+		if lose != nil {
+			defer lose()
+		}
+		// The function may have held the call while the fake changed.
+		w, cfg = answer, f.config()
 	}
 
 	if cfg.FailRead != nil && r.Method == http.MethodGet {

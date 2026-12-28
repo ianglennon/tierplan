@@ -55,6 +55,7 @@ func (s *Service) runTriggered(envID, stackID, trigger string) {
 			run.pending = false
 		} else {
 			delete(s.triggers, stackID)
+			s.wakeQuietLocked()
 		}
 		s.mu.Unlock()
 		if s.triggered != nil {

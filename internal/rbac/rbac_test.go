@@ -72,6 +72,7 @@ func TestRegistryPinsEveryPermissionsScopeMinRoleAndExtra(t *testing.T) {
 		"users.manage":           g(false),
 		"teams.manage":           g(false),
 		"backup.manage":          g(true),
+		"self_update.manage":     g(true),
 		"containers.exec":        x,
 		"secrets.reveal":         x,
 		"volumes.delete":         x,
@@ -177,7 +178,7 @@ func TestExactlyTheDangerousPermissionsAreFlagged(t *testing.T) {
 		}
 	}
 	slices.Sort(got)
-	want := []string{"backup.manage", "containers.exec", "environments.delete", "environments.token", "git.instance", "janitor.policy", "registries.instance", "secrets.reveal", "volumes.delete", "vulns.override"}
+	want := []string{"backup.manage", "containers.exec", "environments.delete", "environments.token", "git.instance", "janitor.policy", "registries.instance", "secrets.reveal", "self_update.manage", "volumes.delete", "vulns.override"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("dangerous = %v, want %v", got, want)
 	}

@@ -52,6 +52,9 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -195,14 +198,22 @@ type Server struct {
 	// ingressHub holds the live ingress node sessions and serves /ingress/connect (Phase 22).
 	ingressHub *ingresshub.Hub
 
+	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
+	probation *probation
+	// hold refuses every change while an update is under way, and update is what ends it.
+	hold   *httpx.Hold
+	update *updateWatch
+
 	// unlock releases the data-directory lock; Close calls it last.
 	unlock func() error
 	// keepLock makes Close leave the lock held. A restore sets it before it closes
 	// the server: nothing may take the data directory between the database swap and
 	// the re-exec, which drops the lock by closing its close-on-exec descriptor.
 	keepLock atomic.Bool
-	// restart carries a restore's request to restart the process.
+	// restart carries the request of a restore, or of an update of TierPlan, to restart the process.
 	restart *restarter
+	// updateDriver starts a one-click update of TierPlan and carries it on once the server has closed.
+	updateDriver *driver.Driver
 
 	// listening is closed by Run once its address is bound, and never when the
 	// bind fails. listeningOnce keeps a second Run from closing it twice.
@@ -221,6 +232,8 @@ type Server struct {
 // routes with no database or socket, which is what the `openapi` subcommand and
 // the router-walk tests use.
 type RouterDeps struct {
+	// Hold refuses every change while an update is under way. It is always there on a built server.
+	Hold          *httpx.Hold
 	Options       httpx.Options
 	System        api.SystemDeps
 	Setup         api.SetupDeps
@@ -303,6 +316,7 @@ type RouterDeps struct {
 
 // NewRouter wires every operation.
 func NewRouter(d RouterDeps) *httpx.Router {
+	d.Options.Hold = d.Hold
 	r := httpx.New(d.Options)
 	agentConnect := d.AgentConnect
 	if agentConnect == nil {
@@ -329,6 +343,8 @@ func NewRouter(d RouterDeps) *httpx.Router {
 	api.RegisterAuth(r, d.Auth)
 	api.RegisterAccount(r, d.Account)
 	api.RegisterAccess(r, d.Access)
+	// The start of an update asks for the password again with what the access routes ask with: one budget for both.
+	d.Settings.Access, d.Settings.Starts = d.Access, starts
 	api.RegisterSettings(r, d.Settings)
 	api.RegisterVulnDB(r, d.VulnDB)
 	api.RegisterVulnScan(r, d.VulnScan)
@@ -410,8 +426,18 @@ type buildOptions struct {
 	// keeps its scheduler from running (WithoutReleaseScheduler).
 	releaseCheck   ReleaseCheckOptions
 	noReleaseSched bool
+	// observersOnly keeps the workers from starting. Only a test of this package sets it.
+	observersOnly bool
 	// freeBytes replaces the free-space reader of the update readiness (WithFreeBytes); nil asks the volume.
 	freeBytes func(string) (uint64, error)
+	// updateClock replaces the clock a held server waits and counts by. Only a test of this package sets it.
+	updateClock stackops.Clock
+	// passwordClock replaces the clock the password budget is counted by. Only a test of this package sets it.
+	passwordClock func() time.Time
+	// heldStep is called at each step of the end of a hold. Only a test of this package sets it.
+	heldStep func(string)
+	// updateStart is what Build found in the update folder.
+	updateStart updateStart
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
 	wrapAuth func(httpx.Authenticator) httpx.Authenticator
 }
@@ -652,6 +678,16 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 		log.Warn("could not clear the restore staging directory", "error", err)
 	}
 
+	// What the update folder says is read after the restore marker is settled and before anything is built, so that a
+	// server in the middle of an update holds changes before it serves anything (D-25, D-34).
+	bo.updateStart = startRole(exchange.Open(info.Path), buildinfo.Get().Version)
+	switch st := bo.updateStart; {
+	case st.part == partHeld:
+		log.Warn("an update is under way: TierPlan holds every change until it has ended", "update", st.plan.UpdateID, "error", st.why)
+	case st.why != nil:
+		log.Error("the outcome of an update cannot be read", "error", st.why)
+	}
+
 	srv, err = assemble(ctx, cfg, log, bo, info, unlock, socketPath)
 	// Only a failure caused by the restored data goes back to the snapshot. A bad
 	// TLS pair, a mistyped key variable or a cancelled start says nothing about
@@ -687,6 +723,11 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 			log.Info("restore completed", "snapshot", marker.Snapshot)
 		}
 	}
+	// The restore is settled, so an outcome is told into the database that is live. A held server tells it later.
+	if bo.updateStart.part != partHeld {
+		srv.update.tell(ctx, bo.updateStart)
+	}
+	close(srv.update.settled)
 	return srv, nil
 }
 
@@ -1008,7 +1049,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// person, slow for a guesser. POST /api/me/password and the token routes that re-ask for the
 	// password (a write create, a rotate) hold this same instance, so a guess spends one budget
 	// whichever route it goes through (phase 41 D-02).
-	pwLimiter := auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, nil)
+	pwLimiter := auth.NewIPLimiter(12*time.Second, 5, 10*time.Minute, bo.passwordClock)
 
 	// Sign-in: 10 attempts at once, then one every 2 seconds, per client address.
 	// This is protection against stuffing across usernames; the per-account lock
@@ -1035,8 +1076,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// The environment registry and its health monitors. Nothing is added here:
 	// the local host becomes an environment only when an admin asks (D-19).
 	// TierPlan's own container was identified before the privilege drop and is
-	// handed in with WithSelfProcess (RESEARCH A9).
+	// handed in with WithSelfProcess (RESEARCH A9). The ID is checked here, once
+	// and before anything relies on it: from here on everything takes it from bo.self.
 	monitor := envs.NewMonitor(log, nil, nil)
+	bo.self = checkedSelfID(ctx, socketPath, bo.self, info.Path, 0, log)
 	selfID := bo.self.ContainerID
 	selfNamespace := readSelfNamespace(ctx, socketPath, selfID, log)
 	envSvc := envs.NewService(st, aud, monitor, cfg.DockerHost, selfID, nil)
@@ -1233,6 +1276,17 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// running job and records its end before the database closes (D-26). A job cut off by the server stopping ends interrupted:
 	// the signal context and a requested restart say that it is, before anything closes the hub (D-43).
 	jobHub := jobs.New(jobs.Options{Store: jobStore, Stopping: func() bool { return ctx.Err() != nil || restart.pending() }})
+	// Held before anything can ask for a job or for a change: both stay held until the update has ended.
+	held := bo.updateStart.part == partHeld
+	hold := httpx.NewHold()
+	if held {
+		hold.Begin()
+		jobHub.HoldStarts()
+	}
+	updateClock := bo.updateClock
+	if updateClock == nil {
+		updateClock = stackops.RealClock()
+	}
 	// The waits of GET /api/jobs/{jobId}?wait=true; serve releases them when the server stops.
 	jobWaits := api.NewJobWaits(0)
 	// Let's Encrypt: the manager swaps the live certificate through the installer and answers the
@@ -1593,7 +1647,18 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	if err := releases.ForgetInstalledSkip(ctx); err != nil {
 		log.Warn("release check: the skip of an installed release was not removed", "error", err)
 	}
+	selfUpdate := buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
+		return busyNow(jobHub, stackLocks, inflight, updater, backups, restart, &restoreApplying, info.Path, log)
+	}, log)
+	// What starts a one-click update of this server, and carries it on once the server has closed.
+	updateDriver := buildUpdateDriver(driver.Options{
+		Install: selfUpdate, Releases: releases, Gate: hold, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
+		JobStore: jobStore, DataDir: info.Path, SocketPath: socketPath, SelfID: selfID, DatabaseSize: st.DiskSize,
+		Restart: func(drive func(context.Context) error) bool { return restart.request(RestartRequest{Drive: drive}) },
+		Clock:   updateClock, Log: log,
+	})
 	router := NewRouter(RouterDeps{
+		Hold: hold,
 		Options: httpx.Options{
 			Fallback:       spa,
 			Checker:        checker,
@@ -1706,9 +1771,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
-			return busyNow(jobHub, stackLocks, inflight, updater, restart, &restoreApplying, info.Path, log)
-		}, log), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1823,100 +1886,37 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressCertStore: certStore,
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
+		hold:             hold,
+		updateDriver:     updateDriver,
+		update: &updateWatch{
+			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
+			dataDir: info.Path, socketPath: socketPath, containerID: selfID, clock: updateClock, step: bo.heldStep, log: log,
+			deps:    outcome.Deps{Store: st, Audit: aud, Jobs: jobStore, Folder: exchange.Open(info.Path), Version: buildinfo.Get().Version, Log: log},
+			settled: make(chan struct{}), lifted: make(chan struct{}), followed: make(chan struct{}),
+		},
+		probation: newProbation(info.Path, bo.updateStart, buildinfo.Get().Version, bo.self.ContainerID, log),
 	}
 
-	// The nightly audit.Prune runs in this process for as long as the server does.
+	// bg is the context of the background work, which background.go starts.
 	bg, stop := context.WithCancel(ctx)
 	srv.stopBackground = stop
 	// A fetch of the mirror ends when the server stops, and the previous DB stays in use.
 	vdb.mirror.Base = bg
-	srv.background.Go(func() { audit.RunNightly(bg, srv.audit, cfg.AuditRetentionDays, log) })
-	// A renewed self-signed certificate and a replaced cert-file pair are picked up here, off
-	// the handshake path, so a handshake never waits on the disk.
-	srv.background.Go(func() { runCertRefresh(bg, tlsClock, tlsSrc) })
-	// From now on a Let's Encrypt install or a fallback waits for the proxies to trust it; the one at start did not,
-	// because nothing was rendered or pushed yet. The wait ends with the server.
-	acmeWire.installer.waitIn(bg)
-	// Renewals, the expiry fallback and the resume of an open order run on the ACME clock.
-	srv.background.Go(func() { acmeWire.mgr.Run(bg) })
-	// The per-hostname certificates are ordered and renewed by their own manager, on the same clock.
-	srv.background.Go(func() { certMgr.Run(bg) })
-	// The ingress reconciler renders every environment's bundle and keeps it current until the server stops.
-	srv.background.Go(func() { ingressRecon.Run(bg) })
-	// The ensure loop keeps the switched-on ingress objects as this server wants them; a restored install is paused until an Admin
-	// resumes. A node that was away when ingress was switched off has its certificate cache wiped as soon as its agent connects.
-	// RunVIPReader, the last of them, reads each node's keepalived log through its agent every few seconds, so a move is seen and stored.
-	for _, loop := range ingressDeployLoops(ingressDeploy) {
-		srv.background.Go(func() { loop.Run(bg) })
-	}
-	// The ingress hub pushes each environment's changed bundle to its nodes until the server stops.
-	srv.background.Go(func() { ingressHub.Run(bg) })
-	// The header is decided once before anything is served, then again on every certificate install
-	// and every minute.
+	// The header is decided once before anything is served; a worker decides it again as time passes.
 	hsts.Recompute(ctx)
-	srv.background.Go(func() { hsts.Run(bg) })
-	// A setting another store handle wrote, such as a restore or a CLI user command, is applied here
-	// within one poll, so the redirect gate, the cookie scope and the Origin check follow it without
-	// a restart. The watcher only reloads the instance's cached values: it pushes no address to
-	// agents, and connected agents stay valid because the hub compares the audience without the
-	// scheme.
 	settingsClock := bo.settingsClock
 	if settingsClock == nil {
 		settingsClock = stackops.RealClock()
 	}
-	watcher := &instance.Watcher{Inst: inst, Store: st, Clock: settingsClock, Every: instance.SettingsPollInterval, Log: log}
-	srv.background.Go(func() { watcher.Run(bg) })
-	// Scheduled backups wait for the next instant the saved schedule names.
-	srv.background.Go(func() { backups.Run(bg) })
-	// Expired sessions are refused on lookup; this hourly sweep only keeps the table small.
-	srv.background.Go(func() { auth.RunSessionCleanup(bg, st, cfg.SessionIdleTimeout, nil) })
-	// The record of jobs was purged as the server was built; this keeps it within its limits.
-	srv.background.Go(func() { jobStore.RunPurge(bg) })
-	// Suppressed anonymous refusals are written every minute, and once more when
-	// bg ends, which is before Close shuts the database.
-	srv.background.Go(func() { anonAudit.Run(bg, time.Minute) })
-	srv.background.Go(func() { refusals.Run(bg, 10*time.Second) })
-	// Personal tokens' last uses are written once a minute, and once more when bg ends.
-	srv.background.Go(func() { tokenUsage.Run(bg, time.Minute) })
-	srv.background.Go(func() { agentAudit.Run(bg, time.Minute) })
-	srv.background.Go(func() { ingressAudit.Run(bg, time.Minute) })
-	srv.background.Go(func() { broker.Run(bg) })
-	srv.background.Go(func() { clusters.Run(bg) })
-	// Every environment's address space and orphan list are read every minute and after network, container
-	// and service events, so the overview, the health and the last-seen times of networks stay current
-	// when nobody has the page open (D-09).
-	srv.background.Go(func() { addressSpaces.Run(bg) })
-	// The vulnerability DB is mirrored every interval of its settings while scanning is in use, and on request (D-13).
-	srv.background.Go(func() { vdb.sched.Run(bg) })
-	// The release check makes the rounds that are asked for, one at a time, and ends with the server.
-	srv.background.Go(func() { releases.Run(bg) })
-	// A release build looks for newer releases by itself, every 6 hours while the check is on (D-02).
-	// A build that never checks has no scheduler, and so no timer (D-01).
-	if !bo.noReleaseSched && releases.Checks() {
-		releaseSched := &release.Scheduler{Service: releases}
-		srv.background.Go(func() { releaseSched.Run(bg) })
+	work := backgroundDeps{
+		watcher:   &instance.Watcher{Inst: inst, Store: st, Clock: settingsClock, Every: instance.SettingsPollInterval, Log: log},
+		anonAudit: anonAudit, agentAudit: agentAudit, ingressAudit: ingressAudit, addressSpaces: addressSpaces,
+		certClock: tlsClock, certs: tlsSrc, installer: acmeWire.installer, ingressDeploy: ingressDeploy,
+		backups: backups, jobStore: jobStore, janitor: janitorSched, updates: updateSched, updateRecovery: updateRecovery,
+		noReleaseSched: bo.noReleaseSched, noJanitorSched: bo.noJanitorSched, noUpdateSched: bo.noUpdateSched,
 	}
-	// The scan service plans and runs the queued scans, the scheduler submits each environment's daily pass, the re-match
-	// loop follows each promoted DB and the sweep drops what no node has held for 30 days; all end with bg (D-14, D-25).
-	vulnScanSvc.start(bg, srv.background.Go)
-	// Every environment's janitor runs at its slot, daily at 03:00 server time by default (JAN-01).
-	if !bo.noJanitorSched {
-		srv.background.Go(func() { janitorSched.Run(bg) })
-	}
-	// Every environment's images are checked for updates every 6 hours by default, server time (IMG-04).
-	if !bo.noUpdateSched {
-		srv.background.Go(func() { updateSched.Run(bg) })
-	}
-	// Git stacks are checked against their repositories on their interval, for as long as the server runs (D-14).
-	srv.background.Go(func() { gitDeps.Sync.RunPoller(bg, gitsync.PollerDeps{Clock: stackops.RealClock()}) })
-	// The mirrors of those repositories are a cache: the ones whose repository is gone, that nothing has used for
-	// 14 days or that grew past 2 GiB are removed once a day, and made again on their next use (D-08).
-	srv.background.Go(func() { gitDeps.Sync.RunMirrorGC(bg, gitsync.GCDeps{Clock: stackops.RealClock()}) })
-	// The drift check starts before the environments do, so it hears of each of them.
-	driftMonitor.Start(bg)
-	// Monitoring resumes for the environments an admin already added. The
-	// monitors live as long as bg, and Close waits for them.
-	if err := envSvc.StartAll(bg); err != nil {
+	// The observers first: the workers find the environments being watched.
+	if err := srv.startObservers(bg, work); err != nil {
 		stop()
 		srv.background.Wait()
 		srv.shutdownGitSync()
@@ -1931,8 +1931,12 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		_ = st.Close()
 		return nil, fmt.Errorf("start environment monitors: %w", err)
 	}
-	// The environments are being watched, so what a restart left half done can be put back (an offline one is tried again later).
-	srv.background.Go(func() { updateRecovery.Run(bg) })
+	switch {
+	case held:
+		srv.startHeld(bg, work)
+	case !bo.observersOnly:
+		srv.startWorkers(bg, work)
+	}
 	return srv, nil
 }
 
@@ -2028,8 +2032,10 @@ func (s *Server) Close() error {
 	// First, so that the jobs the background work ends as it stops read interrupted, not cancelled. A server can be closed
 	// without ever having had a stop signal.
 	s.jobs.BeginStop()
+	s.update.stop()
 	s.stopBackground()
 	s.background.Wait()
+	s.update.release()
 	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the
 	// database closes.
 	s.vulnDB.mirror.Wait()
@@ -2079,7 +2085,7 @@ func (s *Server) Handler() http.Handler {
 }
 
 // Run serves until ctx is cancelled, then shuts down gracefully within 10s. When
-// a restore asks for a restart it stops serving the same way, closes the database
+// a restore or an update of TierPlan asks for a restart it stops serving the same way, closes the database
 // but not the data-directory lock, and returns a *RestartError (errors.Is
 // ErrRestart); the caller then runs Restart.
 func (s *Server) Run(ctx context.Context) error {
@@ -2104,18 +2110,28 @@ func (s *Server) run(ctx context.Context, ln net.Listener) error {
 	if !restart {
 		return err
 	}
+	// The request is a restore's or an update's, and the log says which.
+	asked := "a restore"
+	if req.Drive != nil {
+		asked = "an update of TierPlan"
+	}
 	if ctx.Err() != nil {
 		// A stop signal arrived as well. A process that was told to stop does not
-		// start another one; the staged restore is cleared at the next start.
-		s.log.Warn("a restore asked for a restart but TierPlan is stopping; the restore was not applied")
+		// start another one; the next start clears a staged restore, and records an
+		// update that had not begun as stopped.
+		if req.Drive != nil {
+			s.log.Warn("an update of TierPlan asked for a restart but TierPlan is stopping; nothing was changed")
+		} else {
+			s.log.Warn("a restore asked for a restart but TierPlan is stopping; the restore was not applied")
+		}
 		return err
 	}
 	if err != nil {
-		s.log.Warn("the server stopped with an error while a restore was waiting for it", "error", err)
+		s.log.Warn("the server stopped with an error while "+asked+" was waiting for it", "error", err)
 	}
 	s.keepLock.Store(true)
 	if cerr := s.Close(); cerr != nil {
-		s.log.Warn("closing the server for a restore", "error", cerr)
+		s.log.Warn("closing the server for "+asked, "error", cerr)
 	}
 	return &RestartError{Request: req}
 }
@@ -2124,7 +2140,7 @@ func (s *Server) run(ctx context.Context, ln net.Listener) error {
 // timeout. TLS is not on it: the sniffing listener decides per connection. A plain request
 // reaches only the challenge handler; Handler() itself stays scheme-free.
 func (s *Server) httpServer() *http.Server {
-	return newHTTPServer(plainOrFull(s.Handler(), s.challenge), nil, defaultReadTimeout)
+	return newHTTPServer(plainOrFull(s.sickAfterReady(s.Handler()), s.challenge), nil, defaultReadTimeout)
 }
 
 func (s *Server) serve(ctx context.Context, ln net.Listener) error {
@@ -2165,6 +2181,10 @@ func (s *Server) serve(ctx context.Context, ln net.Listener) error {
 	// and reads the port the kernel assigned from this line (WR-07). ln.Addr is the
 	// bound address, so ":0" shows as the real port.
 	s.log.Info("tierplan listening", "addr", ln.Addr().String(), "scheme", scheme)
+	// A server that an update started says that it is up, now that it listens.
+	if s.probation != nil {
+		defer s.reportReady(ctx, ln.Addr().String())()
+	}
 
 	select {
 	case err := <-errc:

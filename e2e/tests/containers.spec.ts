@@ -198,10 +198,9 @@ test("the Logs tab streams stdout and stderr, searches, downloads, and pops out 
   const first = await latestLine(log);
   await expect.poll(() => latestLine(log), { timeout: 20_000 }).toBeGreaterThan(first);
 
-  // Search works on the loaded lines and says how many it found.
-  await expect(
-    log.locator('[data-stream="stdout"]').filter({ hasText: "line-3" }).first(),
-  ).toBeVisible();
+  // Search works on the loaded lines and says how many it found. Only the lines on screen are in the DOM, so a
+  // long log does not show line-3 itself; the tab follows, and from line 3 on it is loaded.
+  await expect.poll(() => latestLine(log)).toBeGreaterThanOrEqual(3);
   await page.getByRole("searchbox", { name: "Search logs" }).fill("line-3");
   await expect(page.getByText(/^\d+ of \d+$/).first()).toBeVisible();
 
@@ -218,6 +217,12 @@ test("the Logs tab streams stdout and stderr, searches, downloads, and pops out 
   expect(body, "the downloaded file holds the container's lines").toMatch(/line-\d+/);
   await page.keyboard.press("Escape");
   await page.getByRole("searchbox", { name: "Search logs" }).fill("");
+  // The search scrolled to its first match, and a tab that is not at the end stops following: in a log longer
+  // than the window the newest lines would never show again. End goes back to them, whether the tab follows or
+  // not ("Jump to latest" is there only when it does not).
+  await expect(page.getByText(/^\d+ of \d+$/)).toHaveCount(0);
+  await log.press("End");
+  await expect(page.getByRole("button", { name: /^Jump to latest/ })).toHaveCount(0);
 
   // Pop-out: a second window streams while the tab does. Every page of the one
   // origin shares the browser's connections to it, so both being live at once is

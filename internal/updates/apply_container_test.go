@@ -17,6 +17,7 @@ import (
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
 
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/updates"
@@ -353,6 +354,124 @@ func TestUpdateFollowsTheNewImageForWhatTheImageGave(t *testing.T) {
 	}
 	if !reflect.DeepEqual(c.Labels, map[string]string{"team": "core"}) {
 		t.Errorf("labels = %v, want the person's label only", c.Labels)
+	}
+
+	// Somebody set only the interval, and the timeout of the old image is another than the new one's (D-58): the create asks for
+	// the interval alone, so the engine takes every other setting from the new image.
+	t.Run("one setting of the health check", func(t *testing.T) {
+		t.Parallel()
+		// wall-clock: fields of health checks, which the fake engine stores and never runs.
+		oldHC := container.HealthConfig{Test: []string{"CMD", "old"}, Interval: 30 * time.Second, Timeout: 20 * time.Second, Retries: 3}
+		// wall-clock: a field of a health check, which is only compared.
+		newHC := container.HealthConfig{Test: []string{"CMD", "new"}, Interval: 10 * time.Second, Timeout: 5 * time.Second, Retries: 6}
+		mine := oldHC
+		mine.Interval = 2 * time.Second
+		r := containerRig(t, func(c *dockertest.FakeConfig) {
+			c.Images[0].Healthcheck = &oldHC
+			c.Images = append(c.Images, dockertest.FakeImage{ID: imgID('2'), RepoTags: []string{pinnedApp(dg('b'))}, Healthcheck: &newHC})
+			c.HealthOnStart = map[string]string{pinnedApp(dg('b')): "healthy"}
+		}, withHealthcheck(appContainer("running"), &mine))
+		r.offer("app", dg('b'))
+
+		job := r.run(t, r.containerRequest("app", dg('b')))
+		if job.State != jobs.JobDone {
+			t.Fatalf("job = %s %+v, want done", job.State, job.Items)
+		}
+		creates := r.fake.ContainerCreates()
+		if len(creates) != 1 {
+			t.Fatalf("creates = %d, want 1", len(creates))
+		}
+		if got, want := creates[0].Config.Healthcheck, (&container.HealthConfig{Interval: 2 * time.Second}); !reflect.DeepEqual(got, want) {
+			t.Errorf("the create asked for the health check %+v, want %+v", got, want)
+		}
+		engine, err := dockerx.New(r.fake)
+		if err != nil {
+			t.Fatalf("dockerx.New: %v", err)
+		}
+		t.Cleanup(func() { _ = engine.Close() })
+		repl, err := engine.ContainerInspectFull(testsupport.Context(t), creates[0].ID)
+		if err != nil {
+			t.Fatalf("inspect the replacement: %v", err)
+		}
+		want := newHC
+		want.Interval = 2 * time.Second
+		if repl.Config == nil || !reflect.DeepEqual(repl.Config.Healthcheck, &want) {
+			t.Errorf("the replacement's health check = %+v, want the new image's with the person's interval: %+v", repl.Config, want)
+		}
+		if s := stepStates(job); s["health"] != "done" {
+			t.Errorf("steps = %v, want the health check waited for", s)
+		}
+	})
+}
+
+// The health check is compared setting by setting (D-58): each one that is the image's goes and each one of the person's stays.
+func TestForgetImageDefaultsHealthcheck(t *testing.T) {
+	t.Parallel()
+	// A setting that the library adds needs a comparison and a case of its own.
+	if n := reflect.TypeFor[container.HealthConfig]().NumField(); n != 6 {
+		t.Fatalf("a health check has %d settings, this test and ForgetImageDefaults know 6", n)
+	}
+	// wall-clock: fields of health checks that are only compared.
+	theImage := func() *container.HealthConfig {
+		// wall-clock: a field of a health check, which is only compared.
+		return &container.HealthConfig{Test: []string{"CMD", "true"}, Interval: 11 * time.Second, Timeout: 12 * time.Second,
+			StartPeriod: 13 * time.Second, StartInterval: 14 * time.Second, Retries: 4}
+	}
+	changed := func(change func(*container.HealthConfig)) *container.HealthConfig {
+		hc := theImage()
+		change(hc)
+		return hc
+	}
+	for _, tc := range []struct {
+		name              string
+		image, have, want *container.HealthConfig
+	}{
+		{"all of it the image's", theImage(), theImage(), nil},
+		{"the test", theImage(), changed(func(h *container.HealthConfig) { h.Test = []string{"CMD", "mine"} }),
+			&container.HealthConfig{Test: []string{"CMD", "mine"}}},
+		{"the interval", theImage(), changed(func(h *container.HealthConfig) { h.Interval = time.Second }),
+			&container.HealthConfig{Interval: time.Second}},
+		{"the timeout", theImage(), changed(func(h *container.HealthConfig) { h.Timeout = time.Second }),
+			// wall-clock: a field of a health check, which is only compared.
+			&container.HealthConfig{Timeout: time.Second}},
+		{"the start period", theImage(), changed(func(h *container.HealthConfig) { h.StartPeriod = time.Second }),
+			&container.HealthConfig{StartPeriod: time.Second}},
+		{"the start interval", theImage(), changed(func(h *container.HealthConfig) { h.StartInterval = time.Second }),
+			&container.HealthConfig{StartInterval: time.Second}},
+		{"the retries", theImage(), changed(func(h *container.HealthConfig) { h.Retries = 9 }), &container.HealthConfig{Retries: 9}},
+		// The engine gives a switched-off check the image's timings, so only the switch is the person's.
+		{"switched off", theImage(), changed(func(h *container.HealthConfig) { h.Test = []string{"NONE"} }),
+			&container.HealthConfig{Test: []string{"NONE"}}},
+		{"an image without one", nil, theImage(), theImage()},
+		{"no check at all", theImage(), nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := container.Config{Healthcheck: tc.have}
+			updates.ForgetImageDefaults(&cfg, &container.Config{Healthcheck: tc.image})
+			if !reflect.DeepEqual(cfg.Healthcheck, tc.want) {
+				t.Errorf("health check = %+v, want %+v", cfg.Healthcheck, tc.want)
+			}
+		})
+	}
+}
+
+// The copy of RecreateSpec shares the health check with the old container, so it is not written, and neither is the image's.
+func TestForgetImageDefaultsLeavesTheInput(t *testing.T) {
+	t.Parallel()
+	// wall-clock: fields of health checks that are only compared.
+	theImage := container.HealthConfig{Test: []string{"CMD", "true"}, Interval: 11 * time.Second, Retries: 4}
+	theOld := container.HealthConfig{Test: []string{"CMD", "true"}, Interval: time.Second, Retries: 4}
+	image, old := theImage, theOld
+	doc := container.InspectResponse{Config: &container.Config{Healthcheck: &old}}
+
+	cfg, _, _, _ := updates.RecreateSpec(doc, "app:2")
+	updates.ForgetImageDefaults(cfg, &container.Config{Healthcheck: &image})
+	if !reflect.DeepEqual(*doc.Config.Healthcheck, theOld) {
+		t.Errorf("the old container's health check = %+v after the copy, want %+v", *doc.Config.Healthcheck, theOld)
+	}
+	if !reflect.DeepEqual(image, theImage) {
+		t.Errorf("the image's health check = %+v after the copy, want %+v", image, theImage)
 	}
 }
 

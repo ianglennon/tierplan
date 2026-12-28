@@ -131,6 +131,42 @@ func (q *Queries) LastSuccessfulScheduleRun(ctx context.Context) (BackupRun, err
 	return i, err
 }
 
+const listOpenScheduleRuns = `-- name: ListOpenScheduleRuns :many
+SELECT id, started_at
+FROM backup_runs
+WHERE source = 'schedule' AND finished_at IS NULL
+ORDER BY started_at
+`
+
+type ListOpenScheduleRunsRow struct {
+	ID        string
+	StartedAt int64
+}
+
+// The scheduled runs that have not ended, the oldest first. When no scheduler runs, they were cut off.
+func (q *Queries) ListOpenScheduleRuns(ctx context.Context) ([]ListOpenScheduleRunsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenScheduleRuns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOpenScheduleRunsRow
+	for rows.Next() {
+		var i ListOpenScheduleRunsRow
+		if err := rows.Scan(&i.ID, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const upsertBackupSchedule = `-- name: UpsertBackupSchedule :exec
 INSERT INTO backup_schedule (id, enabled, frequency, weekday, time_utc, keep, passphrase_sealed, updated_at, updated_by)
 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)

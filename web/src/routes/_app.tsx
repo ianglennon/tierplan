@@ -15,6 +15,7 @@ import { EnvHealthStreamProvider } from "@/features/environments/health-stream";
 import { JobsIndicator } from "@/features/jobs/jobs-indicator";
 import { SearchPaletteProvider } from "@/features/search/palette-context";
 import { SearchTrigger } from "@/features/search/search-trigger";
+import { UpdatingOverlay } from "@/features/settings/updating-overlay";
 import { useAccessRefetch } from "@/hooks/use-access-refetch";
 import { useMe, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -102,6 +103,8 @@ function AppLayout() {
           </SidebarProvider>
         </SearchPaletteProvider>
       </EnvHealthStreamProvider>
+      {/* Over every signed-in page for as long as an update is watched. */}
+      <UpdatingOverlay />
     </TooltipProvider>
   );
 }

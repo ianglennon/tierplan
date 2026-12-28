@@ -107,6 +107,9 @@ var (
 	// ErrHubClosed means the hub was closed. It is the cause of the context of every job that Close cancelled, so a run can tell
 	// the server stopping (context.Cause(ctx) is ErrHubClosed) from a person's Cancel (context.Canceled); see Closing.
 	ErrHubClosed = errors.New("jobs: the hub is closed")
+	// ErrHeld means job starts are held (Hub.HoldStarts), so the job was not started. It is no failure of the work asked for:
+	// whoever starts jobs by itself leaves no record of one and tries again at its next time (D-10).
+	ErrHeld = errors.New("jobs: job starts are held")
 )
 
 // Closing reports whether ctx, the context of a job's run, was cancelled because the hub is closing: the server is stopping and the
@@ -307,6 +310,8 @@ type Hub struct {
 	closed bool
 	// stopBegun is set by BeginStop.
 	stopBegun bool
+	// held is set by HoldStarts and cleared by ReleaseStarts.
+	held bool
 	// ends are the ended jobs whose end the writer has still to record, oldest first. written is closed by the writer when it
 	// returns, having emptied them or given up, and is nil while no writer is at work.
 	ends    []endWrite
@@ -378,7 +383,8 @@ func (h *Hub) Start(spec Spec, run func(ctx context.Context, r *Reporter)) (Job,
 
 // StartFor registers the job and runs run on a goroutine of its own, with a context the hub cancels on Cancel and Close.
 // The job is returned as it stands before run starts. It is ErrTooMany when the owner already has MaxRunningPerUser jobs
-// running, and ErrTooManyForToken when the token of the Request has MaxRunningPerToken running.
+// running, and ErrTooManyForToken when the token of the Request has MaxRunningPerToken running. It is ErrHubClosed once the
+// hub is closed and ErrHeld while starts are held.
 //
 // Every start a person or a token may ask for goes through StartFor, with the request's context. ctx is only read for what
 // it carries, the Request set with WithRequest: run's context is made from the hub's own, so nothing of a request reaches a
@@ -406,6 +412,11 @@ func (h *Hub) StartFor(ctx context.Context, spec Spec, run func(ctx context.Cont
 	if h.closed {
 		h.mu.Unlock()
 		return Job{}, ErrHubClosed
+	}
+	// Tested under the lock that puts the job in the hub: a start is in List once HoldStarts has returned, or is refused.
+	if h.held {
+		h.mu.Unlock()
+		return Job{}, ErrHeld
 	}
 	now := h.opt.Now()
 	h.sweepLocked(now)
@@ -896,6 +907,23 @@ func (h *Hub) DropMeta(id, key string) {
 	if e, ok := h.jobs[id]; ok && !e.job.Finished() {
 		delete(e.job.Meta, key)
 	}
+}
+
+// HoldStarts makes every start from now on fail with ErrHeld, whoever asks, until ReleaseStarts. The jobs that run go on, and
+// can be read, watched and cancelled. Once it has returned nothing begins, so List then holds every job there is to wait for.
+// An update of TierPlan holds the starts before it closes the server (SELF-08, D-54), and releases them when nothing comes of
+// it. Holds are not counted, and holding held starts changes nothing.
+func (h *Hub) HoldStarts() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.held = true
+}
+
+// ReleaseStarts lifts HoldStarts. It changes nothing when starts are not held, and nothing about a closed hub.
+func (h *Hub) ReleaseStarts() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.held = false
 }
 
 // Get returns a copy of the job, and false when the hub has none of that ID.

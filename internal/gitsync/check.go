@@ -142,6 +142,7 @@ func (s *Service) runCheck(ctx context.Context, envID, stackID string, o CheckOp
 	}
 	s.mu.Lock()
 	delete(s.checking, stackID)
+	s.wakeQuietLocked()
 	c.res, c.err = res, err
 	s.mu.Unlock()
 	close(c.done)

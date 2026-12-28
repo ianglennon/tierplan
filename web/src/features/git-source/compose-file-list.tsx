@@ -16,6 +16,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { isHeld } from "@/features/git-source/browse-reason";
 import { useT } from "@/i18n/use-t";
 
 // The names Compose looks for first. Exactly one in the folder is picked without being asked.
@@ -179,7 +180,9 @@ export function ComposeFileList({
           {t("gitSource.compose.picked", { file: picked })}
         </p>
       ) : null}
-      {tree.isError ? (
+      {isHeld(tree.error) ? (
+        <p className="text-sm text-muted-foreground">{t("common.updating.list")}</p>
+      ) : tree.isError ? (
         <p className="text-sm text-status-offline-text">{t("gitSource.compose.failed")}</p>
       ) : null}
 

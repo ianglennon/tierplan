@@ -12,6 +12,7 @@ import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { groupOrphans, OrphansCard } from "@/features/address-space/orphans-card";
 import "@/i18n";
+import { resetUpdatingForTests } from "@/lib/updating";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 
@@ -80,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   toast.dismiss();
   cleanup();
+  resetUpdatingForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   client.clear();
@@ -378,6 +380,24 @@ describe("OrphansCard (several)", () => {
     ]);
     // The selection is cleared.
     expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  it("keeps the report and Details of a bulk that an update of TierPlan cut short", async () => {
+    answer = (req) => (req.path.endsWith("/id-a") ? deleted() : problem(503, "updating")());
+    mount({ orphans: [orphan("a"), orphan("b")] });
+    fireEvent.click(box("Select all in Orphaned"));
+    await ready("Delete…");
+    fireEvent.click(screen.getByRole("button", { name: "Delete…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Delete 2 networks" }));
+
+    expect(await screen.findByText("Deleted 1, kept 0, 1 failed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Details" }));
+    const results = await screen.findByRole("dialog");
+    expect(
+      within(results).getByText("TierPlan is being updated, so changes are paused."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/Nothing was saved/)).toBeNull();
   });
 
   it("counts a too-large refusal as failed with its own line in Details", async () => {

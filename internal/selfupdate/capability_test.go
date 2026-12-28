@@ -33,6 +33,8 @@ type install struct {
 	selfID, socketSuffix string
 	// asks is that the names of the data mounts do not settle which container the engine answered with.
 	asks bool
+	// otherUser is that the server runs as another user than its image's.
+	otherUser bool
 }
 
 // goodInstall is the recorded install of testdata/name in its good form: the engine has its volumes, and for a swarm
@@ -67,7 +69,7 @@ func (in *install) read(t *testing.T) (Install, *dockertest.Fake) {
 	t.Helper()
 	fake := engineWith(t, in.doc, in.engine)
 	s := New(Options{
-		SocketPath: fake.SocketPath() + in.socketSuffix, SelfID: in.selfID, DataDir: configuredDataDir,
+		SocketPath: fake.SocketPath() + in.socketSuffix, SelfID: in.selfID, DataDir: configuredDataDir, OtherUser: in.otherUser,
 		Log: slog.New(slog.DiscardHandler), Timeout: time.Minute,
 	})
 	return s.Install(testsupport.Context(t)), fake
@@ -132,7 +134,7 @@ func asksSwarm(fake *dockertest.Fake) bool {
 // fails never makes an install look capable: without a reason it is unknown, with one it is no and partial (D-06).
 func TestCapability(t *testing.T) {
 	want := []CapabilityCode{
-		"unmanaged", "swarm_worker", "swarm_replicas", "swarm_not_pinned", "auto_remove",
+		"unmanaged", "swarm_worker", "swarm_replicas", "swarm_not_pinned", "other_user", "auto_remove",
 		"data_not_mounted", "data_tmpfs", "data_anonymous",
 	}
 	if !slices.Equal(CapabilityCodes, want) {
@@ -154,6 +156,7 @@ func TestCapability(t *testing.T) {
 		worker2   = CapabilityReason{Code: CodeSwarmWorker, Node: "node-2"}
 		oneWriter = CapabilityReason{Code: CodeSwarmReplicas}
 		notPinned = CapabilityReason{Code: CodeSwarmNotPinned, Node: "node-1"}
+		otherUser = CapabilityReason{Code: CodeOtherUser}
 		rm        = CapabilityReason{Code: CodeAutoRemove, Dir: configuredDataDir}
 		noMount   = CapabilityReason{Code: CodeDataNotMounted, Dir: configuredDataDir}
 		tmpfs     = CapabilityReason{Code: CodeDataTmpfs, Dir: configuredDataDir}
@@ -184,6 +187,8 @@ func TestCapability(t *testing.T) {
 		{"two replicas", "swarm-service.json", replicas("replicated", 2), no(oneWriter), false},
 		{"a global service", "swarm-service.json", replicas("global", 1), no(oneWriter), false},
 		{"not pinned", "swarm-service.json", unpinned, no(notPinned), false},
+		// The helper runs as the image's user and cannot read what another one wrote (A-IN-02).
+		{"--user", "docker-run.json", func(in *install) { in.otherUser = true }, no(otherUser), true},
 		{"--rm", "docker-run.json", removedOnExit, no(rm), true},
 		{"no mount at the data directory", "docker-run.json", withoutDataMount, no(noMount), true},
 		{"--tmpfs", "docker-run.json", onTmpfs, no(tmpfs), true},

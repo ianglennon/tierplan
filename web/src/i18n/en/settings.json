@@ -221,6 +221,199 @@
           "allReleasesAria": "All releases on GitHub (opens in a new tab)"
         }
       },
+      "update": {
+        "button": {
+          "label": "Update to {{version}}",
+          "inProgress": "An update to {{version}} is in progress.",
+          "unsupportedShape": "TierPlan can't yet update this kind of install in one click. Update it by hand, with the steps under {{link}}.",
+          "installLink": "How TierPlan was installed"
+        },
+        "dialog": {
+          "title": "Update TierPlan to {{version}}",
+          "description": "Read what happens, then start the update.",
+          "runningNow": "Running now",
+          "newVersion": "New version",
+          "image": "Image",
+          "rolledBack": "{{version}} was tried before, on {{date}}, and TierPlan went back. {{reason}} You can try again. If it fails again, TierPlan goes back in the same way.",
+          "happensHeading": "What happens",
+          "happens": {
+            "restarts": "TierPlan saves a copy of its database, then restarts on {{version}}. It's away for about a minute.",
+            "keepsRunning": "Your stacks, containers and proxies keep running.",
+            "sessions": "Open shells and log views end. Agents reconnect by themselves, which can take another minute.",
+            "paused": "Changes are paused until the update is done. That includes signing in, scripts, webhooks and scheduled work."
+          },
+          "wrongHeading": "If it goes wrong",
+          "wrong": {
+            "back": "If {{version}} doesn't start and pass its checks, TierPlan goes back to {{from}}, with your data as it was just before the update.",
+            "refused": "Nothing is accepted while changes are paused, so nothing is accepted and then lost. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time."
+          },
+          "oneWay": {
+            "final": "Once {{version}} has passed its checks, there's no one-click way back.",
+            "containers": "Don't remove or prune containers on this host until the update is done. The old TierPlan container is the way back."
+          },
+          "checksHeading": "Before it starts",
+          "allPassed": "All checks passed.",
+          "notChecked": "Couldn't check whether TierPlan is ready.",
+          "noTarget": "There's nothing to update to now.",
+          "inProgress": "An update is already running.",
+          "notOneClick": "This install can't be updated in one click. See How TierPlan was installed.",
+          "installUnread": "Docker didn't answer, so TierPlan couldn't read how it's installed. Choose Check again.",
+          "close": "Close",
+          "keep": "Keep {{from}}"
+        },
+        "download": {
+          "needed": "TierPlan needs to download the image first. Nothing changes until you start the update.",
+          "signature": "Checking the signature…",
+          "downloading": "Downloading {{version}}…",
+          "barLabel": "Download of {{version}}",
+          "count": "{{current}} of {{total}}",
+          "button": "Download {{version}}",
+          "again": "Download again",
+          "cancel": "Cancel download",
+          "cancelled": "Download cancelled.",
+          "lost": "Lost touch with TierPlan. Checking again…",
+          "finished": "Download finished.",
+          "finishedPassword": "Download finished. Enter your password to start the update.",
+          "noAnswer": "TierPlan didn't answer. Choose Download again.",
+          "cancelUnconfirmed": "TierPlan didn't confirm the cancel. Choose Cancel download to send it again.",
+          "failed": "Couldn't download {{version}}. {{why}}",
+          "why": {
+            "not_verified": "Its signature couldn't be verified, so TierPlan won't install it.",
+            "signature_unavailable": "TierPlan couldn't get its signature from the registry. Try again in a moment.",
+            "offer_changed": "It's no longer the release on offer.",
+            "image_not_found": "The registry doesn't have the image.",
+            "registry_limit": "The registry is limiting downloads. Try again later.",
+            "registry_unreachable": "The host couldn't reach the registry. Check its network.",
+            "registry_tls": "The host couldn't make a secure connection to the registry.",
+            "registry_refused": "The registry refused the download.",
+            "no_space": "The host doesn't have enough free space for the image.",
+            "engine_unreachable": "Docker didn't answer.",
+            "interrupted": "TierPlan restarted during the download.",
+            "shape_unsupported": "TierPlan can't update this kind of install in one click.",
+            "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Try again.",
+            "update_running": "An update is running.",
+            "unavailable": "This server can't update itself.",
+            "too_many_jobs": "You have too many jobs running. Wait for one to finish, then try again.",
+            "jobs_unavailable": "TierPlan can't start a job right now. Try again in a moment.",
+            "not_allowed": "You don't have permission to download it.",
+            "other": "The server log has the error."
+          }
+        },
+        "start": {
+          "password": "Your password",
+          "helper": "Enter your current password to start the update.",
+          "show": "Show password",
+          "hide": "Hide password",
+          "waiting": "Waiting for running requests to finish, then checking once more.",
+          "updateNow": "Update now",
+          "starting": "Starting…"
+        },
+        "reason": {
+          "snapshot_failed": "TierPlan couldn't save a copy of its database before the update.",
+          "helper_unclaimed": "The helper container that does the update didn't start.",
+          "server_stopped": "TierPlan stopped before the update began.",
+          "stop_failed": "The running TierPlan container couldn't be stopped.",
+          "create_failed": "Docker couldn't create the new container.",
+          "connect_failed": "The new container couldn't be connected to all of its networks.",
+          "config_differs": "The new container's settings didn't match the old one's, so it wasn't started.",
+          "start_failed": "Docker couldn't start the new container.",
+          "exited": "The new version stopped while starting.",
+          "restarted": "The new version restarted while it was being checked.",
+          "unhealthy": "The new version didn't pass its health check.",
+          "ready_timeout": "The new version didn't become ready in time.",
+          "restore_failed": "TierPlan couldn't put the database back the way it was.",
+          "old_unhealthy": "The new version failed, and the old one didn't become healthy again straight away.",
+          "state_changed": "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed the containers.",
+          "other": "TierPlan has no description for what went wrong. The server log has more."
+        },
+        "refusal": {
+          "password_empty": "Enter your password.",
+          "password_wrong": "That password isn't right.",
+          "rate_limited": "Too many password attempts. Wait a minute and try again.",
+          "offer_changed": "The release on offer changed while this window was open. Nothing was started. Check the new version, then try again.",
+          "already_running": "An update is already running. Nothing more was started.",
+          "not_ready": "TierPlan isn't ready to update. Nothing was started.",
+          "busy": "Some work didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
+          "not_verified": "TierPlan couldn't verify the signature of {{version}}, so it won't install it. Nothing was started.",
+          "shape_unsupported": "TierPlan can't update this kind of install in one click. Nothing was started.",
+          "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Nothing was started. Try again.",
+          "image_settings_unreadable": "TierPlan couldn't read the settings of the image it runs from, so it can't copy your container safely. Nothing was started. Update by hand with the steps in About.",
+          "data_volume_unsupported": "The volume that holds TierPlan's data doesn't support something a one-click update needs. Nothing was started. Update by hand with the steps in About.",
+          "not_allowed": "You don't have permission to update TierPlan. Nothing was started.",
+          "other": "TierPlan couldn't start the update. Nothing was started. The server log has the error."
+        },
+        "outcome": {
+          "updated": "TierPlan was updated to {{to}}.",
+          "rolledBack": "The update to {{to}} didn't work, so TierPlan went back to {{from}}.",
+          "unchanged": "The update to {{to}} didn't start.",
+          "failed": "The update to {{to}} failed."
+        },
+        "data": {
+          "restored": "Your data is as it was before the update.",
+          "unchanged": "Nothing was changed.",
+          "unsure": "TierPlan can't say that everything is as it was. Check your environments and stacks."
+        },
+        "waiting": {
+          "title": "Updating TierPlan to {{version}}",
+          "stage": {
+            "starting": "Saving a copy of the database and starting the update.",
+            "restarting": "TierPlan is restarting. That's expected. This page keeps checking.",
+            "proving": "{{version}} is running. TierPlan is checking that it stays healthy. Changes are still paused.",
+            "back": "TierPlan is answering again. Waiting to hear how the update ended.",
+            "checking": "TierPlan didn't answer. Checking whether the update started…"
+          },
+          "note": "This usually takes about a minute. Stacks, containers and proxies keep running.",
+          "slow": "This is taking longer than usual. A large database takes longer to prepare.",
+          "rolledBack": "TierPlan went back to {{from}}",
+          "didntWork": "The update to {{to}} didn't work. {{reason}}",
+          "unchanged": "TierPlan wasn't updated",
+          "failed": "The update to {{to}} failed",
+          "noRecord": {
+            "title": "The update's result isn't known",
+            "body": "TierPlan is running {{version}}, but it has no record of how this update ended."
+          },
+          "signedOut": "Sign in to see how the update ended.",
+          "late": {
+            "silent": "TierPlan hasn't come back",
+            "answering": "The update is taking too long",
+            "body": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers first. This page keeps checking."
+          },
+          "see": "See what happened",
+          "signIn": "Sign in",
+          "notStarted": "The update didn't start. Nothing was changed."
+        }
+      },
+      "lastUpdate": {
+        "heading": "Last update",
+        "description": "How the most recent one-click update ended.",
+        "loading": "Loading the last update…",
+        "loadFailed": "Couldn't load the last update.",
+        "retry": "Try again",
+        "running": "An update to {{to}} is in progress.",
+        "never": "No one-click update has run on this server yet.",
+        "from": "From",
+        "to": "To",
+        "startedBy": "Started by",
+        "started": "Started",
+        "finished": "Finished",
+        "exitCode": "Exit code",
+        "log": {
+          "heading": "Log of the version that failed",
+          "note": "Kept until the next update starts. TierPlan hides the secrets it recognises, but read the lines before you share them.",
+          "show": "Show the log",
+          "hide": "Hide the log",
+          "loading": "Loading the log…",
+          "loadFailed": "Couldn't load the log.",
+          "retry": "Try again",
+          "truncated": "Only the last part of the log is shown.",
+          "none": "No log lines were kept.",
+          "adminsOnly": "Only instance admins can see the log.",
+          "copy": "Copy log",
+          "copied": "Copied",
+          "announce": "Log copied",
+          "region": "Log of {{to}}"
+        }
+      },
       "install": {
         "heading": "How TierPlan was installed",
         "description": "Read from TierPlan's own container. Nothing on the host is changed.",
@@ -265,6 +458,7 @@
         "capability": {
           "heading": "One-click update",
           "yes": "This install supports one-click updates.",
+          "unsupportedShape": "This install can be updated in one click, but not yet by this version of TierPlan.",
           "no": "This install doesn't support one-click updates.",
           "unknown": "TierPlan can't tell whether this install supports one-click updates.",
           "notRead": "Part of the install couldn't be read.",
@@ -279,6 +473,7 @@
             "swarm_worker": "TierPlan runs on {{node}}, a swarm worker. Only a manager can update a service.",
             "swarm_replicas": "The service doesn't run exactly one replica. TierPlan's database allows one writer.",
             "swarm_not_pinned": "The service isn't pinned to the node that holds its data. Swarm could start it on another node with an empty volume.",
+            "other_user": "TierPlan runs as another user than 1000. The container that would replace it runs as user 1000 and couldn't read its files.",
             "auto_remove": "The container was started with --rm, so stopping it deletes it. There would be no way back.",
             "data_not_mounted": "The data directory {{dir}} isn't on a volume or a bind mount. A new container would start empty.",
             "data_tmpfs": "The data directory {{dir}} is in memory (tmpfs or ramfs). A new container would start empty.",
@@ -293,6 +488,7 @@
           "swarm_worker": "To move it, take a backup and restore it into a service pinned to a manager.",
           "swarm_replicas": "Run it as a replicated service with 1 replica.",
           "swarm_not_pinned": "Add a placement constraint that names this node alone, such as node.hostname == {{node}}.",
+          "other_user": "Stop TierPlan, give everything in its data directory to user 1000 (chown -R 1000:1000), then start it again without --user, or without user: in its compose or stack file.",
           "auto_remove": "Take a backup, then start TierPlan again without --rm, with {{dir}} on a named volume.",
           "data_not_mounted": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "data_tmpfs": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
@@ -483,6 +679,7 @@
           "both": "Not ready. {{failed}} failed, {{unknown}} couldn't be checked.",
           "notCapable": "Every check passed, but this install doesn't support one-click updates.",
           "capabilityUnknown": "Every check passed, but TierPlan can't tell whether this install supports one-click updates.",
+          "unsupportedShape": "Every check passed, but TierPlan can't yet update this kind of install in one click.",
           "ready": "Ready to update to {{version}}."
         },
         "note": {
@@ -528,6 +725,7 @@
               "operation_lock_one": "1 change to a stack or environment",
               "operation_lock_other": "{{count}} changes to stacks or environments",
               "restore": "A restore",
+              "backup": "A scheduled backup",
               "acme_order_one": "1 certificate order",
               "acme_order_other": "{{count}} certificate orders",
               "agent_update_one": "1 agent update",
@@ -566,8 +764,9 @@
               "other": "The image check failed."
             },
             "fix": {
-              "not_pulled": "TierPlan doesn't download it. Run this on the host where TierPlan runs, then choose Check again.",
-              "not_pulled_node": "TierPlan doesn't download it. Run this on {{node}}, then choose Check again."
+              "not_pulled": "Run this on the host where TierPlan runs, then choose Check again.",
+              "not_pulled_node": "Run this on {{node}}, then choose Check again.",
+              "not_pulled_button": "Choose Update to {{version}} under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again."
             },
             "unknown": {
               "no_release": "There's no release to download.",

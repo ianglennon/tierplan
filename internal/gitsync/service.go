@@ -71,6 +71,8 @@ type Service struct {
 	checking map[string]*checkCall
 	// triggers holds the stacks a Trigger is working on: a trigger while one runs only marks it to run once more.
 	triggers map[string]*triggerRun
+	// quiet is nil unless a Quiet waits; it is closed, and set to nil, once checking and triggers are both empty.
+	quiet chan struct{}
 	// stateLocks holds the sync-state locks that are held or waited for (lockState).
 	stateLocks map[string]*stateLock
 	// life ends when Shutdown begins: the checks that run detached from their callers end with it, and no new work

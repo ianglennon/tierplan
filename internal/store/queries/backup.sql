@@ -31,6 +31,13 @@ UPDATE backup_runs
 SET finished_at = ?, ok = ?, file_name = ?, size_bytes = ?, error = ?
 WHERE id = ?;
 
+-- name: ListOpenScheduleRuns :many
+-- The scheduled runs that have not ended, the oldest first. When no scheduler runs, they were cut off.
+SELECT id, started_at
+FROM backup_runs
+WHERE source = 'schedule' AND finished_at IS NULL
+ORDER BY started_at;
+
 -- name: LastScheduleRun :one
 -- The newest finished scheduled run, successful or not.
 SELECT id, source, started_at, finished_at, ok, file_name, size_bytes, error

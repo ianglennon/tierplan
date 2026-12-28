@@ -572,6 +572,57 @@ func TestRunFailureIsNotDeclaredWhileAnotherBackupIsBeingPreparedBecauseItIsRetr
 	})
 }
 
+// A server that stops takes the run it is making with it. The next one says so, since the backup is missing (B-WR-01).
+func TestARunThatWasCutOffFailsAtTheNextStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newSchedFixture(t, utc(2026, 10, 8, 1, 0))
+		if _, err := f.saveSchedule(t, dailyAt3(exportPass)); err != nil {
+			t.Fatal(err)
+		}
+		// One of an older version, which left it open, from before a run that went well.
+		for _, q := range []string{
+			`INSERT INTO backup_runs (id, source, started_at) VALUES ('old', 'schedule', 1)`,
+			`INSERT INTO backup_runs (id, source, started_at, finished_at, ok) VALUES ('good', 'schedule', 2, 3, 1)`,
+		} {
+			if _, err := f.st.Write.Exec(q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		stop := f.run(t)
+		tm := f.clock.next(t)
+		if last, err := f.st.RQ.LastScheduleRun(t.Context()); err != nil || last.ID != "good" {
+			t.Fatalf("the last run is %+v, %v, want the one that went well", last, err)
+		}
+
+		f.holdExport(t)
+		if f.sch.Running() {
+			t.Error("a run is being made before its time")
+		}
+		f.clock.set(utc(2026, 10, 8, 3, 0))
+		tm.c <- f.clock.Now()
+		f.clock.next(t) // it waits to try again
+		if !f.sch.Running() {
+			t.Error("the run that waits to try again does not count")
+		}
+		stop()
+
+		stop = f.run(t)
+		defer stop()
+		f.clock.next(t)
+		if f.sch.Running() {
+			t.Error("the run that was cut off still counts")
+		}
+		last, err := f.st.RQ.LastScheduleRun(t.Context())
+		if err != nil || last.Ok != 0 || last.StartedAt != utc(2026, 10, 8, 3, 0).UnixNano() || last.Error != "TierPlan stopped while the backup was being made" {
+			t.Errorf("the last run is %+v, %v, want the one that was cut off", last, err)
+		}
+		var failed int
+		if err := f.st.Read.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action = 'backup.failed' AND target_id = 'tierplan-backup-20261008-0300.tierplan'`).Scan(&failed); err != nil || failed != 1 {
+			t.Errorf("%d audit entries of it, %v, want one", failed, err)
+		}
+	})
+}
+
 func TestRunFailureIsDeclaredWhenTheRetryFindsTheExportSlotBusyToo(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newSchedFixture(t, utc(2026, 10, 8, 1, 0))

@@ -74,6 +74,7 @@ func newRoot() *cobra.Command {
 		newRestoreCmd(),
 		newKeyCmd(),
 		newPermissionsCmd(),
+		newUpdateHelperCmd(),
 		&cobra.Command{
 			Use:   "healthcheck",
 			Short: "Exit 0 if the local server answers /healthz, else 1 (for the container HEALTHCHECK)",
@@ -137,6 +138,8 @@ func dropPrivileges(cmd *cobra.Command) (envs.SelfProcess, error) {
 	if _, err := privdrop.Drop(dropOptions(cmd)); err != nil {
 		return envs.SelfProcess{}, err
 	}
+	// A container started with --user keeps that user: there is nothing to drop.
+	self.OtherUser = os.Geteuid() != privdrop.UID
 	return self, nil
 }
 
@@ -177,7 +180,7 @@ func runServe(cmd *cobra.Command, self envs.SelfProcess) error {
 	if err != nil {
 		return err
 	}
-	return finishRun(srv.Run(ctx), cfg.RestoreRestart)
+	return finishRun(ctx, srv.Run(ctx), cfg.RestoreRestart)
 }
 
 // finishRun turns what Run returned into the process's end. A restore asks for a
@@ -185,10 +188,10 @@ func runServe(cmd *cobra.Command, self envs.SelfProcess) error {
 // database closed and the data-directory lock still held, and then the process is
 // replaced by a new TierPlan ("exec") or ends with status 0 ("exit"), leaving the
 // start to the container's restart policy.
-func finishRun(err error, mode string) error {
+func finishRun(ctx context.Context, err error, mode string) error {
 	var re *server.RestartError
 	if errors.As(err, &re) {
-		return server.Restart(mode, re.Request)
+		return server.Restart(ctx, mode, re.Request)
 	}
 	return err
 }

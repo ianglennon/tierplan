@@ -83,7 +83,7 @@ func free(t *testing.T, s *served) {
 // swapOnly runs the swap of a restore and leaves the start to the test.
 func swapOnly(t *testing.T, s *served, req RestartRequest) {
 	t.Helper()
-	if err := Restart(RestartExit, req); err != nil {
+	if err := Restart(context.Background(), RestartExit, req); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
 	free(t, s)
@@ -239,7 +239,7 @@ func restoredAndStarted(t *testing.T, dir string) (srv *Server, id string, marke
 	t.Helper()
 	s, id, req := acceptRestore(t, dir)
 	calls := stubExec(t, func() error { return nil })
-	if err := Restart(RestartExec, req); err != nil {
+	if err := Restart(context.Background(), RestartExec, req); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
 	if *calls != 1 {
@@ -367,7 +367,7 @@ func TestRestoreJob(t *testing.T) {
 		if err := os.Mkdir(staged[0], 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := Restart(RestartExit, req); err == nil || !strings.Contains(err.Error(), "move the restored database into place") {
+		if err := Restart(context.Background(), RestartExit, req); err == nil || !strings.Contains(err.Error(), "move the restored database into place") {
 			t.Fatalf("Restart = %v, want the replacement to fail", err)
 		}
 		free(t, s)

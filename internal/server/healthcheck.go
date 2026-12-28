@@ -39,16 +39,35 @@ const healthcheckTimeout = 3 * time.Second
 // (scripts/insecure-tls-check.sh). An empty certFile is an error: there is no plain-HTTP probe. The
 // probe sends no credentials and reads no body (D-03).
 func Healthcheck(ctx context.Context, listen, certFile string) error {
-	if certFile == "" {
-		return errors.New("no certificate file was given for the healthcheck: it only probes https and verifies TierPlan's own certificate")
-	}
-	tlsCfg, err := ownCertificateTrust(certFile)
+	client, err := ownClient(certFile)
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}
 	defer client.CloseIdleConnections()
 	return healthcheck(ctx, listen, client)
+}
+
+// askReady asks the server that listens on listen for its own /readyz, as Healthcheck asks for /healthz. A server that
+// an update is watching says in ready.json that it is up once this succeeds (D-31).
+func askReady(ctx context.Context, listen, certFile string) error {
+	client, err := ownClient(certFile)
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	return probeOwn(ctx, listen, "/readyz", client)
+}
+
+// ownClient is a client that trusts the listener's own certificate, the one in certFile, and nothing else.
+func ownClient(certFile string) (*http.Client, error) {
+	if certFile == "" {
+		return nil, errors.New("no certificate file was given for the healthcheck: it only probes https and verifies TierPlan's own certificate")
+	}
+	tlsCfg, err := ownCertificateTrust(certFile)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: &http.Transport{TLSClientConfig: tlsCfg}}, nil
 }
 
 // HealthcheckCertFile is the certificate file the listener serves, for Healthcheck: the operator's
@@ -104,6 +123,11 @@ func ownCertificateTrust(certFile string) (*tls.Config, error) {
 }
 
 func healthcheck(ctx context.Context, listen string, client *http.Client) error {
+	return probeOwn(ctx, listen, "/healthz", client)
+}
+
+// probeOwn is nil when GET path on the listen address answers 200.
+func probeOwn(ctx context.Context, listen, path string, client *http.Client) error {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		return fmt.Errorf("cannot read the port from listen address %q: %w", listen, err)
@@ -111,7 +135,7 @@ func healthcheck(ctx context.Context, listen string, client *http.Client) error 
 	ctx, cancel := context.WithTimeout(ctx, healthcheckTimeout)
 	defer cancel()
 
-	url := "https://" + net.JoinHostPort(probeHost(host), port) + "/healthz"
+	url := "https://" + net.JoinHostPort(probeHost(host), port) + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err

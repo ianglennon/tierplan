@@ -758,6 +758,19 @@ describe("SetupWizard restore branch", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  it("says an update has not finished when apply answers update_unfinished", async () => {
+    answers["/api/setup/restore/apply"] = () =>
+      problem(409, { type: "update_unfinished", detail: "a server sentence that is not shown" });
+    await openRestore();
+    chooseAndCheck();
+    await screen.findByText("What's in this backup");
+    click("Restore backup");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(
+      "An update of TierPlan hasn't finished, so nothing was restored. Try again when it has.",
+    );
+  });
+
   it("says TierPlan went back to the snapshot when it came back still asking for setup", async () => {
     vi.mocked(outcome.waitForRestoreOutcome).mockResolvedValue("rolled_back");
     const { router } = await openRestore();

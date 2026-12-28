@@ -333,7 +333,7 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	full := name + sep + tag
 	digest := fakeDigest(from + sep + tag)
 	present := slices.ContainsFunc(cfg.Images, func(fi FakeImage) bool {
-		return slices.ContainsFunc(fi.RepoTags, func(rt string) bool { return normaliseImage(rt) == normaliseImage(full) })
+		return slices.ContainsFunc(slices.Concat(fi.RepoTags, fi.RepoDigests), func(n string) bool { return normaliseImage(n) == normaliseImage(full) })
 	})
 
 	w.Header().Set("Content-Type", "application/json")
@@ -357,6 +357,15 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	}
 	for _, l := range layers {
 		send(map[string]any{"status": "Downloading", "id": l, "progressDetail": map[string]any{"current": 512, "total": 1024}, "progress": "[=====>]"})
+	}
+	if cfg.PullHalfway != nil {
+		select {
+		case <-cfg.PullHalfway:
+		case <-r.Context().Done():
+			return true
+		}
+	}
+	for _, l := range layers {
 		send(map[string]any{"status": "Downloading", "id": l, "progressDetail": map[string]any{"current": 1024, "total": 1024}, "progress": "[=========>]"})
 		send(map[string]any{"status": "Download complete", "id": l, "progressDetail": map[string]any{"hidecounts": true}})
 		send(map[string]any{"status": "Extracting", "id": l, "progressDetail": map[string]any{"current": 1, "total": 1, "units": "s"}})
@@ -368,11 +377,14 @@ func (f *Fake) serveImageCreate(w http.ResponseWriter, r *http.Request, p string
 	}
 	send(map[string]any{"status": "Digest: " + digest})
 	send(map[string]any{"status": "Status: Downloaded newer image for " + full})
+	image := FakeImage{ID: fakeDigest("image:" + full), RepoTags: []string{full}, Size: 2048, Created: time.Now().Unix()}
+	if sep == "@" {
+		// Engine 29 with its containerd image store lists an image pulled by a digest under that one name in RepoTags
+		// and in RepoDigests (measured on 29.10.0). An engine with the older image store gives it no RepoTags.
+		image.RepoTags, image.RepoDigests = []string{full}, []string{full}
+	}
 	f.mu.Lock()
-	f.pulled = append(f.pulled, FakeImage{
-		ID: fakeDigest("image:" + full), RepoTags: []string{full},
-		Size: 2048, Created: time.Now().Unix(),
-	})
+	f.pulled = append(f.pulled, image)
 	f.mu.Unlock()
 	return true
 }
@@ -465,6 +477,13 @@ func (f *Fake) serveImageRemove(w http.ResponseWriter, r *http.Request, p string
 	// <none>:<none> and <none>@<none> are an engine's words for no name, not names.
 	names := slices.DeleteFunc(append(slices.Clone(fi.RepoTags), fi.RepoDigests...), func(n string) bool {
 		return n == "<none>:<none>" || n == "<none>@<none>" || n == "<none>"
+	})
+	// A name that both lists hold is one name of the image.
+	seen := map[string]bool{}
+	names = slices.DeleteFunc(names, func(n string) bool {
+		again := seen[normaliseImage(n)]
+		seen[normaliseImage(n)] = true
+		return again
 	})
 	users := f.imageUsers(cfg, fi.ID)
 	short := strings.TrimPrefix(fi.ID, "sha256:")[:min(12, len(strings.TrimPrefix(fi.ID, "sha256:")))]

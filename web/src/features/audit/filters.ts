@@ -289,6 +289,11 @@ export const KNOWN_ACTIONS: readonly string[] = [
   // The release check (Phase 50): a version of TierPlan an admin skipped, and the undo.
   "release.version_skipped",
   "release.version_unskipped",
+  // TierPlan's update of itself (Phase 52).
+  "update.started",
+  "update.completed",
+  "update.rolled_back",
+  "update.failed",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped
@@ -577,6 +582,11 @@ export function actionLabel(key: string, t: Translate, details?: Record<string, 
     details?.version
   ) {
     return t(`audit.actions.${key}_named`, { version: details.version });
+  }
+  // An update of TierPlan itself names the version it was to, and one that was rolled back the version it went back to.
+  if (key.startsWith("update.") && KNOWN_ACTIONS.includes(key)) {
+    const version = key === "update.rolled_back" ? details?.from : details?.to;
+    if (version) return t(`audit.actions.${key}_named`, { version });
   }
   if (key === "settings.updated" && details?.release_check_to === "on") {
     return t("audit.actions.settings.release_check_on");

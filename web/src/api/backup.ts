@@ -7,6 +7,7 @@ import { api, getCsrfToken } from "@/api/client";
 import { readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 import { apiUrl } from "@/lib/base-path";
+import { reportAnswer, reportChange } from "@/lib/updating";
 
 // The passphrase rule the server states, used until (or unless) it is read.
 export const DEFAULT_MIN_PASSPHRASE = 16;
@@ -152,12 +153,15 @@ async function postFile(
   };
   const csrf = getCsrfToken();
   if (csrf) headers["X-CSRF-Token"] = csrf;
+  // Outside the typed client, so this and the answer below are told here.
+  reportChange();
   const response = await globalThis.fetch(apiUrl(path), {
     method: "POST",
     headers,
     body: file,
     credentials: "same-origin",
   });
+  await reportAnswer({ method: "POST", url: apiUrl(path) }, response);
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => undefined);
     throw restoreErrorOf(body, response);
@@ -280,6 +284,9 @@ export function restoreProblem(err: unknown): RestoreMessage {
       return { key: "restore.errors.cutOff" };
     case "restore_busy":
       return { key: "restore.errors.busy" };
+    // An update of TierPlan could still put the database back over what a restore writes.
+    case "update_unfinished":
+      return { key: "restore.errors.updateUnfinished" };
     case "backup_newer": {
       const version = newerVersion(err.detail);
       return version

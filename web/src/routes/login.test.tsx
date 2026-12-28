@@ -3,12 +3,13 @@
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setCsrfToken } from "@/api/client";
+import { api, setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
 import { resetBasePathForTests } from "@/lib/base-path";
+import { resetUpdatingForTests } from "@/lib/updating";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
@@ -105,9 +106,22 @@ function announceBase(base: string | null): void {
 
 const invalid = () => Response.json({ status: 401, type: "invalid_credentials" }, { status: 401 });
 
+// The answer of a TierPlan that holds every change while it is updated.
+const held = () =>
+  Response.json(
+    { status: 503, type: "updating" },
+    {
+      status: 503,
+      headers: { "Content-Type": "application/problem+json", "X-TierPlan-Updating": "1" },
+    },
+  );
+const HELD =
+  "TierPlan is being updated, so you can't sign in yet. Your password wasn't checked. Try again in a few minutes.";
+
 beforeEach(() => {
   sent = [];
   setCsrfToken(null);
+  resetUpdatingForTests();
 });
 
 afterEach(() => {
@@ -197,6 +211,44 @@ describe("/login", () => {
     await fill("admin", "x");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     expect(await screen.findByText("Invalid username or password.")).toBeTruthy();
+  });
+
+  it("says a held sign-in was not checked, never that the password was wrong, until the pause is over", async () => {
+    let login = held;
+    stubApi({ login: () => login() });
+    renderAt("/login");
+    await fill("admin", "right password");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    const notice = await screen.findByText(HELD);
+    expect(notice.closest("[role=status]")).toBeTruthy();
+    expect(notice.closest("[role=alert]")).toBeNull();
+    expect(screen.queryByText("Invalid username or password.")).toBeNull();
+    const kept = () => [
+      (screen.getByLabelText("Username") as HTMLInputElement).value,
+      (screen.getByLabelText("Password") as HTMLInputElement).value,
+    ];
+    expect(kept()).toEqual(["admin", "right password"]);
+
+    // TierPlan's own answer without the header ends the pause.
+    await act(async () => {
+      await api.GET("/api/version");
+    });
+    expect(screen.queryByText(HELD)).toBeNull();
+    expect(kept()).toEqual(["admin", "right password"]);
+
+    login = invalid;
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Invalid username or password.")).toBeTruthy();
+    expect(screen.queryByText(HELD)).toBeNull();
+  });
+
+  it("does not take a 503 that names no update for a held sign-in", async () => {
+    stubApi({ login: () => new Response("Service Unavailable", { status: 503 }) });
+    renderAt("/login");
+    await fill("admin", "x");
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText("Invalid username or password.")).toBeTruthy();
+    expect(screen.queryByText(HELD)).toBeNull();
   });
 
   it("shows the unreachable message when the request itself fails", async () => {
@@ -305,7 +357,10 @@ describe("/login", () => {
       renderAt(`/login?notice=${encodeURIComponent(value)}`);
       await screen.findByLabelText("Username");
       expect(screen.queryByText("Password set. Sign in to continue.")).toBeNull();
-      expect(screen.queryByRole("status")).toBeNull();
+      // The paused banner's region is always on the page, and is empty until TierPlan is updated.
+      const banner = screen.getByTestId("updating-banner");
+      expect(screen.queryAllByRole("status").filter((el) => el !== banner)).toEqual([]);
+      expect(banner.textContent).toBe("");
     },
   );
 

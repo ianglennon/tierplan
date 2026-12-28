@@ -4,9 +4,14 @@
 package dockertest
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -182,11 +187,173 @@ func (f *Fake) serveInspect(w http.ResponseWriter, r *http.Request, p string, cf
 		size := found.Inspect.SizeRw
 		resp.SizeRw = &size
 	}
+	if known {
+		found.document(&resp)
+	}
 	if known && found.Inspect.Document != nil {
+		live := resp.HostConfig.RestartPolicy
 		resp = found.Inspect.documentFor(resp)
+		if !alive(found.State) {
+			resp.NetworkSettings = whileDown(resp.NetworkSettings, found.State == "created")
+		}
+		// A restart policy that cfg names, or a write gave, is the one the engine shows.
+		if hasPolicy && resp.HostConfig != nil {
+			host := *resp.HostConfig
+			host.RestartPolicy = live
+			resp.HostConfig = &host
+		}
+	}
+	if cfg.AlterInspect != nil {
+		cfg.AlterInspect(&resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
 	return true
+}
+
+// neverStarted is the time the engine gives for what has not happened.
+const neverStarted = "0001-01-01T00:00:00Z"
+
+// document adds to resp what only a container made through the fake, or one the fake did something to, has: the
+// configuration, mounts and published ports of its create, the endpoint settings that were asked for, the health
+// checks, and, as on the engine, no address or endpoint on a network while it does not run. Nor a MAC address, so a
+// stopped container no longer shows a chosen one (D-60). One that never ran does show the MAC address that was chosen
+// for it, as Engine 29 does (Engine 24 does not).
+func (c FakeContainer) document(resp *container.InspectResponse) {
+	up := alive(c.State)
+	started := c.run != nil && c.run.startedAt != ""
+	if c.run != nil && c.run.checked && resp.State.Health != nil {
+		resp.State.Health.FailingStreak, resp.State.Health.Log = c.run.failing, c.run.health
+	}
+	if c.made != nil {
+		cfg := jsonCopy(c.made.config)
+		cfg.Image = c.Image
+		resp.Config = &cfg
+		host := jsonCopy(c.made.host)
+		host.RestartPolicy = resp.HostConfig.RestartPolicy
+		host.RestartPolicy.Name = cmp.Or(host.RestartPolicy.Name, container.RestartPolicyDisabled)
+		resp.HostConfig = &host
+		resp.Mounts = c.made.mounts(resp.ID)
+		if up {
+			resp.NetworkSettings.Ports = c.made.ports()
+		}
+		resp.State.StartedAt = cmp.Or(resp.State.StartedAt, neverStarted)
+		resp.State.FinishedAt = cmp.Or(resp.State.FinishedAt, neverStarted)
+	}
+	for i, name := range slices.Sorted(maps.Keys(resp.NetworkSettings.Networks)) {
+		es := resp.NetworkSettings.Networks[name]
+		if asked := c.Networks[name].asked; asked != nil {
+			es.IPAMConfig, es.Links, es.DriverOpts, es.GwPriority = asked.IPAMConfig, asked.Links, asked.DriverOpts, asked.GwPriority
+		}
+		switch {
+		case !up && (c.made != nil || c.run != nil):
+			es.IPAddress, es.GlobalIPv6Address, es.EndpointID = netip.Addr{}, netip.Addr{}, ""
+			if c.made != nil && !started {
+				// Its MacAddress is the chosen one or none.
+				es.NetworkID = ""
+			} else {
+				es.MacAddress = nil
+			}
+		case c.made != nil:
+			es.EndpointID = hexName(resp.ID, name)
+			if len(es.MacAddress) == 0 {
+				es.MacAddress = network.HardwareAddr{0x02, 0x42, 0x0a, 0x63, 0x00, byte(i + 2)}
+			}
+		}
+	}
+}
+
+// whileDown is what an engine shows of s for a container that does not run: no address, endpoint or published port, and
+// no MAC address, so a chosen one is gone once it has stopped (D-60). One that never ran keeps the chosen address, as on
+// Engine 29. s is the test's document and is not written to.
+func whileDown(s *container.NetworkSettings, neverRan bool) *container.NetworkSettings {
+	if s == nil {
+		return nil
+	}
+	out := jsonCopy(*s)
+	out.Ports = network.PortMap{}
+	for _, es := range out.Networks {
+		es.IPAddress, es.GlobalIPv6Address, es.EndpointID = netip.Addr{}, netip.Addr{}, ""
+		if !neverRan {
+			es.MacAddress = nil
+		}
+	}
+	return &out
+}
+
+// mounts is the Mounts of a container made through the fake: its binds, its mounts and an anonymous volume for every
+// folder of Config.Volumes that neither of them fills.
+func (m *fakeMade) mounts(id string) []container.MountPoint {
+	volumeAt := func(name, target string) container.MountPoint {
+		return container.MountPoint{
+			Type: mount.TypeVolume, Name: name, Source: "/var/lib/docker/volumes/" + name + "/_data", Destination: target,
+			Driver: "local", RW: true,
+		}
+	}
+	var out []container.MountPoint
+	for _, bind := range m.host.Binds {
+		source, rest, ok := strings.Cut(bind, ":")
+		if !ok {
+			continue
+		}
+		target, mode, _ := strings.Cut(rest, ":")
+		mp := container.MountPoint{Type: mount.TypeBind, Source: source, Destination: target, Propagation: mount.PropagationRPrivate}
+		if !strings.HasPrefix(source, "/") {
+			mp = volumeAt(source, target)
+			mode = cmp.Or(mode, "z")
+		}
+		mp.Mode, mp.RW = mode, !slices.Contains(strings.Split(mode, ","), "ro")
+		out = append(out, mp)
+	}
+	for _, mt := range m.host.Mounts {
+		mp := container.MountPoint{Type: mt.Type, Source: mt.Source, Destination: mt.Target}
+		switch mt.Type {
+		case mount.TypeVolume:
+			mp = volumeAt(cmp.Or(mt.Source, hexName(id, mt.Target)), mt.Target)
+			mp.Mode = "z"
+		case mount.TypeBind:
+			mp.Propagation = mount.PropagationRPrivate
+		}
+		mp.RW = !mt.ReadOnly
+		out = append(out, mp)
+	}
+	for _, target := range slices.Sorted(maps.Keys(m.config.Volumes)) {
+		if !slices.ContainsFunc(out, func(mp container.MountPoint) bool { return mp.Destination == target }) {
+			out = append(out, volumeAt(hexName(id, target), target))
+		}
+	}
+	return out
+}
+
+// ports is NetworkSettings.Ports of a running container made through the fake: the exposed ports, and for each
+// published one its bindings, on both address families where no address was asked for.
+func (m *fakeMade) ports() network.PortMap {
+	out := network.PortMap{}
+	for port := range m.config.ExposedPorts {
+		out[port] = nil
+	}
+	free := 32768
+	for _, port := range slices.SortedFunc(maps.Keys(m.host.PortBindings), func(a, b network.Port) int { return strings.Compare(a.String(), b.String()) }) {
+		for _, b := range m.host.PortBindings[port] {
+			if b.HostPort == "" {
+				b.HostPort = strconv.Itoa(free)
+				free++
+			}
+			if b.HostIP.IsValid() {
+				out[port] = append(out[port], b)
+				continue
+			}
+			for _, ip := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+				out[port] = append(out[port], network.PortBinding{HostIP: ip, HostPort: b.HostPort})
+			}
+		}
+	}
+	return out
+}
+
+// hexName is a 64 character hex name that stays the same for the same parts, as the engine names an anonymous volume
+// or an endpoint.
+func hexName(parts ...string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(parts, "/"))))
 }
 
 // documentFor is the document a FakeInspect.Document stands for, with what the document leaves out taken

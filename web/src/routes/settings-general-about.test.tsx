@@ -214,6 +214,10 @@ beforeEach(() => {
         return Response.json({ enabled: true, storedEnabled: true, locked: false });
       // The TierPlan updates section of About (plan 50-17): unanswered, its own alert joins the page.
       if (path === "/api/settings/releases") return releasesAnswer();
+      // And for Last update (plan 52-29), on a server never updated in one click.
+      if (path === "/api/settings/self-update") {
+        return Response.json({ button: "hidden", inProgress: null, download: null, last: null });
+      }
       // The same for How TierPlan was installed (plan 51-02).
       if (path === "/api/settings/install") return installAnswer();
       // And for Update readiness (plan 51-10).
@@ -1086,14 +1090,16 @@ describe("About tab", () => {
     ["an instance admin", ADMIN],
     ["a reader", READER],
   ])(
-    "puts How TierPlan was installed between TierPlan updates and the vulnerability data for %s (D-24)",
+    "puts Last update and How TierPlan was installed between TierPlan updates and the vulnerability data for %s (D-24)",
     async (_who, who) => {
       me = who;
       renderAt("/settings/about");
       const install = await installed();
       const updates = await screen.findByRole("region", { name: "TierPlan updates" });
       const credits = await screen.findByRole("region", { name: "Vulnerability data" });
-      expect(updates.nextElementSibling).toBe(install);
+      const last = screen.getByRole("region", { name: "Last update" });
+      expect(updates.nextElementSibling).toBe(last);
+      expect(last.nextElementSibling).toBe(install);
       expect(follows(install, credits)).toBe(true);
       expect(await within(install).findByText(RUN_SENTENCE)).toBeTruthy();
     },

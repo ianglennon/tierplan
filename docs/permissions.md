@@ -62,6 +62,7 @@ The Token class column says what an API token scope may use the permission for: 
 | `secrets.manage` | environment | no | no | yes | yes | no | Create, rotate and delete swarm secrets | write |
 | `secrets.read` | environment | yes | yes | yes | yes | no | View swarm secrets' names, labels and users, never their values | read |
 | `secrets.reveal` | environment | no | extra | yes | yes | yes | Reveal secret values | never |
+| `self_update.manage` | global | no | no | no | yes | yes | Update TierPlan itself | never |
 | `services.control` | environment | no | yes | yes | yes | no | Scale, force update, roll back and change the settings of services, and mute their restart-loop alerts | write |
 | `services.manage` | environment | no | no | yes | yes | no | Create and remove services | write |
 | `services.read` | environment | yes | yes | yes | yes | no | View services, their tasks, logs, stats and placement | read |

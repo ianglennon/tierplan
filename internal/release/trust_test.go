@@ -197,6 +197,116 @@ func TestTrustOrder(t *testing.T) {
 	})
 }
 
+// unasked loads the trusted root as an update does before it starts, and holds it to be the root of
+// that name, had without a request.
+func (r *trustRig) unasked(t *testing.T, name string) {
+	t.Helper()
+	before := r.asked()
+	tm, err := r.trust.LoadLocal(t.Context())
+	if err != nil {
+		t.Fatalf("load the trusted root: %v", err)
+	}
+	if got := rootName(t, tm); got != name {
+		t.Errorf("the %q root, want the %q one", got, name)
+	}
+	if n := r.asked() - before; n != 0 {
+		t.Errorf("%d requests, want none", n)
+	}
+}
+
+// TestTrustOffline: an update that is about to start takes a root that is here already, and waits for
+// no mirror (D-62).
+func TestTrustOffline(t *testing.T) {
+	t.Run("from the cache", func(t *testing.T) {
+		r := newTrustRig(t, time.Hour)
+		r.load(t)
+		r.unasked(t, "mirror")
+		if r.warnings() != 0 {
+			t.Errorf("warnings for a load that worked:\n%s", &r.log)
+		}
+	})
+
+	t.Run("cache expired", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := newTrustRig(t, time.Hour)
+			r.load(t)
+			<-time.After(2 * time.Hour) // wall-clock: synctest's fake clock, so the cache expires and no real time passes
+			r.unasked(t, "builtin")
+		})
+	})
+
+	for name, damage := range map[string]func(r *trustRig) error{
+		"cache cut off": func(r *trustRig) error { return os.Truncate(r.cached("timestamp.json"), 10) },
+		"a file where the cache belongs": func(r *trustRig) error {
+			if err := os.RemoveAll(r.cache()); err != nil {
+				return err
+			}
+			return os.WriteFile(r.cache(), []byte("not a directory"), 0o600)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newTrustRig(t, time.Hour)
+			r.load(t)
+			if err := damage(r); err != nil {
+				t.Fatal(err)
+			}
+			r.unasked(t, "builtin")
+		})
+	}
+
+	t.Run("no cache", func(t *testing.T) {
+		newTrustRig(t, time.Hour).unasked(t, "builtin")
+	})
+
+	t.Run("no data directory", func(t *testing.T) {
+		r := newTrustRig(t, time.Hour)
+		r.trust.dataDir = ""
+		r.unasked(t, "builtin")
+	})
+
+	t.Run("neither is usable, so the mirror is asked", func(t *testing.T) {
+		r := newTrustRig(t, time.Hour)
+		r.trust.embedded = []byte("{")
+		tm, err := r.trust.LoadLocal(t.Context())
+		if err != nil {
+			t.Fatalf("load the trusted root: %v", err)
+		}
+		if got := rootName(t, tm); got != "mirror" || r.asked() == 0 {
+			t.Errorf("the %q root after %d requests, want the mirror's", got, r.asked())
+		}
+	})
+
+	t.Run("none of the three", func(t *testing.T) {
+		r := newTrustRig(t, time.Hour)
+		r.mirror.SetDown(true)
+		r.trust.embedded = []byte("{")
+		tm, err := r.trust.LoadLocal(t.Context())
+		if !errors.Is(err, ErrNoTrustRoot) || tm != nil {
+			t.Errorf("LoadLocal: %v, %v, want no root and ErrNoTrustRoot", tm, err)
+		}
+	})
+
+	t.Run("cancelled", func(t *testing.T) {
+		r := newTrustRig(t, time.Hour)
+		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		cancel()
+		tm, err := r.trust.LoadLocal(ctx)
+		if !errors.Is(err, context.Canceled) || tm != nil || r.asked() != 0 {
+			t.Errorf("LoadLocal: %v, %v after %d requests, want no root and context.Canceled", tm, err, r.asked())
+		}
+	})
+}
+
+// TestTrustOfflineNewest: what was last read of the mirror counts for more than what was built in,
+// so that a key that was withdrawn since the build stays withdrawn.
+func TestTrustOfflineNewest(t *testing.T) {
+	r := newTrustRig(t, time.Hour)
+	r.mirror.Publish(2, namedRoot("newer"), time.Now().Add(time.Hour))
+	r.load(t)
+	r.mirror.Publish(3, namedRoot("unread"), time.Now().Add(time.Hour))
+	r.unasked(t, "newer")
+}
+
 func TestTrustDamagedCache(t *testing.T) {
 	// A torn write. go-tuf takes a file it cannot read for one it has not got, so the mirror heals
 	// it, and without the mirror the built-in root stands in.

@@ -5,9 +5,11 @@ package dockertest
 
 import (
 	"bufio"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -28,9 +30,11 @@ var (
 type fakeExec struct {
 	container string
 	cmd       []string
-	started   bool
-	running   bool
-	exitCode  *int
+	// batch is an exec without a terminal and without input, which ends on its own (FakeConfig.ExecResults).
+	batch    bool
+	started  bool
+	running  bool
+	exitCode *int
 }
 
 // fakeExecs is the Fake's exec state. The zero value is ready to use.
@@ -52,7 +56,8 @@ type fakeExecs struct {
 // After the hijack, each line written is echoed back with a CR LF, as a terminal
 // does; "exit N" ends the process with exit code N and closes the stream. An exec
 // whose first argument is in FakeConfig.MissingExecutables prints the runtime's
-// "no such file or directory" message and ends with 127. A client that closes the
+// "no such file or directory" message and ends with 127. An exec without a
+// terminal and without input ends on its own, as FakeConfig.ExecResults says. A client that closes the
 // stream leaves the process running, as a real daemon does (D-30).
 func (f *Fake) serveExec(w http.ResponseWriter, r *http.Request, p string, cfg FakeConfig) bool {
 	if m := execCreateRoute.FindStringSubmatch(p); m != nil && r.Method == http.MethodPost {
@@ -92,7 +97,9 @@ func (f *Fake) createExec(w http.ResponseWriter, r *http.Request, ref string, cf
 		return
 	}
 	var req struct {
-		Cmd []string `json:"Cmd"`
+		Cmd         []string `json:"Cmd"`
+		Tty         bool     `json:"Tty"`
+		AttachStdin bool     `json:"AttachStdin"`
 	}
 	_ = json.Unmarshal(body, &req)
 
@@ -103,7 +110,7 @@ func (f *Fake) createExec(w http.ResponseWriter, r *http.Request, ref string, cf
 	if e.byID == nil {
 		e.byID = map[string]*fakeExec{}
 	}
-	e.byID[id] = &fakeExec{container: c.ID, cmd: req.Cmd}
+	e.byID[id] = &fakeExec{container: c.ID, cmd: req.Cmd, batch: !req.Tty && !req.AttachStdin}
 	e.bodies = append(e.bodies, string(body))
 	e.mu.Unlock()
 	writeJSON(w, http.StatusCreated, map[string]string{"Id": id})
@@ -190,7 +197,12 @@ func (f *Fake) startExec(w http.ResponseWriter, r *http.Request, id string, cfg 
 	f.execs.mu.Unlock()
 	f.await.notify()
 
-	if len(x.cmd) > 0 && slices.Contains(cfg.MissingExecutables, x.cmd[0]) {
+	missing := len(x.cmd) > 0 && slices.Contains(cfg.MissingExecutables, x.cmd[0])
+	if x.batch {
+		f.runBatchExec(rw, x, cfg, missing, end)
+		return
+	}
+	if missing {
 		_, _ = fmt.Fprintf(rw, execOCIMissing, x.cmd[0], x.cmd[0])
 		_ = rw.Flush()
 		end(127)
@@ -224,6 +236,47 @@ func (f *Fake) startExec(w http.ResponseWriter, r *http.Request, id string, cfg 
 			return
 		}
 	}
+}
+
+// runBatchExec answers the start of an exec without a terminal: the command runs, its output arrives as one frame of
+// the multiplexed stream, and the stream closes once the exit code is on record.
+func (f *Fake) runBatchExec(rw *bufio.ReadWriter, x *fakeExec, cfg FakeConfig, missing bool, end func(int)) {
+	f.execs.mu.Lock()
+	x.running = true
+	f.execs.mu.Unlock()
+	f.await.notify()
+	_ = rw.Flush()
+
+	code, output := 0, ""
+	switch {
+	case missing:
+		code, output = 127, fmt.Sprintf(execOCIMissing, x.cmd[0], x.cmd[0])
+	case cfg.ExecResults != nil:
+		code, output = cfg.ExecResults(x.container, slices.Clone(x.cmd))
+	}
+	if code < 0 {
+		f.execs.mu.Lock()
+		x.started, x.running = false, false
+		f.execs.mu.Unlock()
+		f.await.notify()
+		return
+	}
+	if output != "" {
+		writeStdFrame(rw, output)
+	}
+	// The exit code is recorded before the stream closes, as the engine does.
+	end(code)
+	_ = rw.Flush()
+}
+
+// writeStdFrame writes output as one stdout frame of the engine's multiplexed stream: the stream number, three zero
+// bytes, the length in four bytes and the bytes themselves.
+func writeStdFrame(w io.Writer, output string) {
+	var head [8]byte
+	head[0] = 1
+	binary.BigEndian.PutUint32(head[4:], uint32(min(len(output), math.MaxInt32))) //nolint:gosec // bounded above
+	_, _ = w.Write(head[:])
+	_, _ = io.WriteString(w, output)
 }
 
 // Resizes returns every terminal resize the daemon served, as "h=30&w=100".

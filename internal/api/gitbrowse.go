@@ -228,7 +228,8 @@ func registerGitBrowse(r *httpx.Router, d GitDeps) {
 		Summary:     "List the branches and tags of a git repository",
 		Description: "Every branch and tag of a repository usable in this environment (its own, or an instance repository), each with its commit (an annotated tag is peeled to its commit) and the default branch, " +
 			"read from the git server with the repository's credential. Needs stacks.create on the environment. A repository of another environment answers 404 repository_not_found. " +
-			"A failure is 422 with the code as its type (unreachable, auth_refused, not_found, cert_untrusted, host_key_changed, host_key_untrusted, egress_blocked, timeout, too_large) and the host in its errors.",
+			"A failure is 422 with the code as its type (unreachable, auth_refused, not_found, cert_untrusted, host_key_changed, host_key_untrusted, egress_blocked, timeout, too_large) and the host in its errors. " +
+			"503 updating while TierPlan is updated: the read asks the git server, so it is refused like a change.",
 		Tags: []string{"git"},
 	}, rbac.Require(rbac.PermStacksCreate), func(ctx context.Context, in *GitEnvRepoPathInput) (*GitRefsOutput, error) {
 		return d.listGitRefs(ctx, in.EnvID, in.RepoID)
@@ -243,7 +244,8 @@ func registerGitBrowse(r *httpx.Router, d GitDeps) {
 			"and the entries, folders first and then by name, at most 500 (total and capped say when there are more). A folder with a compose file in it has hasCompose. " +
 			"Needs stacks.create on the environment. A repository of another environment answers 404 repository_not_found. " +
 			"422 ref_invalid for a ref name git would refuse (before any git call); 422 ref_missing, commit_missing, commit_ambiguous or folder_missing when the ref, commit or folder is not there; " +
-			"otherwise 422 with the code of the failure as its type and the host in its errors, as for listing refs.",
+			"otherwise 422 with the code of the failure as its type and the host in its errors, as for listing refs. " +
+			"503 updating while TierPlan is updated: the read fetches from the git server, so it is refused like a change.",
 		Tags: []string{"git"},
 	}, rbac.Require(rbac.PermStacksCreate), func(ctx context.Context, in *BrowseGitTreeInput) (*GitTreeOutput, error) {
 		return d.browseGitTree(ctx, in.EnvID, in)

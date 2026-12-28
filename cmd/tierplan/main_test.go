@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -70,7 +71,7 @@ func TestTheRootCommandHasNoHTTPSCommand(t *testing.T) {
 // container's restart policy (plan 03-25, RESEARCH A5).
 func TestFinishRunInExitModeRunsTheSwapAndEndsWithoutAnError(t *testing.T) {
 	swapped := 0
-	err := finishRun(&server.RestartError{Request: server.RestartRequest{Swap: func(context.Context) error {
+	err := finishRun(context.Background(), &server.RestartError{Request: server.RestartRequest{Swap: func(context.Context) error {
 		swapped++
 		return nil
 	}}}, server.RestartExit)
@@ -84,14 +85,37 @@ func TestFinishRunInExitModeRunsTheSwapAndEndsWithoutAnError(t *testing.T) {
 
 func TestFinishRunReportsAFailedSwapAndPassesOtherErrorsThrough(t *testing.T) {
 	boom := errors.New("disk full")
-	if err := finishRun(&server.RestartError{Request: server.RestartRequest{Swap: func(context.Context) error { return boom }}}, server.RestartExit); !errors.Is(err, boom) {
+	if err := finishRun(context.Background(), &server.RestartError{Request: server.RestartRequest{Swap: func(context.Context) error { return boom }}}, server.RestartExit); !errors.Is(err, boom) {
 		t.Fatalf("finishRun with a failing swap = %v, want it to wrap the swap's error", err)
 	}
 	other := errors.New("listen: address in use")
-	if err := finishRun(other, server.RestartExit); !errors.Is(err, other) {
+	if err := finishRun(context.Background(), other, server.RestartExit); !errors.Is(err, other) {
 		t.Fatalf("finishRun of an ordinary error = %v", err)
 	}
-	if err := finishRun(nil, server.RestartExec); err != nil {
+	if err := finishRun(context.Background(), nil, server.RestartExec); err != nil {
 		t.Fatalf("finishRun(nil) = %v", err)
+	}
+}
+
+// The helper stops the old server with a signal while it waits for the update: the process ends with status 0 and
+// starts nothing.
+func TestFinishRun(t *testing.T) {
+	// A process that starts again runs this test binary again, which must fail rather than go round for ever.
+	const again = "TIERPLAN_TEST_FINISH_RUN"
+	if os.Getenv(again) != "" {
+		t.Fatal("finishRun started the process again after a stop signal")
+	}
+	t.Setenv(again, "1")
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	drove := 0
+	err := finishRun(ctx, &server.RestartError{Request: server.RestartRequest{Drive: func(ctx context.Context) error {
+		drove++
+		stop()
+		<-ctx.Done()
+		return ctx.Err()
+	}}}, server.RestartExec)
+	if err != nil || drove != 1 {
+		t.Fatalf("finishRun = %v after %d drives, want nil after 1", err, drove)
 	}
 }

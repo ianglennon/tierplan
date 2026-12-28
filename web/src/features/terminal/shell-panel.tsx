@@ -38,6 +38,7 @@ import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { withBase } from "@/lib/base-path";
 import { fitToViewport } from "@/lib/fit-to-viewport";
+import { isPaused, usePaused } from "@/lib/updating";
 
 export interface ShellPanelProps {
   envId: string;
@@ -108,6 +109,8 @@ interface PanelState {
   closed?: { reason: string; minutes?: number };
   // Why the last attempt to open a shell failed, when it did.
   failure?: ShellOpenError;
+  // The socket closed without ever having opened.
+  unopened?: boolean;
 }
 
 // The reasons the server closes a session with that have a message of their own. Any
@@ -139,6 +142,7 @@ function refusalOf(e: ShellOpenError | undefined): Refusal | null {
 }
 
 function failureCopyKey(e: ShellOpenError): string {
+  if (e.type === "updating") return "common.updating.stream";
   return e.type === "stream_busy" ? "terminal.error.busy" : "terminal.error.failed";
 }
 
@@ -198,6 +202,13 @@ function ShellPanelBody({
   const again = useRef<HTMLButtonElement>(null);
   // The server warned that the shell closes in a minute; input or output dismisses it.
   const [warned, setWarned] = useState(false);
+  // TierPlan is being updated and starts no shell. A start that it held is no longer worth
+  // saying once the pause is over.
+  const paused = usePaused();
+  useEffect(() => {
+    if (paused) return;
+    setState((s) => (s.failure?.type === "updating" ? { ...s, failure: undefined } : s));
+  }, [paused]);
 
   const drop = useCallback(() => {
     socket.current?.close();
@@ -282,7 +293,13 @@ function ShellPanelBody({
         }
       } catch (e) {
         if (mounted.current) {
-          setState({ phase: "launcher", failure: e as ShellOpenError });
+          let failure = e as ShellOpenError;
+          // Without a problem type TierPlan did not word the refusal: there was no answer, or a
+          // proxy's, which is what its restart looks like.
+          if (isPaused() && !failure.type) {
+            failure = new ShellOpenError(failure.status, "updating");
+          }
+          setState({ phase: "launcher", failure });
         }
         return;
       }
@@ -328,7 +345,7 @@ function ShellPanelBody({
         onClose: () => {
           setState((s) =>
             s.phase === "connecting" || s.phase === "connected"
-              ? { ...s, phase: "disconnected" }
+              ? { ...s, phase: "disconnected", unopened: s.phase === "connecting" }
               : s,
           );
         },
@@ -439,6 +456,9 @@ function ShellPanelBody({
                     count: state.closed.minutes ?? 0,
                   })}
                 </span>
+              ) : state.unopened && paused ? (
+                // A browser does not say why a socket was refused; the rest of the page does.
+                <span>{t("common.updating.stream")}</span>
               ) : (
                 <>
                   <span className="font-medium">{t("terminal.disconnected.heading")}</span>

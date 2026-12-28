@@ -70,6 +70,7 @@ func TestRegistryPinsEveryPermissionsTokenClass(t *testing.T) {
 		"users.manage":        never,
 		"teams.manage":        never,
 		"backup.manage":       never,
+		"self_update.manage":  never,
 		"registries.instance": never,
 		"git.instance":        never,
 		"vulns.share":         never,
@@ -96,7 +97,7 @@ func TestRegistryPinsEveryPermissionsTokenClass(t *testing.T) {
 		"vulns.override":         never,
 	}
 	all := rbac.All()
-	if len(want) != 65 || len(all) != len(want) {
+	if len(want) != 66 || len(all) != len(want) {
 		t.Errorf("%d pinned classes and %d registered permissions, want 65 of each", len(want), len(all))
 	}
 	seen := map[rbac.Perm]bool{}

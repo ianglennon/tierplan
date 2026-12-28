@@ -303,3 +303,36 @@ describe("the states of the release notes", () => {
     expect(screen.queryByText(/too long to show in full/)).toBeNull();
   });
 });
+
+// The update dialog shows the notes inside a block of its own, lower than the section does.
+describe("inside the update dialog", () => {
+  const block = () => document.querySelector('[data-slot="release-notes"]') as HTMLElement;
+  const separators = () => block().querySelectorAll('[data-slot="separator"]').length;
+  const heights = () =>
+    region("v0.5.0")
+      .className.split(" ")
+      .filter((name) => name.startsWith("max-h-"));
+
+  it("has a separator and a region of 384px when neither is asked otherwise", async () => {
+    draw();
+    await loaded();
+    expect(separators()).toBe(1);
+    expect(heights()).toEqual(["max-h-96"]);
+  });
+
+  it("has no separator and a region of 192px", async () => {
+    render(
+      <QueryClientProvider client={client}>
+        <ReleaseNotes
+          offer="v0.5.0"
+          checking={false}
+          separator={false}
+          regionClassName="max-h-48"
+        />
+      </QueryClientProvider>,
+    );
+    await loaded();
+    expect(separators()).toBe(0);
+    expect(heights()).toEqual(["max-h-48"]);
+  });
+});

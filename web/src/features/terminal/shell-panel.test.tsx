@@ -14,6 +14,7 @@ import { FakeWebSocket } from "@/features/terminal/fake-web-socket";
 import { ShellPanel } from "@/features/terminal/shell-panel";
 import type { TerminalApi, TerminalProps } from "@/features/terminal/terminal";
 import "@/i18n";
+import { reportAnswer, resetUpdatingForTests } from "@/lib/updating";
 import { makeMe } from "@/test-me";
 
 // The Shell tab's panel (plan 04-22, OBS-03): the launcher, the states of a session and
@@ -116,6 +117,7 @@ beforeEach(() => {
   term.registerNow = null;
   FakeWebSocket.reset();
   setCsrfToken(null);
+  resetUpdatingForTests();
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   vi.stubGlobal(
     "fetch",
@@ -324,6 +326,90 @@ describe("opening a shell", () => {
     ).toBeTruthy();
     expect(FakeWebSocket.instances).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Open shell" }).hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("a shell while TierPlan is updated", () => {
+  const HELD = "TierPlan is being updated, so this can't start now. Try again in a few minutes.";
+  const FAILED = "Couldn't open a shell. Try again.";
+  const DROPPED = "The connection dropped, so the shell was closed.";
+  const HEADER = { "X-TierPlan-Updating": "1" };
+  const held = () =>
+    Response.json({ type: "updating", status: 503 }, { status: 503, headers: HEADER });
+  const unanswered = () => {
+    throw new TypeError("network down");
+  };
+
+  // Another request of the page is answered by a TierPlan that says it is paused.
+  const paused = () =>
+    act(() =>
+      reportAnswer({ method: "GET", url: "/api/me" }, new Response(null, { headers: HEADER })),
+    );
+  // TierPlan's own answer without the header ends the pause.
+  const over = () =>
+    act(() =>
+      reportAnswer({ method: "GET", url: "/api/version" }, Response.json({ version: "v0.5.0" })),
+    );
+
+  it("says that a held shell can't start now, until the pause is over", async () => {
+    openAnswer = held;
+    renderPanel();
+    await clickOpen();
+    expect(await screen.findByText(HELD)).toBeTruthy();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    await over();
+    expect(screen.queryByText(HELD)).toBeNull();
+    expect(screen.queryByText(FAILED)).toBeNull();
+    expect(screen.getByRole("button", { name: "Open shell" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it("says the same of a start that gets no answer while paused", async () => {
+    openAnswer = unanswered;
+    renderPanel();
+    await permissionsLoaded();
+    await paused();
+    await clickOpen();
+    expect(await screen.findByText(HELD)).toBeTruthy();
+    expect(screen.queryByText(FAILED)).toBeNull();
+  });
+
+  it("keeps the usual text for a start that gets no answer outside a pause", async () => {
+    openAnswer = unanswered;
+    renderPanel();
+    await clickOpen();
+    expect(await screen.findByText(FAILED)).toBeTruthy();
+    expect(screen.queryByText(HELD)).toBeNull();
+  });
+
+  it("says that a socket which never opened is paused, as soon as the page knows", async () => {
+    renderPanel();
+    const ws = await openShell();
+    act(() => ws.drop());
+    expect(await screen.findByText(DROPPED)).toBeTruthy();
+
+    await paused();
+    expect(screen.getByText(HELD).closest("output")).toBeTruthy();
+    expect(screen.queryByText("Disconnected")).toBeNull();
+    expect(screen.queryByText(DROPPED)).toBeNull();
+    expect(screen.getByRole("button", { name: "Reconnect shell" })).toBeTruthy();
+
+    await over();
+    expect(screen.queryByText(HELD)).toBeNull();
+    expect(screen.getByText(DROPPED)).toBeTruthy();
+  });
+
+  it("keeps Disconnected and Reconnect shell for a shell that ends as TierPlan stops", async () => {
+    renderPanel();
+    const ws = await openShell();
+    act(() => ws.open());
+    await screen.findByText("Connected");
+    await paused();
+    act(() => ws.drop());
+    expect(await screen.findByText("Disconnected")).toBeTruthy();
+    expect(screen.getByText(DROPPED)).toBeTruthy();
+    expect(screen.queryByText(HELD)).toBeNull();
+    expect(screen.getByRole("button", { name: "Reconnect shell" })).toBeTruthy();
   });
 });
 

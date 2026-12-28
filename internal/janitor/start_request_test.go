@@ -207,3 +207,45 @@ func TestDiscardRunTakesOnlyARunThatNeverStarted(t *testing.T) {
 		t.Errorf("runs left = %v, want going and ended", got)
 	}
 }
+
+// A run the hub refuses because job starts are held (D-10) did not happen: a scheduled one leaves no failed run, as a
+// requested one leaves none, and the next one that is allowed to start works.
+func TestStartWhileHeldLeavesNothing(t *testing.T) {
+	t.Parallel()
+	for name, req := range map[string]RunRequest{"a run on schedule": nightly, "a run a person asks for": cleanNow} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			eng := newFakeEngine(5)
+			run, locks, hub := newRunner(t, eng)
+			log := audited(run)
+			ctx := testsupport.Context(t)
+			hub.HoldStarts()
+
+			started, err := run.Start(ctx, req)
+			if !errors.Is(err, jobs.ErrHeld) || started != (Started{}) {
+				t.Fatalf("Start while held = %+v, %v; want jobs.ErrHeld and no run", started, err)
+			}
+			runs, err := run.Store.ListRuns(ctx, "env-1", 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(runs) != 0 {
+				t.Errorf("runs on record = %+v, want none", runs)
+			}
+			if rows := log.rows(); len(rows) != 0 {
+				t.Errorf("audit rows = %+v, want none", rows)
+			}
+			if held, ok := locks.Held("env-1"); ok {
+				t.Errorf("the environment's lock is still held by %+v", held)
+			}
+			if got := eng.removedIDs(); len(got) != 0 {
+				t.Errorf("removed = %v, want nothing", got)
+			}
+
+			hub.ReleaseStarts()
+			if rec, _ := finished(t, run, hub, req); rec.State != StateCompleted {
+				t.Errorf("the run after the release = %s %s, want completed", rec.State, rec.Reason)
+			}
+		})
+	}
+}

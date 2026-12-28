@@ -321,7 +321,8 @@ var goingBackRun = []string{
 // back of docker run that is not the one of goingBackRun.
 func checkKeepsTheOldContainer(doc string) []string {
 	var bad []string
-	for _, command := range docCommands(doc) {
+	// The part for an update that did not finish removes containers by their names; TestDocsUnfinishedUpdate holds it.
+	for _, command := range docCommands(strings.Replace(doc, guideSection(doc, upgradeUnfinishedSection), "", 1)) {
 		// The --rm of a second container that works on the files of a stopped one removes that second container
 		// alone: the volume stays with the one that has it.
 		checked := command
@@ -344,7 +345,8 @@ func checkKeepsTheOldContainer(doc string) []string {
 	return bad
 }
 
-// TestDocsUpgradeKeepsTheOldContainer: no command of the page removes a container or a volume or holds a literal
+// TestDocsUpgradeKeepsTheOldContainer: but for the part about an update that did not finish, no command of the page
+// removes a container or a volume or holds a literal
 // "...", and the way back of docker run renames and keeps.
 func TestDocsUpgradeKeepsTheOldContainer(t *testing.T) {
 	t.Parallel()
@@ -458,7 +460,7 @@ func checkReasonTables(doc string, codes, checks []string) []string {
 			bad = append(bad, fmt.Sprintf("the table of %s has the rows %q, the code has %q", table.name, got, table.want))
 		}
 	}
-	for _, phrase := range []string{"updates nothing by itself", "changes nothing", "counts as not ready"} {
+	for _, phrase := range []string{"never starts an update on its own", "changes nothing", "counts as not ready"} {
 		if !strings.Contains(docWords(sec), phrase) {
 			bad = append(bad, fmt.Sprintf("section %q does not say %q", upgradeOneClickSection, phrase))
 		}

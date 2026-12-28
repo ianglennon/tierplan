@@ -6,6 +6,7 @@ import { createRootRoute, Outlet } from "@tanstack/react-router";
 import { NotFound } from "@/components/not-found";
 import { RouteError } from "@/components/route-error";
 import { Toaster } from "@/components/ui/sonner";
+import { UpdatingBanner } from "@/components/updating-banner";
 
 // RootLayout renders the page and the app's only toast region. It lives here,
 // not in the signed-in shell, so toasts also work on pages outside it: the
@@ -13,6 +14,7 @@ import { Toaster } from "@/components/ui/sonner";
 function RootLayout() {
   return (
     <>
+      <UpdatingBanner />
       <Outlet />
       <Toaster />
     </>

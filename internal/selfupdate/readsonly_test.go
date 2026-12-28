@@ -14,9 +14,6 @@ import (
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
-// probeLine is the one request of a reading that is no read, letter for letter (D-41). No container can have that name.
-const probeLine = "POST /containers/.tierplan-readiness-probe/stop"
-
 // pingFallback is what the client asks when the engine does not answer a HEAD of /_ping. It is the one entry of the
 // list that no recorded install needs.
 const pingFallback = "the ping's fallback"
@@ -26,14 +23,18 @@ const pingFallback = "the ping's fallback"
 // is not here is a fault of the code: change the code, not this list.
 func allowedReads(in *install) map[string]string {
 	list := map[string]string{
-		"the ping":                "HEAD /_ping",
-		pingFallback:              "GET /_ping",
-		"the engine's info":       "GET /info",
-		"the own container":       "GET /containers/" + in.doc.ID + "/json",
-		"the own image":           "GET /images/" + in.doc.Image + "/json",
-		"the image of the offer":  "GET /images/ghcr.io/ianglennon/tierplan@" + offeredRelease().Digest + "/json",
-		"the swarm nodes":         "GET /nodes",
-		"the probe of the socket": probeLine,
+		"the ping":               "HEAD /_ping",
+		pingFallback:             "GET /_ping",
+		"the engine's info":      "GET /info",
+		"the own container":      "GET /containers/" + in.doc.ID + "/json",
+		"the own image":          "GET /images/" + in.doc.Image + "/json",
+		"the image of the offer": "GET /images/ghcr.io/ianglennon/tierplan@" + offeredRelease().Digest + "/json",
+		"the swarm nodes":        "GET /nodes",
+	}
+	// The requests that are no reads: the questions of the socket check, letter for letter (D-41, D-59). Each names
+	// something that cannot exist.
+	for _, q := range questions {
+		list["the question about "+q.call] = q.line()
 	}
 	// Only for an install whose data mounts the names do not settle (D-40).
 	if in.asks {
@@ -114,15 +115,20 @@ func TestReadsOnly(t *testing.T) {
 			if other := unlisted(all, list); len(other) != 0 {
 				t.Errorf("requests that are not on the list: %q", other)
 			}
-			if n := times(install, probeLine); n != 0 {
-				t.Errorf("Install sent the probe %d times", n)
+			for _, q := range questions {
+				if n := times(install, q.line()); n != 0 {
+					t.Errorf("Install sent the question about %s %d times", q.call, n)
+				}
+				if n := times(all[len(install):], q.line()); n != 1 {
+					t.Errorf("Preflight sent the question about %s %d times, want once", q.call, n)
+				}
 			}
-			if n := times(all[len(install):], probeLine); n != 1 {
-				t.Errorf("Preflight sent the probe %d times, want once", n)
+			// The only writes the engine was sent are the questions, and they made, renamed and changed nothing.
+			if w := fake.Writes(); len(w) != len(questions) {
+				t.Errorf("writes = %q, want the %d questions alone", w, len(questions))
 			}
-			// The one write the engine was sent is the probe.
-			if w := fake.Writes(); len(w) != 1 {
-				t.Errorf("writes = %q, want the probe alone", w)
+			if c, r, u := fake.ContainerCreates(), fake.ContainerRenames(), fake.ContainerUpdates(); len(c)+len(r)+len(u) != 0 {
+				t.Errorf("made %v, renamed %v, updated %v", c, r, u)
 			}
 			for what, line := range list {
 				needed[what] = true
@@ -158,8 +164,11 @@ func TestReadsOnly(t *testing.T) {
 
 	t.Run("what is not on the list is seen", func(t *testing.T) {
 		in := goodInstall(t, "docker-run.json")
-		bad := []string{"POST /containers/" + in.doc.ID + "/stop", "GET /containers/OTHER/json", "HEAD /containers/" + in.doc.ID + "/archive"}
-		if got := unlisted(append([]string{probeLine, "GET /info"}, bad...), allowedReads(in)); !slices.Equal(got, bad) {
+		bad := []string{
+			"POST /containers/" + in.doc.ID + "/stop", "DELETE /containers/" + in.doc.ID,
+			"GET /containers/OTHER/json", "HEAD /containers/" + in.doc.ID + "/archive",
+		}
+		if got := unlisted(append([]string{questions[0].line(), "GET /info"}, bad...), allowedReads(in)); !slices.Equal(got, bad) {
 			t.Errorf("unlisted = %q, want %q", got, bad)
 		}
 	})

@@ -15,6 +15,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/backup"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -66,6 +67,9 @@ func runAuditVerify(cmd *cobra.Command) error {
 	}
 
 	if err := backup.RollbackPending(cfg.DataDir); err != nil {
+		return fail(err)
+	}
+	if err := exchange.RefuseUnfinished(cfg.DataDir); err != nil {
 		return fail(err)
 	}
 

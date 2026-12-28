@@ -45,6 +45,9 @@ var ErrNoTrustRoot = errors.New("there is no usable trusted root")
 type Trust interface {
 	// Load reads the root. It is called when a round has something to verify, never at start.
 	Load(ctx context.Context) (root.TrustedMaterial, error)
+	// LoadLocal is Load for an update that is about to start, which must not wait for a mirror (D-62):
+	// it takes a root that is here already, and makes a request only when none is usable.
+	LoadLocal(ctx context.Context) (root.TrustedMaterial, error)
 }
 
 // tufTrust is the Trust of a server. Load takes the first of these that there is (D-14, D-39):
@@ -53,12 +56,15 @@ type Trust interface {
 //  2. the root kept there, while its metadata has not expired, without any request;
 //  3. the root that was built into the server.
 //
-// It reads the root when Load is called and keeps none of it, and it starts nothing: sigstore's
-// root that refreshes itself on a timer is not used, as it would ask the mirror while the check is
-// off (D-15).
+// LoadLocal takes the second and the third before the first. Either reads the root when it is called
+// and keeps none of it, and starts nothing: sigstore's root that refreshes itself on a timer is not
+// used, as it would ask the mirror while the check is off (D-15).
 type tufTrust struct {
-	dataDir   string
-	client    *http.Client
+	dataDir string
+	client  *http.Client
+	// asked, when set, is the client of what a person asked for, which the check's switch does not
+	// hold.
+	asked     *http.Client
 	userAgent string
 	embedded  []byte
 	log       *slog.Logger
@@ -135,15 +141,44 @@ func (t *tufTrust) Load(ctx context.Context) (root.TrustedMaterial, error) {
 			t.log.Warn("release check: the damaged cache of the trusted root was not removed", "error", err)
 		}
 	default:
-		// An expired cache goes to the mirror again even so, which noRequests ends.
-		r, err = root.FetchTrustedRootWithOptions(t.options(noRequests{}).WithForceCache())
-		if err == nil {
+		if kept, err := t.fromCache(); err == nil {
+			return kept, nil
+		}
+	}
+	return t.fromBuild()
+}
+
+// LoadLocal is Trust's. It leaves a damaged cache as it is: Load removes it when it next reads.
+func (t *tufTrust) LoadLocal(ctx context.Context) (root.TrustedMaterial, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if t.dataDir != "" {
+		if r, err := t.fromCache(); err == nil {
 			return r, nil
 		}
-		t.log.Warn("release check: the trusted root was not read from the cache", "reason", whyNoRoot(err))
 	}
+	if r, err := t.fromBuild(); err == nil {
+		return r, nil
+	}
+	return t.Load(ctx)
+}
 
-	r, err = root.NewTrustedRootFromJSON(t.embedded)
+// fromCache is the root kept in the data directory, while its metadata has not expired. It makes no
+// request.
+func (t *tufTrust) fromCache() (root.TrustedMaterial, error) {
+	// An expired cache goes to the mirror again even so, which noRequests ends.
+	r, err := root.FetchTrustedRootWithOptions(t.options(noRequests{}).WithForceCache())
+	if err != nil {
+		t.log.Warn("release check: the trusted root was not read from the cache", "reason", whyNoRoot(err))
+		return nil, err
+	}
+	return r, nil
+}
+
+// fromBuild is the root that was built into the server.
+func (t *tufTrust) fromBuild() (root.TrustedMaterial, error) {
+	r, err := root.NewTrustedRootFromJSON(t.embedded)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the built-in one: %w", ErrNoTrustRoot, err)
 	}
@@ -167,7 +202,7 @@ func (t *tufTrust) options(f fetcher.Fetcher) *tuf.Options {
 func (t *tufTrust) fromMirror(ctx context.Context) fetcher.Fetcher {
 	inner := fetcher.NewDefaultFetcher()
 	inner.SetHTTPUserAgent(t.userAgent)
-	inner.SetHTTPClient(t.client)
+	inner.SetHTTPClient(clientFor(ctx, t.client, t.asked))
 	return mirrorFetcher{ctx: ctx, inner: inner}
 }
 

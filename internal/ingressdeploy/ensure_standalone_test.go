@@ -439,3 +439,40 @@ func TestStandaloneEnsureNotEnrolledAfterBound(t *testing.T) {
 		t.Errorf("class once the node enrolled = %q, want ok", class)
 	}
 }
+
+// TestStandaloneEnsureWhileStartsAreHeld: a repair whose job the hub does not start because starts are held (D-10) is not a
+// pass that failed: nothing is recorded, and the next pass after the hold repairs the host, with the token already made.
+func TestStandaloneEnsureWhileStartsAreHeld(t *testing.T) {
+	r := enabledStandaloneRig(t, standaloneRigOptions{})
+	h := r.held()
+	h.Proxy, h.NetworkSubnet = nil, ""
+	r.sys.setHost(h)
+	at, class := r.ensureState()
+	r.hub.HoldStarts()
+
+	r.round()
+	if gotAt, got := r.ensureState(); !gotAt.Equal(at) || got != class {
+		t.Errorf("ensure state = %v %q after a held pass, want it left at %v %q", gotAt, got, at, class)
+	}
+	if got := r.sys.deployCount(); got != 1 {
+		t.Errorf("deploys = %d, want only the enable's", got)
+	}
+	if js := r.ensureJobs(); len(js) != 0 {
+		t.Errorf("ensure jobs = %+v, want none", js)
+	}
+	if _, held := r.locks.Held(r.envID); held {
+		t.Error("the operation lock is still held after the pass")
+	}
+
+	r.hub.ReleaseStarts()
+	r.round()
+	if got := r.sys.deployCount(); got != 2 {
+		t.Errorf("deploys after the hold = %d, want 2", got)
+	}
+	if got := r.generation(); got != 2 {
+		t.Errorf("token generation = %d, want 2: the token made while held is the one used", got)
+	}
+	if _, got := r.ensureState(); got != ingressdeploy.EnsureOK {
+		t.Errorf("ensure class after the hold = %q, want ok", got)
+	}
+}

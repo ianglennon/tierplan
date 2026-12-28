@@ -14,7 +14,8 @@ declare const __TIERPLAN_SOURCE_URL__: string;
 const linkClass =
   "text-accent-ink underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm";
 
-const footerClass = "text-xs text-muted-foreground";
+// A pre-release version may be longer than a phone is wide: it breaks anywhere.
+const footerClass = "text-xs text-muted-foreground wrap-anywhere";
 
 export async function fetchVersion() {
   const { data, error } = await api.GET("/api/version");

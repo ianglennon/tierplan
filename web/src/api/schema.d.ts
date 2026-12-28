@@ -1137,7 +1137,7 @@ export interface paths {
         };
         /**
          * List the branches and tags of a git repository
-         * @description Every branch and tag of a repository usable in this environment (its own, or an instance repository), each with its commit (an annotated tag is peeled to its commit) and the default branch, read from the git server with the repository's credential. Needs stacks.create on the environment. A repository of another environment answers 404 repository_not_found. A failure is 422 with the code as its type (unreachable, auth_refused, not_found, cert_untrusted, host_key_changed, host_key_untrusted, egress_blocked, timeout, too_large) and the host in its errors.
+         * @description Every branch and tag of a repository usable in this environment (its own, or an instance repository), each with its commit (an annotated tag is peeled to its commit) and the default branch, read from the git server with the repository's credential. Needs stacks.create on the environment. A repository of another environment answers 404 repository_not_found. A failure is 422 with the code as its type (unreachable, auth_refused, not_found, cert_untrusted, host_key_changed, host_key_untrusted, egress_blocked, timeout, too_large) and the host in its errors. 503 updating while TierPlan is updated: the read asks the git server, so it is refused like a change.
          */
         get: operations["listGitRefs"];
         put?: never;
@@ -1177,7 +1177,7 @@ export interface paths {
         };
         /**
          * List a folder of a git repository at a branch, tag or commit
-         * @description Fetches the ref into the server's bare mirror of the repository (only that ref, never every branch) and lists a folder of the commit it resolves to: the commit and its time, and the entries, folders first and then by name, at most 500 (total and capped say when there are more). A folder with a compose file in it has hasCompose. Needs stacks.create on the environment. A repository of another environment answers 404 repository_not_found. 422 ref_invalid for a ref name git would refuse (before any git call); 422 ref_missing, commit_missing, commit_ambiguous or folder_missing when the ref, commit or folder is not there; otherwise 422 with the code of the failure as its type and the host in its errors, as for listing refs.
+         * @description Fetches the ref into the server's bare mirror of the repository (only that ref, never every branch) and lists a folder of the commit it resolves to: the commit and its time, and the entries, folders first and then by name, at most 500 (total and capped say when there are more). A folder with a compose file in it has hasCompose. Needs stacks.create on the environment. A repository of another environment answers 404 repository_not_found. 422 ref_invalid for a ref name git would refuse (before any git call); 422 ref_missing, commit_missing, commit_ambiguous or folder_missing when the ref, commit or folder is not there; otherwise 422 with the code of the failure as its type and the host in its errors, as for listing refs. 503 updating while TierPlan is updated: the read fetches from the git server, so it is refused like a change.
          */
         get: operations["browseGitTree"];
         put?: never;
@@ -6466,6 +6466,126 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the state of updates of TierPlan
+         * @description Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         */
+        get: operations["getSelfUpdate"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the notice of how the last update of TierPlan ended
+         * @description Takes the update_outcome warning out of the bell, for every instance admin and also after a restart; the next outcome is listed again. It changes nothing else: GET /api/settings/self-update, the audit log and the job still say how the update ended. The body names the warning that was shown, by its updateId and outcome. 409 update_outcome_changed when they are not those of the last outcome, or there is none, and nothing is dismissed; so a page that shows an older entry never takes a newer one away, also not the later outcome of the same update. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        post: operations["dismissSelfUpdateOutcome"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download the release on offer
+         * @description Downloads the image of the release on offer onto the host, so that an update has nothing left to download. The signature of the release is checked first, and the image is pulled by exactly the digest that was signed. No container is changed. The request has no body: no version, image or registry can be named. 202 with the download's job; while one runs, a further request is given that one and nothing is pulled twice. The job is read at GET /api/jobs/{jobId} by a signed-in instance admin only. Its one item says in result.phase whether the signature is checked or the image is downloaded, and counts the bytes. A job that fails has a code on its item: not_verified, signature_unavailable, offer_changed, no_space, engine_unreachable or the code of a pull, such as image_not_found, rate_limited or registry_unreachable. 409 shape_unsupported, install_unreadable (Docker did not answer; try again), offer_changed (nothing is on offer), update_in_progress or self_update_unavailable. 422 validation_failed for a request with a body. 429 too_many_jobs with a Retry-After header while you already have the most jobs running. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin's permission. No API token can call it. With wait=true the request also waits for the job to end, for at most timeout seconds (1 to 50 seconds, 30 when left out): 200 with the usual body and, in job, the ended job as GET /api/jobs/{jobId} answers it. A job that failed is a 200 too: read job.state. When the time is up or TierPlan stops, the answer is the usual 202 and the job runs on. Leaving early does not stop the job. timeout without wait=true has no effect, and a start that needs no job answers as without wait. A wait holds one of your 8 wait slots, which it shares with the waits of GET /api/jobs/{jobId}: with all held the answer is 429 too_many_streams with Retry-After and nothing is started. A wait ends with 401 or 403 when your credential is revoked, expires or API tokens are turned off; the job runs on. With an Idempotency-Key header the same request can be sent again, after a lost connection for one, and starts nothing twice. While the job the first request started runs, a repeat answers 409 job_running with jobId, statusUrl, Location and Retry-After. Once it has ended, interrupted included, a repeat answers 200 with the first answer and, in job, the ended job; to try the work again, use a new key. If TierPlan lost the first answer, that 200 has jobId, statusUrl and job, and its other fields are empty. With wait=true a repeat waits for that job: 200 when it ends, 409 when the time is up. A repeat never answers 202, and every answer to one carries Idempotency-Replayed: true. A key already used for another request is 422 idempotency_key_mismatch. A key belongs to the API token that sent it, or to you for a signed-in session, and is remembered for 24 hours from its first use. It is remembered only when a job started: after a refusal, or an answer that needed no job, the same key can be used again. A repeat sent while the first request is still being handled waits for it: it takes one of your 8 wait slots, whether or not you asked to wait, can answer 429 too_many_streams, and timeout does not bound that wait. A header that is not 1 to 255 visible ASCII characters, sent once, is 400 idempotency_key_invalid.
+         */
+        post: operations["downloadSelfUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/download/{jobId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel a download of a release
+         * @description Stops the download of a release of TierPlan, whoever started it, and answers with its job as it stands, normally already ended as cancelled. A cancel by someone other than the admin who started the download writes an image.pull_cancelled row beside the download's image.pulled row. 404 job_not_found for a job that is not a download or is not here: this route ends no other job. 409 download_finished for a download that has ended, and self_update_unavailable when the server cannot update itself. Needs self_update.manage, an instance admin's permission. No API token can call it.
+         */
+        post: operations["cancelSelfUpdateDownload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the log of the version of TierPlan that failed
+         * @description The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. 404 log_not_found when no log was kept, after an update that worked and while an update runs. A request that answers 200 is audited as logs.viewed with target type tierplan; no other request writes a row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        get: operations["getSelfUpdateLog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update TierPlan itself
+         * @description Starts the one-click update of this TierPlan to the release on offer. The body is the caller's password and the confirmation value of GET /api/settings/update-readiness, and nothing else: no version, image or registry can be named, and nothing can be forced. Changes are held, the work in progress is waited for and the readiness checks are made again; then TierPlan closes and a helper replaces it. 202 with the update's job; the server closes right after it. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or self_update_unavailable; a start that is refused changes nothing. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin's permission. No API token can call it, so it takes no Idempotency-Key: there is no script that would send it again, and a second start is refused while the first one runs. It takes no wait: the server that would answer is the one that is replaced.
+         */
+        post: operations["startSelfUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/shells": {
         parameters: {
             query?: never;
@@ -6567,7 +6687,7 @@ export interface paths {
         };
         /**
          * Get whether an update of TierPlan could start
-         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.
          */
         get: operations["getUpdateReadiness"];
         put?: never;
@@ -7405,7 +7525,7 @@ export interface paths {
         };
         /**
          * List the instance warnings that need an admin's attention
-         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
+         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
          */
         get: operations["listWarnings"];
         put?: never;
@@ -9080,6 +9200,20 @@ export interface components {
             at: string;
             /** @description The Docker API path the agent refused */
             endpoint: string;
+        };
+        DismissSelfUpdateOutcomeInputBody: {
+            /** @description update.outcome of the update_outcome warning that was shown */
+            outcome?: string;
+            /** @description update.updateId of the update_outcome warning that was shown */
+            updateId?: string;
+        };
+        DownloadSelfUpdateBody: {
+            /** @description With wait=true, the job once it has ended, as GET /api/jobs/{jobId} answers it. Left out otherwise */
+            job?: components["schemas"]["JobBody"];
+            /** @description The download's job, the one that ran already when there is one. Follow it at statusUrl */
+            jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
         };
         DraftFileBody: {
             /** @description The file's text. A secret file's content is <hidden> on a read; sending <hidden> back for a secret file that is already saved keeps the saved content */
@@ -12850,7 +12984,7 @@ export interface components {
             swarm: string;
         };
         InstallReasonBody: {
-            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
+            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
             code: string;
             /** @description The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous */
             dir: string;
@@ -13632,7 +13766,7 @@ export interface components {
             id: string;
             /** @description The job's items, in order */
             items: components["schemas"]["JobItemBody"][] | null;
-            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate) or backup_restore (a restore of a backup from Settings) */
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan) or self_update (an update of TierPlan itself) */
             kind: string;
             /** @description True when the stored job was too large and the detail texts, and then the results, of its items were left out */
             shortened?: boolean;
@@ -13672,7 +13806,7 @@ export interface components {
             message: string;
             /** @description The ID of the item this one belongs to, empty for a top-level item */
             parent: string;
-            /** @description What the item produced, as named strings; an empty object when it has produced nothing */
+            /** @description What the item produced, as named strings; an empty object when it has produced nothing. The item of a self_update_download says in phase what is under way: signature while the signature of the release is checked, then download while the image is pulled */
             result: {
                 [key: string]: string;
             };
@@ -15096,6 +15230,8 @@ export interface components {
             capability: string;
             /** @description All five checks, the passed ones too, in the order socket, space, idle, verified, pulled */
             checks: components["schemas"]["ReadinessCheckBody"][];
+            /** @description What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again */
+            confirmation: string;
             /** @description Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable */
             noTarget: string;
             /** @description The release the checks are about; null when there is none to move to or it could not be read */
@@ -15107,7 +15243,7 @@ export interface components {
              * @description How many of the kind are in progress, at least 1; a pending restore is one
              */
             count: number;
-            /** @description job, operation_lock, restore, acme_order or agent_update. One task can be counted as a job and as an operation_lock */
+            /** @description job, operation_lock, restore, backup, acme_order or agent_update. One task can be counted as a job and as an operation_lock */
             kind: string;
         };
         ReadinessCheckBody: {
@@ -15138,7 +15274,17 @@ export interface components {
             /** @description passed, failed, or unknown when the check could not be made, which is never passed */
             state: string;
         };
+        ReadinessRolledBackBody: {
+            /** Format: date-time */
+            at: string;
+            /** @description As reason of the last update, or unknown for one that this version does not know */
+            reason: string;
+        };
         ReadinessTargetBody: {
+            /** @description The reference of the release's server image, with its tag and verified digest; empty while the release is not verified */
+            image: string;
+            /** @description That an update to this version was rolled back here before, when and why; null when none was, and when that cannot be read */
+            rolledBack: components["schemas"]["ReadinessRolledBackBody"] | null;
             /** @description True when an admin skipped this version */
             skipped: boolean;
             /** @description The release to move to, with its v */
@@ -16048,6 +16194,77 @@ export interface components {
             name: string;
             /** @description The node's role in the swarm: manager or worker, or unknown when the node is not an active member */
             role: string;
+        };
+        SelfUpdateBody: {
+            /**
+             * @description Whether there is a button that starts an update: show; unsupported_shape for an install that could be updated but not yet in one click; hidden when the install cannot be updated, when that is not known, and while an update runs
+             * @enum {string}
+             */
+            button: "show" | "unsupported_shape" | "hidden";
+            /** @description The download of the release on offer that runs or ran last; null when there is none, and while an update runs */
+            download: components["schemas"]["SelfUpdateDownloadBody"] | null;
+            /** @description The update that has begun and has not ended; null when none runs */
+            inProgress: components["schemas"]["SelfUpdateRunningBody"] | null;
+            /** @description How the last update ended; null when no update has ended on this server */
+            last: components["schemas"]["SelfUpdateLastBody"] | null;
+        };
+        SelfUpdateDownloadBody: {
+            /** @description The download's job; GET /api/jobs/{jobId} says how far it is and why it failed */
+            jobId: string;
+            /**
+             * @description The job's state
+             * @enum {string}
+             */
+            state: "running" | "done" | "partial" | "failed" | "cancelled" | "interrupted";
+            /** @description The version that is downloaded, with its v */
+            version: string;
+        };
+        SelfUpdateLastBody: {
+            /** @description True when the database from just before the update was put back. False also when that is not known */
+            dataRestored: boolean;
+            /**
+             * Format: int64
+             * @description The exit code of the version that failed; null when there is none
+             */
+            exitCode: number | null;
+            /** Format: date-time */
+            finishedAt: string;
+            /** @description The version before the update, with its v */
+            from: string;
+            /** @description True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs */
+            hasLog: boolean;
+            /** @description True when the server, its container and its data are as before the update was started. False also when that is not known */
+            nothingChanged: boolean;
+            /** @description updated, rolled_back or failed */
+            outcome: string;
+            /** @description Why the outcome is not updated; empty for updated. snapshot_failed, helper_unclaimed, server_stopped, stop_failed, create_failed, connect_failed, config_differs, start_failed, exited, restarted, unhealthy, ready_timeout, restore_failed, old_unhealthy, state_changed, or unknown for one that this version does not know */
+            reason: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** @description The user name of who started the update; null when the files of the update do not name one */
+            startedBy: string | null;
+            /** @description The version the update was to, with its v */
+            to: string;
+            /** @description The update's ID */
+            updateId: string;
+        };
+        SelfUpdateLogBody: {
+            /** @description The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden> */
+            text: string;
+            /** @description True when the log was, or may have been, longer than text */
+            truncated: boolean;
+        };
+        SelfUpdateRunningBody: {
+            /** @description The version before the update, with its v */
+            from: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** @description The user name of who started the update; null when the files of the update do not name one */
+            startedBy: string | null;
+            /** @description The version the update is to, with its v */
+            to: string;
+            /** @description The update's ID */
+            updateId: string;
         };
         ServiceAccountBody: {
             /**
@@ -19018,6 +19235,60 @@ export interface components {
             /** @description The nodes that should have answered and did not. Their volumes are left out of Items */
             notReporting: string[] | null;
         };
+        StartSelfUpdateBody: {
+            /** @description The confirmation value of GET /api/settings/update-readiness, read with the release that was shown */
+            confirmation: string;
+            /** @description The caller's own password, asked for again. At most 1024 bytes */
+            currentPassword: string;
+        };
+        StartSelfUpdateProblem: {
+            /** @description All five readiness checks as they were made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready */
+            checks?: components["schemas"]["ReadinessCheckBody"][];
+            /**
+             * @description A human-readable explanation specific to this occurrence of the problem.
+             * @example Property foo is required but is missing.
+             */
+            detail?: string;
+            /** @description Optional list of individual error details */
+            errors?: components["schemas"]["ErrorDetail"][] | null;
+            /**
+             * Format: uri
+             * @description A URI reference that identifies the specific occurrence of the problem.
+             * @example https://example.com/error-log/abc123
+             */
+            instance?: string;
+            /**
+             * Format: int64
+             * @description HTTP status code
+             * @example 400
+             */
+            status?: number;
+            /**
+             * @description A short, human-readable summary of the problem type. This value should not change between occurrences of the error.
+             * @example Bad Request
+             */
+            title?: string;
+            /**
+             * Format: uri
+             * @description A URI reference to human-readable documentation for the error.
+             * @default about:blank
+             * @example https://example.com/errors/example
+             */
+            type: string;
+        };
+        StartedSelfUpdateBody: {
+            /**
+             * Format: int64
+             * @description How long a page may wait for the update to end before it says that something is wrong
+             */
+            giveUpAfterSeconds: number;
+            /** @description The job of the update. After TierPlan has started again it is read at statusUrl */
+            jobId: string;
+            /** @description The job's status at GET /api/jobs/{jobId}: poll it to follow the job to its end. Left out when there is no job */
+            statusUrl?: string;
+            /** @description The update's ID. GET /api/settings/self-update tells how this update ended under it */
+            updateId: string;
+        };
         StatusCountsBody: {
             /**
              * Format: int64
@@ -21916,7 +22187,7 @@ export interface components {
              * @description Which warning this is
              * @enum {string}
              */
-            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "release_available";
+            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "update_outcome" | "release_available";
             /** @description For the ingress_ warnings: the facts the bell turns into a headline and a sentence */
             ingress?: components["schemas"]["WarningIngressCertBody"];
             /** @description For ingress_render_failed: the route TierPlan could not render and why, as a code */
@@ -21938,6 +22209,8 @@ export interface components {
             since?: string;
             /** @description For refusal_burst: the username that was refused. For backup_failed: why the last scheduled backup failed */
             subject?: string;
+            /** @description For update_outcome: how the last update of TierPlan ended */
+            update?: components["schemas"]["WarningUpdate"];
             /** @description For proxy_url_mismatch: the public URL the request should have matched */
             url?: string;
             /** @description For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code */
@@ -22074,6 +22347,24 @@ export interface components {
         WarningRelease: {
             /** @description The newer release, as vX.Y.Z */
             version: string;
+        };
+        WarningUpdate: {
+            /** @description True when the database from just before the update was put back. False also when that is not known */
+            dataRestored: boolean;
+            /** Format: date-time */
+            finishedAt: string;
+            /** @description The version before the update, with its v */
+            from: string;
+            /** @description True when the server, its container and its data are as before the update was started. False also when that is not known */
+            nothingChanged: boolean;
+            /** @description updated, rolled_back or failed */
+            outcome: string;
+            /** @description The user name of who started the update; null when it is not known */
+            startedBy: string | null;
+            /** @description The version the update was to, with its v */
+            to: string;
+            /** @description The update's ID, which POST /api/settings/self-update/dismiss takes */
+            updateId: string;
         };
         WarningVulnDBBody: {
             /**
@@ -36502,6 +36793,248 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseStateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSelfUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdateBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    dismissSelfUpdateOutcome: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DismissSelfUpdateOutcomeInputBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    downloadSelfUpdate: {
+        parameters: {
+            query?: {
+                /** @description Wait for the job to end, for at most timeout seconds */
+                wait?: boolean;
+                /** @description How long to wait, in seconds, with wait=true; ignored without it */
+                timeout?: number;
+            };
+            header?: {
+                /** @description A name of your own for this start, so that the same request can be sent again without starting anything twice: 1 to 255 visible ASCII characters, quotes included if you send them. It names the method, path, query (wait and timeout aside) and body as sent, byte for byte: the same JSON with other white space is another request */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description With wait=true: the job ended in time, and job holds it. Also a repeat of a request with an Idempotency-Key whose job has ended */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadSelfUpdateBody"];
+                };
+            };
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DownloadSelfUpdateBody"];
+                };
+            };
+            /** @description Conflict; job_running is a repeat of a request with an Idempotency-Key whose job still runs */
+            409: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["JobStartConflict"];
+                };
+            };
+            /** @description Unprocessable Entity; idempotency_key_mismatch is an Idempotency-Key already used for another request */
+            422: {
+                headers: {
+                    "Idempotency-Replayed"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    cancelSelfUpdateDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The download's job */
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSelfUpdateLog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdateLogBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    startSelfUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartSelfUpdateBody"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    "Cache-Control"?: string;
+                    Location?: string;
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartedSelfUpdateBody"];
+                };
+            };
+            /** @description The start was refused and nothing changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["StartSelfUpdateProblem"];
                 };
             };
             /** @description Error */

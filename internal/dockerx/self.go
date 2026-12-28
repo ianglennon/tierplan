@@ -5,14 +5,49 @@ package dockerx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/containerd/errdefs/pkg/errhttp"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
+
+// IsMethodNotAllowed reports whether err is an answer 405, which a socket proxy gives to a method it does not let
+// through. The client makes no error class of it, so it is told by its status.
+func IsMethodNotAllowed(err error) bool {
+	return errors.Is(err, errhttp.ToNative(http.StatusMethodNotAllowed))
+}
+
+// The two calls below ask whether an exec would be let through, for the server's readiness check. They take only a
+// name that starts with a dot, which no container or exec can have, so neither can make or run anything.
+
+// ProbeExecCreate asks for an exec in the container name, which cannot exist, and returns the engine's answer.
+func (c *Client) ProbeExecCreate(ctx context.Context, name string) error {
+	if !strings.HasPrefix(name, ".") {
+		return fmt.Errorf("ask about an exec on %s: %q could be a container", c.t.Describe(), name)
+	}
+	if _, err := c.cur().ExecCreate(ctx, name, client.ExecCreateOptions{Cmd: []string{"true"}}); err != nil {
+		return fmt.Errorf("ask about an exec on %s: %w", c.t.Describe(), err)
+	}
+	return nil
+}
+
+// ProbeExecStart asks for the start of the exec name, which cannot exist, and returns the engine's answer.
+func (c *Client) ProbeExecStart(ctx context.Context, name string) error {
+	if !strings.HasPrefix(name, ".") {
+		return fmt.Errorf("ask about the start of an exec on %s: %q could be an exec", c.t.Describe(), name)
+	}
+	if _, err := c.cur().ExecStart(ctx, name, client.ExecStartOptions{Detach: true}); err != nil {
+		return fmt.Errorf("ask about the start of an exec on %s: %w", c.t.Describe(), err)
+	}
+	return nil
+}
 
 // SelfInspect is the engine's inspect document of the container id names, which is the server's own: read into this
 // build's types, and as the engine sent it, which also has the fields these types do not know. Both hold the values of

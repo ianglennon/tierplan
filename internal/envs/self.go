@@ -58,6 +58,9 @@ type SelfProcess struct {
 	// InContainer is true when the process is known to run in a container, whether or not its ID was found. False
 	// means it is not known.
 	InContainer bool
+	// OtherUser is true when the process runs as a user other than the one TierPlan's image gives it, as with --user.
+	// The caller sets it once the privileges are dropped.
+	OtherUser bool
 }
 
 // ReadSelfProcess reads /proc/self/mountinfo once, the hostname, the marker files of a container runtime and the

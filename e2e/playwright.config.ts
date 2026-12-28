@@ -38,6 +38,9 @@ const chromium = {
 // the server, since it gives the browser the answers of the release routes itself.
 // The install-readiness project follows it for the same reason: it needs the admin only and changes
 // nothing on the server.
+// The self-update project follows that one: it needs the admin only and changes nothing on the
+// server, since every request of an update and every change its second page tries is answered by
+// the browser.
 // The registries project needs only the admin: it stores one throwaway
 // credential and deletes it, so it sits anywhere after the setup.
 // The agent project adds a second environment and revokes it, so the specs before
@@ -68,6 +71,7 @@ const order = [
   "version",
   "release-notices",
   "install-readiness",
+  "self-update",
   "settings",
   "agent",
   "access",

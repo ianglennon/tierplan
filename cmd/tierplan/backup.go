@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/instance"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -100,6 +101,9 @@ func runBackup(cmd *cobra.Command, out string, allowBroken bool) error {
 	if err := backup.RollbackPending(cfg.DataDir); err != nil {
 		return fail(err)
 	}
+	if err := exchange.RefuseUnfinished(cfg.DataDir); err != nil {
+		return fail(err)
+	}
 	dbPath := filepath.Join(cfg.DataDir, store.DatabaseFile)
 	if _, err := os.Stat(dbPath); err != nil {
 		return fail(fmt.Errorf("no database at %s: set TIERPLAN_DATA_DIR to the directory TierPlan stores its data in", dbPath))
@@ -154,6 +158,7 @@ func runBackup(cmd *cobra.Command, out string, allowBroken bool) error {
 	if dest.path != "" {
 		fmt.Fprintf(cmd.OutOrStdout(), "backup written to %s (%d bytes)\n", dest.path, res.Size)
 	}
+	warnUpdateBegan(cmd, cfg.DataDir, "the audit log does not have this backup; its file is not affected")
 	return nil
 }
 

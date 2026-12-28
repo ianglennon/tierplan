@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -171,5 +172,51 @@ func TestContainerOwnershipReadsTheContainersOwnStopSettings(t *testing.T) {
 	}
 	if plain, _ := c.ContainerOwnership(context.Background(), "plain-id"); plain.StopTimeout != nil || plain.StopSignal != "" {
 		t.Fatalf("a container with no settings reported %+v", plain)
+	}
+}
+
+// The update helper waits for an engine that is away and ends a step on one that refuses, so the two must not mix.
+func TestIsUnreachable(t *testing.T) {
+	// The fake reads it in its own goroutine.
+	var fault atomic.Pointer[dockertest.Fault]
+	fault.Store(&dockertest.FaultNone)
+	fake := dockertest.NewFake(t, dockertest.FakeConfig{
+		Containers: []dockertest.FakeContainer{{ID: strings.Repeat("a", 64), Names: []string{"/web"}, State: "exited"}},
+		WriteFault: func(string, string) dockertest.Fault { return *fault.Load() },
+	})
+	c, err := dockerx.New(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	start := func(name string) error {
+		return c.ContainerAction(context.Background(), name, dockerx.VerbStart, dockerx.ActionOptions{})
+	}
+	for name, f := range map[string]struct {
+		fault dockertest.Fault
+		want  bool
+	}{
+		"cut off before":     {dockertest.FaultBefore, true},
+		"its answer is lost": {dockertest.FaultAfter, true},
+		"503":                {dockertest.FaultStatus(503), true},
+		"500":                {dockertest.FaultStatus(500), false},
+		"403":                {dockertest.FaultStatus(403), false},
+		"409":                {dockertest.FaultStatus(409), false},
+	} {
+		fault.Store(&f.fault)
+		if err := start("web"); err == nil || dockerx.IsUnreachable(err) != f.want {
+			t.Errorf("%s: %v, unreachable %v, want %v", name, err, dockerx.IsUnreachable(err), f.want)
+		}
+	}
+	fault.Store(&dockertest.FaultNone)
+	if err := start("nobody"); err == nil || dockerx.IsUnreachable(err) {
+		t.Errorf("not found: %v", err)
+	}
+	if dockerx.IsUnreachable(nil) {
+		t.Error("no error is unreachable")
+	}
+	fake.Stop()
+	if err := start("web"); !dockerx.IsUnreachable(err) {
+		t.Errorf("stopped: %v", err)
 	}
 }

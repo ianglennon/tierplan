@@ -51,6 +51,7 @@
       "cutOff": "The upload was cut off. If TierPlan runs behind a reverse proxy, check its upload size limit.",
       "busy": "Another restore is being prepared. Try again in a few minutes.",
       "rateLimited": "Too many attempts. Wait a minute and try again.",
+      "updateUnfinished": "An update of TierPlan hasn't finished, so nothing was restored. Try again when it has.",
       "check": "Couldn't check this backup. Check the container logs, then try again."
     },
     "failed": {

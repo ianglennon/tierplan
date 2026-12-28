@@ -4,6 +4,8 @@
 import { createElement } from "react";
 import { toast } from "sonner";
 
+import i18n from "@/i18n";
+
 // UI-SPEC "Toasts": success lasts 4 seconds and is announced politely, an error
 // lasts 8 seconds and is announced assertively. The sonner region itself is
 // polite, so the message carries its own live-region role.
@@ -20,7 +22,25 @@ export function toastSuccess(message: string): void {
   });
 }
 
+// toastUpdating says why a change was refused while TierPlan is updated. It has one id, so that
+// repeats replace it: any number of refusals leave one toast (D-44).
+export function toastUpdating(
+  message: string = i18n.t("common.updating.toast", { ns: "common" }),
+): void {
+  toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
+    id: "updating",
+    duration: ERROR_TOAST_MS,
+  });
+}
+
+// toastError reports a failure. A general failure, which useT has turned into the pause's sentence,
+// shares the toast of a refused change, so that one request gives one toast. Every other message is
+// drawn as it is, also while changes are paused: it may tell what of a bulk or a job was done.
 export function toastError(message: string): void {
+  if (message === i18n.t("common.updating.general", { ns: "common" })) {
+    toastUpdating(message);
+    return;
+  }
   toast.error(createElement("span", { role: "alert", className: CLAMP }, message), {
     duration: ERROR_TOAST_MS,
   });

@@ -17,6 +17,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/access"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/gitsync"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
@@ -44,6 +45,8 @@ type fakeDeployer struct {
 	calls []deployCall
 	// refuse, when set, is the answer of every deploy.
 	refuse *gitsync.DeployRefusal
+	// fail, when set, is the error of every deploy that is not a refusal.
+	fail error
 	// escalating is what a started deploy says about host access.
 	escalating bool
 	// failed makes the deploy end failed, with the service, code and message the failure carries, instead of good.
@@ -75,6 +78,9 @@ func (d *fakeDeployer) DeployDraft(ctx context.Context, p *rbac.Principal, envID
 	if d.refuse != nil {
 		r := *d.refuse
 		return gitsync.DeployStarted{}, &r
+	}
+	if d.fail != nil {
+		return gitsync.DeployStarted{}, d.fail
 	}
 	if draft.Version != version {
 		return gitsync.DeployStarted{}, &gitsync.DeployRefusal{Code: "draft_changed", Detail: "The draft changed."}
@@ -507,6 +513,38 @@ func TestAutoDeployRetryOnLock(t *testing.T) {
 				t.Errorf("after the retry: %d deploys, state %+v; want a second deploy and in sync", a.dep.count(), s)
 			}
 		})
+	}
+}
+
+// An automatic deploy whose job is not started because starts are held (D-10) did not happen: the commit is not held
+// back, nothing is recorded as failed, and the next check deploys it.
+func TestAutoDeployWhileHeld(t *testing.T) {
+	t.Parallel()
+	a := newAutoFixture(t, "operator")
+	a.dep.set(func(d *fakeDeployer) { d.fail = jobs.ErrHeld })
+	head := a.changeWeb(t, "1")
+
+	a.poll(t)
+	s := a.state(t)
+	if a.dep.count() != 1 || s.Status != stackops.GitStatusBehind || s.ReasonCode != "" || s.PendingCommit != "" || s.EventKind != "" {
+		t.Fatalf("after a held round: %d deploys, state %+v; want no error, nothing pending and no event", a.dep.count(), s)
+	}
+	if rev := a.newestRevision(t); rev.Seq != 1 {
+		t.Errorf("newest good revision = #%d, want the one deployed before", rev.Seq)
+	}
+	if rows := a.auditRows(t, audit.ActionGitAutoDeployed); len(rows) != 0 {
+		t.Errorf("git.autodeployed rows = %+v, want none", rows)
+	}
+	if n := len(a.syncFailures(t)); n != 0 {
+		t.Errorf("git.sync_failed entries = %d, a held start is not a failure", n)
+	}
+
+	a.dep.set(func(d *fakeDeployer) { d.fail = nil })
+	a.clock.advance(1)
+	a.checkAs(t, gitsync.CheckOptions{Trigger: gitsync.TriggerPoll, RemoteHead: head})
+	s = a.state(t)
+	if a.dep.count() != 2 || s.Status != stackops.GitStatusInSync || s.DeployedCommit != head {
+		t.Errorf("after the hold: %d deploys, state %+v; want a second deploy and in sync", a.dep.count(), s)
 	}
 }
 

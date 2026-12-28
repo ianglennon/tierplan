@@ -10,6 +10,7 @@ import {
   checkSetupRestore,
   discardSetupRestoreUpload,
   RestoreError,
+  restoreProblem,
   uploadSetupRestore,
 } from "@/api/backup";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -84,11 +85,14 @@ export function SetupRestore({ token, onBack }: SetupRestoreProps) {
             err.status === 429 || err.type === "rate_limited"
               ? t("restore.errors.rateLimited")
               : err.detail;
-          setFailure(
-            reason
-              ? `${t("restore.failed.nothingChanged")} ${reason}`
-              : t("restore.failed.nothingChanged"),
-          );
+          // An unfinished update has a sentence of its own, which says nothing was restored.
+          if (err.type === "update_unfinished") setFailure(t(restoreProblem(err).key));
+          else
+            setFailure(
+              reason
+                ? `${t("restore.failed.nothingChanged")} ${reason}`
+                : t("restore.failed.nothingChanged"),
+            );
         }
         return;
       }

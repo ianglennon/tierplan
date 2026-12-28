@@ -241,9 +241,10 @@ const check = (id: string, state: string, more: Record<string, unknown> = {}) =>
 });
 const readiness = (checks: ReturnType<typeof check>[]) => ({
   capability: "yes",
-  target: { version: VERSION, skipped: false },
+  target: { version: VERSION, skipped: false, image: IMAGE, rolledBack: null },
   noTarget: "",
   checks,
+  confirmation: "confirm-1",
 });
 
 const PULL = `docker pull ${IMAGE}`;
@@ -262,6 +263,7 @@ const FAILED = readiness([
       { kind: "job", count: 12 },
       { kind: "operation_lock", count: 3 },
       { kind: "restore", count: 1 },
+      { kind: "backup", count: 1 },
       { kind: "acme_order", count: 2 },
       { kind: "agent_update", count: 40 },
     ],
@@ -556,7 +558,7 @@ test("readiness with every check failed, then all passed, fits", async ({ page }
   const section = readinessSection(page);
   await expect(section).toContainText("Not ready. 5 checks failed.");
   await expect(section.getByRole("listitem").filter({ hasText: /^Failed:/ })).toHaveCount(5);
-  for (const busy of ["12 running jobs", "3 changes to stacks or environments", "A restore"]) {
+  for (const busy of ["12 running jobs", "3 changes to stacks or environments", "A restore", "A scheduled backup"]) {
     await expect(section).toContainText(busy);
   }
   await expect(section).toContainText("2 certificate orders");
@@ -606,8 +608,10 @@ test("Check again keeps the focus and only reads", async ({ page }) => {
   });
   const again = section.getByRole("button", { name: "Check again: update readiness" });
   await again.focus();
+  // The state of updates is read again too: the button of TierPlan updates follows it.
   const read = Promise.all([
     page.waitForResponse(/\/api\/settings\/install$/),
+    page.waitForResponse(/\/api\/settings\/self-update$/),
     page.waitForResponse(/\/api\/settings\/update-readiness$/),
   ]);
   await page.keyboard.press("Enter");
@@ -616,7 +620,11 @@ test("Check again keeps the focus and only reads", async ({ page }) => {
     "Readiness checked. Not ready. 1 check failed.",
   );
   await expect(again).toBeFocused();
-  expect(sent.sort()).toEqual(["GET /api/settings/install", "GET /api/settings/update-readiness"]);
+  expect(sent.sort()).toEqual([
+    "GET /api/settings/install",
+    "GET /api/settings/self-update",
+    "GET /api/settings/update-readiness",
+  ]);
 });
 
 test("the focus stays on the download command when a new answer moves its check", async ({

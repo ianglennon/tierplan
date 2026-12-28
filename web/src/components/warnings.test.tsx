@@ -55,6 +55,7 @@ interface Sent {
 let sent: Sent[] = [];
 let me = ADMIN;
 let items: Array<Record<string, unknown>> = [];
+let dismissals: unknown[] = [];
 let ackStatus = 204;
 // What GET /api/environments/warnings answers, how, and when (a gate holds the
 // answer back to show the first-load state).
@@ -73,6 +74,7 @@ let myTokens: Array<Record<string, unknown>> = [];
 let afterRotate: (tokenId: string) => void = () => {};
 
 beforeEach(() => {
+  dismissals = [];
   sent = [];
   me = ADMIN;
   items = [];
@@ -128,6 +130,19 @@ beforeEach(() => {
           rotationOverlapSeconds: 3600,
           tokens: myTokens,
         });
+      }
+      if (path === "/api/settings/self-update/dismiss" && req.method === "POST") {
+        const asked = (await req.json()) as { updateId: string; outcome: string };
+        dismissals.push(asked);
+        // As the server does: only the outcome that is listed now can be put away.
+        const listed = items.find((w) => w.id === "update_outcome")?.update as
+          | { updateId?: string; outcome?: string }
+          | undefined;
+        if (listed?.updateId !== asked.updateId || listed?.outcome !== asked.outcome) {
+          return Response.json({ status: 409, type: "update_outcome_changed" }, { status: 409 });
+        }
+        items = items.filter((w) => w.id !== "update_outcome");
+        return new Response(null, { status: 204 });
       }
       if (path === "/api/warnings/key-backup/ack") {
         if (ackStatus === 204) {
@@ -3803,5 +3818,211 @@ describe("HealthBell new release entry", () => {
     answer();
     await screen.findByRole("button", { name: NOTICE });
     expect(bellBadge()?.textContent).toBe("1");
+  });
+});
+
+// The outcome of the last one-click update (plan 52-27, D-40, D-63, D-71): a success is information, every other end is a
+// warning, and there is at most one. The server alone says who is told of it.
+const outcome = (over: Record<string, unknown> = {}) => ({
+  id: "update_outcome",
+  update: {
+    updateId: "update-1",
+    outcome: "updated",
+    nothingChanged: false,
+    dataRestored: false,
+    from: "v0.5.0",
+    to: "v0.5.1",
+    startedBy: "Ada",
+    finishedAt: "2026-12-27T09:00:00Z",
+    ...over,
+  },
+});
+const wentBack = () => outcome({ outcome: "rolled_back", dataRestored: true });
+
+const UPDATED = "Notices, TierPlan was updated";
+const UPDATED_AND_RELEASE = "Notices, TierPlan was updated and a new release is available";
+
+describe("HealthBell update outcome", () => {
+  const clock = (node: string, since: string) =>
+    ({
+      id: "clock_skew",
+      severity: "warning",
+      envId: "e1",
+      envName: "prod",
+      node,
+      offsetSeconds: 400,
+      since,
+    }) as Parameters<typeof bellEntries>[0][number];
+  const order = (update: ReturnType<typeof outcome>) =>
+    bellEntries([clock("older", "2026-12-27T08:00:00Z"), clock("newer", "2026-12-27T10:00:00Z")], {
+      keyBackup: false,
+      proxy: [],
+      unknownAgents: [{ id: "unknown_agents" }] as never,
+      release: [release("v0.6.0")] as never,
+      updateOutcome: [update] as never,
+    }).map((e) => (e.kind === "env" ? e.w.node : e.kind));
+
+  it("sorts a warning by its finish time among the dated ones", () => {
+    expect(order(wentBack())).toEqual([
+      "newer",
+      "update_outcome",
+      "older",
+      "unknownAgents",
+      "release",
+    ]);
+  });
+
+  it("lists a success after every warning and before the release, which stays last", () => {
+    expect(order(outcome())).toEqual([
+      "newer",
+      "older",
+      "unknownAgents",
+      "update_outcome",
+      "release",
+    ]);
+  });
+
+  it("draws it in its place", async () => {
+    items = [release("v0.6.0"), outcome(), { id: "unknown_agents", count: 1 }];
+    renderWarnings();
+    await openBell("Warnings, 1 item, a TierPlan update notice and a new TierPlan release");
+    expect(listed().map(([id]) => id)).toEqual([
+      "unknown_agents",
+      "update_outcome",
+      "release_available",
+    ]);
+  });
+
+  const AMBER = "bg-status-warning";
+  const NEUTRAL = "bg-muted-foreground";
+  it.each([
+    {
+      listed: "a success alone",
+      list: [outcome()],
+      name: UPDATED,
+      title: "Notices",
+      number: "1",
+      colour: NEUTRAL,
+    },
+    {
+      listed: "a success and the release",
+      list: [outcome(), release("v0.6.0")],
+      name: UPDATED_AND_RELEASE,
+      title: "Notices",
+      number: "2",
+      colour: NEUTRAL,
+    },
+    {
+      listed: "a warning and a success",
+      list: [...faults(1), outcome()],
+      name: "Warnings, 1 item, and a TierPlan update notice",
+      title: "Warnings",
+      number: "1",
+      colour: AMBER,
+    },
+    {
+      listed: "two warnings, a success and the release",
+      list: [...faults(2), outcome(), release("v0.6.0")],
+      // D-IN-03: the new release is named too.
+      name: "Warnings, 2 items, a TierPlan update notice and a new TierPlan release",
+      title: "Warnings",
+      number: "2",
+      colour: AMBER,
+    },
+    {
+      listed: "a rollback alone",
+      list: [wentBack()],
+      name: "Warnings, 1 item",
+      title: "Warnings",
+      number: "1",
+      colour: AMBER,
+    },
+    {
+      listed: "a failure and the release",
+      list: [outcome({ outcome: "failed" }), release("v0.6.0")],
+      name: "Warnings, 1 item, and a new TierPlan release",
+      title: "Warnings",
+      number: "1",
+      colour: AMBER,
+    },
+  ])("badge and names with $listed", async ({ list, name, title, number, colour }) => {
+    items = list;
+    renderWarnings();
+    await openBell(name);
+    await waitFor(() => expect(document.querySelector("[data-loading]")).toBeNull());
+    expect(bellButton().getAttribute("aria-label")).toBe(name);
+    expect(popoverTitle()).toBe(title);
+    expect(bellBadge()?.textContent).toBe(number);
+    expect(bellBadge()?.classList.contains(colour)).toBe(true);
+    expect(bellBadge()?.classList.contains(colour === AMBER ? NEUTRAL : AMBER)).toBe(false);
+  });
+
+  it("goes by Dismiss, and the focus stays in the list", async () => {
+    items = [outcome()];
+    renderWarnings();
+    await openBell(UPDATED);
+    const button = await screen.findByRole("button", {
+      name: "Dismiss the TierPlan update notice",
+    });
+    button.focus();
+    fireEvent.click(button);
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(listed()).toEqual([]);
+    expect(document.activeElement).toBe(document.querySelector("[data-slot=popover-content]"));
+    expect(bellButton().getAttribute("aria-label")).toBe("Warnings");
+    expect(bellBadge()).toBeNull();
+    const posts = sent.filter((s) => s.path === "/api/settings/self-update/dismiss");
+    expect(posts.map((s) => [s.method, s.csrf])).toEqual([["POST", "csrf-1"]]);
+  });
+
+  // C-WR-01: the rollback of an update can turn into a failure while the list is open. The press on
+  // the older entry puts nothing away, and the failure is then shown and can be put away itself.
+  it("shows the later outcome of an update instead of putting it away with the first", async () => {
+    items = [wentBack()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    const press = () =>
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss the TierPlan update notice" }));
+    await screen.findByText("TierPlan went back to v0.5.0");
+    items = [outcome({ outcome: "failed" })];
+    press();
+    expect(await screen.findByText("The TierPlan update failed")).toBeTruthy();
+    expect(screen.queryByText("TierPlan went back to v0.5.0")).toBeNull();
+    expect(document.activeElement).toBe(document.querySelector("[data-slot=popover-content]"));
+    press();
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(dismissals).toEqual([
+      { updateId: "update-1", outcome: "rolled_back" },
+      { updateId: "update-1", outcome: "failed" },
+    ]);
+  });
+
+  it("closes the list when the link to About is followed", async () => {
+    items = [wentBack()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/about"));
+    expect(router.state.location.hash).toBe("last-update");
+    await waitFor(() => expect(screen.queryByText("TierPlan went back to v0.5.0")).toBeNull());
+    expect(document.activeElement).not.toBe(bellButton());
+  });
+
+  it("neither lists nor counts a warning without its facts", async () => {
+    items = [{ id: "update_outcome" }];
+    renderWarnings();
+    await openBell("Warnings");
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(bellBadge()).toBeNull();
+    expect(listed()).toEqual([]);
+  });
+
+  it("shows nothing to a person who is told nothing", async () => {
+    me = VIEWER;
+    items = [wentBack()];
+    renderWarnings();
+    await openBell("Warnings");
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(warningsCalls()).toHaveLength(0);
   });
 });

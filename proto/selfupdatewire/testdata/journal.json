@@ -1,0 +1,1 @@
+{"v":1,"updateId":"0199b7c2-1111-7000-8000-000000000001","step":"observing","newContainerId":"2222222222222222222222222222222222222222222222222222222222222222","startedAt":"2027-01-02T10:00:10.123456789Z","restartCount":1,"bootId":"4f1d0c9e-0000-4000-8000-000000000009","resumeStarts":1,"restoreState":"rolling_back","reason":"exited","exitCode":1,"beatAt":"2027-01-02T10:00:20Z"}

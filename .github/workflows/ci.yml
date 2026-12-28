@@ -172,13 +172,16 @@ jobs:
         with:
           node-version: 24
       - run: pnpm -C web install --frozen-lockfile
+      # make lint type checks the browser tests too, so their made-up answers follow the API.
+      - run: pnpm -C e2e install --frozen-lockfile
       - run: make lint-config lint actionlint
 
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: [self-hosted, linux, x64]
-    timeout-minutes: 90
+    # make test-go took 47 to 101 minutes, by the VM it ran on; its budget is 120 (TEST_GO_BUDGET).
+    timeout-minutes: 135
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

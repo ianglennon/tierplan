@@ -355,6 +355,8 @@ function failureLine(
   repo: string | undefined,
   err: GitRequestError,
 ): string {
+  // Held for an update of TierPlan: trying again at once would not help, and nothing was saved.
+  if (err.type === "updating") return t("common.updating.toast");
   if (err.type === "repository_not_found") return t("stackGit.source.repoGone");
   if (err.status === 403) return t("stackGit.source.permission");
   if (err.status === 0 || err.status === 422) return reason(err, repo ?? "");

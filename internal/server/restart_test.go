@@ -279,7 +279,7 @@ func TestRestoreRestartSwapsTheDatabaseKeepsTheLockUntilExecAndTheNextBuildServe
 		}
 		return nil
 	})
-	if err := Restart(RestartExec, re.Request); err != nil {
+	if err := Restart(context.Background(), RestartExec, re.Request); err != nil {
 		t.Fatalf("Restart: %v", err)
 	}
 	if *calls != 1 {
@@ -343,7 +343,7 @@ func TestRestoreRestartInExitModeSwapsAndReturnsWithoutExec(t *testing.T) {
 		t.Fatalf("Run returned %v", err)
 	}
 	calls := stubExec(t, func() error { return nil })
-	if err := Restart(RestartExit, re.Request); err != nil {
+	if err := Restart(context.Background(), RestartExit, re.Request); err != nil {
 		t.Fatalf("Restart in exit mode: %v", err)
 	}
 	if *calls != 0 {
@@ -359,7 +359,7 @@ func TestRestoreRestartInExitModeSwapsAndReturnsWithoutExec(t *testing.T) {
 
 func TestRestartFailsBeforeExecWhenTheSwapFails(t *testing.T) {
 	calls := stubExec(t, func() error { return nil })
-	err := Restart(RestartExec, RestartRequest{Swap: func(context.Context) error { return errors.New("disk full") }})
+	err := Restart(context.Background(), RestartExec, RestartRequest{Swap: func(context.Context) error { return errors.New("disk full") }})
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("Restart = %v, want the swap's error", err)
 	}
@@ -370,7 +370,7 @@ func TestRestartFailsBeforeExecWhenTheSwapFails(t *testing.T) {
 
 func TestRestartReportsAnExecThatFails(t *testing.T) {
 	stubExec(t, func() error { return errors.New("exec format error") })
-	err := Restart(RestartExec, RestartRequest{})
+	err := Restart(context.Background(), RestartExec, RestartRequest{})
 	if err == nil || !strings.Contains(err.Error(), "exec format error") || !strings.Contains(err.Error(), "TIERPLAN_RESTORE_RESTART=exit") {
 		t.Fatalf("Restart = %v, want the exec error and the way out", err)
 	}

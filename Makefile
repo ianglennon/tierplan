@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-reboot ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -94,10 +94,20 @@ test: test-go test-web
 # pass gets -timeout <the time left in the budget>, so the passes cannot add up past
 # the job's timeout-minutes. scripts/timeouts-check.sh reads the budget from
 # `make -n` and keeps it 10 minutes below the job; it refuses a looped go test with
-# no budget. TEST_GO_BUDGET is the budget of the test job (90 minutes). go test
+# no budget. TEST_GO_BUDGET is the budget of the test job (135 minutes). go test
 # applies -timeout to each package's test binary, so see docs/testing.md for the
 # per-binary caveat.
-TEST_GO_BUDGET := 80m
+TEST_GO_BUDGET := 120m
+
+# The tests that only a test build has, behind the build tag selfupdatetest: the faults the self-update
+# runs rely on (internal/selfupdate/faults) and the releases read from a file. Only the packages with such
+# tests run, and only those tests, both lists derived (scripts/tagged-packages.sh), so a new one is never
+# missed. make test-go runs them with what is left of its budget, so CI's test job does. $(1) is go test's
+# -timeout.
+TAGGED_SELFUPDATE_TEST = pkgs="$$(scripts/tagged-packages.sh selfupdatetest)" && run="$$(scripts/tagged-packages.sh --run selfupdatetest)" && $(GOTESTSUM) --format pkgname --jsonfile $(CURDIR)/$(TEST_RESULTS)/go-selfupdatetest.json -- -tags=selfupdatetest -run "$$run" -race -count=1 -shuffle=on -timeout $(1) $$pkgs
+
+test-selfupdate:
+	@mkdir -p $(TEST_RESULTS); $(call TAGGED_SELFUPDATE_TEST,10m)
 
 # The ingress no-new-privileges test (D-06) needs AllThreadsSyscall, which a cgo build refuses, and -race
 # forces cgo, so under -race it skips. The step after the module loop runs that one test once with cgo off
@@ -115,6 +125,11 @@ test-go:
 	  echo "test-go: $$m ($${left}s left of the $$TEST_BUDGET budget)"; \
 	  (cd $$m && $(GOTESTSUM) --format pkgname --jsonfile $(CURDIR)/$(TEST_RESULTS)/go-$$name.json -- ./... -race -count=1 -shuffle=on -timeout $${left}s) || rc=1; \
 	done; \
+	left=$$(( end - $$(date +%s) )); \
+	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the tests of a test build" >&2; rc=1; else \
+	  echo "test-go: the tests behind the tag selfupdatetest ($${left}s left of the $$TEST_BUDGET budget)"; \
+	  { $(call TAGGED_SELFUPDATE_TEST,$${left}s); } || rc=1; \
+	fi; \
 	left=$$(( end - $$(date +%s) )); \
 	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the ingress no-new-privileges test" >&2; rc=1; else \
 	  echo "test-go: ingress no-new-privileges test, cgo off and without -race ($${left}s left of the $$TEST_BUDGET budget)"; \
@@ -439,12 +454,15 @@ lint-config:
 # golangci-lint has no -C flag, so each module is linted from inside a subshell.
 # The root module's ./... stops at the nested go.mod files, so no package is
 # linted twice. The TLS gate keeps the switch that turns off certificate
-# verification in the agent's one reviewed file (D-06).
+# verification in the agent's one reviewed file (D-06). The main run has the faults of a
+# test build (the tag selfupdatetest), so the two packages that have code for an ordinary
+# build only are linted once more without it (.golangci.yml).
 lint:
 	@set -e; for m in $(GO_MODULES); do \
 	  echo "lint: $$m"; \
-	  (cd $$m && $(GOLANGCI_LINT) run ./...); \
+	  (cd $$m && $(GOLANGCI_LINT) run --build-tags=selfupdatetest ./...); \
 	done
+	$(GOLANGCI_LINT) run ./internal/selfupdate/faults ./internal/server
 	@if (cd agent && go list -deps ./... | grep -q go-acme); then \
 	  echo "lint: the agent module depends on go-acme; ACME belongs to the server only (D-11)" >&2; exit 1; \
 	fi
@@ -463,6 +481,7 @@ lint:
 	scripts/docs-tests-check.sh
 	pnpm -C web exec biome ci .
 	pnpm -C web exec tsc --noEmit
+	pnpm -C e2e exec tsc --noEmit
 
 actionlint:
 	go run github.com/rhysd/actionlint/cmd/actionlint@$(ACTIONLINT_VERSION) .github/workflows/*.yml
@@ -480,7 +499,8 @@ GORELEASER := go run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION)
 # the API reference, and scripts/release-reference-check.sh then proves that the page
 # and its licence notices are in dist/checksums.txt with their real hashes and are
 # named under both extra_files lists of dist/config.yaml (45-06, D-11, AM-04). It
-# stays last, because --clean empties dist.
+# stays last, because --clean empties dist. scripts/release-tags-check.sh proves that
+# none of the three binaries is a test build (52-21, D-56).
 # Needs no Docker.
 release-check:
 	$(GORELEASER) check
@@ -503,6 +523,7 @@ release-check:
 	  v[0-9]*.[0-9]*.[0-9]*-snapshot-*) ;; \
 	  *) echo "release-check: the release ingress binary reports '$$v', expected a snapshot build to report vX.Y.Z-snapshot-<sha>, the shape ImageFor maps to :edge" >&2; exit 1 ;; \
 	esac
+	scripts/release-tags-check.sh bin/tierplan-release bin/tierplan-agent-release bin/tierplan-ingress-release
 	$(GORELEASER) release --snapshot --clean --skip=docker,sbom,sign
 	scripts/release-reference-check.sh dist build/api
 
@@ -624,7 +645,8 @@ SCANNER_TAG ?= tierplan-scanner:dev
 # image (the scanner release workflow builds the index from it, D-15, SCAN-07): the
 # source tarballs verified by scripts/scanner-source.sh, the wrapper cross-compiled for
 # linux/amd64 and linux/arm64 under $(SCANNER_CTX)/linux/<arch>/tierplan-scanner,
-# build/scanner/, scanner/image, and LICENSE and NOTICE at the context root.
+# build/scanner/, scanner/image, and LICENSE and NOTICE at the context root. goreleaser does
+# not build the wrapper, so the check of its hook (no test build) runs on both binaries here.
 scanner-context:
 	scripts/scanner-source.sh
 	rm -rf $(SCANNER_CTX)
@@ -636,6 +658,7 @@ scanner-context:
 		CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go -C scanner build -trimpath -ldflags "-s -w" \
 			-o $(abspath $(SCANNER_CTX))/linux/$$arch/tierplan-scanner ./cmd/tierplan-scanner || exit 1; \
 	done
+	scripts/release-tags-check.sh $(SCANNER_CTX)/linux/amd64/tierplan-scanner $(SCANNER_CTX)/linux/arm64/tierplan-scanner
 
 scanner-image: scanner-context
 	docker buildx build --platform linux/$(SCANNER_ARCH) -f scanner/Dockerfile -t $(SCANNER_TAG) --load $(SCANNER_CTX)
@@ -860,6 +883,70 @@ install-shape-smoke:
 manual-steps-smoke:
 	$(MAKE) e2e-image VERSION=v0.3.0
 	scripts/manual-steps-smoke.sh
+
+# TierPlan's update of itself on real engines: good, failing, slow and killed (SELF-05, SELF-08;
+# scripts/self-update-smoke.sh). SELF_UPDATE_ENGINES (default 29) and SELF_UPDATE_SCENARIOS (default
+# good, all for every one) say what runs; all 17 scenarios on one engine take about 25 minutes. The
+# images are builds of this tree: the old server (v0.5.0) with the tag selfupdatetest, and as v0.5.1
+# one ordinary build and one for each fault of a test build. Their tags are of this run only and are
+# removed at the end. Needs Docker with buildx, pnpm, curl, jq, openssl and python3. To start from a
+# published release instead of the old server built here, set SELF_UPDATE_OLD_IMAGE to its image,
+# pulled beforehand, and SELF_UPDATE_OLD_VERSION and SELF_UPDATE_NEW_VERSION to the two versions.
+SELF_UPDATE_DIST := .devdata/dist-selfupdate
+SELF_UPDATE_FAULTS := github.com/ianglennon/tierplan/internal/selfupdate/faults
+# Shell text for the two targets below: the tags of this run (tierplan-selfupdate:NAME-PID, removed at
+# the end for every NAME of $$images) and build NAME VERSION TAGS FAULT, which builds one of them. The
+# shell is dash, which runs no EXIT trap when a signal ends it, so an interrupt has to exit of itself.
+define SELF_UPDATE_BUILD
+set -e; tag=tierplan-selfupdate; run=$$$$; dist=$(SELF_UPDATE_DIST); \
+trap 'exit 130' INT TERM HUP; \
+trap 'for i in '"$$images"'; do docker rmi "tierplan-selfupdate:$$i-'"$$run"'" >/dev/null 2>&1 || true; done' EXIT; \
+mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp $(WEB_SBOM) "$$dist/build/sbom/tierplan-web.spdx.json"; cp LICENSE NOTICE "$$dist/"; \
+build() { \
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags "$$3" \
+    -ldflags "-X $(PKG).Version=$$2 -X $(SELF_UPDATE_FAULTS).Server=$$4" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
+  docker buildx build -q --platform linux/amd64 -f Dockerfile -t "$$tag:$$1-$$run" --load "$$dist" >/dev/null; \
+}
+endef
+self-update-smoke: web web-sbom
+	@images="old new schema slow timeout sick"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	new=$${SELF_UPDATE_NEW_VERSION:-v0.5.1}; \
+	build new $$new "" ""; \
+	build schema $$new selfupdatetest exit; \
+	build slow $$new selfupdatetest slow; \
+	build timeout $$new selfupdatetest never_ready; \
+	build sick $$new selfupdatetest sick; \
+	OLD_IMAGE=$${SELF_UPDATE_OLD_IMAGE:-$$tag:old-$$run} NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run NEW_IMAGE_SLOW=$$tag:slow-$$run \
+	  NEW_IMAGE_TIMEOUT=$$tag:timeout-$$run NEW_IMAGE_SICK=$$tag:sick-$$run scripts/self-update-smoke.sh
+
+# One update through the start route on a real engine, forward and back (52-28, D-56;
+# scripts/self-update-route-smoke.sh): v0.5.0 downloads v0.5.1 from a registry inside the throwaway
+# engine and updates to it, then v0.5.1 takes v0.5.2, which dies after its migration, once it has
+# served for a while, and comes back.
+# All three are builds of this tree with the tag selfupdatetest, which alone takes releases from a
+# file. About 5 minutes after the build. Needs Docker with buildx, pnpm, curl, jq, openssl, python3
+# and the image registry:2.
+self-update-route-smoke: web web-sbom
+	@images="old good bad"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	build good v0.5.1 selfupdatetest ""; \
+	build bad v0.5.2 selfupdatetest exit_ready; \
+	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run scripts/self-update-route-smoke.sh
+
+# The same update on a virtual machine that loses its power in the middle of it, forward and back (D-22,
+# D-47; scripts/self-update-reboot.sh). TIERPLAN_REBOOT_AT names the stages, by default all eight. About
+# 15 minutes. Needs /dev/kvm, Docker with buildx, pnpm, curl, jq, openssl, python3 and ssh, and fetches
+# Debian's cloud image and Docker's packages. Not part of CI.
+self-update-reboot: web web-sbom
+	@images="old new schema"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	build new v0.5.1 "" ""; \
+	build schema v0.5.1 selfupdatetest exit; \
+	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run scripts/self-update-reboot.sh
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real

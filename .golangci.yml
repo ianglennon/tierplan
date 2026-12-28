@@ -16,6 +16,9 @@ run:
   build-tags:
     - integration
     - swarm
+    # The tag selfupdatetest is not listed here: it hides the code that ships in an ordinary build
+    # (internal/selfupdate/faults, internal/server's releases). make lint adds it with a flag for its
+    # main run, and lints those two packages once more without it. A flag can only add to this list.
 
 linters:
   default: none

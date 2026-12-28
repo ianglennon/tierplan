@@ -12,6 +12,7 @@ import {
   suspendSessionReactions,
 } from "@/api/client";
 import { resetBasePathForTests } from "@/lib/base-path";
+import { isPaused, resetUpdatingForTests } from "@/lib/updating";
 
 function stubFetch(status: number, body: unknown = {}) {
   const fn = vi.fn(async (_input: RequestInfo | URL) =>
@@ -285,5 +286,24 @@ describe("under a base path", () => {
     await client.api.GET("/api/me");
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledWith("/environments/e1?tab=x");
+  });
+});
+
+describe("a change refused while TierPlan is updated", () => {
+  it("gives the caller its error as before, with no sign-out or access reaction", async () => {
+    resetUpdatingForTests();
+    stubFetch(503, { status: 503, type: "updating", title: "Service Unavailable" });
+    const signedOut = vi.fn();
+    const access = vi.fn();
+    setUnauthorizedHandler(signedOut);
+    setAccessChangeHandler(access);
+    const { data, error, response } = await api.POST("/api/auth/logout");
+    expect(data).toBeUndefined();
+    expect(response.status).toBe(503);
+    expect(error).toMatchObject({ type: "updating" });
+    expect(signedOut).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
+    expect(isPaused()).toBe(true);
+    resetUpdatingForTests();
   });
 });

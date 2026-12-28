@@ -217,6 +217,34 @@ func TestDriftMonitorChecksOnTick(t *testing.T) {
 	}
 }
 
+// The server starts the environment monitors before its workers, so the drift check is told of an environment before it
+// is started. It keeps it and checks it once it runs.
+func TestDriftMonitorChecksAnEnvironmentAnnouncedBeforeStart(t *testing.T) {
+	t.Parallel()
+	rig := newDriftRig(t)
+	src := &fakeDriftSource{}
+	src.add(rig.envID, rig.st, rig.store.rev, rig.store.pins)
+	clk, store := newStepClock(), stackops.NewDriftStore()
+	seen := make(chan seenCheck, 16)
+	mon := stackops.NewDriftMonitor(stackops.DriftMonitorDeps{
+		Ops: rig.deps, Repo: src, Store: store, Locks: stackops.NewLocks(), Clock: clk, Log: slog.New(slog.DiscardHandler),
+		Debounce: 3 * time.Second,
+		Checked:  func(env, stack, outcome string) { seen <- seenCheck{env, stack, outcome} },
+	})
+	mon.EnvStarted(rig.envID)
+	mon.Start(testsupport.Context(t))
+	t.Cleanup(mon.Stop)
+
+	clk.Tick(t, 3*time.Second)
+	got := testsupport.Await(t, "the check of the environment announced before the start", seen)
+	if want := (seenCheck{rig.envID, rig.st.ID, stackops.DriftOutcomeStored}); got != want {
+		t.Fatalf("the worker reported %+v, want %+v", got, want)
+	}
+	if _, ok := store.Get(rig.st.ID); !ok {
+		t.Error("no result of the check is stored")
+	}
+}
+
 // monitorEnv is the environment every stand-in test works on.
 const monitorEnv = "env-monitor"
 

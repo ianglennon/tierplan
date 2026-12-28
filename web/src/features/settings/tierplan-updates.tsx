@@ -2,7 +2,6 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { type UseQueryResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRouter } from "@tanstack/react-router";
 import {
   type ReactNode,
   type RefObject,
@@ -23,6 +22,7 @@ import {
   skipRelease,
   undoSkip,
 } from "@/api/releases";
+import { tellUpdateNotStarted, useUpdateNotStarted } from "@/api/selfupdate";
 import { RelativeTime } from "@/components/relative-time";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -36,6 +36,10 @@ import {
 } from "@/features/settings/release-check-switch";
 import { ReleaseNotes } from "@/features/settings/release-notes";
 import { type ReleaseStatus, releaseStatus } from "@/features/settings/release-status";
+import { UpdateButton, UpdateLine, useUpdateButtonView } from "@/features/settings/update-button";
+import { UpdateDialog } from "@/features/settings/update-dialog";
+import { useArrival } from "@/features/settings/use-arrival";
+import { useLeaving } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastInfo, toastSuccess } from "@/lib/toast";
@@ -53,7 +57,7 @@ const UPGRADE_DOCS = `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md`;
 
 // The buttons that can go away under a person who has the focus on them: those of the action row,
 // and the switch's Save.
-type Action = "check" | "skip" | "undo" | "save";
+type Action = "update" | "check" | "skip" | "undo" | "save";
 
 // What an action button needs to hand its focus on: a button that leaves the page while it has the
 // focus says which it was.
@@ -103,13 +107,9 @@ function ActionButton<Result>({
     onPress?.();
     request.mutate();
   };
-  // Run while the button is still in the document, so that it can tell whether it had the focus.
-  useLayoutEffect(() => {
-    const button = buttonRef.current;
-    return () => {
-      if (document.activeElement === button) lost.current = action;
-    };
-  }, [action, buttonRef, lost]);
+  useLeaving(buttonRef, () => {
+    lost.current = action;
+  });
   return (
     <Button
       ref={buttonRef}
@@ -266,9 +266,13 @@ function Answer({
   heading,
   onCheckPress,
   onCheckAnswer,
+  updateButton,
+  onUpdate,
 }: {
   state: ReleaseState;
   heading: RefObject<HTMLHeadingElement | null>;
+  updateButton: RefObject<HTMLButtonElement | null>;
+  onUpdate: (version: string) => void;
   onCheckPress: () => void;
   onCheckAnswer: (result: CheckReleasesResult) => void;
 }) {
@@ -280,6 +284,9 @@ function Answer({
   const checkButton = useRef<HTMLButtonElement>(null);
   const skipButton = useRef<HTMLButtonElement>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
+  const update = useUpdateButtonView(
+    state.offer ? { version: state.offer.version, skipped: state.skip != null } : null,
+  );
   // A button that left with the focus hands it on once the new one is in the document: Skip and
   // Undo to each other, and otherwise to the heading, so that it is never lost to the page.
   useLayoutEffect(() => {
@@ -292,7 +299,9 @@ function Answer({
   return (
     <>
       <div className="flex flex-col gap-1">
-        <p className="font-semibold">{t(status.sentence.key, status.sentence.values)}</p>
+        <p className="font-semibold wrap-anywhere">
+          {t(status.sentence.key, status.sentence.values)}
+        </p>
         {status.detail ? <Detail detail={status.detail} /> : null}
       </div>
       <dl className="grid max-w-xl grid-cols-[8rem_1fr] gap-x-4 gap-y-2">
@@ -318,6 +327,16 @@ function Answer({
       ) : null}
       {actions.checkNow || actions.upgrade ? (
         <div className="flex flex-wrap items-center gap-2">
+          {update.kind === "button" ? (
+            <UpdateButton
+              version={update.version}
+              onOpen={onUpdate}
+              onLeave={() => {
+                lost.current = "update";
+              }}
+              buttonRef={updateButton}
+            />
+          ) : null}
           {actions.checkNow ? (
             <CheckNow
               checking={state.checking}
@@ -346,6 +365,7 @@ function Answer({
           ) : null}
         </div>
       ) : null}
+      <UpdateLine view={update} />
       {status.switch ? (
         <>
           <Separator />
@@ -372,6 +392,8 @@ function Body({
   heading: RefObject<HTMLHeadingElement | null>;
   onCheckPress: () => void;
   onCheckAnswer: (result: CheckReleasesResult) => void;
+  updateButton: RefObject<HTMLButtonElement | null>;
+  onUpdate: (version: string) => void;
 }) {
   const t = useT();
   // A later read that fails keeps the last answer on the page.
@@ -459,33 +481,6 @@ function useCheckAnnouncements(state: ReleaseState | undefined) {
   };
 }
 
-// A person who arrives at #tierplan-updates, from the bell or a link, is put on this section: it
-// comes into view and its heading takes the focus. The router tells of every navigation that ended,
-// one to the same address again included. The state is read then, since the bell can know of a
-// release before a page that was open already does. Outside a router there is no address to arrive by.
-function useArrival(
-  section: RefObject<HTMLElement | null>,
-  heading: RefObject<HTMLHeadingElement | null>,
-) {
-  const router = useRouter({ warn: false });
-  const client = useQueryClient();
-  useEffect(() => {
-    if (!router) return;
-    const arrive = () => {
-      if (router.state.location.hash !== ANCHOR) return;
-      section.current?.scrollIntoView({ block: "start" });
-      heading.current?.focus({ preventScroll: true });
-      // A read that is out already, as on a first load, is not sent twice.
-      void client.invalidateQueries(
-        { queryKey: releasesQuery.queryKey, exact: true },
-        { cancelRefetch: false },
-      );
-    };
-    arrive();
-    return router.subscribe("onResolved", arrive);
-  }, [router, client, section, heading]);
-}
-
 // The "TierPlan updates" section of Settings > About (REL-04, D-22): whether a newer TierPlan is on
 // offer, and what an instance admin can do about it (D-25). The heading and the description depend
 // on no request, so a hash link lands on them on first paint.
@@ -494,8 +489,18 @@ export function TierPlanUpdates() {
   const canWrite = usePermission("settings.write");
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
-  useArrival(section, heading);
+  useArrival(ANCHOR, releasesQuery.queryKey, section, heading);
   const releases = useQuery(releasesQuery);
+  const updateButton = useRef<HTMLButtonElement>(null);
+  // The version stays after the dialog closed, for the moment it takes to leave the page.
+  const [dialog, setDialog] = useState({ open: false, version: "", notStarted: false });
+  // A start that got no answer and did not begin brings the dialog back, which says so.
+  const notStarted = useUpdateNotStarted();
+  useEffect(() => {
+    if (notStarted === null) return;
+    setDialog({ open: true, version: notStarted, notStarted: true });
+    tellUpdateNotStarted(null);
+  }, [notStarted]);
   const check = useCheckAnnouncements(releases.data);
   return (
     <section
@@ -523,6 +528,17 @@ export function TierPlanUpdates() {
         heading={heading}
         onCheckPress={check.onPress}
         onCheckAnswer={check.onAnswer}
+        updateButton={updateButton}
+        onUpdate={(version) => setDialog({ open: true, version, notStarted: false })}
+      />
+      <UpdateDialog
+        open={dialog.open}
+        pressed={dialog.version}
+        notStarted={dialog.notStarted}
+        from={releases.data?.running ?? ""}
+        checking={releases.data?.checking ?? false}
+        onClose={() => setDialog((last) => ({ ...last, open: false }))}
+        returnFocus={() => (updateButton.current ?? heading.current)?.focus()}
       />
       <span role="status" aria-live="polite" className="sr-only">
         {check.announcement}

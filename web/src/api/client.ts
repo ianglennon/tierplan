@@ -4,6 +4,7 @@
 import createClient, { type Middleware } from "openapi-fetch";
 
 import { basePath, stripBase } from "@/lib/base-path";
+import { reportAnswer, reportChange } from "@/lib/updating";
 import type { paths } from "./schema";
 
 // Same-origin typed client generated from the committed openapi.json. The base
@@ -140,12 +141,16 @@ async function accessChangeKind(
 
 const session: Middleware = {
   onRequest({ request }) {
-    if (csrfToken && MUTATING.has(request.method.toUpperCase())) {
-      request.headers.set("X-CSRF-Token", csrfToken);
+    if (MUTATING.has(request.method.toUpperCase())) {
+      reportChange();
+      if (csrfToken) request.headers.set("X-CSRF-Token", csrfToken);
     }
     return request;
   },
   async onResponse({ request, response }) {
+    // Before the next line: what is asked while the reactions are held off tells of an update too.
+    // It reads X-TierPlan-Updating and the type of a 503 (lib/updating.ts).
+    await reportAnswer(request, response);
     if (suspended > 0) return response;
     if (
       response.status === 401 &&

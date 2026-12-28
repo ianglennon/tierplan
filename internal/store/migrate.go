@@ -21,6 +21,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
@@ -81,9 +82,13 @@ type MigrateResult struct {
 	SnapshotPath string
 }
 
-// embeddedFS returns the embedded migrations rooted at the migrations folder.
+// embeddedFS returns the embedded migrations rooted at the migrations folder. A test build can add one (faults).
 func embeddedFS() (fs.FS, error) {
-	return fs.Sub(migrationsEmbed, "migrations")
+	built, err := fs.Sub(migrationsEmbed, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	return faults.Migrations(built)
 }
 
 // embeddedTarget is the highest schema version this binary embeds.
@@ -177,6 +182,11 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 		}
 	}
 
+	if pending && faults.SlowMigration {
+		if err := faults.Delay(ctx); err != nil {
+			return res, err
+		}
+	}
 	if pending {
 		if _, err := p.Up(ctx); err != nil {
 			return res, fmt.Errorf("apply migrations (database snapshot: %s): %w", described, err)
@@ -191,6 +201,9 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 		return res, fmt.Errorf("record app version: %w", err)
 	}
 	s.schemaVersion.Store(target)
+	if faults.ExitsAfterMigration {
+		return res, fmt.Errorf("test fault: this build ends once the database is at schema version %d", target)
+	}
 	return res, nil
 }
 

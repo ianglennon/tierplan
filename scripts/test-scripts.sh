@@ -1017,7 +1017,7 @@ expect_out "test runs the web suite" "vitest run"
 expect pass "test-go-gotestsum" mk test-go
 expect_out "test-go uses the pinned gotestsum" "gotest.tools/gotestsum@v1.13.0"
 expect_out "test-go keeps race, shuffle and a timeout from the budget" "-race -count=1 -shuffle=on -timeout \${left}s"
-expect_out "test-go shows its one budget" "TEST_BUDGET=80m"
+expect_out "test-go shows its one budget" "TEST_BUDGET=120m"
 # 23-review WR-C-02: the ingress no-new-privileges test skips under -race (cgo), so make test-go runs it once with cgo off.
 expect_out "test-go runs the ingress no-new-privileges test without cgo" "CGO_ENABLED=0 go test ./internal/traefikproc -run '^TestSetNoNewPrivs\$' -count=1 -v"
 # 06.1-46: the modules share one budget; a module with no time left fails, it is not skipped.
@@ -2144,6 +2144,229 @@ if ! grep -qE '^[[:space:]]+sort: asc' <<<"${changelog_block}"; then
   echo "SCRIPT TEST FAIL: changelog-sort-asc (sort: asc is missing from the changelog block of .goreleaser.yaml)"
   failures=$((failures + 1))
 fi
+
+# --- release-tags-check: no published binary is a test build (D-56) ---
+# Four tiny Go programs: a plain one, one built with the tag, and two without the tag that name the
+# helper's test variable or the file of test releases all the same. The last input is no Go binary.
+tags_dir="${scratch}/release-tags"
+mkdir -p "${tags_dir}/plain" "${tags_dir}/seam" "${tags_dir}/releases"
+for program in plain seam releases; do
+  printf 'module example.invalid/%s\n\ngo 1.26\n' "${program}" >"${tags_dir}/${program}/go.mod"
+done
+printf 'package main\n\nfunc main() { println("ordinary") }\n' >"${tags_dir}/plain/main.go"
+printf 'package main\n\nfunc main() { println("TIERPLAN_SELFUPDATE_TEST_STOP") }\n' >"${tags_dir}/seam/main.go"
+printf 'package main\n\nfunc main() { println("/selfupdatetest/releases.json") }\n' >"${tags_dir}/releases/main.go"
+tags_build() { (cd "${tags_dir}/$1" && CGO_ENABLED=0 GOWORK=off GOFLAGS= go build -trimpath -ldflags '-s -w' "${@:3}" -o "../$2" .); }
+expect pass "release-tags-build-plain" tags_build plain plain-bin
+expect pass "release-tags-build-tagged" tags_build plain tagged-bin -tags=netgo,selfupdatetest
+expect pass "release-tags-build-seam" tags_build seam seam-bin
+expect pass "release-tags-build-releases" tags_build releases releases-bin
+printf 'not a binary\n' >"${tags_dir}/text-bin"
+expect pass "release-tags-check-plain" scripts/release-tags-check.sh "${tags_dir}/plain-bin"
+expect fail "release-tags-check-tagged" scripts/release-tags-check.sh "${tags_dir}/plain-bin" "${tags_dir}/tagged-bin"
+expect_out "release-tags-check-tagged names the binary" "tagged-bin was built with the tag selfupdatetest"
+expect fail "release-tags-check-seam" scripts/release-tags-check.sh "${tags_dir}/seam-bin"
+expect_out "release-tags-check-seam says so" "seam-bin holds TIERPLAN_SELFUPDATE_TEST_STOP"
+expect fail "release-tags-check-releases" scripts/release-tags-check.sh "${tags_dir}/releases-bin"
+expect_out "release-tags-check-releases says so" "releases-bin holds /selfupdatetest/releases.json"
+expect fail "release-tags-check-no-go-binary" scripts/release-tags-check.sh "${tags_dir}/text-bin"
+expect_out "release-tags-check-no-go-binary says so" "text-bin: no build information"
+expect fail "release-tags-check-missing" scripts/release-tags-check.sh "${tags_dir}/nothing"
+expect fail "release-tags-check-no-argument" scripts/release-tags-check.sh
+expect pass "release-check runs release-tags-check on the three release binaries" grep -qx \
+  $'\tscripts/release-tags-check.sh bin/tierplan-release bin/tierplan-agent-release bin/tierplan-ingress-release' Makefile
+
+# --- self-update-smoke: what it asks docker for, and what it calls passed (52-21, D-51) ---
+# A stub stands in for docker. It records each call, answers for one throwaway engine and fails where
+# STUB_FAIL says, so no engine is touched. The run itself is `make self-update-smoke`.
+update_stub="${scratch}/update-docker"
+cat >"${update_stub}" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"${STUB_CALLS}"
+case "$1 $2" in
+  "image inspect") exit "${STUB_IMAGE_RC:-0}" ;;
+  "port "*) echo "127.0.0.1:1" ;;
+  "save "*) echo tar ;;
+  "exec -i") cat >/dev/null ;;
+  "exec "*)
+    case "$*" in
+      *"docker image inspect"*) echo sha256:stub ;;
+      *"stat -c"*) echo 999 ;;
+      *"docker version"*) echo 0.0.0 ;;
+      *"docker create"*) exit 1 ;;
+    esac
+    ;;
+esac
+STUB
+chmod +x "${update_stub}"
+update_smoke() {
+  : >"${scratch}/update-calls"
+  env SELF_UPDATE_DOCKER="${update_stub}" STUB_CALLS="${scratch}/update-calls" \
+    OLD_IMAGE=stub:old NEW_IMAGE=stub:new NEW_IMAGE_SCHEMA=stub:schema NEW_IMAGE_SLOW=stub:slow \
+    NEW_IMAGE_TIMEOUT=stub:timeout NEW_IMAGE_SICK=stub:sick "$@" scripts/self-update-smoke.sh
+}
+# Only its own engine: the images are looked at and saved, the host's containers, volumes and
+# networks are listed, and everything else names a tierplan-selfupdate container.
+only_own_engine() {
+  ! grep -vE '^(image inspect stub:|save stub:|ps -a -q --no-trunc$|volume ls -q$|network ls -q --no-trunc$|run -d --privileged --tmpfs /run:exec --name tierplan-selfupdate-[0-9]+-[0-9a-z-]+ |(exec|exec -i|port|kill|start|rm -f -v) tierplan-selfupdate-[0-9]+-[0-9a-z-]+( |$))' "$1"
+}
+expect pass "self-update-smoke-syntax" bash -n scripts/self-update-smoke.sh
+expect fail "self-update-smoke-missing-image" update_smoke STUB_IMAGE_RC=1
+expect_out "self-update-smoke-missing-image says so" "FAIL: the image stub:old is not built"
+expect pass "self-update-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/update-calls")" = 0
+expect fail "self-update-smoke-unknown-scenario" update_smoke SELF_UPDATE_SCENARIOS="good nonsense"
+expect_out "self-update-smoke-unknown-scenario says so" 'there is no scenario "nonsense"'
+expect pass "self-update-smoke-unknown-scenario asks docker nothing" test ! -s "${scratch}/update-calls"
+expect fail "self-update-smoke-unknown-engine" update_smoke SELF_UPDATE_ENGINES="29 23"
+expect_out "self-update-smoke-unknown-engine says so" 'there is no engine "23"'
+expect pass "self-update-smoke-unknown-engine asks docker nothing" test ! -s "${scratch}/update-calls"
+# The old server cannot be made: the run fails, has no PASS line for the scenario, and removes its engine.
+expect fail "self-update-smoke-fails-part-way" update_smoke SELF_UPDATE_SCENARIOS="good slow"
+expect_out "self-update-smoke-fails-part-way names the scenario" "FAIL 29 good: TierPlan v0.5.0 could not be started"
+expect_out "self-update-smoke-fails-part-way goes on" "FAIL 29 slow: TierPlan v0.5.0 could not be started"
+expect pass "self-update-smoke-fails-part-way prints no PASS scenario" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
+expect pass "self-update-smoke asks only its own engine" only_own_engine "${scratch}/update-calls"
+expect pass "self-update-smoke removes its engine after a failure" grep -qE '^rm -f -v tierplan-selfupdate-[0-9]+-29$' "${scratch}/update-calls"
+# The tally alone: a scenario has its PASS line only when every check was made and passed.
+tally() { SELF_UPDATE_LIB=yes bash -c 'source scripts/self-update-smoke.sh; scenario_begin 24 good; eval "$1"; scenario_end' tally "$1"; }
+expect pass "self-update-smoke-tally-passed" tally 'check one true; check two true; scenario_complete'
+expect_out "self-update-smoke-tally-passed has its line" "PASS scenario 24 good"
+expect pass "self-update-smoke-tally-one-failed" tally 'check one true; check two false; check three true; scenario_complete'
+expect_out "self-update-smoke-tally-one-failed names the check" "FAIL 24 good: two"
+expect pass "self-update-smoke-tally-one-failed has no line" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
+expect pass "self-update-smoke-tally-cut-short" tally 'check one true'
+expect pass "self-update-smoke-tally-cut-short has no line" test "$(grep -c '^PASS scenario' <<<"${LAST_OUT}")" = 0
+
+# --- self-update-route-smoke: the same stub, for the run through the start route (52-28) ---
+route_smoke() {
+  : >"${scratch}/route-calls"
+  env SELF_UPDATE_DOCKER="${update_stub}" STUB_CALLS="${scratch}/route-calls" \
+    OLD_IMAGE=stub:old GOOD_IMAGE=stub:good BAD_IMAGE=stub:bad "$@" scripts/self-update-route-smoke.sh
+}
+expect pass "self-update-lib-syntax" bash -n scripts/self-update-lib.sh
+expect pass "self-update-route-smoke-syntax" bash -n scripts/self-update-route-smoke.sh
+expect fail "self-update-route-smoke-missing-image" route_smoke STUB_IMAGE_RC=1
+expect_out "self-update-route-smoke-missing-image says so" "FAIL: the image stub:old is not built"
+expect pass "self-update-route-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/route-calls")" = 0
+
+# --- self-update-reboot: what it refuses before it asks docker for anything it would have to remove (52-32) ---
+# The run itself needs a virtual machine: make self-update-reboot.
+reboot_run() {
+  : >"${scratch}/reboot-calls"
+  env SELF_UPDATE_DOCKER="${update_stub}" STUB_CALLS="${scratch}/reboot-calls" SELF_UPDATE_KVM=/dev/null \
+    OLD_IMAGE=stub:old NEW_IMAGE=stub:new NEW_IMAGE_SCHEMA=stub:schema "$@" scripts/self-update-reboot.sh
+}
+expect pass "self-update-reboot-syntax" bash -n scripts/self-update-reboot.sh
+expect fail "self-update-reboot-without-kvm" reboot_run SELF_UPDATE_KVM="${scratch}/no-kvm" OLD_IMAGE=
+expect_out "self-update-reboot-without-kvm says so" "so no virtual machine can run here and no reboot was tried"
+expect_out "self-update-reboot-without-kvm fails as a run" "SELF-UPDATE REBOOT FAIL"
+expect pass "self-update-reboot-without-kvm asks docker nothing" test ! -s "${scratch}/reboot-calls"
+expect fail "self-update-reboot-unknown-stage" reboot_run TIERPLAN_REBOOT_AT="soak nonsense"
+expect_out "self-update-reboot-unknown-stage says so" 'there is no stage "nonsense"'
+expect pass "self-update-reboot-unknown-stage asks docker nothing" test ! -s "${scratch}/reboot-calls"
+expect fail "self-update-reboot-missing-image" reboot_run STUB_IMAGE_RC=1
+expect_out "self-update-reboot-missing-image says so" "FAIL: the image stub:old is not built"
+expect pass "self-update-reboot-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/reboot-calls")" = 0
+
+# --- A test build stays out of what is published (D-56, 52 review E-WR-01) ---
+# Every goreleaser build proves each of its binaries, on every platform, in a post-build hook, so that
+# a failure stops the release before anything is pushed or signed.
+# builds_without_hook FILE names the builds of FILE that lack the hook, and fails if there is one or no build at all.
+builds_without_hook() {
+  awk '
+    /^builds:/ { inside = 1; next }
+    inside && /^[^ #]/ { inside = 0 }
+    !inside { next }
+    /^  - id:/ { id[++n] = $3; post = 0; next }
+    /^    hooks:/ { post = 0; next }
+    /^      post:/ { post = 1; next }
+    /^      pre:/ { post = 0; next }
+    post && /^        - cmd: scripts\/release-tags-check\.sh "\{\{ \.Path \}\}"$/ { ok[n] = 1 }
+    END {
+      if (n == 0) { print "no build found"; exit 1 }
+      for (i = 1; i <= n; i++) if (!ok[i]) { print "build " id[i] " has no release-tags-check hook"; bad = 1 }
+      exit bad
+    }
+  ' "$1"
+}
+expect pass "goreleaser-builds-check-for-a-test-build" builds_without_hook .goreleaser.yaml
+printf 'builds:\n  - id: one\n    hooks:\n      post:\n        - cmd: scripts/release-tags-check.sh "{{ .Path }}"\n  - id: two\n    hooks:\n      pre:\n        - cmd: scripts/release-tags-check.sh "{{ .Path }}"\narchives:\n' >"${scratch}/unhooked.yaml"
+expect fail "goreleaser-build-without-the-hook" builds_without_hook "${scratch}/unhooked.yaml"
+expect_out "goreleaser-build-without-the-hook names it" "build two has no release-tags-check hook"
+# The scanner's binaries do not come from goreleaser.
+expect pass "scanner-context-checks-both-binaries" mk scanner-context
+expect_out "scanner-context-checks-both-binaries runs release-tags-check" \
+  "scripts/release-tags-check.sh .devdata/scanner-image/linux/amd64/tierplan-scanner .devdata/scanner-image/linux/arm64/tierplan-scanner"
+
+# --- The tests behind the tag selfupdatetest run (52 review E-WR-05) ---
+expect pass "tagged-packages-selfupdatetest" scripts/tagged-packages.sh selfupdatetest
+expect_out "tagged-packages-selfupdatetest lists faults" "internal/selfupdate/faults"
+expect_out "tagged-packages-selfupdatetest lists server" "internal/server"
+expect_out "tagged-packages-selfupdatetest lists store" "internal/store"
+expect pass "tagged-tests-selfupdatetest" scripts/tagged-packages.sh --run selfupdatetest
+expect_out "tagged-tests-selfupdatetest is anchored" '^('
+for name in TestTaggedReleases TestFaultSlowMigration TestFaultSickHealthFailsAfterReady TestHelperStopHoldsOncePerContainer; do
+  expect_out "tagged-tests-selfupdatetest names ${name}" "${name}"
+done
+expect fail "tagged-tests-unused-tag" scripts/tagged-packages.sh --run no-such-tag
+for target in test-selfupdate test-go; do
+  expect pass "${target} plan" mk "${target}"
+  expect_out "${target} runs the tagged self-update tests" "-tags=selfupdatetest"
+  expect_out "${target} takes the list from the script" "scripts/tagged-packages.sh --run selfupdatetest"
+done
+
+# --- Lint sees both sides of the tag, and the browser tests' types (52 review E-IN-02, E-IN-03) ---
+expect pass "lint plan" mk lint
+expect_out "lint type checks the browser tests" "pnpm -C e2e exec tsc --noEmit"
+expect_out "lint runs the faults of a test build" "run --build-tags=selfupdatetest ./..."
+untagged_are_linted() {
+  local line dir
+  # golangci-lint adds a flag's tags to the config's, so the config must not name the tag.
+  ! grep -qx '    - selfupdatetest' .golangci.yml || { echo ".golangci.yml names the tag"; return 1; }
+  line="$(mk lint | grep -E 'golangci-lint@[^ ]+ run \./')" || { echo "no run without the tag"; return 1; }
+  for dir in $(grep -rlx '//go:build !selfupdatetest' --include='*.go' internal cmd | xargs -n1 dirname | sort -u); do
+    [[ "${line} " == *" ./${dir} "* ]] || { echo "${dir} is not linted without the tag"; return 1; }
+  done
+}
+expect pass "lint runs what only an ordinary build has" untagged_are_linted
+ci_lint_job_installs_e2e() {
+  awk '/^  lint:$/ { job = 1; next } job && /^  [a-z]/ { exit } job' .github/workflows/ci.yml | grep -qF 'pnpm -C e2e install --frozen-lockfile'
+}
+expect pass "the CI lint job installs the browser tests' packages" ci_lint_job_installs_e2e
+
+# --- The smoke targets and their shared functions (52 review E-WR-06, E-IN-04) ---
+# An interrupted run removes the images it built. docker and go are stubs, and go sends the recipe's
+# shell the signal that stops a run.
+interrupt_bin="${scratch}/interrupt-bin"
+mkdir -p "${interrupt_bin}"
+printf '#!/bin/sh\necho "$*" >>"${STUB_CALLS}"\n' >"${interrupt_bin}/docker"
+printf '#!/bin/sh\nkill -TERM "$PPID"\n' >"${interrupt_bin}/go"
+chmod +x "${interrupt_bin}/docker" "${interrupt_bin}/go"
+interrupted() { # TARGET
+  : >"${scratch}/interrupt-calls"
+  env PATH="${interrupt_bin}:${PATH}" STUB_CALLS="${scratch}/interrupt-calls" SELF_UPDATE_DOCKER=false \
+    sh -c "$(mk -o web -o web-sbom "$1" WEB_SBOM=LICENSE SELF_UPDATE_DIST="${scratch}/interrupt-dist")"
+}
+own_images_removed() { # COUNT
+  [ "$(grep -cE '^rmi tierplan-selfupdate:[a-z]+-[0-9]+$' "${scratch}/interrupt-calls")" = "$1" ] &&
+    [ "$(grep -c . "${scratch}/interrupt-calls")" = "$1" ]
+}
+expect fail "self-update-smoke-interrupted" interrupted self-update-smoke
+expect pass "self-update-smoke-interrupted removes its six images" own_images_removed 6
+expect fail "self-update-route-smoke-interrupted" interrupted self-update-route-smoke
+expect pass "self-update-route-smoke-interrupted removes its three images" own_images_removed 3
+expect fail "self-update-reboot-interrupted" interrupted self-update-reboot
+expect pass "self-update-reboot-interrupted removes its three images" own_images_removed 3
+# A comparison that cannot be made is no pass.
+same_settings_of() { # WORK
+  bash -c 'set -euo pipefail; . scripts/self-update-lib.sh; WORK="$1"
+    inspect() { echo "{}"; }; settings() { cat; }
+    if same_settings x; then exit 0; else exit 1; fi' sh "$1"
+}
+mkdir -p "${scratch}/same" "${scratch}/unread"
+echo '{}' >"${scratch}/same/before.json"
+expect pass "self-update-same-settings" same_settings_of "${scratch}/same"
+expect fail "self-update-same-settings-without-before" same_settings_of "${scratch}/unread"
 
 if [ "${failures}" -ne 0 ]; then
   echo "${failures} script test(s) failed"

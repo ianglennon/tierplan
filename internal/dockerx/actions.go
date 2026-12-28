@@ -5,8 +5,11 @@ package dockerx
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"syscall"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -139,6 +142,13 @@ func IsNotFound(err error) bool { return cerrdefs.IsNotFound(err) }
 
 // IsConnectionFailed reports whether err says the engine could not be reached, or the connection to it was lost.
 func IsConnectionFailed(err error) bool { return client.IsErrConnectionFailed(err) }
+
+// IsUnreachable reports whether err says that the engine is away: it could not be reached, the connection was lost while
+// it answered, or something in its place says that it is unavailable, as a socket proxy does.
+func IsUnreachable(err error) bool {
+	return IsConnectionFailed(err) || cerrdefs.IsUnavailable(err) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET)
+}
 
 // IsConflict reports whether err says the object is in a state that does not
 // allow the call, for example removing a container that is running.

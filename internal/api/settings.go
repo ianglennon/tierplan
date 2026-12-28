@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 )
@@ -93,6 +94,19 @@ type SettingsDeps struct {
 	Releases *release.Service
 	// SelfUpdate reads TierPlan's own install. Nil means none: its routes answer 409.
 	SelfUpdate *selfupdate.Service
+	// UpdateDriver starts a one-click update of TierPlan. Nil means none: the route that starts one answers 409.
+	UpdateDriver UpdateStarter
+	// UpdateDownloads downloads the image of the release on offer. Nil means none: its routes answer 409.
+	UpdateDownloads UpdateDownloader
+	// Starts is what the routes that start a job share. Nil means the download takes its wait and its key without the
+	// record of jobs.
+	Starts *JobStarts
+	// Access is what the start of an update asks for the caller's password again with: the value the access routes
+	// have, so that both spend one budget.
+	Access AccessDeps
+	// UpdateFiles is the folder of the data directory that says how an update of TierPlan itself went. Nil means none:
+	// its route answers 409.
+	UpdateFiles *exchange.Folder
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
@@ -165,6 +179,8 @@ func RegisterSettings(r *httpx.Router, d SettingsDeps) {
 	RegisterAPITokenWriteSettings(r, d)
 	RegisterReleaseSettings(r, d)
 	RegisterSelfUpdateSettings(r, d)
+	RegisterSelfUpdateStart(r, d)
+	RegisterSelfUpdateDownload(r, d)
 	internal := func(what string, err error) error {
 		d.Log.Error("settings request failed", "step", what, "error", err)
 		return huma.Error500InternalServerError("internal error")

@@ -522,6 +522,8 @@ func (f *Fake) serveNetworkConnect(w http.ResponseWriter, r *http.Request, p str
 	ep := FakeEndpoint{NetworkID: fn.ID, IPv4: "10.99.0.2"}
 	if req.EndpointConfig != nil {
 		ep.Aliases = slices.Clone(req.EndpointConfig.Aliases)
+		// Neither Engine 24 nor 29 applies the MAC address of a connect (measured, 52-03).
+		ep.asked = req.EndpointConfig
 		if ipam := req.EndpointConfig.IPAMConfig; ipam != nil {
 			if ipam.IPv4Address.IsValid() {
 				ep.IPv4 = ipam.IPv4Address.String()

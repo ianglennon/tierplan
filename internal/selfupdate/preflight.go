@@ -21,17 +21,13 @@ import (
 // for them (store.FreeSpaceFactor) and refuses to start without them, when the old server has already stopped.
 const UpdateSpaceFactor = 3
 
-// probeName is the container the socket check asks the engine to stop. It cannot exist: a container name cannot start
-// with a dot, and an ID has only hexadecimal digits. So the request cannot change anything, and the answer still says
-// whether a request that changes something is let through (D-41).
-const probeName = ".tierplan-readiness-probe"
-
 // CheckID names one readiness check.
 type CheckID string
 
 // The checks (D-17).
 const (
-	// SocketCheck is that the server may write to the Docker socket and the engine answers.
+	// SocketCheck is that the server may write to the Docker socket, every kind of call an update needs included, and
+	// the engine answers.
 	SocketCheck CheckID = "socket"
 	// SpaceCheck is that there is room for a snapshot of the database and for the new server's migration.
 	SpaceCheck CheckID = "space"
@@ -88,6 +84,7 @@ const (
 	BusyJob           BusyKind = "job"
 	BusyOperationLock BusyKind = "operation_lock"
 	BusyRestore       BusyKind = "restore"
+	BusyBackup        BusyKind = "backup"
 	BusyACMEOrder     BusyKind = "acme_order"
 	BusyAgentUpdate   BusyKind = "agent_update"
 )
@@ -153,8 +150,8 @@ func (p Preflight) Ready() bool {
 
 // Preflight answers whether an update could start now, and if not, everything that stands in the way (D-15). Every
 // check is made whatever the others say. It returns no error: what could not be read is a check that is not passed.
-// It changes nothing on a host: the one request it sends that is no read is the probe of the socket check, which cannot
-// match any container.
+// It changes nothing on a host: the requests it sends that are no reads are the questions of the socket check
+// (helperCalls), each of something that cannot exist.
 //
 // An update must call Preflight again right before it starts, and not act on an answer a page was given (D-15). A
 // passed answer is true for the moment it was read and for no later one. The idle check does not count a change that is
@@ -217,8 +214,9 @@ func (s *Service) warnCheck(id CheckID, step string, err error) {
 	s.warn("a readiness check did not pass", err, "check", id, "step", step)
 }
 
-// checkSocket asks whether this process may write to the socket and whether what answers on it lets a change through
-// (D-17, D-41). The mount's read-only flag is not looked at, since it does not stop writes to a socket.
+// checkSocket asks whether this process may write to the socket and whether what answers on it lets through every kind
+// of change an update makes (D-17, D-41, D-59). The mount's read-only flag is not looked at, since it does not stop
+// writes to a socket.
 func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
 	c := Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}
 	missing := Check{ID: SocketCheck, State: Failed, Reason: CheckSocketMissing, Path: s.o.SocketPath}
@@ -245,20 +243,37 @@ func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
 		return c
 	}
 
-	const step = "probe the socket with a stop of a container that cannot exist"
-	switch err := cli.ContainerAction(ctx, probeName, dockerx.VerbStop, dockerx.ActionOptions{}); {
-	case dockerx.IsNotFound(err):
-		return Check{ID: SocketCheck, State: Passed}
-	case cerrdefs.IsPermissionDenied(err):
-		s.warnCheck(SocketCheck, step, err)
-		c.State, c.Reason = Failed, CheckChangesRefused
-	case err != nil:
-		s.warnCheck(SocketCheck, step, err)
-	default:
-		// Whatever answers says that it stopped a container that cannot exist, so it is not to be believed.
-		s.warnCheck(SocketCheck, step, errors.New("the answer was a success"))
+	// The worst answer counts. A refusal ends the questions at once. An answer that says neither is kept, and warned of
+	// once, while the others are still asked, since one of them may be refused.
+	unknown := false
+	for _, call := range helperCalls {
+		err := call.ask(ctx, cli)
+		step := "probe the socket with " + call.name
+		switch {
+		case dockerx.IsNotFound(err) || cerrdefs.IsInvalidArgument(err):
+			// The engine read the request and found nothing to do it with: it is let through.
+			continue
+		case cerrdefs.IsPermissionDenied(err) || dockerx.IsMethodNotAllowed(err):
+			s.warnCheck(SocketCheck, step, err)
+			c.State, c.Reason = Failed, CheckChangesRefused
+			return c
+		case err == nil:
+			// Whatever answers says that it changed something that cannot exist, so it is not to be believed.
+			err = errors.New("the answer was a success")
+		}
+		if !unknown {
+			s.warnCheck(SocketCheck, step, err)
+			unknown = true
+		}
+		// With the time over, nothing more can be asked.
+		if ctx.Err() != nil {
+			break
+		}
 	}
-	return c
+	if unknown {
+		return c
+	}
+	return Check{ID: SocketCheck, State: Passed}
 }
 
 // checkSpace asks whether the volume of the data directory has UpdateSpaceFactor times the database free (D-18).

@@ -288,6 +288,24 @@ func TestRecreateSpecKeepsEverythingButImage(t *testing.T) {
 			},
 		},
 		{
+			// --mount type=volume,target=/data without a source: the mount names no volume, so as it is it would make a
+			// new, empty one. Measured on Docker 24 and 29.
+			name: "an anonymous volume that a mount asked for is attached again by its name",
+			change: func(old *container.InspectResponse) {
+				old.HostConfig.Mounts = []mount.Mount{{Type: mount.TypeVolume, Target: "/data", VolumeOptions: &mount.VolumeOptions{NoCopy: true}}}
+			},
+			check: func(t *testing.T, old container.InspectResponse, _ *container.Config, host *container.HostConfig, _ *network.NetworkingConfig, _ map[string]*network.EndpointSettings) {
+				want := mount.Mount{Type: mount.TypeVolume, Source: "anon0123", Target: "/data", VolumeOptions: &mount.VolumeOptions{NoCopy: true}}
+				i := slices.IndexFunc(host.Mounts, func(m mount.Mount) bool { return m.Target == "/data" })
+				if i < 0 || !reflect.DeepEqual(host.Mounts[i], want) {
+					t.Errorf("mounts = %+v, want /data as %+v", host.Mounts, want)
+				}
+				if old.HostConfig.Mounts[0].Source != "" {
+					t.Errorf("the old inspect was written: %+v", old.HostConfig.Mounts)
+				}
+			},
+		},
+		{
 			name: "a volume that comes from another container stays with VolumesFrom",
 			change: func(old *container.InspectResponse) {
 				old.HostConfig.VolumesFrom = []string{"sidecar"}

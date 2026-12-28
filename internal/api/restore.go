@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -41,6 +42,7 @@ const (
 	problemRestoreBusy      = "restore_busy"
 	problemConfirmMismatch  = "confirm_mismatch"
 	problemUploadNotFound   = "upload_not_found"
+	problemUpdateUnfinished = "update_unfinished"
 )
 
 // Restore sources recorded in backup.restored.
@@ -393,6 +395,10 @@ func RegisterRestore(r *httpx.Router, d RestoreDeps) {
 func (a *restoreAPI) restoreProblem(step string, err error) error {
 	var newer *backup.NewerBackupError
 	switch {
+	case errors.Is(err, exchange.ErrUnfinished):
+		// The files that could not be read are for the log, not for the caller.
+		a.Log.Warn("restore refused while an update is unfinished", "step", step, "error", err)
+		return httpx.Problem(http.StatusConflict, problemUpdateUnfinished, exchange.ErrUnfinished.Error()+".")
 	case errors.As(err, &newer):
 		return httpx.Problem(http.StatusConflict, problemBackupNewer,
 			"This backup was made by a newer TierPlan ("+newer.AppVersion+"). Upgrade this TierPlan to "+newer.AppVersion+" or newer, then try again.")
@@ -704,6 +710,10 @@ func (a *restoreAPI) apply(ctx context.Context, id, passphrase, source string, a
 }
 
 func (a *restoreAPI) applyUpload(ctx context.Context, id, passphrase, source string, recheck func(context.Context) error) (string, error) {
+	// A rollback would replace what a restore wrote. Asked before anything is opened or said to be applying.
+	if err := exchange.RefuseUnfinished(a.DataDir); err != nil {
+		return "", a.restoreProblem("apply", err)
+	}
 	if !a.busy.TryLock() {
 		return "", a.restoreProblem("apply", backup.ErrRestoreBusy)
 	}

@@ -4,10 +4,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, redirect, useRouter } from "@tanstack/react-router";
 import { Eye, EyeOff, Info } from "lucide-react";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 import { api, setCsrfToken } from "@/api/client";
 import { instanceQuery, loadInstance } from "@/api/instance";
+import { readProblem } from "@/api/problem";
 import { queryClient } from "@/api/query-client";
 import { AuthLayout } from "@/components/auth-layout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -27,6 +28,7 @@ import { meQueryOptions, UnauthenticatedError, useDocumentTitle } from "@/hooks/
 import { useT } from "@/i18n/use-t";
 import { withBase } from "@/lib/base-path";
 import { safeNext } from "@/lib/redirect";
+import { usePaused } from "@/lib/updating";
 import { cn } from "@/lib/utils";
 
 // 44px targets under 768px (D-64), the dense 32px size from there up.
@@ -67,12 +69,19 @@ function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [pending, setPending] = useState(false);
   // The i18n key of the form error, or null. Every failed sign-in shows the
-  // same one (D-30): the screen never learns why the server said no. The one
-  // exception says nothing about the account: the server refused the request
+  // same one (D-30): the screen never learns why the server said no. One
+  // exception, which says nothing about the account: the server refused the request
   // because this page is not served from the public URL (origin_mismatch), so
   // the password was never checked and "invalid username or password" would
   // send the user hunting for the wrong problem.
   const [errorKey, setErrorKey] = useState<string | null>(null);
+  // The other: TierPlan is being updated and held the sign-in, so the password
+  // was never checked. It is no error, and it goes when the pause is over.
+  const [held, setHeld] = useState(false);
+  const paused = usePaused();
+  useEffect(() => {
+    if (!paused) setHeld(false);
+  }, [paused]);
 
   const submitting = useRef(false);
   const usernameRef = useRef<HTMLInputElement>(null);
@@ -84,6 +93,7 @@ function LoginPage() {
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (submitting.current) return;
+    setHeld(false);
     if (username === "" || password === "") {
       setErrorKey("auth.login.error");
       (username === "" ? usernameRef : passwordRef).current?.focus();
@@ -97,6 +107,10 @@ function LoginPage() {
         body: { username, password, remember },
       });
       if (!data) {
+        if (readProblem(error, response).type === "updating") {
+          setHeld(true);
+          return;
+        }
         setErrorKey(
           isOriginMismatch(response, error) ? "auth.login.wrongAddress" : "auth.login.error",
         );
@@ -134,6 +148,12 @@ function LoginPage() {
         <Alert role="status">
           <Info aria-hidden="true" />
           <AlertDescription>{t("restore.done.notice")}</AlertDescription>
+        </Alert>
+      ) : null}
+      {held ? (
+        <Alert role="status">
+          <Info aria-hidden="true" />
+          <AlertDescription>{t("auth.login.updating")}</AlertDescription>
         </Alert>
       ) : null}
       {errorKey ? (

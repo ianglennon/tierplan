@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -128,6 +129,12 @@ type authFixture struct {
 	refusals *auth.RefusalCoalescer
 	// pwLimiter is the per-user throttle on POST /api/me/password; nil means none.
 	pwLimiter *auth.IPLimiter
+	// updateStarter is what the start of an update of TierPlan itself is made with; nil means none.
+	updateStarter api.UpdateStarter
+	// updateDownloads is what downloads the image of a release of TierPlan; nil means none.
+	updateDownloads api.UpdateDownloader
+	// updateFiles is the folder that says how an update of TierPlan itself went; nil means none.
+	updateFiles *exchange.Folder
 	// fleet, when set, is registered as the fleet routes with the environment registry and checker of the
 	// fixture (plan 12-26); a test sets it and calls build again.
 	fleet *api.FleetDeps
@@ -537,11 +544,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	if inviteLimiter == nil {
 		inviteLimiter = auth.NewIPLimiter(time.Second, 1000, 10*time.Minute, f.clk.now)
 	}
-	api.RegisterAccess(r, api.AccessDeps{
+	accessDeps := api.AccessDeps{
 		Access: f.access, Store: f.st, Checker: checker, Instance: f.inst, Sessions: f.sess,
 		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
-	})
-	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Log: log})
+	}
+	api.RegisterAccess(r, accessDeps)
+	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
 	if f.vulndb != nil {
 		vd := *f.vulndb
 		if vd.Store == nil {
@@ -934,6 +942,14 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	return r.Handler()
+}
+
+// settingsStarts is what the start route of the settings shares with the other starts; nil until a test has a hub.
+func (f *authFixture) settingsStarts(checker *rbac.Checker, log *slog.Logger) *api.JobStarts {
+	if f.jobHub == nil {
+		return nil
+	}
+	return api.NewJobStarts(f.jobsDeps(f.jobHub, checker, log))
 }
 
 // jobsDeps are the dependencies of the job route and of the start routes, which share one set of waits.
