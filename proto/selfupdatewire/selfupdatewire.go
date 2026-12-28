@@ -14,7 +14,8 @@
 // found a break.
 //
 // No file holds the value of an environment variable, a password, a token or a key: the helper reads the old
-// container's settings from the engine.
+// container's settings from the engine. A plan names a plain container by Server alone, and a swarm service, of a stack
+// or made by hand, by the block Server.Service besides.
 //
 // The package is the standard library only, so that every part of TierPlan can use it.
 package selfupdatewire
@@ -279,11 +280,16 @@ type Result struct {
 	FinishedAt     time.Time `json:"finishedAt"`
 	// DeliveredAt is when a server wrote the outcome into its database; zero until then.
 	DeliveredAt time.Time `json:"deliveredAt,omitzero"`
-
-	Service             bool   `json:"-"`
-	Snapshot            string `json:"-"`
-	SettingsNotRestored bool   `json:"-"`
-	TaskError           string `json:"-"`
+	// Service says that the update was of a swarm service. Without it the outcome is that of a plain container.
+	Service bool `json:"service,omitempty"`
+	// Snapshot is the file name, inside BackupsDir, of the database as it was before the update. The helper names it
+	// only when the outcome is failed, something was changed and the data was not put back. A reader takes the base name.
+	Snapshot string `json:"snapshot,omitempty"`
+	// SettingsNotRestored says that the update settings the way back wrote over could not be written again. It can turn
+	// true after the result was first written, since they are written after it.
+	SettingsNotRestored bool `json:"settingsNotRestored,omitempty"`
+	// TaskError is what swarm said of the task that failed, at most 1 KiB of it, with what is secret blotted out.
+	TaskError string `json:"taskError,omitempty"`
 }
 
 // RolledBackVersion is one version that was rolled back.

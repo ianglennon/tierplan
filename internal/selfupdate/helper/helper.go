@@ -207,6 +207,7 @@ func (r *run) result(outcome selfupdatewire.Outcome, step selfupdatewire.Step, r
 		UpdateID: r.plan.UpdateID, Outcome: outcome, By: selfupdatewire.PartyHelper, Step: step, Reason: reason,
 		From: r.plan.From, To: r.plan.To, JobID: r.plan.JobID, Actor: r.plan.Actor,
 		StartedAt: r.plan.CreatedAt, FinishedAt: r.now(),
+		Service: r.plan.Server.Service != nil,
 	}
 }
 

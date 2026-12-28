@@ -655,6 +655,13 @@ func (s *selfSwarm) checkFiles(was selfServiceDoc, node string) {
 	if got := plan.Server.Service; !reflect.DeepEqual(got, want) {
 		s.t.Errorf("the plan's service is %+v, want %+v", got, want)
 	}
+	var res selfupdatewire.Result
+	if err := json.Unmarshal([]byte(s.sh("cat "+selfData+"/selfupdate/result.json")), &res); err != nil {
+		s.t.Fatal(err)
+	}
+	if !res.Service {
+		s.t.Error("the result does not say that the update was of a service")
+	}
 	if found := strings.TrimSpace(s.sh("grep -rl " + selfMarker + " " + selfData + "/selfupdate || true")); found != "" {
 		s.t.Errorf("a value of the service's spec is in %s", found)
 	}
