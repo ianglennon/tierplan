@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
+
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -214,4 +216,60 @@ func TestFailedLogFails(t *testing.T) {
 			t.Error("a file")
 		}
 	})
+}
+
+// The log of a swarm task's container is kept as that of any container, and swarm takes the container with the task
+// when the service is scaled to zero (D-52).
+func TestFailedLogOfATask(t *testing.T) {
+	const fromFile = "canary-of-a-secret-file"
+	s := newServiceScene(t, func(set serviceSetup) {
+		set.spec.TaskTemplate.ContainerSpec.Env = append(set.spec.TaskTemplate.ContainerSpec.Env,
+			"TIERPLAN_CLOUDFLARE_API_TOKEN_FILE=/run/secrets/cloudflare")
+	})
+	o := s.options()
+	o.Timing = o.Timing.withDefaults()
+	r := &run{Options: o, plan: s.plan}
+	ctx := testsupport.Context(t)
+	task := s.running()
+	in, err := s.client.ContainerInspectFull(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.fake.AppendLogs(task,
+		dockertest.FakeLogLine{Text: "starting with " + svcSecret},
+		// The helper cannot read what a secret mounted under /run/secrets holds: swarm gives it to the task alone. A
+		// line that names it is masked by its name.
+		dockertest.FakeLogLine{Stream: "stderr", Text: "api_token=" + fromFile + " from the file"},
+		dockertest.FakeLogLine{Text: "the listener is up"},
+	)
+
+	kept := func() string {
+		t.Helper()
+		raw, there, err := s.folder.ReadFailedLog()
+		if err != nil || !there {
+			t.Fatalf("there %t, err %v", there, err)
+		}
+		return string(raw)
+	}
+	if err := r.saveFailedLog(ctx, task, in); err != nil {
+		t.Fatal(err)
+	}
+	text := kept()
+	if strings.Contains(text, svcSecret) || strings.Contains(text, fromFile) {
+		t.Error("a secret is in failed.log")
+	}
+	if !strings.Contains(text, "the listener is up") || strings.Count(text, "\n") != 3 {
+		t.Errorf("failed.log:\n%s", text)
+	}
+
+	// The container is gone: there is no log, that is no fault, and what was kept before stays.
+	if err := r.saveFailedLog(ctx, strings.Repeat("7", 64), container.InspectResponse{}); err != nil {
+		t.Fatalf("the way back would stop: %v", err)
+	}
+	if got := kept(); got != text {
+		t.Errorf("failed.log was written over:\n%s", got)
+	}
+	if logs := s.logs.String(); strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "is gone") {
+		t.Errorf("a container that is gone is said to be gone, and is no warning:\n%s", logs)
+	}
 }
