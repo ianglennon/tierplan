@@ -114,64 +114,31 @@ engine_image() {
   esac
 }
 
-# The script's own tests read the functions above and stop here.
-if [ "${SELF_UPDATE_LIB:-}" = yes ]; then
-  return 0
-fi
-
-# ---- what was asked for ----
-
-[ "${SCENARIOS}" != all ] || SCENARIOS="$(all_scenarios | tr '\n' ' ')"
-for engine in ${ENGINES}; do
-  [[ " ${KNOWN_ENGINES} " == *" ${engine} "* ]] || refuse "there is no engine \"${engine}\"; SELF_UPDATE_ENGINES takes ${KNOWN_ENGINES}"
-done
-for scenario in ${SCENARIOS}; do
-  [[ " $(all_scenarios | tr '\n' ' ') " == *" ${scenario} "* ]] || refuse "there is no scenario \"${scenario}\""
-done
-[ -n "${ENGINES// /}" ] && [ -n "${SCENARIOS// /}" ] || refuse "no engine or no scenario was asked for"
-for tool in "${DOCKER}" curl jq openssl python3; do
-  command -v "${tool}" >/dev/null || refuse "${tool} is required"
-done
-for variable in "${IMAGE_VARIABLES[@]}"; do
-  [ -n "${!variable:-}" ] || refuse "set ${variable}; run make self-update-smoke"
-  "${DOCKER}" image inspect "${!variable}" >/dev/null 2>&1 || refuse "the image ${!variable} is not built; run make self-update-smoke"
-done
-
-# ---- clean-up ----
-
-umask 077
-WORK="$(mktemp -d)"
-
-cleanup() {
-  engine_remove
-  rm -rf "${WORK}"
-}
-trap cleanup EXIT
-trap 'exit 130' INT TERM
-
-ADMIN_PW="$(openssl rand -hex 16)"
-VALUE="value-$(openssl rand -hex 12)"
-
 # ---- the engine ----
 
 declare -A ID
 
 engine_start() {
-  local variable extra=()
+  local extra=()
   ENGINE="tierplan-selfupdate-$$-${ENGINE_KIND}"
   [ "${ENGINE_KIND}" != 29-userns ] || extra=(--userns-remap=default)
   engine_run "$(engine_image "${ENGINE_KIND}")" "${extra[@]}" \
     || { bad "the throwaway engine could not be started"; return 1; }
   engine_wait || { bad "the throwaway engine's Docker did not answer within 90 seconds"; return 1; }
   read_port
-  local images=()
+  engine_fill || return 1
+  pass "engine up ($(edocker version -f '{{.Server.Version}}')), images loaded"
+}
+
+# engine_fill loads the images into the engine, and reads their IDs there and the group of the socket.
+engine_fill() {
+  local variable images=()
   for variable in "${IMAGE_VARIABLES[@]}"; do images+=("${!variable}"); done
   "${DOCKER}" save "${images[@]}" | eng_in docker load >/dev/null || { bad "could not load the images into the engine"; return 1; }
   for variable in "${IMAGE_VARIABLES[@]}"; do
     ID[${variable}]="$(edocker image inspect -f '{{.Id}}' "${!variable}")" || { bad "no image ID for ${variable}"; return 1; }
   done
   GID="$(eng stat -c %g "${SOCKET}")" || { bad "the socket's group cannot be read"; return 1; }
-  pass "engine up ($(edocker version -f '{{.Server.Version}}')), images loaded"
 }
 
 # ---- the old server ----
@@ -281,6 +248,10 @@ start_by_server() {
   return 1
 }
 
+# before_helper is called when all is there that the helper needs and before it runs. The run with a real reboot
+# has something to do here.
+before_helper() { :; }
+
 # start_by_script STOP starts the old server, writes the plan and makes the helper with the variable
 # that has a test build stop, as launch.Spec makes it otherwise.
 start_by_script() {
@@ -288,12 +259,14 @@ start_by_script() {
   server_up || return 1
   put plan.json <"${WORK}/plan.json" || return 1
   # shellcheck disable=SC2046
-  edocker run -d --name "${HELPER}" --user 1000:1000 --group-add "${GID}" $(userns) --network none --read-only \
+  edocker create --name "${HELPER}" --user 1000:1000 --group-add "${GID}" $(userns) --network none --read-only \
     --cap-drop ALL --security-opt no-new-privileges --no-healthcheck --restart unless-stopped \
     --label tierplan.role=update-helper --label tierplan.keep=true \
     -e "DOCKER_HOST=unix://${SOCKET}" -e TIERPLAN_DATA_DIR=/data -e "TIERPLAN_UPDATE_ID=${UPDATE_ID}" -e "TIERPLAN_SELFUPDATE_TEST_STOP=$1" \
     -v "${SOCKET}:${SOCKET}" -v "${VOLUME}:/data" \
     "${ID[OLD_IMAGE]}" update-helper >/dev/null || return 1
+  before_helper || return 1
+  edocker start "${HELPER}" >/dev/null || return 1
   follow_helper
 }
 
@@ -304,13 +277,14 @@ follow_helper() {
 
 has_result() { eng test -s "${FOLDER}/result.json"; }
 
-# wait_stopped waits until the helper says that it stopped after its step.
+# wait_stopped STEP waits until the helper says that it stopped after STEP. The way back has its result before the old
+# server starts, so there a result is no early end.
 wait_stopped() {
   local _
   for _ in $(seq 1 240); do
     # shellcheck disable=SC2016
     eng sh -c 'ls "$1"/.testfault-* >/dev/null 2>&1' sh "${FOLDER}" && return 0
-    has_result && return 1
+    [[ "$1" == old_* ]] || ! has_result || return 1
     sleep 1
   done
   return 1
@@ -407,6 +381,36 @@ state_says() {
 # migration, without which the putting back of the data would have nothing to prove.
 the_failed_server_migrated() { eng grep -q "database is at schema version ${FAULT_SCHEMA}" "${FOLDER}/failed.log"; }
 
+# check_end OUTCOME NEW_VARIABLE: what holds after an update to the image of NEW_VARIABLE that ended as OUTCOME.
+check_end() {
+  local outcome="$1" new="$2"
+  local doc
+  doc="$(inspect "${NAME}")"
+  check "the one container is ${NAME}: no second one and no helper" only_the_server
+  check "it runs and was not restarted" runs_unrestarted "${doc}"
+  if [ "${outcome}" = updated ]; then
+    check "it is a new container" other_container "${doc}"
+    check "it runs the new image" runs_the_image "${doc}" "${ID[${new}]}"
+    check "it is ${NEW_VERSION}" is_version "${NEW_VERSION}"
+  else
+    check "it is the old container" same_container "${doc}"
+    check "it runs the old image" runs_the_image "${doc}" "${ID[OLD_IMAGE]}"
+    check "it is ${OLD_VERSION}" is_version "${OLD_VERSION}"
+  fi
+  check "the restart policy is on-failure:3" policy_kept "${doc}"
+  check "the settings are those from before" same_settings "${NAME}"
+  check "the same volume is at /data" data_mounted "${doc}"
+  local version="${NEW_VERSION}"
+  [ "${outcome}" = updated ] || version="${OLD_VERSION}"
+  check "the published port answers as ${version}" port_answers_as "${version}"
+  check "TierPlan holds no change any more" holds_no_more
+  check "the admin signs in" sign_in
+  check "the state route says ${outcome}" state_says "${outcome}"
+  check "the stack from before is there" has_stack kept-stack
+  check "the job from before is there" has_job
+  check "a change is accepted" accepts_a_change
+}
+
 # scenario_body runs one scenario. It returns when it cannot go on, with a FAIL line written.
 scenario_body() {
   local how="" step="" new=NEW_IMAGE limit=180 wait=300 outcome=updated reason="" stop
@@ -442,7 +446,7 @@ scenario_body() {
     # The third change of this step is the removal of the new container, after its policy and its stop.
     [ "${step}" != new_removed ] || stop=new_removed:3
     start_by_script "${stop}" || { bad "the helper could not be started"; return 1; }
-    wait_stopped || { bad "the helper did not stop after the step ${step}"; return 1; }
+    wait_stopped "${step}" || { bad "the helper did not stop after the step ${step}"; return 1; }
     case "${how}" in
       helper) kill_helper || { bad "the helper could not be killed"; return 1; } ;;
       engine)
@@ -456,31 +460,7 @@ scenario_body() {
   wait_result "${wait}" || { bad "there is no result.json within ${wait} seconds"; return 1; }
   check "the result is ${outcome}${reason:+ with a reason of ${reason}}" result_is "${outcome}" "${reason}"
 
-  local doc
-  doc="$(inspect "${NAME}")"
-  check "the one container is ${NAME}: no second one and no helper" only_the_server
-  check "it runs and was not restarted" runs_unrestarted "${doc}"
-  if [ "${outcome}" = updated ]; then
-    check "it is a new container" other_container "${doc}"
-    check "it runs the new image" runs_the_image "${doc}" "${ID[${new}]}"
-    check "it is ${NEW_VERSION}" is_version "${NEW_VERSION}"
-  else
-    check "it is the old container" same_container "${doc}"
-    check "it runs the old image" runs_the_image "${doc}" "${ID[OLD_IMAGE]}"
-    check "it is ${OLD_VERSION}" is_version "${OLD_VERSION}"
-  fi
-  check "the restart policy is on-failure:3" policy_kept "${doc}"
-  check "the settings are those from before" same_settings "${NAME}"
-  check "the same volume is at /data" data_mounted "${doc}"
-  local version="${NEW_VERSION}"
-  [ "${outcome}" = updated ] || version="${OLD_VERSION}"
-  check "the published port answers as ${version}" port_answers_as "${version}"
-  check "TierPlan holds no change any more" holds_no_more
-  check "the admin signs in" sign_in
-  check "the state route says ${outcome}" state_says "${outcome}"
-  check "the stack from before is there" has_stack kept-stack
-  check "the job from before is there" has_job
-  check "a change is accepted" accepts_a_change
+  check_end "${outcome}" "${new}"
 
   case "${SCENARIO}" in
     schema | *-killed-new_removed | *-killed-db_restored)
@@ -518,6 +498,44 @@ check_remapped_refusal() {
   check "without --userns=host an update is refused before anything changes" refuses_to_start
   check "without --userns=host there is still the one server" only_the_server
 }
+
+# The script's own tests and scripts/self-update-reboot.sh read the functions above and stop here.
+if [ "${SELF_UPDATE_LIB:-}" = yes ]; then
+  return 0
+fi
+
+# ---- what was asked for ----
+
+[ "${SCENARIOS}" != all ] || SCENARIOS="$(all_scenarios | tr '\n' ' ')"
+for engine in ${ENGINES}; do
+  [[ " ${KNOWN_ENGINES} " == *" ${engine} "* ]] || refuse "there is no engine \"${engine}\"; SELF_UPDATE_ENGINES takes ${KNOWN_ENGINES}"
+done
+for scenario in ${SCENARIOS}; do
+  [[ " $(all_scenarios | tr '\n' ' ') " == *" ${scenario} "* ]] || refuse "there is no scenario \"${scenario}\""
+done
+[ -n "${ENGINES// /}" ] && [ -n "${SCENARIOS// /}" ] || refuse "no engine or no scenario was asked for"
+for tool in "${DOCKER}" curl jq openssl python3; do
+  command -v "${tool}" >/dev/null || refuse "${tool} is required"
+done
+for variable in "${IMAGE_VARIABLES[@]}"; do
+  [ -n "${!variable:-}" ] || refuse "set ${variable}; run make self-update-smoke"
+  "${DOCKER}" image inspect "${!variable}" >/dev/null 2>&1 || refuse "the image ${!variable} is not built; run make self-update-smoke"
+done
+
+# ---- clean-up ----
+
+umask 077
+WORK="$(mktemp -d)"
+
+cleanup() {
+  engine_remove
+  rm -rf "${WORK}"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+ADMIN_PW="$(openssl rand -hex 16)"
+VALUE="value-$(openssl rand -hex 12)"
 
 # ---- the run ----
 

@@ -190,6 +190,33 @@ func TestHelperStopHoldsOncePerContainer(t *testing.T) {
 	}
 }
 
+// A power cut can take the marker of a stop. A helper that comes back after a reboot must not stop once more.
+func TestHelperStopNotAgainAfterAReboot(t *testing.T) {
+	old := bootID
+	t.Cleanup(func() { bootID = old })
+	bootID = func() string { return "second" }
+	t.Setenv(HelperStopEnv, "stopped")
+	for _, c := range []struct {
+		name, journal string
+		stops         bool
+	}{
+		{name: "no journal", stops: true},
+		{name: "a journal of this run of the host", journal: `{"v":1,"step":"stopped","bootId":"second"}`, stops: true},
+		{name: "a journal without one", journal: `{"v":1,"step":"stopped"}`, stops: true},
+		{name: "a journal of the run before", journal: `{"v":1,"step":"stopped","bootId":"first"}`},
+	} {
+		dir := t.TempDir()
+		if c.journal != "" {
+			if err := os.WriteFile(filepath.Join(dir, "journal.json"), []byte(c.journal), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := HelperStop(dir) != nil; got != c.stops {
+			t.Errorf("%s: stops %v, want %v", c.name, got, c.stops)
+		}
+	}
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1

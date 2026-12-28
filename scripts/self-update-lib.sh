@@ -190,7 +190,12 @@ make_rows() {
   ENV_ID="$(answer '.items[0].id')"
   [ "${CODE}" = 200 ] && [ -n "${ENV_ID}" ] && [ "${ENV_ID}" != null ] \
     || { ROWS_FAILED="no environment: ${CODE}"; return 1; }
-  api POST "/api/env/${ENV_ID}/stacks" '{"name":"kept-stack","compose":"services:\n  web:\n    image: nginx:alpine\n"}'
+  # A new environment is offline until TierPlan has reached its engine, which takes a moment on a slow disk.
+  for _ in $(seq 1 30); do
+    api POST "/api/env/${ENV_ID}/stacks" '{"name":"kept-stack","compose":"services:\n  web:\n    image: nginx:alpine\n"}'
+    [ "${CODE}" = 503 ] && [[ "$(answer .type)" == *environment_offline ]] || break
+    sleep 1
+  done
   [ "${CODE}" = 201 ] || { ROWS_FAILED="the stack: ${CODE} $(answer '.type // .title')"; return 1; }
   # A pull that cannot work makes a job without reaching any registry.
   api POST "/api/env/${ENV_ID}/images/pull" '{"ref":"localhost:1/none:latest"}'

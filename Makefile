@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-reboot ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -935,6 +935,18 @@ self-update-route-smoke: web web-sbom
 	build good v0.5.1 selfupdatetest ""; \
 	build bad v0.5.2 selfupdatetest exit_ready; \
 	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run scripts/self-update-route-smoke.sh
+
+# The same update on a virtual machine that loses its power in the middle of it, forward and back (D-22,
+# D-47; scripts/self-update-reboot.sh). TIERPLAN_REBOOT_AT names the stages, by default all eight. About
+# 15 minutes. Needs /dev/kvm, Docker with buildx, pnpm, curl, jq, openssl, python3 and ssh, and fetches
+# Debian's cloud image and Docker's packages. Not part of CI.
+self-update-reboot: web web-sbom
+	@images="old new schema"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	build new v0.5.1 "" ""; \
+	build schema v0.5.1 selfupdatetest exit; \
+	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run scripts/self-update-reboot.sh
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real

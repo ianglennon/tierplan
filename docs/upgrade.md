@@ -493,6 +493,10 @@ If an update does not end, or TierPlan does not come back, see
 The button was tried on Docker Engine 24 to 29 on linux/amd64. It was not tried on arm64, with
 SELinux, with rootless Docker, on slow disks or on network disks such as NFS.
 
+A reboot in the middle of an update was tried too: a machine with Debian 13 and Docker Engine 29 lost
+its power at eight points of an update. Each time TierPlan was back about a minute later, on the new
+version or, where the new one had failed, on the old one with its data.
+
 ### What a one-click update needs
 
 About lists every reason that applies. On a swarm worker TierPlan cannot read its own service, so

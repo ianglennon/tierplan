@@ -10,6 +10,7 @@ package faults
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -19,6 +20,8 @@ import (
 	"strings"
 	"testing/fstest"
 	"time"
+
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
 // Server is the fault of this build's server, set with -ldflags -X: empty for none, else "exit" (applies one more
@@ -134,9 +137,33 @@ var hold = func() {
 	}
 }
 
+// bootID names the run of the host's kernel.
+var bootID = func() string {
+	raw, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// rebooted says that the update in dir was at work in an earlier run of the host. A power cut can take the marker, which
+// nobody flushed, while the journal is flushed at each step.
+func rebooted(dir string) bool {
+	raw, err := os.ReadFile(filepath.Join(dir, selfupdatewire.JournalFile)) //nolint:gosec // G304: the exchange folder
+	if err != nil {
+		return false
+	}
+	var j selfupdatewire.Journal
+	if err := json.Unmarshal(raw, &j); err != nil {
+		return false
+	}
+	return j.BootID != "" && j.BootID != bootID()
+}
+
 // HelperStop is what an update helper is told after each of its steps, nil when its container names no step. At the
 // named change it writes a marker into dir, which is the exchange folder, and does not return. It does so once per
-// container: the same container started again finds the marker and goes on.
+// container: the same container started again finds the marker and goes on. After a reboot of the host in the middle of
+// the update it never stops, marker or not. It has to be called before the helper writes its journal.
 func HelperStop(dir string) func(at string) error {
 	step, nth, counted := strings.Cut(os.Getenv(HelperStopEnv), ":")
 	n := 1
@@ -146,7 +173,7 @@ func HelperStop(dir string) func(at string) error {
 			return nil
 		}
 	}
-	if step == "" || n < 1 {
+	if step == "" || n < 1 || rebooted(dir) {
 		return nil
 	}
 	seen := 0

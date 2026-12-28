@@ -2249,6 +2249,25 @@ expect fail "self-update-route-smoke-missing-image" route_smoke STUB_IMAGE_RC=1
 expect_out "self-update-route-smoke-missing-image says so" "FAIL: the image stub:old is not built"
 expect pass "self-update-route-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/route-calls")" = 0
 
+# --- self-update-reboot: what it refuses before it asks docker for anything it would have to remove (52-32) ---
+# The run itself needs a virtual machine: make self-update-reboot.
+reboot_run() {
+  : >"${scratch}/reboot-calls"
+  env SELF_UPDATE_DOCKER="${update_stub}" STUB_CALLS="${scratch}/reboot-calls" SELF_UPDATE_KVM=/dev/null \
+    OLD_IMAGE=stub:old NEW_IMAGE=stub:new NEW_IMAGE_SCHEMA=stub:schema "$@" scripts/self-update-reboot.sh
+}
+expect pass "self-update-reboot-syntax" bash -n scripts/self-update-reboot.sh
+expect fail "self-update-reboot-without-kvm" reboot_run SELF_UPDATE_KVM="${scratch}/no-kvm" OLD_IMAGE=
+expect_out "self-update-reboot-without-kvm says so" "so no virtual machine can run here and no reboot was tried"
+expect_out "self-update-reboot-without-kvm fails as a run" "SELF-UPDATE REBOOT FAIL"
+expect pass "self-update-reboot-without-kvm asks docker nothing" test ! -s "${scratch}/reboot-calls"
+expect fail "self-update-reboot-unknown-stage" reboot_run TIERPLAN_REBOOT_AT="soak nonsense"
+expect_out "self-update-reboot-unknown-stage says so" 'there is no stage "nonsense"'
+expect pass "self-update-reboot-unknown-stage asks docker nothing" test ! -s "${scratch}/reboot-calls"
+expect fail "self-update-reboot-missing-image" reboot_run STUB_IMAGE_RC=1
+expect_out "self-update-reboot-missing-image says so" "FAIL: the image stub:old is not built"
+expect pass "self-update-reboot-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/reboot-calls")" = 0
+
 # --- A test build stays out of what is published (D-56, 52 review E-WR-01) ---
 # Every goreleaser build proves each of its binaries, on every platform, in a post-build hook, so that
 # a failure stops the release before anything is pushed or signed.
@@ -2336,6 +2355,8 @@ expect fail "self-update-smoke-interrupted" interrupted self-update-smoke
 expect pass "self-update-smoke-interrupted removes its six images" own_images_removed 6
 expect fail "self-update-route-smoke-interrupted" interrupted self-update-route-smoke
 expect pass "self-update-route-smoke-interrupted removes its three images" own_images_removed 3
+expect fail "self-update-reboot-interrupted" interrupted self-update-reboot
+expect pass "self-update-reboot-interrupted removes its three images" own_images_removed 3
 # A comparison that cannot be made is no pass.
 same_settings_of() { # WORK
   bash -c 'set -euo pipefail; . scripts/self-update-lib.sh; WORK="$1"
