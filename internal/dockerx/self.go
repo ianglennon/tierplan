@@ -150,5 +150,5 @@ func (c *Client) SelfHost(ctx context.Context) (SelfHost, error) {
 		return SelfHost{}, fmt.Errorf("read the engine info from %s: %w", c.t.Describe(), err)
 	}
 	sw := res.Info.Swarm
-	return SelfHost{Name: res.Info.Name, NodeID: sw.NodeID, SwarmState: string(sw.LocalNodeState), Control: sw.ControlAvailable}, nil
+	return SelfHost{Name: res.Info.Name, NodeID: sw.NodeID, SwarmState: string(sw.LocalNodeState), Control: sw.ControlAvailable, SwarmError: sw.Error}, nil
 }

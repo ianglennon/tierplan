@@ -41,8 +41,18 @@ const (
 	SwarmCheck CheckID = "swarm"
 )
 
-// CheckIDs are all the checks, in the order in which they are made and listed.
-var CheckIDs = []CheckID{SocketCheck, SpaceCheck, IdleCheck, VerifiedCheck, PulledCheck}
+// CheckIDs are all the checks, in the order in which they are listed. An install has those that checksOf gives.
+var CheckIDs = []CheckID{SocketCheck, SwarmCheck, SpaceCheck, IdleCheck, VerifiedCheck, PulledCheck}
+
+// checksOf are the checks of the install in, in the order of CheckIDs. The swarm's is for a swarm service (D-13), and
+// not for one on a worker, which cannot be asked about the swarm and is not updated from here anyway (D-14).
+func checksOf(in Install) []CheckID {
+	worker := func(r CapabilityReason) bool { return r.Code == CodeSwarmWorker }
+	if (in.Shape == SwarmStack || in.Shape == SwarmService) && !slices.ContainsFunc(in.Capability.Reasons, worker) {
+		return slices.Clone(CheckIDs)
+	}
+	return slices.DeleteFunc(slices.Clone(CheckIDs), func(id CheckID) bool { return id == SwarmCheck })
+}
 
 // State is how a check came out.
 type State string
@@ -115,10 +125,10 @@ type Check struct {
 	Dir          string
 	// Path is where a missing socket was looked for.
 	Path string
-	// Node is the swarm node on which an image that is not pulled has to be pulled, and Command the docker pull
-	// command. There is a command for a verified release only.
+	// Node is the swarm node on which an image that is not pulled has to be pulled, or the one that would not take the
+	// new task of a swarm service. Command is the docker pull command, which there is for a verified release only.
 	Node, Command string
-	// Service is the swarm service that is being updated, and Node then the one that would not take its new task.
+	// Service is the swarm service that swarm is still updating.
 	Service string
 	// Busy is what is in progress.
 	Busy []Busy
@@ -142,18 +152,19 @@ type Preflight struct {
 	// there is none, and is empty when it could not be read.
 	Target   *OfferedRelease
 	NoTarget release.NoTarget
-	// Checks has every check of CheckIDs, in that order, passes included (D-16).
+	// Checks has every check of the install's shape, in the order of CheckIDs, passes included (D-16).
 	Checks []Check
 }
 
-// Ready reports whether an update could start. It is the one place that decides (D-16): all five checks passed, there
-// is a release to move to and the install is known to be capable.
+// Ready reports whether an update could start. It is the one place that decides (D-16): every check of the shape is
+// there and passed, there is a release to move to and the install is known to be capable.
 func (p Preflight) Ready() bool {
-	if p.Target == nil || p.Capability.Verdict != Yes || len(p.Checks) != len(CheckIDs) {
+	want := checksOf(Install{Shape: p.Shape, Capability: p.Capability})
+	if p.Target == nil || p.Capability.Verdict != Yes || len(p.Checks) != len(want) {
 		return false
 	}
 	for i, c := range p.Checks {
-		if c.ID != CheckIDs[i] || c.State != Passed {
+		if c.ID != want[i] || c.State != Passed {
 			return false
 		}
 	}
@@ -174,7 +185,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
 	in := s.identify(engineCtx)
-	p := Preflight{Capability: in.Capability}
+	p := Preflight{Capability: in.Capability, Shape: in.Shape}
 
 	// The client makes no request until it is used.
 	cli, err := dockerx.New(engine.LocalSocketTransport{Path: s.o.SocketPath})
@@ -211,13 +222,19 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 		pulled = s.checkPulled(engineCtx, cli, target, in.Node, socket.Reason == CheckSocketMissing)
 	}
 
+	// The swarm is asked after the image, so that a read of it that does not come back costs no other check its time.
+	var ofSwarm []Check
+	if slices.Contains(checksOf(in), SwarmCheck) {
+		ofSwarm = []Check{s.checkSwarm(engineCtx, cli, in, socket.Reason == CheckSocketMissing)}
+	}
+
 	// Work is asked for last, so that what started while the engine was asked above is seen. The answer keeps the order
 	// of CheckIDs.
 	idleCtx, cancelIdle := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancelIdle()
 	idle := s.checkIdle(idleCtx)
 
-	p.Checks = []Check{socket, space, idle, verified, pulled}
+	p.Checks = append(append([]Check{socket}, ofSwarm...), space, idle, verified, pulled)
 	return p
 }
 

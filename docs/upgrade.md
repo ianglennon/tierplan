@@ -519,12 +519,14 @@ tell.
 ### The readiness checks
 
 **Update readiness** makes five checks when you open the page and when you choose **Check again**.
+For a swarm service on a manager it makes a sixth, `swarm`.
 Reading them changes nothing on the host
 (see [threat-model.md](threat-model.md)). A check that could not be made counts as not ready.
 
 | Check | It passes when | When it does not |
 | --- | --- | --- |
 | `socket` | TierPlan can write to the Docker socket, the engine answers, and every kind of call an update makes gets through | Give TierPlan's user the socket's group (`TIERPLAN_DOCKER_GID`), mount the socket or set `DOCKER_HOST`, or check that Docker runs. A socket proxy has to let through creating, starting, stopping, restarting, renaming, updating and removing containers, running a command in one, and connecting one to a network |
+| `swarm` | Only for a swarm service on a manager: the swarm has a leader, TierPlan's node is ready and active, so that swarm would start the new TierPlan on it, and swarm is not still updating the service. A paused earlier update does not stand in the way | With no leader (`no_quorum`), check that enough managers run and reach each other. With a node that is not ready (`node_not_ready`), look at it with `docker node ls` on a manager. With a paused or drained node (`node_not_active`), make it active with `docker node update --availability active NODE-HOSTNAME`. With an update of the service still running (`update_running`), wait for it to finish, and look with `docker service ps` if it does not |
 | `space` | The volume of the data directory has enough room free | Free up space there, or make the volume larger |
 | `idle` | No job, change to a stack or environment, restore, scheduled backup, certificate order or agent update is in progress | Wait for it to finish. Starting or stopping a container is not counted |
 | `verified` | The offered release is verified | Choose **Check now** under **TierPlan updates**. With no release on offer it cannot be checked |
