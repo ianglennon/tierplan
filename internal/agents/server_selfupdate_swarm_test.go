@@ -652,7 +652,14 @@ func (s *selfSwarm) checkFiles(was selfServiceDoc, node string) {
 		UpdateSettings: &selfupdatewire.UpdateSettings{Parallelism: 1, FailureAction: "pause", Order: "stop-first"},
 		DataSource:     "tierplan_tierplan-data",
 	}
-	if got := plan.Server.Service; !reflect.DeepEqual(got, want) {
+	// The fingerprint is of the engine's own answer, which the CLI does not give: that it is the right one shows in the
+	// update itself, where the helper stops at a spec that does not have it.
+	got := plan.Server.Service
+	if got == nil || !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(got.Fingerprint) {
+		s.t.Fatalf("the plan's service has no fingerprint: %+v", got)
+	}
+	want.Fingerprint = got.Fingerprint
+	if !reflect.DeepEqual(got, want) {
 		s.t.Errorf("the plan's service is %+v, want %+v", got, want)
 	}
 	var res selfupdatewire.Result
