@@ -128,32 +128,56 @@ func (r *run) rollback(ctx context.Context, f failure) error {
 	return r.putBack(ctx, f, made.ID)
 }
 
-// putBack puts the snapshot back over the database and goes on to the old server. The database is touched only while
-// the engine says that neither server container runs and while the helper holds the data directory's lock (D-18).
+// putBack puts the snapshot back over the database and goes on to the old server's container.
 func (r *run) putBack(ctx context.Context, f failure, newID string) error {
-	// The journal has to say where the helper stands before a file is moved. The container that was removed has left
-	// room for it.
-	err := r.tries(ctx, func(ctx context.Context) error { return r.step(ctx, selfupdatewire.StepDBRestored) })
-	if err != nil {
-		return r.restoreFailed(ctx, f, err)
-	}
-	switch err := r.neitherRuns(ctx, newID); {
+	release, res, written, err := r.putFilesBack(ctx, f, func(ctx context.Context) error { return r.neitherRuns(ctx, newID) })
+	switch {
 	case errors.Is(err, errOldGone):
 		return r.oldGone(ctx, f, newID)
 	case err != nil:
 		return r.restoreFailed(ctx, f, err)
 	}
-
-	release, err := r.lock(ctx)
-	if err != nil {
-		return r.restoreFailed(ctx, f, err)
-	}
 	// Released again below, before the old server starts; release may be called twice.
 	defer func() { _ = release() }()
+	r.dataBack(release)
+	return r.bringBack(ctx, f, res, written)
+}
+
+// putFilesBack is the file part of the way back, which both shapes run through (D-57). The database is touched only
+// while stopped says that no server can run and while the helper holds the data directory's lock (D-18, D-50). stopped
+// is asked before the lock is taken and once more with the lock held, right before the first file is moved.
+//
+// On success the lock is still held, and release lets it go; res is the result rolled_back, and written says that it is
+// in the folder. On an error the lock is free and no result was written. No file has been moved then, unless the putting
+// back itself failed, or a server ended the update just as it was done.
+func (r *run) putFilesBack(ctx context.Context, f failure, stopped func(context.Context) error) (
+	release func() error, res selfupdatewire.Result, written bool, err error,
+) {
+	// The journal has to say where the helper stands before a file is moved. The container that was removed has left
+	// room for it.
+	if err := r.tries(ctx, func(ctx context.Context) error { return r.step(ctx, selfupdatewire.StepDBRestored) }); err != nil {
+		return nil, res, false, err
+	}
+	if err := stopped(ctx); err != nil {
+		return nil, res, false, err
+	}
+	unlock, err := r.lock(ctx)
+	if err != nil {
+		return nil, res, false, err
+	}
+	defer func() {
+		if release == nil {
+			_ = unlock()
+		}
+	}()
+	// Nothing can take the lock from here on. Whatever was started while the helper waited for it shows now.
+	if err := stopped(ctx); err != nil {
+		return nil, res, false, err
+	}
 
 	name, err := r.snapshotName()
 	if err != nil {
-		return r.restoreFailed(ctx, f, err)
+		return nil, res, false, err
 	}
 	// Right before the first file, the guard looks once more for a result that is not the helper's: no server runs
 	// and the lock is held, so none can be written from here on.
@@ -167,24 +191,29 @@ func (r *run) putBack(ctx context.Context, f failure, newID string) error {
 		})
 	})
 	if err != nil {
-		return r.restoreFailed(ctx, f, err)
+		return nil, res, false, err
 	}
 
 	// The old server reads the result when it starts, so it is written first, in the same step as the files.
-	res := r.result(selfupdatewire.OutcomeRolledBack, f.step, f.reason)
-	res.ExitCode, res.DataRestored = f.exitCode, true
-	written := r.writeRolledBack(ctx, res, f.reason)
-	if passes(ctx, written) {
-		return written
+	res = r.result(selfupdatewire.OutcomeRolledBack, f.step, f.reason)
+	res.ExitCode, res.DataRestored, res.TaskError = f.exitCode, true, r.taskError
+	switch werr := r.writeRolledBack(ctx, res, f.reason); {
+	case passes(ctx, werr):
+		return nil, res, false, werr
+	case werr != nil:
+		r.Log.Error("cannot write the result of the update; the old server is started all the same", "error", werr)
+	default:
+		written = true
 	}
-	if written != nil {
-		r.Log.Error("cannot write the result of the update; the old server is started all the same", "error", written)
-	}
+	return unlock, res, written, nil
+}
+
+// dataBack lets the lock go once the data is put back, and says so.
+func (r *run) dataBack(release func() error) {
 	if err := release(); err != nil {
 		r.Log.Warn("cannot release the lock of the data directory", "error", err)
 	}
 	r.Log.Info("the data is put back: it is as it was before the update, and is the live database", "version", r.plan.From.Version)
-	return r.bringBack(ctx, f, res, written == nil)
 }
 
 // neitherRuns asks the engine that no server container runs. An old one that somebody has started is stopped.
