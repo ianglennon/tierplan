@@ -14,6 +14,7 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/distribution/reference"
 	"github.com/moby/moby/client"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
@@ -356,9 +357,32 @@ func (c *Client) ImageHistory(ctx context.Context, id string) ([]HistoryRow, err
 	return out, nil
 }
 
-// ImageTag gives an image a name.
+// ImageTag gives the image imageID the name ref, a repository with a tag, as docker tag does: an image that had the name
+// loses it and keeps its other names. An image the engine does not have is IsNotFound. It is for the floating tag of the
+// compose file, which the update helper moves to the new image (D-25), and, with names that cannot exist, for asking
+// whether this write would be let through (D-56).
+//
+// The ID goes into the request's path and ref may come from a file of the person's, so anything that is not an image ID,
+// or not a repository with a tag, is refused before anything is sent.
 func (c *Client) ImageTag(ctx context.Context, imageID, ref string) error {
-	return errors.New("dockerx: ImageTag is not written")
+	hex, ok := strings.CutPrefix(imageID, "sha256:")
+	if !ok || len(hex) != 64 || !isHex(hex) {
+		return fmt.Errorf("tag an image on %s: the image is not given by its ID", c.t.Describe())
+	}
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil {
+		return fmt.Errorf("tag an image on %s: the name is not a reference: %w", c.t.Describe(), err)
+	}
+	_, tagged := named.(reference.Tagged)
+	_, digested := named.(reference.Digested)
+	// An engine refuses a repository named like the digest algorithm: it reads like an image ID.
+	if !tagged || digested || reference.FamiliarName(named) == "sha256" {
+		return fmt.Errorf("tag an image on %s: the name is not a repository with a tag", c.t.Describe())
+	}
+	if _, err := c.cur().ImageTag(ctx, client.ImageTagOptions{Source: imageID, Target: named.String()}); err != nil {
+		return fmt.Errorf("tag an image on %s: %w", c.t.Describe(), err)
+	}
+	return nil
 }
 
 // ImageUntag removes one name (repository:tag or repository@digest) of an image on this

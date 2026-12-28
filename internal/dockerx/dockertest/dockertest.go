@@ -793,6 +793,8 @@ type Fake struct {
 	// (normalised) taken off an image, by its ID.
 	imgGone     map[string]bool
 	imgUntagged map[string]map[string]bool
+	// imgTagged is, by name, the ID of the image a tag through the fake gave it.
+	imgTagged map[string]string
 	// svcState is what the updates the fake accepted left each service with, by ID, and
 	// svcUpdates the updates themselves (fake_services.go).
 	svcState   map[string]fakeServiceState
@@ -1059,7 +1061,7 @@ func (f *Fake) config() FakeConfig {
 
 // configLocked is config with f.mu held.
 func (f *Fake) configLocked() FakeConfig {
-	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withFollowedServices(f.followed).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
+	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged, f.imgTagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withFollowedServices(f.followed).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
