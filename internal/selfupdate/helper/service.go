@@ -8,7 +8,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -16,12 +21,124 @@ import (
 // A server that is a task of a swarm service is updated by an update of the service, and its container is not touched:
 // swarm stops the old task and starts the new one. The helper makes that one write and then watches the new task's
 // container as it watches any new server.
+//
+// Others can change the service meanwhile. What they wrote is theirs: the helper recognises the places it takes the
+// service to by the three things it changes there and by the fingerprint of the rest, and at any other spec it stops,
+// writes and stops nothing more, and says where the data from before the update is (D-07).
+
+// errForeign is that somebody else has changed the service.
+var errForeign = errors.New("the service has been changed by someone else")
+
+// places are the places of an update that a spec of the service can be at. One spec can be at more than one, when the
+// owner's update settings are those of the switch and the old image was named by its digest; none is a foreign change.
+type places uint8
+
+const (
+	// atAsItWas is the spec as the server read it before the update.
+	atAsItWas places = 1 << iota
+	// atSwitched is the spec with the new image and the update settings of the switch.
+	atSwitched
+	// atEmptied is that with no replica.
+	atEmptied
+	// atBack is the spec with the old image, one replica and still the update settings of the switch.
+	atBack
+	// atRestored is that with the owner's update settings again.
+	atRestored
+)
+
+// is says whether the spec is at the place w.
+func (p places) is(w places) bool { return p&w != 0 }
+
+// switchSettings are the update settings svcspec writes with a new image.
+var switchSettings = selfupdatewire.UpdateSettings{Parallelism: 1, FailureAction: "pause", Order: "stop-first"}
+
+// placeOf is where spec stands. What cannot be read stands nowhere.
+func (r *run) placeOf(spec json.RawMessage) places {
+	svc := r.plan.Server.Service
+	fingerprint, err := svcspec.Fingerprint(spec)
+	if err != nil || fingerprint != svc.Fingerprint {
+		return 0
+	}
+	image, replicas, err := svcspec.Read(spec)
+	if err != nil {
+		return 0
+	}
+	settings, err := svcspec.Settings(spec)
+	if err != nil {
+		return 0
+	}
+	owners := reflect.DeepEqual(settings, svc.UpdateSettings)
+	switching := settings != nil && *settings == switchSettings
+	old, err := svcspec.RollbackImage(svc.Image, r.plan.From.ImageID)
+	back := err == nil && image == old && replicas == 1
+	var at places
+	for w, there := range map[places]bool{
+		atAsItWas:  image == svc.Image && owners && replicas == svc.Replicas,
+		atSwitched: image == r.plan.To.Image && switching && replicas == svc.Replicas,
+		atEmptied:  image == r.plan.To.Image && switching && replicas == 0,
+		atBack:     back && switching,
+		atRestored: back && owners,
+	} {
+		if there {
+			at |= w
+		}
+	}
+	return at
+}
+
+// recognise is where a read of the service, now or the error it ended with, shows it to stand, and errForeign when that
+// is nowhere the update takes it. While the helper has not been started again it knows the whole spec it left behind
+// with its last write, and so sees a change of a value too, which the fingerprint leaves out.
+func (r *run) recognise(now serviceNow, err error) (places, error) {
+	switch {
+	case errors.Is(err, dockerx.ErrServiceNotFound):
+		return 0, fmt.Errorf("%w: it is gone", errForeign)
+	case err != nil:
+		return 0, err
+	}
+	at := r.placeOf(now.spec)
+	switch {
+	case at == 0:
+		return 0, errForeign
+	case at.is(r.pending):
+		// The last write shows: this is what it left behind.
+		r.pending, r.left = 0, now.spec
+	case r.left != nil && !svcspec.Same(now.spec, r.left):
+		return 0, errForeign
+	}
+	return at, nil
+}
+
+// own reads the service, asking until the engine answers, and says where it stands.
+func (r *run) own(ctx context.Context) (serviceNow, places, error) {
+	now, err := r.readService(ctx, r.asked)
+	at, err := r.recognise(now, err)
+	return now, at, err
+}
+
+// asWritten looks at the service once more before the run ends over the new server, so that a deploy by somebody else is
+// told as that and not as what it did to the new server's task. It returns errForeign, or what passes; an engine that
+// refuses the read for another reason leaves the run's verdict as it is.
+func (r *run) asWritten(ctx context.Context) error {
+	_, at, err := r.own(ctx)
+	switch {
+	case err == nil && !at.is(atSwitched):
+		return errForeign
+	case err == nil || errors.Is(err, errForeign) || passes(ctx, err):
+		return err
+	}
+	r.Log.Warn("cannot look at the service once more", "error", err)
+	return nil
+}
 
 // updateService goes on with the update of a swarm service from where it stands.
 func (r *run) updateService(ctx context.Context, at standing) error {
 	switch {
 	case at.next == selfupdatewire.StepUpdated:
 		// The new server has passed.
+		if err := r.asWritten(ctx); err != nil {
+			return r.fail(ctx, selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, nil, false, err)
+		}
 		return r.makeFinal(ctx)
 	case !at.claimed:
 		won, err := r.Folder.Claim(selfupdatewire.Claim{UpdateID: r.plan.UpdateID, By: selfupdatewire.PartyHelper, At: r.now()})
@@ -41,14 +158,16 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 	// ago that it was ready.
 	r.again = at.next == selfupdatewire.StepObserving
 	if !r.again {
+		// A helper that was taken up at this step may have written already.
+		resumed := r.standsAt() == selfupdatewire.StepStarted
 		if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
 			return err
 		}
-		sent, err := r.writeSpec(ctx, func(spec json.RawMessage) (json.RawMessage, error) {
+		sent, err := r.writeSpec(ctx, atSwitched, func(spec json.RawMessage) (json.RawMessage, error) {
 			return svcspec.Forward(spec, r.plan.To.Image)
 		})
 		if err != nil {
-			return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStateChanged, nil, !sent, err)
+			return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStateChanged, nil, !sent && !resumed, err)
 		}
 		if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
 			return err
@@ -69,33 +188,79 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 			return err
 		}
 	}
+	// A deploy by somebody else ends the new server's task too, or may leave it running: either way it is looked for.
+	if err := r.asWritten(ctx); err != nil {
+		return r.fail(ctx, selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, nil, false, err)
+	}
 	if verdict != nil {
 		return r.fail(ctx, selfupdatewire.StepObserving, verdict.Reason, verdict.ExitCode, false, verdict.Cause)
 	}
 	return r.makeFinal(ctx)
 }
 
-// writeSpec changes the spec of the plan's service with patch and sends it back against the version it was read at. It
-// is the one function of the helper that writes a service (D-35). A spec that patch leaves as it was is not sent. sent
-// says that the write went out, so that the service may have been changed.
-func (r *run) writeSpec(ctx context.Context, patch func(json.RawMessage) (json.RawMessage, error)) (sent bool, err error) {
-	now, err := r.readService(ctx, r.asked)
-	if err != nil {
-		return false, err
+// writeSpec brings the service to the place to: it looks first, and where the service is not there yet it patches the
+// spec it has just read and sends that against the version it was read at. It is the one function of the helper that
+// writes a service (D-35). A spec that has moved on is looked at again and, at another spec than one of the update's, is
+// left alone. A swarm that does not answer is waited out. sent says that a write went out that the engine did not
+// refuse, so that the service may have been changed.
+func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessage) (json.RawMessage, error)) (sent bool, err error) {
+	var gone time.Time
+	taken := false
+	for tries := 0; ; {
+		now, at, err := r.own(ctx)
+		switch {
+		case err != nil:
+			return sent, err
+		case at.is(to):
+			return sent, nil
+		case taken:
+			return sent, fmt.Errorf("%w: it is not as the helper wrote it", errForeign)
+		}
+		want, err := patch(now.spec)
+		if err != nil {
+			return sent, err
+		}
+		before, out := r.pending, false
+		r.pending = to
+		began := r.now()
+		err = r.change(ctx, callTimeout, func(ctx context.Context) error {
+			out = true
+			return r.Engine.ServiceSpecUpdate(ctx, r.plan.Server.Service.ID, now.version, want)
+		})
+		switch {
+		case err == nil:
+			// The next look reads back what the engine took.
+			sent, taken = true, true
+			continue
+		case refusedWrite(err):
+			r.pending = before
+		default:
+			sent = sent || out
+		}
+		if passes(ctx, err) {
+			return sent, err
+		}
+		away, werr := r.waitOut(ctx, &gone, began, err)
+		switch {
+		case werr != nil:
+			return sent, werr
+		case !away:
+			// Swarm moves the version also when only the state of its update changes, and one write that does not return
+			// from an engine that answers may or may not have been taken: the next look tells.
+			again := errors.Is(err, dockerx.ErrServiceChanged) || errors.Is(err, errNoAnswer)
+			if tries++; !again || tries >= changeTries {
+				return sent, fmt.Errorf("update the service: %w", err)
+			}
+		}
+		if err := r.pause(ctx); err != nil {
+			return sent, err
+		}
 	}
-	want, err := patch(now.spec)
-	if err != nil {
-		return false, err
-	}
-	if svcspec.Same(want, now.spec) {
-		return false, nil
-	}
-	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
-		sent = true
-		return r.Engine.ServiceSpecUpdate(ctx, r.plan.Server.Service.ID, now.version, want)
-	})
-	if err != nil {
-		return sent, fmt.Errorf("update the service: %w", err)
-	}
-	return sent, nil
+}
+
+// refusedWrite says that the engine has answered a write of a service with a no, so that nothing of it was taken.
+func refusedWrite(err error) bool {
+	return errors.Is(err, dockerx.ErrServiceChanged) || errors.Is(err, dockerx.ErrServiceNotFound) ||
+		errors.Is(err, dockerx.ErrNotManager) || cerrdefs.IsInvalidArgument(err) || cerrdefs.IsPermissionDenied(err) ||
+		dockerx.IsMethodNotAllowed(err)
 }

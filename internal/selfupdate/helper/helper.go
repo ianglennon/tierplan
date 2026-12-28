@@ -12,6 +12,7 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -105,6 +106,10 @@ type run struct {
 	// sight, set for a server that is a task of a service, is what the service's tasks say at one look of the watch over
 	// the container watched: whether swarm has made another since, and a verdict of their own. Nil for a container.
 	sight func(ctx context.Context, watched string) (newer bool, v *Verdict, err error)
+	// pending is the place the last write of the service is to bring it to, until a look shows it there, and left the
+	// spec that look read. Both are of this start of the helper only.
+	pending places
+	left    json.RawMessage
 	// heldBoot is the boot the journal names when the host has started again since the helper was at work on a service,
 	// and empty otherwise. The journal goes on naming it until the watch is on a container of this boot, so that a
 	// helper that is cut off before then knows it too.
@@ -242,6 +247,13 @@ func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupd
 	}
 	res := r.result(selfupdatewire.OutcomeFailed, step, reason)
 	res.ExitCode, res.NothingChanged, res.TaskError = exitCode, nothingChanged, r.taskError
+	// A service that somebody else has changed is left as it is, with nothing put back: whoever reads this needs the
+	// snapshot's name (D-07).
+	if errors.Is(cause, errForeign) && !nothingChanged && r.plan.Snapshot != "" {
+		res.Snapshot = filepath.Base(r.plan.Snapshot)
+		r.Log.Error("the service is left as the other change made it. The data from before the update is in the snapshot",
+			"snapshot", selfupdatewire.BackupsDir+"/"+res.Snapshot, "guide", guide)
+	}
 	if _, err := r.Folder.WriteFirstResult(res); err != nil {
 		return fmt.Errorf("write the result of the failed update: %w", err)
 	}

@@ -135,7 +135,7 @@ func (r *run) newTask(ctx context.Context) (string, *Verdict, error) {
 		switch {
 		case ctx.Err() != nil:
 			return "", nil, ctx.Err()
-		case errors.Is(err, errEnded):
+		case errors.Is(err, errEnded), errors.Is(err, errForeign):
 			return "", nil, err
 		case err != nil:
 			if !away {
@@ -173,8 +173,13 @@ func (r *run) lookForTask(ctx context.Context) (string, *Verdict, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if _, err := r.readService(ctx, r.once); err != nil {
+	// A deploy between the write and the task ends the wait (D-07).
+	at, err := r.recognise(r.readService(ctx, r.once))
+	switch {
+	case err != nil:
 		return "", nil, err
+	case !at.is(atSwitched):
+		return "", nil, errForeign
 	}
 	if v := r.elsewhere(rows); v != nil {
 		return "", v, nil

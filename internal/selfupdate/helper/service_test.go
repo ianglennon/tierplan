@@ -216,8 +216,8 @@ func (s *serviceScene) leftAlone(err error, mark int, snapshot func() string, ch
 	}
 	res := s.ended(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStateChanged)
 	for _, w := range s.writes()[mark:] {
-		// The helper's own container goes, and nothing else is touched.
-		if !strings.Contains(w, helperID) {
+		// The helper's own container goes, and nothing else is touched. A health check changes nothing.
+		if !strings.Contains(w, helperID) && !isCheck(w) {
 			s.t.Errorf("a write after the foreign change: %s", w)
 		}
 	}
@@ -316,18 +316,34 @@ func TestServiceForeignChange(t *testing.T) {
 			})
 			snapshot := s.snapshot()
 			mark := -1
+			// theirs is the spec as the other change left it, nil for a service that is gone.
+			var theirs json.RawMessage
 			moments[c.moment](s, func() {
 				if mark < 0 {
 					mark = len(s.writes()) // so that act is not entered again while it writes
 					c.change(s)
 					mark = len(s.writes())
+					if _, raw, err := s.client.ServiceInspect(context.Background(), svcID); err == nil && raw != nil {
+						theirs = s.spec()
+					}
 				}
 			})
 			err := s.run(t.Context())
 			if mark < 0 {
 				t.Fatalf("the moment never came\n%s", s.logs)
 			}
-			s.leftAlone(err, mark, snapshot, c.moment != "before the forward write")
+			before := c.moment == "before the forward write"
+			if before {
+				// The write the helper was about to send goes out against the old version, and is refused.
+				if w := s.writes(); len(w) <= mark || !strings.Contains(w[mark], "/services/"+svcID+"/update") {
+					t.Fatalf("no write on its way at the change: %q", w)
+				}
+				mark++
+			}
+			s.leftAlone(err, mark, snapshot, !before)
+			if theirs != nil && !svcspec.Same(theirs, s.spec()) {
+				t.Error("the other change was written over")
+			}
 		})
 	}
 
