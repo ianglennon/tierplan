@@ -197,7 +197,7 @@ func TestFrozenGolden(t *testing.T) {
 // that a file that has nothing new to say says nothing new.
 func TestFrozenWithoutService(t *testing.T) {
 	read := func(name string) []byte {
-		raw, err := os.ReadFile(filepath.Join("testdata", name))
+		raw, err := os.ReadFile(filepath.Join("testdata", name)) //nolint:gosec // a golden file in the repository
 		if err != nil {
 			t.Fatal(err)
 		}
