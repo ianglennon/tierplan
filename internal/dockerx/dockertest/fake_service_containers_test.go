@@ -612,7 +612,7 @@ func TestFakeServiceRawBody(t *testing.T) {
 	t.Run(rowRoundTrip, func(t *testing.T) {
 		s := newFollowed(t, dockertest.ServiceContainers{}, nil)
 		sent := []byte(`{ "SomethingNew":{"a":1}, "Name":"tp_tp", "Mode":{"Replicated":{"Replicas":1}}, "TaskTemplate":{"ContainerSpec":{"Image":"` + newImage + `"}} }`)
-		if err := s.c.ServiceSpecUpdate(context.Background(), svcID, 5, sent); err != nil {
+		if err := s.c.ServiceSpecUpdate(context.Background(), svcID, s.service().Version.Index, sent); err != nil {
 			t.Fatal(err)
 		}
 		updates := s.f.ServiceUpdates()

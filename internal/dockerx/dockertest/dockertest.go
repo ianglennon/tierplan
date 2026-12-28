@@ -291,6 +291,8 @@ type FakeConfig struct {
 	ServiceVIPNetworks map[string][]string
 	// taskStates are the states SetTaskState gave those tasks, by service name.
 	taskStates map[string]fakeTaskState
+	// followed is what the reads show of the services RunServiceContainers follows, by service ID.
+	followed map[string]fakeServiceView
 	// OnWrite, when set, is called with each write as Writes lists it ("METHOD path?query") the
 	// moment the daemon receives it, before it answers, from the goroutine that serves the request. A
 	// test uses it to do something at an exact point of a deploy, like cancelling it while its first
@@ -819,6 +821,8 @@ type Fake struct {
 	taskStates map[string]fakeTaskState
 	// quorumLost is set by LoseQuorum.
 	quorumLost bool
+	// followed are the services whose tasks and containers follow their specs (fake_service_containers.go).
+	followed []*fakeFollowed
 	// updateStates are the update statuses SetUpdateState gave services, by service name.
 	updateStates map[string]fakeTaskState
 	// secrets are the secrets created through the fake, secretCreates the requests that made
@@ -1055,7 +1059,7 @@ func (f *Fake) config() FakeConfig {
 
 // configLocked is config with f.mu held.
 func (f *Fake) configLocked() FakeConfig {
-	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
+	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withFollowedServices(f.followed).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {

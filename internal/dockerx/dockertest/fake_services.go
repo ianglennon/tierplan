@@ -4,8 +4,10 @@
 package dockertest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -235,8 +237,12 @@ func (f *Fake) serveServiceUpdate(w http.ResponseWriter, r *http.Request, p stri
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "service " + m[1] + " not found"})
 		return true
 	}
+	raw, err := io.ReadAll(r.Body)
 	var spec swarm.ServiceSpec
-	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+	if err == nil {
+		err = json.NewDecoder(bytes.NewReader(raw)).Decode(&spec)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "invalid request body: " + err.Error()})
 		return true
 	}
@@ -288,9 +294,10 @@ func (f *Fake) serveServiceUpdate(w http.ResponseWriter, r *http.Request, p stri
 	}
 	f.svcState[fs.ID] = next
 	f.svcUpdates = append(f.svcUpdates, FakeServiceUpdate{
-		ServiceID: fs.ID, Version: q.Get("version"), Query: q, Auth: r.Header.Get("X-Registry-Auth"), Spec: spec,
+		ServiceID: fs.ID, Version: q.Get("version"), Query: q, Auth: r.Header.Get("X-Registry-Auth"), Spec: spec, Raw: raw,
 	})
 	f.mu.Unlock()
+	f.serviceWritten(fs.ID)
 	writeJSON(w, http.StatusOK, swarm.ServiceUpdateResponse{Warnings: fs.UpdateWarnings})
 	return true
 }
@@ -326,7 +333,6 @@ func (f *Fake) RollBackService(service string) bool {
 		return false
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.svcState == nil {
 		f.svcState = map[string]fakeServiceState{}
 	}
@@ -334,6 +340,8 @@ func (f *Fake) RollBackService(service string) bool {
 		version: max(fs.Version, 1) + 1, spec: *fs.PreviousSpec, noPrevious: true,
 		updateState: "rollback_completed", updateMessage: "rollback completed", updateAt: time.Now(),
 	}
+	f.mu.Unlock()
+	f.serviceWritten(fs.ID)
 	return true
 }
 
@@ -353,11 +361,12 @@ func (f *Fake) ReplaceServiceSpec(service string, spec swarm.ServiceSpec) bool {
 		}
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.svcState == nil {
 		f.svcState = map[string]fakeServiceState{}
 	}
 	f.svcState[fs.ID] = fakeServiceState{version: max(fs.Version, 1) + 1, spec: spec, previous: &now}
+	f.mu.Unlock()
+	f.serviceWritten(fs.ID)
 	return true
 }
 
@@ -457,6 +466,7 @@ func (f *Fake) serveServiceRemove(w http.ResponseWriter, r *http.Request, p stri
 	}
 	f.svcGone[fs.ID] = true
 	f.mu.Unlock()
+	f.followServices()
 	w.WriteHeader(http.StatusOK)
 	return true
 }

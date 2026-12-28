@@ -200,14 +200,17 @@ func alive(state string) bool {
 // does not have, since a test that names one would otherwise prove nothing.
 func (f *Fake) change(ref string, act func(cfg FakeConfig, c FakeContainer)) {
 	defer f.await.notify()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	cfg := f.configLocked()
-	c, ok := cfg.resolveContainer(ref)
-	if !ok {
-		panic("dockertest: no such container: " + ref)
-	}
-	act(cfg, c)
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		cfg := f.configLocked()
+		c, ok := cfg.resolveContainer(ref)
+		if !ok {
+			panic("dockertest: no such container: " + ref)
+		}
+		act(cfg, c)
+	}()
+	f.followServices()
 }
 
 // Exit ends the process of the running container with code, as a crash does. The restart policy then decides as the
@@ -272,11 +275,17 @@ func (f *Fake) Remove(name string) {
 //   - one that never ran stays created, whatever its policy.
 //
 // An exited container the fake did not end itself counts as stopped by hand. The socket stays; a test that wants the
-// engine away for a while calls Stop before and Restart after.
+// engine away for a while calls Stop before and Restart after. The task containers of a followed service have no policy
+// of their own; swarm's part is in fake_service_containers.go.
 func (f *Fake) RestartEngine() {
+	var events []fakeEvent
 	f.mu.Lock()
 	cfg := f.configLocked()
+	followed := f.restartFollowed(cfg, &events)
 	for _, c := range cfg.Containers {
+		if followed[c.ID] {
+			continue
+		}
 		policy, retries := restartPolicyOf(cfg, c.ID)
 		var start bool
 		switch {
@@ -298,6 +307,8 @@ func (f *Fake) RestartEngine() {
 		}
 	}
 	f.mu.Unlock()
+	tell(events)
+	f.followServices()
 	f.execs.mu.Lock()
 	clear(f.execs.byID)
 	f.execs.mu.Unlock()

@@ -182,7 +182,7 @@ func (c FakeConfig) followingTasks() []swarm.Task {
 	}
 	var out []swarm.Task
 	for _, fs := range c.ServiceRows {
-		if fs.Spec == nil {
+		if _, followed := c.followed[fs.ID]; followed || fs.Spec == nil {
 			continue
 		}
 		if o, ok := c.taskStates[fs.Name]; ok && o.tasks != nil && o.appliesTo(fs.Spec) {
@@ -255,6 +255,12 @@ func (c FakeConfig) scriptedTasks(fs FakeService, script []FakeServiceTask) []sw
 		t := swarm.Task{ID: id, ServiceID: fs.ID, NodeID: node, Slot: st.Slot, DesiredState: desired, Spec: spec}
 		t.CreatedAt = scriptedBase.Add(-time.Duration(i) * time.Second)
 		t.Status = swarm.TaskStatus{State: swarm.TaskState(st.State), Err: st.Err, Message: st.Message}
+		if st.ContainerID != "" {
+			t.Status.ContainerStatus = &swarm.ContainerStatus{ContainerID: st.ContainerID}
+			if fc, ok := c.resolveContainer(st.ContainerID); ok {
+				t.Status.ContainerStatus.ExitCode = fc.Inspect.ExitCode
+			}
+		}
 		for _, ref := range st.Networks {
 			id := ref
 			if n, ok := c.resolveNetwork(ref); ok {
@@ -263,6 +269,25 @@ func (c FakeConfig) scriptedTasks(fs FakeService, script []FakeServiceTask) []sw
 			t.NetworksAttachments = append(t.NetworksAttachments, swarm.NetworkAttachment{Network: swarm.Network{ID: id}})
 		}
 		out = append(out, t)
+	}
+	return out
+}
+
+// followedTasks are the tasks of the services RunServiceContainers follows, or what SetServiceTasks says instead.
+func (c FakeConfig) followedTasks() []swarm.Task {
+	var out []swarm.Task
+	for _, fs := range c.ServiceRows {
+		v, ok := c.followed[fs.ID]
+		if !ok {
+			continue
+		}
+		spec, _ := c.specOf(fs.ID)
+		if o, ok := c.taskStates[fs.Name]; ok && o.tasks != nil && o.appliesTo(&spec) {
+			fs.Spec = &spec
+			out = append(out, c.scriptedTasks(fs, o.tasks)...)
+			continue
+		}
+		out = append(out, v.tasks...)
 	}
 	return out
 }
@@ -325,7 +350,8 @@ func (c FakeConfig) taskList(rawFilters string) []swarm.Task {
 			out = append(out, t)
 		}
 	}
-	for _, t := range append(slices.Clone(c.Tasks), c.followingTasks()...) {
+	all := append(slices.Clone(c.Tasks), c.followingTasks()...)
+	for _, t := range append(all, c.followedTasks()...) {
 		if listed(t) {
 			out = append(out, t)
 		}

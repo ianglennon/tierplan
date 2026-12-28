@@ -115,6 +115,7 @@ func (f *Fake) serveWrite(w http.ResponseWriter, r *http.Request, p string, cfg 
 		f.setHealthLocked(id, h)
 	}
 	f.mu.Unlock()
+	f.followServices()
 	w.WriteHeader(http.StatusNoContent)
 	return true
 }
@@ -205,6 +206,7 @@ func (f *Fake) serveRemove(w http.ResponseWriter, r *http.Request, p string, cfg
 	f.mu.Lock()
 	f.states[c.ID] = removedState
 	f.mu.Unlock()
+	f.followServices()
 	w.WriteHeader(http.StatusNoContent)
 	return true
 }
