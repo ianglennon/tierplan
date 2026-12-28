@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,15 +38,21 @@ const (
 )
 
 // serviceScene is scene's counterpart for a server that is the task of a swarm service: a fake swarm of this node whose
-// service has tasks and containers, the helper's plain container, and the plan with the service.
+// service has tasks and containers, the helper's plain container, and the plan with the service. The data directory has
+// a database and the snapshot the plan names, and a new server that is started changes the database's schema.
 type serviceScene struct {
 	*scene
 	// each, when set, is called at every poll of the helper.
 	each func()
 
 	mu sync.Mutex
-	// health is how the health command ends.
-	health int
+	// health is how the health command ends, and newHealth how it ends in a container of the new image when that is
+	// not as in the others.
+	health, newHealth int
+	// silent says that the new server never says that it is ready.
+	silent bool
+	// after, when set, is Options.After of the runs.
+	after func(step string) error
 	// made are the containers of the new image, in the order they were started.
 	made []string
 }
@@ -90,9 +97,12 @@ func newServiceScene(t *testing.T, alter func(serviceSetup)) *serviceScene {
 		// The helper's own plain container.
 		Containers: shared.Containers[1:],
 		Networks:   []dockertest.FakeNetwork{{ID: strings.Repeat("e", 64), Name: "tp_net", Driver: "overlay", Scope: "swarm"}},
-		ExecResults: func(string, []string) (int, string) {
+		ExecResults: func(id string, _ []string) (int, string) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
+			if s.newHealth != 0 && slices.Contains(s.made, id) {
+				return s.newHealth, ""
+			}
 			return s.health, ""
 		},
 	}
@@ -114,13 +124,22 @@ func newServiceScene(t *testing.T, alter func(serviceSetup)) *serviceScene {
 		}
 		s.mu.Lock()
 		s.made = append(s.made, c.ContainerID)
+		silent := s.silent
 		s.mu.Unlock()
-		// The new server says that it is up as soon as it is started.
+		// The new server changes the database, writes a line and says that it is up as soon as it is started.
+		if len(s.started()) == 1 {
+			s.wrote(true)
+		}
+		s.fake.AppendLogs(c.ContainerID, dockertest.FakeLogLine{Text: "the new server is here"})
+		if silent {
+			return
+		}
 		ready := selfupdatewire.Ready{UpdateID: updateID, Version: s.plan.To.Version, ContainerID: c.ContainerID, At: s.clock.Now()}
 		if err := s.folder.WriteReady(ready); err != nil {
 			t.Error(err)
 		}
 	}
+	s.withDatabase()
 	cfg.ServiceRows = []dockertest.FakeService{{ID: svcID, Name: svcName, Version: 5, Spec: spec}}
 	s.fake = dockertest.NewFake(t, cfg)
 	s.fake.RunServiceContainers(svcName, options)
@@ -197,6 +216,14 @@ func (s *serviceScene) healthEnds(code int) {
 	defer s.mu.Unlock()
 	s.health = code
 }
+
+func (s *serviceScene) options() Options {
+	o := s.scene.options()
+	o.After = s.after
+	return o
+}
+
+func (s *serviceScene) run(ctx context.Context) error { return Run(ctx, s.options()) }
 
 var errCut = errors.New("the helper is cut off here")
 

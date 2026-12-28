@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,16 +114,23 @@ func TestServiceTaskFails(t *testing.T) {
 				c.begin(s)
 			}
 			if c.poll != nil {
-				s.each = func() { c.poll(s) }
+				s.each = func() {
+					// What is scripted is of the new server's time: the way back reads swarm's own tasks.
+					if slices.Contains(wayBackSteps, s.journal().Step) {
+						s.fake.SetServiceTasks(svcName)
+						return
+					}
+					c.poll(s)
+				}
 			}
 			if err := s.run(t.Context()); err == nil {
 				t.Fatalf("the update passed\n%s", s.logs)
 			}
-			res := s.ended(selfupdatewire.OutcomeFailed, c.reason)
-			if res.NothingChanged {
-				t.Error("the service was written, so nothingChanged is wrong")
+			res := s.ended(selfupdatewire.OutcomeRolledBack, c.reason)
+			if res.NothingChanged || !res.DataRestored {
+				t.Errorf("nothing changed %t, data restored %t", res.NothingChanged, res.DataRestored)
 			}
-			if got := s.elapsed(sceneStart); got < c.from || got > c.to {
+			if got := res.FinishedAt.Sub(sceneStart); got < c.from || got > c.to {
 				t.Errorf("%s after %s, want between %s and %s", c.reason, got, c.from, c.to)
 			}
 			if c.exit != 0 && (res.ExitCode == nil || *res.ExitCode != c.exit) {
@@ -217,8 +225,8 @@ func TestServiceTaskAfterReboot(t *testing.T) {
 			if err := s.runOn("boot-2"); err == nil {
 				t.Fatalf("the update passed\n%s", s.logs)
 			}
-			s.ended(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStartFailed)
-			if got := s.elapsed(from); got < 3*time.Minute || got > 3*time.Minute+2*time.Second {
+			res := s.ended(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonStartFailed)
+			if got := res.FinishedAt.Sub(from); got < 3*time.Minute || got > 3*time.Minute+2*time.Second {
 				t.Errorf("given up after %s", got)
 			}
 		})
@@ -242,7 +250,7 @@ func TestServiceIgnoresSwarmsOpinion(t *testing.T) {
 		if err := s.run(t.Context()); err == nil || !done {
 			t.Fatalf("%v, the task was ended: %t\n%s", err, done, s.logs)
 		}
-		s.ended(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonExited)
+		s.ended(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
 	})
 	t.Run("paused, and the task gets ready", func(t *testing.T) {
 		s := newServiceScene(t, nil)

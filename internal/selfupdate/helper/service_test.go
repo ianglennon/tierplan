@@ -505,8 +505,8 @@ func TestServiceNoLeader(t *testing.T) {
 		if err := s.run(t.Context()); err == nil {
 			t.Fatal("the update passed")
 		}
-		s.ended(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStartFailed)
-		if got := s.elapsed(sceneStart); got < 7*time.Minute-10*time.Second || got > 7*time.Minute+10*time.Second {
+		res := s.ended(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonStartFailed)
+		if got := res.FinishedAt.Sub(sceneStart); got < 7*time.Minute-10*time.Second || got > 7*time.Minute+10*time.Second {
 			t.Errorf("given up after %s", got)
 		}
 	})
