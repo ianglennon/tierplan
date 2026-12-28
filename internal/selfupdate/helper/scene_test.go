@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -55,6 +56,8 @@ type stepClock struct {
 	onPoll func()
 	// beats is told each time the helper arms the wait for its next beat, which is after it wrote one.
 	beats chan struct{}
+	// poll, when set, is the wait that is taken for the helper's poll instead of testPoll.
+	poll time.Duration
 }
 
 func (c *stepClock) After(d time.Duration) <-chan time.Time {
@@ -68,7 +71,7 @@ func (c *stepClock) After(d time.Duration) <-chan time.Time {
 	}
 	// Every other wait is one end of a call or another: nothing waits to be told that it is armed, and a long watch arms
 	// more of them than the clock can announce.
-	if d != testPoll {
+	if d != cmp.Or(c.poll, testPoll) {
 		return c.Quiet().After(d)
 	}
 	if c.onPoll != nil {

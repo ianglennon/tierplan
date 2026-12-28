@@ -26,6 +26,8 @@ import (
 type Fault struct {
 	status int
 	cut    faultCut
+	// held, when set, is called right before the connection is closed. A pointer, so that a Fault can be compared.
+	held *func()
 }
 
 // faultCut is when a Fault closes the connection.
@@ -46,6 +48,14 @@ var (
 	FaultAfter = Fault{cut: cutAfter}
 )
 
+// FaultBeforeHeld is FaultBefore with a call of hold before the connection is closed: hold returns when the test lets
+// the write go, so that the caller never hears of it. The write does not take effect.
+func FaultBeforeHeld(hold func()) Fault { return Fault{cut: cutBefore, held: &hold} }
+
+// FaultAfterHeld is FaultAfter with a call of hold once the write has taken effect, and before the connection is closed:
+// the engine has done it and never answers.
+func FaultAfterHeld(hold func()) Fault { return Fault{cut: cutAfter, held: &hold} }
+
 // FaultStatus answers the write with that status and leaves it without effect.
 func FaultStatus(code int) Fault { return Fault{status: code} }
 
@@ -60,10 +70,18 @@ func (f *Fake) playFault(w http.ResponseWriter, r *http.Request, fault Fault) (h
 		return nil, nil
 	case fault.cut == cutBefore:
 		f.recordWrite(r)
+		if fault.held != nil {
+			(*fault.held)()
+		}
 		cutConnection(w)
 		return nil, nil
 	case fault.cut == cutAfter:
-		return &lostAnswer{header: http.Header{}}, func() { cutConnection(w) }
+		return &lostAnswer{header: http.Header{}}, func() {
+			if fault.held != nil {
+				(*fault.held)()
+			}
+			cutConnection(w)
+		}
 	}
 	return w, nil
 }

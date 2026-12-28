@@ -57,6 +57,8 @@ type serviceScene struct {
 	after func(step string) error
 	// made are the containers of the new image, in the order they were started.
 	made []string
+	// onStart, when set, is told of each start of a container of the service, when the fake is not locked.
+	onStart func()
 }
 
 // serviceSetup alters the scene before the engine starts.
@@ -123,7 +125,11 @@ func newServiceScene(t *testing.T, alter func(serviceSetup)) *serviceScene {
 	options.OnStart = func(c dockertest.ServiceContainer) {
 		s.mu.Lock()
 		s.starts++
+		onStart := s.onStart
 		s.mu.Unlock()
+		if onStart != nil {
+			defer onStart()
+		}
 		if c.Image != newPinned {
 			return
 		}

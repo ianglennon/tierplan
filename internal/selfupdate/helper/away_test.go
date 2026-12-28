@@ -107,7 +107,7 @@ func TestEngineAwayAnywhere(t *testing.T) {
 			t.Run(policy+", "+o.name, func(t *testing.T) {
 				t.Parallel()
 				seen, touched := map[string]bool{}, false
-				for i, place := range o.places(t) {
+				for i, place := range placesOf(t, o.fresh(t)) {
 					// Before its first change the helper may give an update up: nothing was touched, and it says so.
 					touched = touched || place == "journal restart_off"
 					ends := touched
