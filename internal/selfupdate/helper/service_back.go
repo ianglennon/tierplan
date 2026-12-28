@@ -65,7 +65,7 @@ func (r *run) serviceBack(ctx context.Context, f failure) error {
 	if err := r.note(ctx, selfupdatewire.StepNewRemoved, nil); err != nil {
 		return err
 	}
-	if _, err := r.writeSpec(ctx, atEmptied, r.onlyAt(atSwitched, svcspec.Zero)); err != nil {
+	if _, err := r.writeSpec(ctx, atEmptied, r.scaleAway()); err != nil {
 		return r.dataStays(ctx, f, err)
 	}
 	if err := r.awaitIdle(ctx); err != nil {
@@ -206,12 +206,24 @@ func (r *run) readTaskError() {
 
 // onlyAt is patch, made only of a spec that stands at from. At another place of the update it was not this run that
 // brought the service there, and it is left alone.
-func (r *run) onlyAt(from places, patch func(json.RawMessage) (json.RawMessage, error)) func(json.RawMessage) (json.RawMessage, error) {
-	return func(spec json.RawMessage) (json.RawMessage, error) {
-		if !r.placeOf(spec).is(from) {
+func (r *run) onlyAt(from places, patch func(json.RawMessage) (json.RawMessage, error)) patchOf {
+	return func(now serviceNow) (json.RawMessage, error) {
+		if !r.placeOf(now.spec).is(from) {
 			return nil, fmt.Errorf("%w: it is not where the update left it", errForeign)
 		}
-		return patch(spec)
+		return patch(now.spec)
+	}
+}
+
+// scaleAway is the write that takes the new server's replica away. The one before it was the switch: a spec that had no
+// replica right before has been given one again by someone else, and is not scaled away a second time.
+func (r *run) scaleAway() patchOf {
+	zero := r.onlyAt(atSwitched, svcspec.Zero)
+	return func(now serviceNow) (json.RawMessage, error) {
+		if now.previous == r.plan.To.Image && now.previousReplicas == 0 {
+			return nil, fmt.Errorf("%w: it was given a replica again", errForeign)
+		}
+		return zero(now)
 	}
 }
 
@@ -324,13 +336,20 @@ func (r *run) serviceBringBack(ctx context.Context, f failure, res selfupdatewir
 	// Never a bare tag, which could name another image by now (D-10).
 	image, started := svcspec.RollbackImage(svc.Image, r.plan.From.ImageID)
 	if started == nil {
-		_, started = r.writeSpec(ctx, atBack|atRestored, r.onlyAt(atEmptied, func(spec json.RawMessage) (json.RawMessage, error) {
+		back := r.onlyAt(atEmptied, func(spec json.RawMessage) (json.RawMessage, error) {
 			// What a server wrote before this start says nothing of this one.
 			if err := os.Remove(r.Folder.Path(selfupdatewire.ReadyFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				r.Log.Warn("cannot remove what an earlier server wrote", "error", err)
 			}
 			return svcspec.Back(spec, image)
-		}))
+		})
+		_, started = r.writeSpec(ctx, atBack|atRestored, func(now serviceNow) (json.RawMessage, error) {
+			// No replica, and right before that the old image with one: somebody has scaled the old server away again.
+			if now.previous == image && now.previousReplicas == 1 {
+				return nil, fmt.Errorf("%w: the old server was taken from it again", errForeign)
+			}
+			return back(now)
+		})
 	}
 	switch {
 	case passes(ctx, started):

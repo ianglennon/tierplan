@@ -34,8 +34,10 @@ const maxTaskError = 1024
 type serviceNow struct {
 	version uint64
 	spec    json.RawMessage
-	// previous is the image of the spec before the last write, which a rollback by hand would start.
-	previous string
+	// previous is the image of the spec before the last write, which a rollback by hand would start, and
+	// previousReplicas its replica count.
+	previous         string
+	previousReplicas uint64
 }
 
 // readService reads the plan's service, asking with ask. ErrServiceNotFound is that there is none. It keeps what of the
@@ -61,6 +63,9 @@ func (r *run) readService(ctx context.Context, ask func(context.Context, func(co
 		UpdateStatus *struct{ State string }
 		PreviousSpec *struct {
 			TaskTemplate struct{ ContainerSpec struct{ Image string } }
+			Mode         struct {
+				Replicated *struct{ Replicas *uint64 }
+			}
 		}
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
@@ -77,7 +82,10 @@ func (r *run) readService(ctx context.Context, ask func(context.Context, func(co
 	}
 	now = serviceNow{version: doc.Version.Index, spec: doc.Spec}
 	if p := doc.PreviousSpec; p != nil {
-		now.previous = p.TaskTemplate.ContainerSpec.Image
+		now.previous, now.previousReplicas = p.TaskTemplate.ContainerSpec.Image, 1
+		if m := p.Mode.Replicated; m != nil && m.Replicas != nil {
+			now.previousReplicas = *m.Replicas
+		}
 	}
 	return now, nil
 }

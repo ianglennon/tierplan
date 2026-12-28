@@ -161,14 +161,30 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 	// A run that was taken up again while it watched has nothing left to write, and the new server may have said long
 	// ago that it was ready.
 	r.again = at.next == selfupdatewire.StepObserving
+	if r.again && r.standsAt() != selfupdatewire.StepObserving {
+		// The write was made and the helper ended before it could say so.
+		if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
+			return err
+		}
+	}
 	if !r.again {
 		// A helper that was taken up at this step may have written already.
 		resumed := r.standsAt() == selfupdatewire.StepStarted
 		if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
 			return err
 		}
-		sent, err := r.writeSpec(ctx, atSwitched, func(spec json.RawMessage) (json.RawMessage, error) {
+		// A service that is as it was and had the new image right before that has had the switch taken back again, by a
+		// deploy of the old file or a rollback by hand: it is not made a second time.
+		switched := r.onlyAt(atAsItWas, func(spec json.RawMessage) (json.RawMessage, error) {
 			return svcspec.Forward(spec, r.plan.To.Image)
+		})
+		wrote := resumed
+		sent, err := r.writeSpec(ctx, atSwitched, func(now serviceNow) (json.RawMessage, error) {
+			if wrote && now.previous == r.plan.To.Image {
+				return nil, fmt.Errorf("%w: the new image was taken from it again", errForeign)
+			}
+			wrote = true
+			return switched(now)
 		})
 		if err != nil && (sent || resumed) && !errors.Is(err, errForeign) && !passes(ctx, err) {
 			// The write may have been taken all the same, and then the way back is what is left.
@@ -225,8 +241,11 @@ func (r *run) watchTask(ctx context.Context) (*Verdict, error) {
 	return r.Observe(ctx, id)
 }
 
+// patchOf makes the spec to send from the service as it was just read, or says why none is sent.
+type patchOf func(now serviceNow) (json.RawMessage, error)
+
 // writeSpec brings the service to the place to, unless a look shows it there already.
-func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessage) (json.RawMessage, error)) (sent bool, err error) {
+func (r *run) writeSpec(ctx context.Context, to places, patch patchOf) (sent bool, err error) {
 	return r.writeSpecUntil(ctx, to, func(_ serviceNow, at places) bool { return at.is(to) }, patch)
 }
 
@@ -235,9 +254,7 @@ func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessa
 // helper that writes a service (D-35). A spec that has moved on is looked at again and, at another spec than one of the update's, is
 // left alone. A swarm that does not answer is waited out. sent says that a write went out that the engine did not
 // refuse, so that the service may have been changed.
-func (r *run) writeSpecUntil(ctx context.Context, to places, made func(serviceNow, places) bool,
-	patch func(json.RawMessage) (json.RawMessage, error),
-) (sent bool, err error) {
+func (r *run) writeSpecUntil(ctx context.Context, to places, made func(serviceNow, places) bool, patch patchOf) (sent bool, err error) {
 	var gone time.Time
 	taken := false
 	for tries := 0; ; {
@@ -250,7 +267,7 @@ func (r *run) writeSpecUntil(ctx context.Context, to places, made func(serviceNo
 		case taken:
 			return sent, fmt.Errorf("%w: it is not as the helper wrote it", errForeign)
 		}
-		want, err := patch(now.spec)
+		want, err := patch(now)
 		if err != nil {
 			return sent, err
 		}

@@ -116,12 +116,13 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 		case res.Outcome == selfupdatewire.OutcomeUpdated:
 			at.next = selfupdatewire.StepUpdated
 		case res.Outcome == selfupdatewire.OutcomeRolledBack && res.By == selfupdatewire.PartyHelper:
-			// The old server still has to get its name and policy back, run and be watched.
-			at.next = selfupdatewire.StepOldRenamed
 			// A service has no old container: swarm makes a task of the old image again.
 			if r.plan.Server.Service != nil {
+				r.serviceStanding(ctx, &at)
 				return at, nil
 			}
+			// The old server still has to get its name and policy back, run and be watched.
+			at.next = selfupdatewire.StepOldRenamed
 			switch _, err := r.read(ctx, r.plan.Server.ContainerID); {
 			case dockerx.IsNotFound(err):
 				at.changed = errOldGone
@@ -148,10 +149,7 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 	}
 	at.claimed = true
 	if r.plan.Server.Service != nil {
-		at.next = r.journal.Step
-		if at.next == "" {
-			at.next = selfupdatewire.StepClaim
-		}
+		r.serviceStanding(ctx, &at)
 		return at, nil
 	}
 	r.facts(ctx, &at)
@@ -296,15 +294,23 @@ func (r *run) carryOut(ctx context.Context) error {
 	}
 	step, reason := r.journal.Step, r.journal.Reason
 	switch {
+	case r.plan.Server.Service != nil && at.unread != nil:
+		// The engine or the swarm is away: nothing is decided, and the helper is started again.
+		return at.unread
 	case at.res != nil:
 		return r.conclude(ctx, at)
 	case at.next == "":
 		return r.removeSelf(ctx)
 	case reason == selfupdatewire.ReasonRestoreFailed:
 		// That was decided, and is not tried again (D-36).
+		if r.plan.Server.Service != nil {
+			r.readTaskError()
+		}
 		return r.restoreFailed(ctx, r.failureSoFar(), errors.New("the helper was stopped before it could say that the data was not put back"))
 	case r.plan.Server.Service != nil && slices.Contains(wayBackSteps, at.next):
 		return r.goBack(ctx, at)
+	case r.plan.Server.Service != nil && at.changed != nil:
+		return r.serviceContradicted(ctx, at)
 	case r.plan.Server.Service != nil:
 		return r.updateService(ctx, at)
 	case slices.Contains(wayBackSteps, at.next):
