@@ -614,6 +614,11 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 	if err != nil {
 		return nil, err
 	}
+	// Before anything of the data directory is written, its lock and its database too: a database that an update has
+	// only half put back is never opened.
+	if err := exchange.RefuseHalfRestored(cfg.DataDir, buildinfo.Get().Version); err != nil {
+		return nil, err
+	}
 
 	info, err := datadir.Prepare(cfg.DataDir, datadir.Options{})
 	if err != nil {
