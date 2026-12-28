@@ -9,6 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ianglennon/tierplan/internal/stackops"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
 // stackSpec is the spec of the service of a stack deploy, as /services answers it, with a field that no release of the
@@ -108,6 +111,16 @@ func TestServiceForwardSpec(t *testing.T) {
 	} {
 		if _, err := forwardSpec([]byte(spec), image); err == nil {
 			t.Errorf("%s: a spec was made of %q", name, spec)
+		}
+	}
+}
+
+// A page words the end of a swarm service's update as that of a service, which the result says.
+func TestServiceResultNamesTheShape(t *testing.T) {
+	for name, service := range map[string]*selfupdatewire.Service{"a container": nil, "a service": {ID: "s1"}} {
+		r := &run{Options: Options{Clock: stackops.RealClock()}, plan: selfupdatewire.Plan{Server: selfupdatewire.Server{Service: service}}}
+		if got := r.result(selfupdatewire.OutcomeUpdated, selfupdatewire.StepUpdated, "").Service; got != (service != nil) {
+			t.Errorf("%s: service %v", name, got)
 		}
 	}
 }

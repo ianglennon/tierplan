@@ -54,6 +54,12 @@ func fixedPlan() Plan {
 			RestartPolicy:      RestartPolicy{Name: "on-failure", MaximumRetryCount: 5},
 			StopTimeoutSeconds: 60, DataDir: "/data", SocketPath: "/var/run/docker.sock",
 			Networks: []Network{{Name: "bridge", MacAddress: "02:42:ac:11:00:09"}},
+			Service: &Service{
+				ID: "9mnpnzenvg8p8tdbtq4wvbkcz", Name: "tierplan_tierplan", NodeID: "q03oln20o58ffr5zfohbp30mb",
+				Image: "ghcr.io/ianglennon/tierplan:0.5.0@" + digest("b"), Replicas: 1,
+				UpdateSettings: &UpdateSettings{Parallelism: 1, FailureAction: "pause", Order: "stop-first"},
+				Fingerprint:    digest("e"), DataSource: "tierplan_tierplan-data",
+			},
 		},
 		Snapshot: "preupdate-v0.5.0-20270102T100000Z.db", DatabaseBytes: 209715200, ReadyLimitSeconds: 222, SoakSeconds: 30,
 		JobID: testJobID, Actor: testActor(),
@@ -83,6 +89,7 @@ func fixedResult() Result {
 		V: Version, UpdateID: testUpdateID, Outcome: OutcomeRolledBack, By: PartyHelper, Step: StepObserving, Reason: ReasonReadyTimeout,
 		From: fromRelease(), To: toRelease(), NothingChanged: false, DataRestored: true, ExitCode: &code, JobID: testJobID, Actor: testActor(),
 		StartedAt: at("2027-01-02T10:00:00Z"), FinishedAt: at("2027-01-02T10:04:00Z"), DeliveredAt: at("2027-01-02T10:04:05Z"),
+		Service: true, Snapshot: "preupdate-v0.5.0-20270102T100000Z.db", SettingsNotRestored: true, TaskError: "task: non-zero exit (1)",
 	}
 }
 
@@ -183,6 +190,49 @@ func TestFrozenGolden(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The files of a server that is updated as a container, as the first v0.5.0 builds wrote them before a swarm service
+// was named in any: they are read as they were, with nothing of a service in them, and written back byte for byte, so
+// that a file that has nothing new to say says nothing new.
+func TestFrozenWithoutService(t *testing.T) {
+	read := func(name string) []byte {
+		raw, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	same := func(name string, raw []byte, v any) {
+		back, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(append(back, '\n'), raw) {
+			t.Errorf("%s is written back another way:\n got: %s\nwant: %s", name, back, raw)
+		}
+	}
+
+	raw := read("plan-52.json")
+	plan, err := DecodePlan(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Server.Service != nil {
+		t.Errorf("a plan without a service has %+v", plan.Server.Service)
+	}
+	same("plan-52.json", raw, plan)
+
+	raw = read("result-52.json")
+	res, err := DecodeResult(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Service || res.Snapshot != "" || res.SettingsNotRestored || res.TaskError != "" {
+		t.Errorf("a result without them has service %v, snapshot %q, settingsNotRestored %v and task error %q",
+			res.Service, res.Snapshot, res.SettingsNotRestored, res.TaskError)
+	}
+	same("result-52.json", raw, res)
 }
 
 func TestFrozenUnknownFields(t *testing.T) {
@@ -307,7 +357,8 @@ func jsonNames(t *testing.T, typ reflect.Type, prefix string) []string {
 }
 
 // The files hold no value of an environment variable, no password, token or key (D-24): these are all the names there
-// are, as the maintainer approved them.
+// are, as the maintainer approved them. Of a swarm service's spec they hold the image, the update settings, the replica
+// count and names, and the fingerprint, which is a digest made of names only.
 func TestFrozenHoldsNoValueOfTheContainer(t *testing.T) {
 	release := func(p string) []string { return []string{p + ".version", p + ".image", p + ".imageId", p + ".digest"} }
 	approved := map[string][]string{
@@ -325,6 +376,7 @@ func TestFrozenHoldsNoValueOfTheContainer(t *testing.T) {
 		ReadyFile: {"v", "updateId", "containerId", "version", "at"},
 		ResultFile: slices.Concat([]string{"v", "updateId", "outcome", "by", "step", "reason"}, release("from"), release("to"), []string{
 			"nothingChanged", "dataRestored", "exitCode", "jobId", "actor.id", "actor.name", "startedAt", "finishedAt", "deliveredAt",
+			"service", "snapshot", "settingsNotRestored", "taskError",
 		}),
 		RolledBackFile: {"v", "updateId", "versions[].version", "versions[].digest", "versions[].at", "versions[].reason"},
 	}

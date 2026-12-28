@@ -279,6 +279,11 @@ type Result struct {
 	FinishedAt     time.Time `json:"finishedAt"`
 	// DeliveredAt is when a server wrote the outcome into its database; zero until then.
 	DeliveredAt time.Time `json:"deliveredAt,omitzero"`
+
+	Service             bool   `json:"-"`
+	Snapshot            string `json:"-"`
+	SettingsNotRestored bool   `json:"-"`
+	TaskError           string `json:"-"`
 }
 
 // RolledBackVersion is one version that was rolled back.
