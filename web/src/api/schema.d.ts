@@ -6555,7 +6555,7 @@ export interface paths {
         };
         /**
          * Get the log of the version of TierPlan that failed
-         * @description The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. 404 log_not_found when no log was kept, after an update that worked and while an update runs. A request that answers 200 is audited as logs.viewed with target type tierplan; no other request writes a row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.
+         * @description The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. For a swarm service, taskError is what swarm said of the task that failed; there may be that and no log. 404 log_not_found when neither was kept, after an update that worked and while an update runs. A request that answers 200 is audited as logs.viewed with target type tierplan; no other request writes a row. 409 self_update_unavailable when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.
          */
         get: operations["getSelfUpdateLog"];
         put?: never;
@@ -16233,7 +16233,7 @@ export interface components {
             finishedAt: string;
             /** @description The version before the update, with its v */
             from: string;
-            /** @description True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs */
+            /** @description True when GET /api/settings/self-update/log has lines of the log of the version that failed or what swarm said of its task; false while another update runs */
             hasLog: boolean;
             /** @description True when the server, its container and its data are as before the update was started. False also when that is not known */
             nothingChanged: boolean;
@@ -16241,6 +16241,12 @@ export interface components {
             outcome: string;
             /** @description Why the outcome is not updated; empty for updated. snapshot_failed, helper_unclaimed, server_stopped, stop_failed, create_failed, connect_failed, config_differs, start_failed, exited, restarted, unhealthy, ready_timeout, restore_failed, old_unhealthy, state_changed, or unknown for one that this version does not know */
             reason: string;
+            /** @description True when the update was of a swarm service. False for a plain container, and when the files of the update do not say */
+            service: boolean;
+            /** @description True when the service's update settings, which the rollback had written over, could not be written again. It can turn true after the outcome is first read. False otherwise */
+            settingsNotRestored: boolean;
+            /** @description The file name, in the backups folder of the data directory, of the database as it was before the update. Given only when the outcome is failed, something was changed and the database was not put back; empty otherwise */
+            snapshot: string;
             /** Format: date-time */
             startedAt: string;
             /** @description The user name of who started the update; null when the files of the update do not name one */
@@ -16251,7 +16257,9 @@ export interface components {
             updateId: string;
         };
         SelfUpdateLogBody: {
-            /** @description The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden> */
+            /** @description What swarm said of the task of the version that failed, at most 1 KiB, with values that TierPlan recognises as secrets hidden. Empty for an update of a plain container and when swarm said nothing */
+            taskError: string;
+            /** @description The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden>. Empty when no log was kept and there is only taskError */
             text: string;
             /** @description True when the log was, or may have been, longer than text */
             truncated: boolean;

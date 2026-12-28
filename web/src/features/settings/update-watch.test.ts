@@ -48,6 +48,9 @@ function last(over: Partial<LastUpdate> = {}): LastUpdate {
     finishedAt: "2026-12-27T08:02:00Z",
     exitCode: null,
     hasLog: false,
+    service: false,
+    snapshot: "",
+    settingsNotRestored: false,
     ...over,
   };
 }

@@ -37,8 +37,9 @@ const problemLogNotFound = "log_not_found"
 // SelfUpdateLogBody is the end of the log of the version that failed. It is a container's output and may hold secrets
 // that no rule recognised.
 type SelfUpdateLogBody struct {
-	Text      string `json:"text" doc:"The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden>"`
+	Text      string `json:"text" doc:"The last lines of the log, each ending in a newline: at most 200 lines and 64 KiB. Values that TierPlan recognises as secrets read <hidden>. Empty when no log was kept and there is only taskError"`
 	Truncated bool   `json:"truncated" doc:"True when the log was, or may have been, longer than text"`
+	TaskError string `json:"taskError" doc:"What swarm said of the task of the version that failed, at most 1 KiB, with values that TierPlan recognises as secrets hidden. Empty for an update of a plain container and when swarm said nothing"`
 }
 
 // SelfUpdateLogOutput wraps SelfUpdateLogBody for huma.
@@ -69,23 +70,45 @@ func auditUpdateLogViewed(ctx context.Context, d SettingsDeps, p *rbac.Principal
 // longestLogLine is the most bytes of one line that the helper writes, with its newline.
 const longestLogLine = 4*jobs.MaxDetailRunes + 1
 
-// failedLog is the log that is kept of the version that failed in the update of res, and whether there is one: what the
-// state route says there is and what the log route gives, so that the two agree. There is none after an update that
-// worked. What stands there and is not a log is logged and is none.
-func failedLog(d SettingsDeps, res selfupdatewire.Result) (text string, truncated, there bool, err error) {
+// there says whether the log route has anything to give.
+func (b SelfUpdateLogBody) there() bool { return b.Text != "" || b.TaskError != "" }
+
+// failedLog is what is kept of the version that failed in the update of res, its log and what swarm said of its task:
+// what the state route says there is and what the log route gives, so that the two agree. There is nothing after an
+// update that worked. What stands in the log's place and is not a log is logged and is none.
+func failedLog(d SettingsDeps, res selfupdatewire.Result) (SelfUpdateLogBody, error) {
+	var b SelfUpdateLogBody
 	if res.Outcome == selfupdatewire.OutcomeUpdated {
-		return "", false, false, nil
+		return b, nil
 	}
+	b.TaskError = maskedTaskError(res.TaskError)
 	raw, there, err := d.UpdateFiles.ReadFailedLog()
 	if errors.Is(err, exchange.ErrNotALog) {
 		d.Log.Warn("the log of the version that failed is not read", "error", err)
-		return "", false, false, nil
+		return b, nil
 	}
 	if err != nil || !there {
-		return "", false, false, err
+		return b, err
 	}
-	text, truncated = maskedTail(string(raw))
-	return text, truncated, text != "", nil
+	b.Text, b.Truncated = maskedTail(string(raw))
+	return b, nil
+}
+
+// longestTaskError is the most bytes of swarm's word on a task that are told.
+const longestTaskError = 1 << 10
+
+// maskedTaskError is text, which the helper has hidden the service's values in, masked once more line by line as the
+// log is, and cut to longestTaskError at the end of a character.
+func maskedTaskError(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	for i, line := range lines {
+		lines[i], _ = redact.MaskLogLine(line, nil)
+	}
+	out := strings.Join(lines, "\n")
+	if len(out) > longestTaskError {
+		out = strings.ToValidUTF8(out[:longestTaskError], "")
+	}
+	return out
 }
 
 // maskedTail is the end of log, each line masked once more: at most exchange.FailedLogLines lines and
@@ -181,7 +204,8 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 		Summary:     "Get the log of the version of TierPlan that failed",
 		Description: "The end of the log of the new version's container, saved before it was removed, for the last update that did not end as updated; it is kept until the next update starts. " +
 			"At most 200 lines and 64 KiB. Values that look like secrets are hidden when the log is saved and again here, which cannot recognise every secret. " +
-			"404 " + problemLogNotFound + " when no log was kept, after an update that worked and while an update runs. " +
+			"For a swarm service, taskError is what swarm said of the task that failed; there may be that and no log. " +
+			"404 " + problemLogNotFound + " when neither was kept, after an update that worked and while an update runs. " +
 			"A request that answers 200 is audited as logs.viewed with target type " + audit.TargetTypeTierPlan + "; no other request writes a row. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs self_update.manage, an instance admin; no API token holds it.",
 		Tags: []string{"settings"},
@@ -208,14 +232,14 @@ func registerSelfUpdateNotice(r *httpx.Router, d SettingsDeps) {
 		if !there {
 			return nil, none
 		}
-		text, truncated, there, err := failedLog(d, res)
+		body, err := failedLog(d, res)
 		if err != nil {
 			return nil, internal("read the log of the version that failed", err)
 		}
-		if !there {
+		if !body.there() {
 			return nil, none
 		}
 		auditUpdateLogViewed(ctx, d, p, res, in.UserAgent)
-		return &SelfUpdateLogOutput{CacheControl: "no-store", Body: SelfUpdateLogBody{Text: text, Truncated: truncated}}, nil
+		return &SelfUpdateLogOutput{CacheControl: "no-store", Body: body}, nil
 	})
 }

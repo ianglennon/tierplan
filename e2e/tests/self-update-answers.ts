@@ -199,6 +199,9 @@ function ended(cast: Cast, ending: Ending): State {
       startedBy: cast.startedBy,
       startedAt: STARTED,
       finishedAt: FINISHED,
+      service: false,
+      snapshot: "",
+      settingsNotRestored: false,
       ...ENDINGS[ending],
     },
     download: null,
@@ -440,6 +443,7 @@ export class UpdateServer {
         return this.answer(route, {
           text: LOG,
           truncated: true,
+          taskError: "",
         } satisfies Schemas["SelfUpdateLogBody"]);
       case `/api/jobs/${DOWNLOAD_ID}`:
         return this.answer(route, this.job);

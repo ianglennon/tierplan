@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -160,7 +161,11 @@ type SelfUpdateLastBody struct {
 	StartedAt      time.Time `json:"startedAt"`
 	FinishedAt     time.Time `json:"finishedAt"`
 	ExitCode       *int      `json:"exitCode" nullable:"true" doc:"The exit code of the version that failed; null when there is none"`
-	HasLog         bool      `json:"hasLog" doc:"True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs"`
+	HasLog         bool      `json:"hasLog" doc:"True when GET /api/settings/self-update/log has lines of the log of the version that failed or what swarm said of its task; false while another update runs"`
+	Service        bool      `json:"service" doc:"True when the update was of a swarm service. False for a plain container, and when the files of the update do not say"`
+	// Snapshot is what a person needs who has to put the data back by hand.
+	Snapshot            string `json:"snapshot" doc:"The file name, in the backups folder of the data directory, of the database as it was before the update. Given only when the outcome is failed, something was changed and the database was not put back; empty otherwise"`
+	SettingsNotRestored bool   `json:"settingsNotRestored" doc:"True when the service's update settings, which the rollback had written over, could not be written again. It can turn true after the outcome is first read. False otherwise"`
 }
 
 // SelfUpdateRunningBody is an update that has begun and has not ended.
@@ -239,9 +244,11 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 	// While the next update runs the log route gives nothing, so there is none to say of.
 	hasLog := false
 	if running == nil {
-		if _, _, hasLog, err = failedLog(d, res); err != nil {
+		log, err := failedLog(d, res)
+		if err != nil {
 			return b, err
 		}
+		hasLog = log.there()
 	}
 	// The bell says the same of the outcome, by the same rule.
 	s := outcome.SummaryOf(res)
@@ -249,8 +256,23 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 		UpdateID: s.UpdateID, Outcome: string(s.Outcome), NothingChanged: s.NothingChanged, DataRestored: s.DataRestored,
 		Reason: knownReason(res.Reason), From: s.From, To: s.To, StartedBy: nameOrNull(s.StartedBy),
 		StartedAt: res.StartedAt, FinishedAt: s.FinishedAt, ExitCode: res.ExitCode, HasLog: hasLog,
+		Service: res.Service, Snapshot: snapshotToTell(res.Snapshot, s), SettingsNotRestored: res.SettingsNotRestored,
 	})
 	return b, nil
+}
+
+// snapshotToTell is the name of the snapshot a result names, where a person has a use for it: the update failed, and the
+// database from before it was not put back. A name from the file is taken by its base, and one that is none is left out.
+func snapshotToTell(name string, s outcome.Summary) string {
+	if s.Outcome != selfupdatewire.OutcomeFailed || s.DataRestored || s.NothingChanged {
+		return ""
+	}
+	switch base := filepath.Base(name); base {
+	case ".", "..", string(filepath.Separator):
+		return ""
+	default:
+		return base
+	}
 }
 
 // lastDownload is the download of the release on offer. One that cannot be read is told as none, which costs nothing:
