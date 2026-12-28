@@ -15,6 +15,8 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
+
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 )
 
 // The files testdata/inspect-24.json and testdata/inspect-29.json are pairs recorded on 2026-12-26 from throwaway
@@ -507,5 +509,55 @@ func TestCompareNamesNoValue(t *testing.T) {
 	}
 	if n := reflect.TypeFor[Difference]().NumField(); n != 1 {
 		t.Errorf("Difference has %d fields: it holds a name and nothing else", n)
+	}
+}
+
+// The one label the helper adds to a compose container is expected with exactly the value the old container gives it, and
+// nothing else is (D-26).
+func TestCompareFileImageLabel(t *testing.T) {
+	const earlier = "registry.example/tierplan:0.4"
+	labelled := "Config.Labels[" + selfupdate.FileImageLabel + "]"
+	project := "Config.Labels[com.docker.compose.project]"
+	// composePair is a recorded pair of a compose container: the new one as the helper makes it.
+	composePair := func() recordedPair {
+		p := clone(t, recorded(t, "29")["documented"])
+		for k, v := range composeLabelsOf("tierplan") {
+			p.Old.Config.Labels[k], p.Created.Config.Labels[k] = v, v
+		}
+		p.Old.Config.Image = fileRef
+		p.Created.Config.Labels[selfupdate.FileImageLabel] = fileRef
+		return p
+	}
+	for name, c := range map[string]struct {
+		do   func(p *recordedPair)
+		want []string
+	}{
+		"as the helper makes it": {func(*recordedPair) {}, []string{}},
+		"another value":          {func(p *recordedPair) { p.Created.Config.Labels[selfupdate.FileImageLabel] = earlier }, []string{labelled}},
+		"the label missing":      {func(p *recordedPair) { delete(p.Created.Config.Labels, selfupdate.FileImageLabel) }, []string{labelled}},
+		"a label more":           {func(p *recordedPair) { p.Created.Config.Labels["com.example.more"] = "1" }, []string{"Config.Labels[com.example.more]"}},
+		"the label carried over": {func(p *recordedPair) {
+			p.Old.Config.Labels[selfupdate.FileImageLabel], p.Created.Config.Labels[selfupdate.FileImageLabel] = earlier, earlier
+		}, []string{}},
+		"the label written anew over one that was there": {func(p *recordedPair) { p.Old.Config.Labels[selfupdate.FileImageLabel] = earlier }, []string{labelled}},
+		"not a compose container": {func(p *recordedPair) {
+			for k := range composeLabelsOf("tierplan") {
+				delete(p.Old.Config.Labels, k)
+				delete(p.Created.Config.Labels, k)
+			}
+		}, []string{labelled}},
+		"a label of compose that the old image has too": {func(p *recordedPair) { p.OldImage.Labels["com.docker.compose.project"] = "proj" }, []string{}},
+		"that label gone": {func(p *recordedPair) {
+			p.OldImage.Labels["com.docker.compose.project"] = "proj"
+			delete(p.Created.Config.Labels, "com.docker.compose.project")
+		}, []string{project}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := composePair()
+			c.do(&p)
+			if got := p.compare(); !slices.Equal(got, c.want) {
+				t.Errorf("differences %v, want %v", got, c.want)
+			}
+		})
 	}
 }

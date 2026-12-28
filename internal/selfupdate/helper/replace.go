@@ -215,6 +215,9 @@ func (r *run) replace(ctx context.Context, at standing) error {
 	return r.makeFinal(ctx)
 }
 
+// keepForCompose gives cfg, the configuration of the new container, the labels of a compose project.
+func keepForCompose(cfg *container.Config, old container.InspectResponse) {}
+
 // asItWas is the old server's container as it was before the helper took its restart policy and its name, which the
 // plan says.
 func (r *run) asItWas(old container.InspectResponse) container.InspectResponse {
