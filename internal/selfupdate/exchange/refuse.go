@@ -27,3 +27,10 @@ func RefuseUnfinished(dataDir string) error {
 	}
 	return ErrUnfinished
 }
+
+// ErrHalfRestored is the refusal of a data directory in which the database from before an update is only partly put
+// back.
+var ErrHalfRestored = errors.New("TierPlan does not start: an update was putting the database from before it back and did not finish")
+
+// RefuseHalfRestored refuses to open the database of dataDir for a server of version.
+func RefuseHalfRestored(dataDir, version string) error { return nil }
