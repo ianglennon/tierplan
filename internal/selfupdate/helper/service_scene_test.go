@@ -31,7 +31,7 @@ const (
 	newPinned = "registry.example/tierplan:0.5.1@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	// svcSecret is a value of the service's environment that no file, log or result may hold, svcPlain one of a
 	// variable whose name does not say that it is a secret, and svcOption one of its log driver's options.
-	svcSecret = "svc-secret-7f3a9c"
+	svcSecret = "svc-secret-7f3a9c" //nolint:gosec // G101: made up, to be looked for in what is written
 	svcPlain  = "upstream-5b1e0d"
 	svcOption = "collector-c40d2a"
 )

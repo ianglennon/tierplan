@@ -30,7 +30,7 @@ var engines = []string{"24", "29"}
 // spec and a number that a float cannot hold.
 func recorded(t *testing.T, engine string) json.RawMessage {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/service-" + engine + ".json")
+	raw, err := os.ReadFile("testdata/service-" + engine + ".json") //nolint:gosec // G304: a file of the package's testdata
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,6 +311,8 @@ func TestRollbackImage(t *testing.T) {
 }
 
 // secrets is a spec with a value in every place of which only the name may count.
+//
+//nolint:gosec // G101: made up
 const secrets = `{
   "Name": "tp", "Labels": {"service.label": "v1"},
   "TaskTemplate": {
@@ -441,7 +443,7 @@ func TestFingerprintSees(t *testing.T) {
 				}
 			}
 			// The recorded answer has its keys in the engine's order, this one in the order of their names.
-			raw, err := os.ReadFile("testdata/service-" + engine + ".json")
+			raw, err := os.ReadFile("testdata/service-" + engine + ".json") //nolint:gosec // G304: a file of the package's testdata
 			if err != nil {
 				t.Fatal(err)
 			}
