@@ -223,7 +223,9 @@ func (w *updateWatch) settle(ctx context.Context, st updateStart) error {
 	return outcome.SettleUnfinished(ctx, w.deps)
 }
 
-// givePolicyBack gives this server's container its restart policy again when it is one of the update's two.
+// givePolicyBack gives this server's container its restart policy again when it is one of the update's two. A task of a
+// service has none to give back: a server's part is told by its version and the claim, never by its container's ID,
+// which under swarm no plan can name (D-48).
 func (w *updateWatch) givePolicyBack(ctx context.Context, plan selfupdatewire.Plan) {
 	if w.containerID == "" {
 		return

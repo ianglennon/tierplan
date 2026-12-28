@@ -838,6 +838,7 @@ func ofAService(p *selfupdatewire.Plan) {
 func swarmWith(image string, replicas uint64) func(*dockertest.FakeConfig) {
 	return func(cfg *dockertest.FakeConfig) {
 		cfg.SwarmState, cfg.SwarmControl, cfg.SwarmNodeID = "active", true, "node-a"
+		cfg.TasksFollowWrites = true
 		cfg.ServiceRows = []dockertest.FakeService{{ID: serviceID, Name: serviceName, Version: 5, Spec: &swarm.ServiceSpec{
 			Annotations: swarm.Annotations{Name: serviceName},
 			TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{
@@ -899,9 +900,9 @@ func TestEndLostOfAService(t *testing.T) {
 	t.Parallel()
 	const newImage = "registry.example/tierplan:0.5.1@sha256:" + "2222222222222222222222222222222222222222222222222222222222222222"
 	// The helper stands and cannot be started.
-	stuck := func(image string) func(*dockertest.FakeConfig) {
+	stuck := func(replicas uint64) func(*dockertest.FakeConfig) {
 		return func(cfg *dockertest.FakeConfig) {
-			swarmWith(image, 1)(cfg)
+			swarmWith(newImage, replicas)(cfg)
 			cfg.WriteFault = func(_, path string) dockertest.Fault {
 				if strings.HasSuffix(path, "/start") {
 					return dockertest.FaultStatus(500)
@@ -910,13 +911,15 @@ func TestEndLostOfAService(t *testing.T) {
 			}
 		}
 	}
-	lost := func(t *testing.T, change func(*superScene)) (*superScene, map[string]any) {
+	lost := func(t *testing.T, replicas uint64, change func(*superScene)) (*superScene, map[string]any) {
 		t.Helper()
-		s := newServiceSuper(t, stuck(newImage), helperIn("exited"))
-		s.fake.SetServiceTasks(serviceName,
-			dockertest.FakeServiceTask{ID: "task-new", State: "failed", ContainerID: newID, Node: "node-a", Err: "canary-of-the-task"},
-			dockertest.FakeServiceTask{ID: "task-old", State: "shutdown", ContainerID: oldID, Node: "node-a"},
-		)
+		s := newServiceSuper(t, stuck(replicas), helperIn("exited"))
+		if replicas > 0 {
+			s.fake.SetServiceTasks(serviceName,
+				dockertest.FakeServiceTask{ID: "task-new", State: "failed", ContainerID: newID, Node: "node-a", Err: "canary-of-the-task"},
+				dockertest.FakeServiceTask{ID: "task-old", State: "shutdown", ContainerID: oldID, Node: "node-a"},
+			)
+		}
 		s.journal(selfupdatewire.StepStarted, newID, created)
 		_ = s.sup.Check(testsupport.Context(t))
 		if change != nil {
@@ -963,24 +966,25 @@ func TestEndLostOfAService(t *testing.T) {
 	helperStands := map[string]any{"id": helperID, "name": helperName, "state": "stopped"}
 
 	t.Run("what swarm shows", func(t *testing.T) {
-		_, e := lost(t, nil)
+		_, e := lost(t, 1, nil)
 		group(t, e, "service", map[string]any{"id": serviceID, "name": serviceName, "image": newImage, "replicas": float64(1)})
 		group(t, e, "newest_task", map[string]any{"id": "task-new", "state": "failed", "container": newID})
 		group(t, e, "helper_container", helperStands)
 	})
 	t.Run("a service without a task", func(t *testing.T) {
-		_, e := lost(t, func(s *superScene) { s.fake.SetServiceTasks(serviceName) })
+		_, e := lost(t, 0, nil)
+		group(t, e, "service", map[string]any{"id": serviceID, "name": serviceName, "image": newImage, "replicas": float64(0)})
 		group(t, e, "newest_task", map[string]any{"state": "none"})
 	})
 	t.Run("a service that is gone", func(t *testing.T) {
-		_, e := lost(t, func(s *superScene) {
-			s.plan.Server.Service.ID = "gone1abcdefghijklmnopqrst"
+		_, e := lost(t, 1, func(s *superScene) {
+			s.sup.Plan.Server.Service = &selfupdatewire.Service{ID: "gone1abcdefghijklmnopqrst", Name: serviceName}
 		})
 		group(t, e, "service", map[string]any{"id": "gone1abcdefghijklmnopqrst", "name": serviceName, "state": "not there"})
 	})
 	t.Run("an engine that does not answer", func(t *testing.T) {
 		const unseen = "nobody looked: the engine did not answer"
-		_, e := lost(t, func(s *superScene) { s.fake.Stop() })
+		_, e := lost(t, 1, func(s *superScene) { s.fake.Stop() })
 		group(t, e, "service", map[string]any{"id": serviceID, "name": serviceName, "state": unseen})
 		group(t, e, "newest_task", map[string]any{"state": unseen})
 		group(t, e, "helper_container", map[string]any{"id": "", "name": helperName, "state": unseen})
