@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/distribution/reference"
 	"github.com/google/uuid"
 	"github.com/moby/moby/api/types/container"
 
@@ -316,11 +317,15 @@ func readService(ctx context.Context, cli *dockerx.Client, self container.Inspec
 }
 
 // serverDigest is the digest under which the engine holds an image of TierPlan's server, empty for one that was built
-// or loaded on the host.
+// or loaded on the host. The engine names it repo@digest, and Engine 29 repo:tag@digest for one that swarm pulled.
 func serverDigest(repoDigests []string) string {
 	for _, ref := range repoDigests {
-		if digest, ok := strings.CutPrefix(ref, release.ServerRepository+"@"); ok {
-			return digest
+		named, err := reference.ParseNormalizedNamed(ref)
+		if err != nil || named.Name() != release.ServerRepository {
+			continue
+		}
+		if digested, ok := named.(reference.Digested); ok {
+			return digested.Digest().String()
 		}
 	}
 	return ""

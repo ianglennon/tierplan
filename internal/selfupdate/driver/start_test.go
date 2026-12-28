@@ -875,3 +875,26 @@ func TestGiveUpAfter(t *testing.T) {
 		}
 	}
 }
+
+// Engine 29 lists an image that swarm pulled by tag and digest as repo:tag@digest, so that the running server of a
+// service has its digest under that name only. Without it the plan of its update names no digest of the old release.
+func TestServerDigest(t *testing.T) {
+	digest, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	repo := release.ServerRepository
+	for name, c := range map[string]struct {
+		refs []string
+		want string
+	}{
+		"by the digest":                    {[]string{repo + "@" + digest}, digest},
+		"by tag and digest":                {[]string{repo + ":0.5.0@" + digest}, digest},
+		"after another repository":         {[]string{"mirror.example/tierplan@" + other, repo + ":0.5.0@" + digest}, digest},
+		"a repository that only begins so": {[]string{repo + "-agent@" + digest, repo + "-agent:0.5.0@" + digest}, ""},
+		"a tag without a digest":           {[]string{repo + ":0.5.0"}, ""},
+		"what is no reference":             {[]string{"", "<none>@<none>", repo + "@sha256:short"}, ""},
+		"built or loaded on the host":      {nil, ""},
+	} {
+		if got := serverDigest(c.refs); got != c.want {
+			t.Errorf("%s: %q gives %q, want %q", name, c.refs, got, c.want)
+		}
+	}
+}
