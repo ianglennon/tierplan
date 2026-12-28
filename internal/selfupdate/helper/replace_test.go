@@ -542,6 +542,7 @@ func TestReplaceCompose(t *testing.T) {
 			composed(cfg, plan)
 			cfg.Images[0].Labels, cfg.Images[1].Labels = nil, nil
 			delete(cfg.Containers[0].Inspect.Document.Config.Labels, "org.opencontainers.image.version")
+			delete(cfg.Containers[0].Labels, "org.opencontainers.image.version")
 		},
 		// An image that compose built carries compose's labels itself, and the release's image does not.
 		"an image that compose built": func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
