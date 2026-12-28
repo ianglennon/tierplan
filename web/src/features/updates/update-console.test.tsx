@@ -1548,9 +1548,7 @@ describe("UpdateConsole: a bulk update", () => {
     );
     mount();
     const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
-    expect(title.closest("[role=status]")?.textContent).toContain(
-      "Updated 1 of 2. 1 was skipped.",
-    );
+    expect(title.closest("[role=status]")?.textContent).toContain("Updated 1 of 2. 1 was skipped.");
     const rows = screen.getByRole("list", { name: "Items of the update" });
     expect(rows.textContent).toContain(
       "TierPlan runs in web or in its stack, so it was skipped. Update TierPlan in Settings > About.",
