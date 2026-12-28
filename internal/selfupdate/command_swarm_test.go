@@ -231,12 +231,19 @@ func TestManualService(t *testing.T) {
 
 // On a worker the steps are the same: the backup on the node of TierPlan, the rest on a manager (D-10).
 func TestManualWorker(t *testing.T) {
+	// The image is the verified one, by tag and digest, in the line for the stack file and in the service's command, as
+	// on a manager (D-14).
 	for _, tc := range []struct {
 		name, base, service string
 		want                []StepKind
+		image               StepKind
+		command             string
 	}{
-		{"a service", "swarm-worker.json", workerService, serviceKinds},
-		{"a stack", "swarm-stack.json", stackService, stackKinds},
+		{
+			"a service", "swarm-worker.json", workerService, serviceKinds, StepServiceUpdate,
+			"docker service update --update-order stop-first --image " + targetImage + " " + workerService,
+		},
+		{"a stack", "swarm-stack.json", stackService, stackKinds, StepEditImage, "image: " + targetImage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := goodInstall(t, tc.base)
@@ -247,6 +254,9 @@ func TestManualWorker(t *testing.T) {
 			m := manualOf(t, got)
 			if m.Block != BlockUpdate || !slices.Equal(kinds(m), tc.want) || commandFor(m, StepBackup) != swarmBackup(tc.service) {
 				t.Errorf("block %q with %q, backup %q", m.Block, kinds(m), commandFor(m, StepBackup))
+			}
+			if command := commandFor(m, tc.image); command != tc.command {
+				t.Errorf("the step %s = %q, want %q", tc.image, command, tc.command)
 			}
 			if got.Capability.Verdict != No || got.Node == nil || got.Node.Role != RoleWorker {
 				t.Errorf("verdict %q on %#v, want no on a worker", got.Capability.Verdict, got.Node)

@@ -38,6 +38,7 @@ const (
 	CodeDataNotMounted CapabilityCode = "data_not_mounted"
 	CodeDataTmpfs      CapabilityCode = "data_tmpfs"
 	CodeDataAnonymous  CapabilityCode = "data_anonymous"
+	CodeDataNotLocal   CapabilityCode = "data_not_local"
 )
 
 // CapabilityCodes are all the codes, in the order in which reasons are given.
