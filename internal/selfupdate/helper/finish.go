@@ -17,8 +17,9 @@ import (
 
 // The end of an update. The result updated is the one moment that makes it final (D-34): it is written before anything
 // is removed, and from then on the helper never goes back, whatever fails and however often it is started again. What is
-// left then is tidying: the old container goes, without its volumes, or a service gets its update settings back; the
-// older snapshots go, and last the helper's own container. The old image stays (D-38).
+// left then is tidying: a compose project's local tag moves to the new image (filetag.go), the old container goes,
+// without its volumes, or a service gets its update settings back; the older snapshots go, and last the helper's own
+// container. The old image stays (D-38).
 
 // tidyTries is how often each thing that is left is tried.
 const tidyTries = 5
@@ -57,7 +58,10 @@ func (r *run) finish(ctx context.Context, updated bool) error {
 		// the update settings the switch wrote.
 		var err error
 		if r.plan.Server.Service == nil {
-			err = r.removeOld(ctx)
+			// A compose project's tag first (D-25): a helper that is cut off here comes back to it.
+			if err = r.moveFileTag(ctx); err == nil {
+				err = r.removeOld(ctx)
+			}
 		} else {
 			err = r.settingsBack(ctx, true)
 		}
