@@ -236,6 +236,24 @@ func (s *serviceScene) options() Options {
 
 func (s *serviceScene) run(ctx context.Context) error { return Run(ctx, s.options()) }
 
+// restartDelay is how many polls of the helper swarm takes before it does what it does by itself: it starts a
+// replacement of a task that ended, and says of an update that it is completed.
+const restartDelay = 5
+
+// swarmActs has the swarm get on with what it does by itself while the helper polls, as a real one does with time: the
+// scenes that do not call it have a swarm that waits.
+func (s *serviceScene) swarmActs() {
+	polls, before := 0, s.each
+	s.each = func() {
+		if polls++; polls%restartDelay == 0 {
+			s.fake.StepService(svcName)
+		}
+		if before != nil {
+			before()
+		}
+	}
+}
+
 var errCut = errors.New("the helper is cut off here")
 
 // cut runs the helper on the host's boot until at says that it ends there, as a helper that is killed.
