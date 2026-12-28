@@ -533,6 +533,11 @@ func (s *scene) managerOfAService() *selfupdate.Service {
 	s.engine.NodeRows = []dockertest.FakeNode{{ID: "node-a", Hostname: "node-1", Role: "manager"}}
 	s.engine.Volumes = []dockertest.FakeVolume{{Name: "tierplan-data", Driver: "local"}}
 	s.fake.Reconfigure(s.engine)
+	return s.reader()
+}
+
+// reader is the server's own reader of the scene's install.
+func (s *scene) reader() *selfupdate.Service {
 	return selfupdate.New(selfupdate.Options{
 		SocketPath: s.socket, SelfID: selfID, DataDir: s.dir, RunningVersion: "v0.5.0",
 		Target:       s.releases.Target,
