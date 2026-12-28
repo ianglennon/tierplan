@@ -49,7 +49,7 @@ func TestServiceTaskFails(t *testing.T) {
 	image := func(outcome dockertest.ServiceImage) func(serviceSetup) {
 		return func(set serviceSetup) { set.options.Images[newPinned] = outcome }
 	}
-	other := dockertest.FakeServiceTask{ID: "other", ContainerID: strings.Repeat("9", 64), State: "running"}
+	other := dockertest.FakeServiceTask{ID: "other", Node: "node-a", ContainerID: strings.Repeat("9", 64), State: "running"}
 	for name, c := range map[string]struct {
 		alter func(serviceSetup)
 		// begin is called once the scene stands, and poll at every poll.
@@ -74,7 +74,7 @@ func TestServiceTaskFails(t *testing.T) {
 		"a second task": {
 			poll: func(s *serviceScene) {
 				if id := s.journal().NewContainerID; id != "" {
-					first := dockertest.FakeServiceTask{ID: "first", ContainerID: id, State: "running"}
+					first := dockertest.FakeServiceTask{ID: "first", Node: "node-a", ContainerID: id, State: "running"}
 					s.fake.SetServiceTasks(svcName, other, first)
 				}
 			},

@@ -102,6 +102,18 @@ type run struct {
 	plan selfupdatewire.Plan
 	// again says that the watch over the new server is one that was taken up again (takeUp).
 	again bool
+	// sight, set for a server that is a task of a service, is what the service's tasks say at one look of the watch over
+	// the container watched: whether swarm has made another since, and a verdict of their own. Nil for a container.
+	sight func(ctx context.Context, watched string) (newer bool, v *Verdict, err error)
+	// heldBoot is the boot the journal names when the host has started again since the helper was at work on a service,
+	// and empty otherwise. The journal goes on naming it until the watch is on a container of this boot, so that a
+	// helper that is cut off before then knows it too.
+	heldBoot string
+	// secrets are the values of the service's environment that no text kept may hold, taskError swarm's last word on
+	// a new task, masked, and swarmUpdate the state of the service's update that was last logged.
+	secrets     []string
+	taskError   string
+	swarmUpdate string
 	// unheard says that this run took up an update and has not heard from the engine yet (sign).
 	unheard atomic.Bool
 	// mu guards journal, which only record writes.
@@ -229,7 +241,7 @@ func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupd
 		r.Log.Warn("cannot write why the update failed into the journal", "error", err)
 	}
 	res := r.result(selfupdatewire.OutcomeFailed, step, reason)
-	res.ExitCode, res.NothingChanged = exitCode, nothingChanged
+	res.ExitCode, res.NothingChanged, res.TaskError = exitCode, nothingChanged, r.taskError
 	if _, err := r.Folder.WriteFirstResult(res); err != nil {
 		return fmt.Errorf("write the result of the failed update: %w", err)
 	}

@@ -109,19 +109,38 @@ func (r *run) Observe(ctx context.Context, id string) (*Verdict, error) {
 	}
 }
 
-// examine is one look at the new server.
+// examine is one look at the new server. A server that is a task of a service is looked at in two parts: what the
+// service's tasks say (sight), and then its container. In this order, so that a task that is seen to have been made
+// after this one finds its container ended.
 func (r *run) examine(ctx context.Context, id string, w *watch) (passed bool, v *Verdict, err error) {
-	var in container.InspectResponse
-	err = r.wait(ctx, callTimeout, func(ctx context.Context) (err error) {
-		in, err = r.Engine.ContainerInspectFull(ctx, id)
-		return err
-	})
+	var (
+		in    container.InspectResponse
+		newer bool
+		seen  *Verdict
+	)
+	if r.sight != nil {
+		newer, seen, err = r.sight(ctx, id)
+	}
+	// gone says that a service's container is not there, which is an answer.
+	gone := false
+	if err == nil && seen == nil {
+		err = r.once(ctx, func(ctx context.Context) (err error) {
+			in, err = r.Engine.ContainerInspectFull(ctx, id)
+			return err
+		})
+		if dockerx.IsNotFound(err) {
+			if r.sight == nil {
+				return false, &Verdict{Reason: selfupdatewire.ReasonStateChanged, Cause: errors.New("the new container is gone")}, ctx.Err()
+			}
+			gone, err = true, nil
+		}
+	}
 	now := r.now()
 	switch {
 	case ctx.Err() != nil:
 		return false, nil, ctx.Err()
-	case dockerx.IsNotFound(err):
-		return false, &Verdict{Reason: selfupdatewire.ReasonStateChanged, Cause: errors.New("the new container is gone")}, nil
+	case errors.Is(err, errEnded):
+		return false, nil, err
 	case err != nil:
 		if !w.away {
 			w.away = true
@@ -140,6 +159,21 @@ func (r *run) examine(ctx context.Context, id string, w *watch) (passed bool, v 
 	}
 	w.seen = now
 
+	switch {
+	case seen != nil:
+		return false, seen, nil
+	case !gone:
+	case newer:
+		return false, &Verdict{Reason: selfupdatewire.ReasonRestarted, Cause: errors.New("the new server's task was replaced")}, nil
+	case now.Before(w.deadline) || now.Before(w.soakEnd):
+		// Swarm may still make another task.
+		return false, nil, nil
+	case w.readyAt.IsZero():
+		return false, &Verdict{Reason: selfupdatewire.ReasonStartFailed, Cause: errors.New("the new container is gone")}, nil
+	default:
+		return false, &Verdict{Reason: selfupdatewire.ReasonExited, Cause: errors.New("the new container is gone")}, nil
+	}
+
 	if w.startedAt == "" && in.State != nil {
 		w.startedAt = in.State.StartedAt
 		at, _ := time.Parse(time.RFC3339Nano, w.startedAt)
@@ -149,6 +183,10 @@ func (r *run) examine(ctx context.Context, id string, w *watch) (passed bool, v 
 	}
 	if v := fault(in, w.startedAt); v != nil {
 		return false, v, nil
+	}
+	// A second task of the new version is a restart, also while the first container runs (D-16).
+	if newer {
+		return false, &Verdict{Reason: selfupdatewire.ReasonRestarted, Cause: errors.New("swarm made a second task of the new version")}, nil
 	}
 
 	if w.readyAt.IsZero() {

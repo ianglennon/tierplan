@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -170,7 +171,7 @@ func (r *run) record(set func(*selfupdatewire.Journal)) error {
 	if !there || plan.UpdateID != r.plan.UpdateID {
 		return nil
 	}
-	r.journal.UpdateID, r.journal.BeatAt, r.journal.BootID = r.plan.UpdateID, r.now(), r.BootID
+	r.journal.UpdateID, r.journal.BeatAt, r.journal.BootID = r.plan.UpdateID, r.now(), cmp.Or(r.heldBoot, r.BootID)
 	if err := r.Folder.WriteJournal(r.journal); err != nil {
 		return err
 	}

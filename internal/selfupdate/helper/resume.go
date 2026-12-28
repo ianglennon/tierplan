@@ -87,6 +87,9 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 		r.unheard.Store(journal.Step != "")
 		if journal.BootID != "" && journal.BootID != r.BootID {
 			r.Log.Info("the host has started again since the helper was last at work")
+			if r.plan.Server.Service != nil {
+				r.heldBoot = journal.BootID
+			}
 		}
 	}
 	ended, err := r.Folder.EndedByOther(r.plan.UpdateID)

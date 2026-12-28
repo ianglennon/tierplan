@@ -8,11 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
-	"github.com/moby/moby/api/types/container"
-
-	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -58,19 +54,23 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 			return err
 		}
 	}
-	id, err := r.newTask(ctx)
+	r.sight = r.sightTask
+	id, verdict, err := r.newTask(ctx)
 	if err != nil {
 		return r.fail(ctx, selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, nil, false, err)
 	}
-	if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
-		r.Log.Warn("cannot write the new server's container into the journal", "error", err)
-	}
-	verdict, err := r.Observe(ctx, id)
-	if err != nil {
-		return err
+	if verdict == nil {
+		// The watch is of this container now, on this boot of the host.
+		r.heldBoot = ""
+		if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
+			r.Log.Warn("cannot write the new server's container into the journal", "error", err)
+		}
+		if verdict, err = r.Observe(ctx, id); err != nil {
+			return err
+		}
 	}
 	if verdict != nil {
-		return r.fail(ctx, selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, verdict.ExitCode, false, verdict.Cause)
+		return r.fail(ctx, selfupdatewire.StepObserving, verdict.Reason, verdict.ExitCode, false, verdict.Cause)
 	}
 	return r.makeFinal(ctx)
 }
@@ -79,83 +79,23 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 // is the one function of the helper that writes a service (D-35). A spec that patch leaves as it was is not sent. sent
 // says that the write went out, so that the service may have been changed.
 func (r *run) writeSpec(ctx context.Context, patch func(json.RawMessage) (json.RawMessage, error)) (sent bool, err error) {
-	id := r.plan.Server.Service.ID
-	var raw []byte
-	var gone error
-	err = r.asked(ctx, func(ctx context.Context) (err error) {
-		_, raw, err = r.Engine.ServiceInspect(ctx, id)
-		// That there is no such service is an answer.
-		if errors.Is(err, dockerx.ErrServiceNotFound) {
-			gone, err = err, nil
-		}
-		return err
-	})
-	if err = errors.Join(err, gone); err != nil {
-		return false, fmt.Errorf("read the service: %w", err)
-	}
-	var doc struct {
-		Version struct{ Index uint64 }
-		Spec    json.RawMessage
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return false, fmt.Errorf("read the service: %w", err)
-	}
-	want, err := patch(doc.Spec)
+	now, err := r.readService(ctx, r.asked)
 	if err != nil {
 		return false, err
 	}
-	if svcspec.Same(want, doc.Spec) {
+	want, err := patch(now.spec)
+	if err != nil {
+		return false, err
+	}
+	if svcspec.Same(want, now.spec) {
 		return false, nil
 	}
 	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
 		sent = true
-		return r.Engine.ServiceSpecUpdate(ctx, id, doc.Version.Index, want)
+		return r.Engine.ServiceSpecUpdate(ctx, r.plan.Server.Service.ID, now.version, want)
 	})
 	if err != nil {
 		return sent, fmt.Errorf("update the service: %w", err)
 	}
 	return sent, nil
-}
-
-// newTask waits until the service has a task on this node that runs the new image and whose container was started, and
-// returns that container. It waits as long as the new server may take to be ready.
-func (r *run) newTask(ctx context.Context) (string, error) {
-	svc := r.plan.Server.Service
-	filter := dockerx.TaskFilter{ServiceIDs: []string{svc.ID}, NodeIDs: []string{svc.NodeID}}
-	for deadline := r.now().Add(time.Duration(r.plan.ReadyLimitSeconds) * time.Second); ; {
-		if ended, err := r.Folder.EndedByOther(r.plan.UpdateID); err == nil && ended {
-			return "", errEnded
-		}
-		var rows []dockerx.TaskRow
-		if err := r.asked(ctx, func(ctx context.Context) (err error) {
-			rows, err = r.Engine.Tasks(ctx, filter)
-			return err
-		}); err != nil {
-			return "", fmt.Errorf("read the tasks of the service: %w", err)
-		}
-		// The newest comes first: it is the one that swarm made last.
-		for _, t := range rows {
-			if t.Image != r.plan.To.Image || t.ContainerID == "" {
-				continue
-			}
-			// A task has a container before the engine has started it, which is no fault of the new server.
-			switch in, err := r.read(ctx, t.ContainerID); {
-			case dockerx.IsNotFound(err):
-			case err != nil:
-				return "", fmt.Errorf("read the new task's container: %w", err)
-			case in.State != nil && in.State.Status != container.StateCreated:
-				return t.ContainerID, nil
-			}
-			break
-		}
-		if !r.now().Before(deadline) {
-			return "", errors.New("swarm started no task with the new image on this node in time")
-		}
-		if r.sinceBeat() >= r.Timing.BeatEvery {
-			r.beat()
-		}
-		if err := r.pause(ctx); err != nil {
-			return "", err
-		}
-	}
 }
