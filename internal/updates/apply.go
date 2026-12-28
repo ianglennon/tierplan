@@ -119,6 +119,8 @@ const (
 	// NotUpdatableAmbiguousName: two or more nodes of the environment hold a container of that name, so the name does not say which
 	// one is meant. Nothing is written until one of them is renamed (WR-07).
 	NotUpdatableAmbiguousName = "ambiguous_name"
+	// NotUpdatableOwn: it is TierPlan's own service, or a stack TierPlan runs in.
+	NotUpdatableOwn = "own_service"
 )
 
 // digestGrammar is a digest as the image reference grammar writes one. Nothing else is ever put in a reference.
