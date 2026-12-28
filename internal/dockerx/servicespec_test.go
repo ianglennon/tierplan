@@ -111,11 +111,11 @@ func TestServiceSpecUpdateSends(t *testing.T) {
 	}
 }
 
-// secretValue stands for a value of the spec's environment, which no error may hold.
-const secretValue = "canary-4f1c9a7e2b"
+// envCanary stands for a value of the spec's environment, which no error may hold.
+const envCanary = "canary-4f1c9a7e2b"
 
-// secretSpec is a spec with the canary in its environment.
-var secretSpec = json.RawMessage(`{"Name":"tierplan_tierplan","TaskTemplate":{"ContainerSpec":{"Image":"x","Env":["TIERPLAN_SECRET=` + secretValue + `"]}}}`)
+// canarySpec is a spec with the canary in its environment.
+var canarySpec = json.RawMessage(`{"Name":"tierplan_tierplan","TaskTemplate":{"ContainerSpec":{"Image":"x","Env":["TIERPLAN_SECRET=` + envCanary + `"]}}}`)
 
 // Each answer to the raw write of a service means one thing, which the caller tells apart without reading text (D-05,
 // D-50, D-56). The messages are those of the spike record of the phase's research.
@@ -172,7 +172,7 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, writes := specEngine(t, tc.status, tc.message)
-			err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+			err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, canarySpec)
 			if err == nil {
 				t.Fatalf("status %d: no error", tc.status)
 			}
@@ -186,7 +186,7 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 					t.Errorf("status %d: the error %v has the meaning %d that it must not have", tc.status, err, i)
 				}
 			}
-			if text := err.Error(); !strings.Contains(text, "svc1") || strings.Contains(text, secretValue) {
+			if text := err.Error(); !strings.Contains(text, "svc1") || strings.Contains(text, envCanary) {
 				t.Errorf("status %d: the error %q does not name the service or holds the canary", tc.status, text)
 			}
 			if n := len(writes()); n != 1 {
@@ -198,7 +198,7 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 	// The message is cut, and nothing in it can move a terminal or start a line of a log.
 	t.Run("a long message with control characters", func(t *testing.T) {
 		c, _ := specEngine(t, http.StatusBadRequest, "bad \x1b[31m\r\nspec "+strings.Repeat("y", 1000))
-		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, canarySpec)
 		if err == nil {
 			t.Fatal("no error")
 		}
@@ -227,8 +227,8 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 		}))
 		t.Cleanup(srv.Close)
 		c := newClient(t, dockertest.TCPTransport{Addr: srv.Listener.Addr().String()})
-		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
-		if !cerrdefs.IsPermissionDenied(err) || strings.Contains(err.Error(), secretValue) {
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, canarySpec)
+		if !cerrdefs.IsPermissionDenied(err) || strings.Contains(err.Error(), envCanary) {
 			t.Errorf("err = %v, want a refusal that does not quote the page", err)
 		}
 	})
@@ -241,8 +241,8 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 		if _, err := c.Probe(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
-		if !dockerx.IsUnreachable(err) || strings.Contains(err.Error(), secretValue) {
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, canarySpec)
+		if !dockerx.IsUnreachable(err) || strings.Contains(err.Error(), envCanary) {
 			t.Errorf("err = %v, want the engine away", err)
 		}
 	})
@@ -250,7 +250,7 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 		f := dockertest.NewFake(t, dockertest.FakeConfig{})
 		c := newClient(t, f)
 		f.Stop()
-		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, secretSpec)
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, canarySpec)
 		if !dockerx.IsUnreachable(err) {
 			t.Errorf("err = %v, want the engine away", err)
 		}
@@ -260,7 +260,7 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 		// wall-clock: the deadline passed decades ago, so the context has ended before the call and nothing waits
 		ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 		defer cancel()
-		err := c.ServiceSpecUpdate(ctx, "svc1", 12, secretSpec)
+		err := c.ServiceSpecUpdate(ctx, "svc1", 12, canarySpec)
 		if !errors.Is(err, context.DeadlineExceeded) || len(writes()) != 0 {
 			t.Errorf("err = %v after %d writes, want the context's error and none", err, len(writes()))
 		}
