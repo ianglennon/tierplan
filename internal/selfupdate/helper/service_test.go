@@ -397,8 +397,8 @@ func TestServiceStaleVersion(t *testing.T) {
 		s := newServiceScene(t, nil)
 		moves(s, 1)
 		s.updated()
-		if n := s.helperWrites(); n != 2 {
-			t.Errorf("%d writes, want the refused one and the one that went through", n)
+		if n := s.helperWrites(); n != 3 {
+			t.Errorf("%d writes, want the refused one, the one that went through and the settings", n)
 		}
 	})
 	t.Run("without end", func(t *testing.T) {
@@ -420,8 +420,9 @@ func TestServiceWriteLost(t *testing.T) {
 		fault  dockertest.Fault
 		writes int
 	}{
-		"the answer":  {dockertest.FaultAfter, 1},
-		"the request": {dockertest.FaultBefore, 2},
+		// One more than the switch needed: the owner's update settings, after the result.
+		"the answer":  {dockertest.FaultAfter, 2},
+		"the request": {dockertest.FaultBefore, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var lost atomic.Bool

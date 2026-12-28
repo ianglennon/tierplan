@@ -361,3 +361,38 @@ func TestFinishAfterTheUpdateWasEnded(t *testing.T) {
 		})
 	}
 }
+
+// A service has no old container for the helper to remove: swarm removes that of the old task. The rest is tidied as
+// after the update of a plain container.
+func TestServiceFinish(t *testing.T) {
+	s := newServiceScene(t, nil)
+	dir := filepath.Join(s.dataDir(), selfupdatewire.BackupsDir)
+	var older []string
+	for i := range 4 {
+		older = append(older, backup.PreUpdateName("v0.4."+string(rune('0'+i)), sceneStart.Add(time.Duration(i-5)*time.Hour)))
+	}
+	for _, name := range append(slices.Clone(older), otherFiles...) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.updated()
+
+	var removals []string
+	for _, w := range s.writes() {
+		if strings.HasPrefix(w, "DELETE ") {
+			removals = append(removals, w)
+		}
+	}
+	if !slices.Equal(removals, []string{removeOwn}) {
+		t.Errorf("removals %q, want only the helper's own", removals)
+	}
+	if w := s.writes(); w[len(w)-1] != removeOwn {
+		t.Errorf("the helper is not removed last: %q", last(w))
+	}
+	want := append([]string{older[2], older[3], filepath.Base(s.plan.Snapshot)}, otherFiles...)
+	slices.Sort(want)
+	if got := s.backups(); !slices.Equal(got, want) {
+		t.Errorf("backups %q, want %q", got, want)
+	}
+}

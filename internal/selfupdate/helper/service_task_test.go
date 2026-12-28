@@ -31,7 +31,8 @@ func TestServiceTaskGood(t *testing.T) {
 	if got := s.journal().NewContainerID; got != made[0] {
 		t.Errorf("the journal names the container %q, want the new task's %q", got, made[0])
 	}
-	if n := len(s.fake.ServiceUpdates()); n != 1 {
+	// The switch and, after the result, the owner's update settings.
+	if n := len(s.fake.ServiceUpdates()); n != 2 {
 		t.Errorf("%d updates of the service", n)
 	}
 	if got := s.elapsed(sceneStart); got < Soak || got > Soak+10*time.Second {
