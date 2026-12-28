@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -34,6 +36,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/internal/vault"
@@ -576,6 +579,59 @@ func TestStartOrder(t *testing.T) {
 	}
 	if got := s.files(); len(got) != 0 {
 		t.Errorf("files before the closing: %v", got)
+	}
+}
+
+// The plan of a server that is a task of a service says what the switch changes of the service's spec, what the data is
+// on, and a fingerprint of the rest of the spec, which holds no value of it (D-06).
+func TestStartRecordsTheFingerprint(t *testing.T) {
+	s := newScene(t)
+	const pinned = oldImageName + "@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	replicas := uint64(1)
+	spec := swarm.ServiceSpec{
+		Annotations:  swarm.Annotations{Name: "tp_tp"},
+		TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: pinned, Env: []string{"TIERPLAN_CANARY=canary-value"}}},
+		Mode:         swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
+		UpdateConfig: &swarm.UpdateConfig{Parallelism: 2, FailureAction: "rollback", Order: "start-first"},
+	}
+	s.engine.SwarmState, s.engine.SwarmControl, s.engine.SwarmNodeID = "active", true, "node-a"
+	s.engine.ServiceRows = []dockertest.FakeService{{ID: "svc1", Name: "tp_tp", Spec: &spec}}
+	s.engine.Containers[0].Inspect.Document.Config.Labels = map[string]string{"com.docker.swarm.service.id": "svc1"}
+	s.fake.Reconfigure(s.engine)
+
+	plan, err := s.driver().readServer(context.Background(), selfupdate.SwarmStack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := plan.Server.Service
+	if got == nil {
+		t.Fatal("the plan has no service")
+	}
+
+	cli, err := s.driver().dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cli.Close() }()
+	_, raw, err := cli.ServiceInspect(context.Background(), "svc1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Spec json.RawMessage }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := svcspec.Fingerprint(doc.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := selfupdatewire.Service{
+		ID: "svc1", Name: "tp_tp", NodeID: "node-a", Image: pinned, Replicas: 1, DataSource: "tierplan-data",
+		UpdateSettings: &selfupdatewire.UpdateSettings{Parallelism: 2, FailureAction: "rollback", Order: "start-first"},
+		Fingerprint:    fingerprint,
+	}
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("service %+v, settings %+v, want %+v, settings %+v", *got, got.UpdateSettings, want, want.UpdateSettings)
 	}
 }
 

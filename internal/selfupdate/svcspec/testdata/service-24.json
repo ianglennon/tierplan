@@ -1,0 +1,185 @@
+{
+  "ID": "7xbw37l2bf4thc39zzhfgym3c",
+  "Version": {
+    "Index": 17
+  },
+  "CreatedAt": "2026-12-28T17:15:04.482231542Z",
+  "UpdatedAt": "2026-12-28T17:15:04.493398889Z",
+  "Spec": {
+    "Name": "tierplan_tierplan",
+    "Labels": {
+      "com.docker.stack.image": "ghcr.io/ianglennon/tierplan:0.5.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+      "com.docker.stack.namespace": "tierplan",
+      "com.example.service": "service-label-value"
+    },
+    "TaskTemplate": {
+      "ContainerSpec": {
+        "Image": "ghcr.io/ianglennon/tierplan:0.5.0@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "Labels": {
+          "com.docker.stack.namespace": "tierplan",
+          "com.example.container": "container-label-value"
+        },
+        "Args": [
+          "serve",
+          "--example-flag=spec-arg-value"
+        ],
+        "Env": [
+          "EMPTY_ONE=",
+          "TIERPLAN_NOTE=a<b&c>d",
+          "TIERPLAN_PUBLIC_URL=https://tierplan.example"
+        ],
+        "User": "1000:999",
+        "Privileges": {
+          "CredentialSpec": null,
+          "SELinuxContext": null
+        },
+        "Mounts": [
+          {
+            "Type": "volume",
+            "Source": "tierplan_tierplan-data",
+            "Target": "/data",
+            "VolumeOptions": {
+              "Labels": {
+                "com.docker.stack.namespace": "tierplan"
+              },
+              "DriverConfig": {
+                "Options": {
+                  "device": "/srv/tierplan-data",
+                  "o": "bind",
+                  "type": "none"
+                }
+              }
+            }
+          },
+          {
+            "Type": "bind",
+            "Source": "/var/run/docker.sock",
+            "Target": "/var/run/docker.sock"
+          }
+        ],
+        "StopGracePeriod": 30000000000,
+        "Healthcheck": {
+          "Test": [
+            "CMD",
+            "tierplan",
+            "healthcheck"
+          ],
+          "Interval": 10000000000,
+          "StartPeriod": 2100000000000
+        },
+        "Secrets": [
+          {
+            "File": {
+              "Name": "key",
+              "UID": "0",
+              "GID": "0",
+              "Mode": 292
+            },
+            "SecretID": "zham9uu9lr7pnge9iuhyw42ep",
+            "SecretName": "tierplan_key"
+          }
+        ],
+        "Configs": [
+          {
+            "File": {
+              "Name": "/ca.pem",
+              "UID": "0",
+              "GID": "0",
+              "Mode": 292
+            },
+            "ConfigID": "hj438ors9yrdls5enutw6nlvx",
+            "ConfigName": "tierplan_ca"
+          }
+        ],
+        "Isolation": "default"
+      },
+      "Resources": {
+        "Limits": {
+          "NanoCPUs": 2000000000,
+          "MemoryBytes": 9007199254740992
+        },
+        "Reservations": {
+          "MemoryBytes": 67108864
+        }
+      },
+      "RestartPolicy": {
+        "Condition": "any",
+        "Delay": 5000000000,
+        "MaxAttempts": 0
+      },
+      "Placement": {
+        "Constraints": [
+          "node.role == manager"
+        ]
+      },
+      "Networks": [
+        {
+          "Target": "tgfdre5jvji85at7sjcst4sf6",
+          "Aliases": [
+            "server",
+            "tierplan"
+          ]
+        }
+      ],
+      "LogDriver": {
+        "Name": "json-file",
+        "Options": {
+          "max-size": "10m"
+        }
+      },
+      "ForceUpdate": 0,
+      "Runtime": "container"
+    },
+    "Mode": {
+      "Replicated": {
+        "Replicas": 1
+      }
+    },
+    "UpdateConfig": {
+      "Parallelism": 2,
+      "Delay": 7000000000,
+      "FailureAction": "rollback",
+      "Monitor": 45000000000,
+      "MaxFailureRatio": 0.25,
+      "Order": "start-first"
+    },
+    "EndpointSpec": {
+      "Mode": "vip",
+      "Ports": [
+        {
+          "Protocol": "tcp",
+          "TargetPort": 7480,
+          "PublishedPort": 7480,
+          "PublishMode": "host"
+        }
+      ]
+    }
+  },
+  "Endpoint": {
+    "Spec": {
+      "Mode": "vip",
+      "Ports": [
+        {
+          "Protocol": "tcp",
+          "TargetPort": 7480,
+          "PublishedPort": 7480,
+          "PublishMode": "host"
+        }
+      ]
+    },
+    "Ports": [
+      {
+        "Protocol": "tcp",
+        "TargetPort": 7480,
+        "PublishedPort": 7480,
+        "PublishMode": "host"
+      }
+    ],
+    "VirtualIPs": [
+      {
+        "NetworkID": "tgfdre5jvji85at7sjcst4sf6",
+        "Addr": "10.0.1.2/24"
+      }
+    ]
+  }
+}
