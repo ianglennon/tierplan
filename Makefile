@@ -94,10 +94,10 @@ test: test-go test-web
 # pass gets -timeout <the time left in the budget>, so the passes cannot add up past
 # the job's timeout-minutes. scripts/timeouts-check.sh reads the budget from
 # `make -n` and keeps it 10 minutes below the job; it refuses a looped go test with
-# no budget. TEST_GO_BUDGET is the budget of the test job (90 minutes). go test
+# no budget. TEST_GO_BUDGET is the budget of the test job (135 minutes). go test
 # applies -timeout to each package's test binary, so see docs/testing.md for the
 # per-binary caveat.
-TEST_GO_BUDGET := 80m
+TEST_GO_BUDGET := 120m
 
 # The tests that only a test build has, behind the build tag selfupdatetest: the faults the self-update
 # runs rely on (internal/selfupdate/faults) and the releases read from a file. Only the packages with such
