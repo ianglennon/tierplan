@@ -89,7 +89,7 @@ func (c *Client) Tasks(ctx context.Context, f TaskFilter) ([]TaskRow, error) {
 	}
 	res, err := c.cur().TaskList(ctx, client.TaskListOptions{Filters: filters})
 	if err != nil {
-		return nil, fmt.Errorf("list swarm tasks on %s: %w", c.t.Describe(), err)
+		return nil, fmt.Errorf("list swarm tasks on %s: %w", c.t.Describe(), ofCluster(err))
 	}
 	rows := make([]TaskRow, 0, len(res.Items))
 	for _, t := range res.Items {
