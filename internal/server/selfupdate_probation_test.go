@@ -277,7 +277,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	check(t, f.WriteResult(res))
 	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"updated","nothingChanged":false,"dataRestored":false,"reason":"",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
-		"exitCode":null,"hasLog":false}}`)
+		"exitCode":null,"hasLog":false,"service":false,"snapshot":"","settingsNotRestored":false}}`)
 
 	code := 137
 	res.Outcome, res.Reason, res.DataRestored, res.ExitCode = selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited, true, &code
@@ -285,7 +285,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	check(t, f.WriteFailedLog([]byte("canary-52-log-line\n")))
 	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"rolled_back","nothingChanged":false,"dataRestored":true,"reason":"exited",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
-		"exitCode":137,"hasLog":true}}`)
+		"exitCode":137,"hasLog":true,"service":false,"snapshot":"","settingsNotRestored":false}}`)
 	if _, _, body := installGet(t, ts, selfUpdatePath, admin, ""); strings.Contains(string(body), "canary-52-log-line") {
 		t.Errorf("the state holds log text: %s", body)
 	}
@@ -296,7 +296,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	check(t, f.WriteFailedLog(nil))
 	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"failed","nothingChanged":true,"dataRestored":false,"reason":"unknown",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
-		"exitCode":null,"hasLog":false}}`)
+		"exitCode":null,"hasLog":false,"service":false,"snapshot":"","settingsNotRestored":false}}`)
 
 	// What cannot be read is never "no update".
 	for _, broken := range []string{`{`, `{"v":2}`} {

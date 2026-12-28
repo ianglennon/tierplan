@@ -642,6 +642,7 @@ func TestSelfUpdateLast(t *testing.T) {
 		for k, v := range map[string]any{
 			"updateId": probationID, "from": "v0.5.0", "to": "v0.5.1",
 			"startedAt": "2027-01-02T10:00:00Z", "finishedAt": "2027-01-02T10:02:00Z", "hasLog": false,
+			"service": false, "snapshot": "", "settingsNotRestored": false,
 		} {
 			c.want[k] = v
 		}
