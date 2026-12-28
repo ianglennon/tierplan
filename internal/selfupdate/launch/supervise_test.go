@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -812,5 +814,175 @@ func TestEndLostGivesThePolicyBack(t *testing.T) {
 		if want := `"command":"docker update --restart=on-failure:3 ` + oldID + `"`; !strings.Contains(s.logs.String(), want) {
 			t.Errorf("the log does not hold %s: %s", want, s.logs)
 		}
+	})
+}
+
+const (
+	serviceID   = "svc1abcdefghijklmnopqrstu"
+	serviceName = "tp_tierplan"
+)
+
+// taskContainerID is the container of the task that waits, which the plan does not know: swarm made it after the plan
+// was written.
+var taskContainerID = strings.Repeat("7a", 32)
+
+// ofAService makes the plan one of a service: the server it names is the task that ran when the plan was written.
+func ofAService(p *selfupdatewire.Plan) {
+	p.Server.Name = serviceName + ".1.q8r4k2m6n0p1"
+	p.Server.Service = &selfupdatewire.Service{
+		ID: serviceID, Name: serviceName, NodeID: "node-a", Image: "registry.example/tierplan:0.5.0", Replicas: 1, DataSource: "data",
+	}
+}
+
+// swarmWith is the engine of a manager whose TierPlan service stands at image with replicas.
+func swarmWith(image string, replicas uint64) func(*dockertest.FakeConfig) {
+	return func(cfg *dockertest.FakeConfig) {
+		cfg.SwarmState, cfg.SwarmControl, cfg.SwarmNodeID = "active", true, "node-a"
+		cfg.ServiceRows = []dockertest.FakeService{{ID: serviceID, Name: serviceName, Version: 5, Spec: &swarm.ServiceSpec{
+			Annotations: swarm.Annotations{Name: serviceName},
+			TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{
+				Image: image, Env: []string{"TIERPLAN_ENCRYPTION_KEY=canary-of-the-service"},
+			}},
+			Mode: swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
+		}}}
+	}
+}
+
+// newServiceSuper is newSuperScene for a server that is a task with an ID the plan does not know.
+func newServiceSuper(t *testing.T, change func(*dockertest.FakeConfig), containers ...dockertest.FakeContainer) *superScene {
+	t.Helper()
+	s := newSuperScene(t, change, containers...)
+	ofAService(&s.plan)
+	s.self.ID = taskContainerID
+	if err := s.folder.WritePlan(s.plan); err != nil {
+		t.Fatal(err)
+	}
+	s.sup = s.supervisor()
+	return s
+}
+
+// The helper of a service's update is looked after as that of a container's: it is no task of the service, and it is
+// made from the old image with the mounts of the container that asks (D-15).
+func TestSuperviseService(t *testing.T) {
+	t.Parallel()
+	t.Run("one that stands", func(t *testing.T) {
+		s := newServiceSuper(t, swarmWith("registry.example/tierplan:0.5.1", 1), helperIn("exited"))
+		s.check()
+		s.wantWrites(startHelper)
+	})
+	t.Run("a missing one", func(t *testing.T) {
+		s := newServiceSuper(t, swarmWith("registry.example/tierplan:0.5.1", 1))
+		s.check()
+		creates := s.fake.ContainerCreates()
+		if len(creates) != 1 || creates[0].Name != helperName || creates[0].Config.Image != oldImageID {
+			t.Fatalf("the creates are %+v, want the helper from the old image", creates)
+		}
+		if got, want := creates[0].HostConfig.Binds, s.self.HostConfig.Binds; !slices.Equal(got, want) {
+			t.Errorf("the helper's binds are %q, want those of the task that asks, %q", got, want)
+		}
+		s.wantWrites("POST /containers/create?name="+helperName, "POST /containers/"+creates[0].ID+"/start")
+	})
+	t.Run("a silent one", func(t *testing.T) {
+		s := newServiceSuper(t, swarmWith("registry.example/tierplan:0.5.1", 0), helperIn("running"))
+		s.journal(selfupdatewire.StepStopped, "", created)
+		s.check()
+		for range looksToRestart {
+			s.look()
+		}
+		s.wantWrites(restartHelper)
+	})
+}
+
+// What a lost helper left of a service's update is told by the service and its newest task, not by two containers
+// (D-07, D-15).
+func TestEndLostOfAService(t *testing.T) {
+	t.Parallel()
+	const newImage = "registry.example/tierplan:0.5.1@sha256:" + "2222222222222222222222222222222222222222222222222222222222222222"
+	// The helper stands and cannot be started.
+	stuck := func(image string) func(*dockertest.FakeConfig) {
+		return func(cfg *dockertest.FakeConfig) {
+			swarmWith(image, 1)(cfg)
+			cfg.WriteFault = func(_, path string) dockertest.Fault {
+				if strings.HasSuffix(path, "/start") {
+					return dockertest.FaultStatus(500)
+				}
+				return dockertest.FaultNone
+			}
+		}
+	}
+	lost := func(t *testing.T, change func(*superScene)) (*superScene, map[string]any) {
+		t.Helper()
+		s := newServiceSuper(t, stuck(newImage), helperIn("exited"))
+		s.fake.SetServiceTasks(serviceName,
+			dockertest.FakeServiceTask{ID: "task-new", State: "failed", ContainerID: newID, Node: "node-a", Err: "canary-of-the-task"},
+			dockertest.FakeServiceTask{ID: "task-old", State: "shutdown", ContainerID: oldID, Node: "node-a"},
+		)
+		s.journal(selfupdatewire.StepStarted, newID, created)
+		_ = s.sup.Check(testsupport.Context(t))
+		if change != nil {
+			change(s)
+		}
+		res := endLost(t, s)
+		if res.Outcome != selfupdatewire.OutcomeFailed || res.By != selfupdatewire.PartyServer || !res.Service {
+			t.Errorf("the result is %+v, want failed by the server, of a service", res)
+		}
+		found := s.logs.entries(t, "the update helper is lost: the update ended and nothing was put back")
+		if len(found) != 1 {
+			t.Fatalf("%d entries of the lost helper: %s", len(found), s.logs)
+		}
+		e := found[0]
+		if e["update"] != updateID || e["step"] != string(selfupdatewire.StepStarted) || e["snapshot"] != "backups/"+s.plan.Snapshot {
+			t.Errorf("update %v, step %v, snapshot %v", e["update"], e["step"], e["snapshot"])
+		}
+		if got, _ := e["guide"].(string); !strings.Contains(got, "If a one-click update does not finish") {
+			t.Errorf("the guide is %q", got)
+		}
+		for _, key := range []string{"old_container", "new_container"} {
+			if _, there := e[key]; there {
+				t.Errorf("the entry of a service holds %s: %v", key, e[key])
+			}
+		}
+		// No container of a service is renamed, so no name with the update's ID but the helper's is one to look for.
+		logs := strings.ReplaceAll(s.logs.String(), helperName, "")
+		for _, marked := range []string{"-" + updateID, s.plan.Server.Name} {
+			if strings.Contains(logs, marked) {
+				t.Errorf("the log names %q: %s", marked, s.logs)
+			}
+		}
+		if strings.Contains(s.logs.String(), "canary") {
+			t.Errorf("the log holds a value of the service or swarm's text on the task: %s", s.logs)
+		}
+		return s, e
+	}
+	group := func(t *testing.T, e map[string]any, key string, want map[string]any) {
+		t.Helper()
+		if !reflect.DeepEqual(e[key], want) {
+			t.Errorf("%s is %v, want %v", key, e[key], want)
+		}
+	}
+	helperStands := map[string]any{"id": helperID, "name": helperName, "state": "stopped"}
+
+	t.Run("what swarm shows", func(t *testing.T) {
+		_, e := lost(t, nil)
+		group(t, e, "service", map[string]any{"id": serviceID, "name": serviceName, "image": newImage, "replicas": float64(1)})
+		group(t, e, "newest_task", map[string]any{"id": "task-new", "state": "failed", "container": newID})
+		group(t, e, "helper_container", helperStands)
+	})
+	t.Run("a service without a task", func(t *testing.T) {
+		_, e := lost(t, func(s *superScene) { s.fake.SetServiceTasks(serviceName) })
+		group(t, e, "newest_task", map[string]any{"state": "none"})
+	})
+	t.Run("a service that is gone", func(t *testing.T) {
+		_, e := lost(t, func(s *superScene) {
+			s.plan.Server.Service.ID = "gone1abcdefghijklmnopqrst"
+		})
+		group(t, e, "service", map[string]any{"id": "gone1abcdefghijklmnopqrst", "name": serviceName, "state": "not there"})
+	})
+	t.Run("an engine that does not answer", func(t *testing.T) {
+		const unseen = "nobody looked: the engine did not answer"
+		_, e := lost(t, func(s *superScene) { s.fake.Stop() })
+		group(t, e, "service", map[string]any{"id": serviceID, "name": serviceName, "state": unseen})
+		group(t, e, "newest_task", map[string]any{"state": unseen})
+		group(t, e, "helper_container", map[string]any{"id": "", "name": helperName, "state": unseen})
 	})
 }
