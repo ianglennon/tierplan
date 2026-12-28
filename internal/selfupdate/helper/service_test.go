@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -73,9 +74,9 @@ func TestServiceForwardSpec(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			spec := []byte(strings.Replace(stackSpec, "UPDATE", update, 1))
-			got, err := forwardSpec(spec, image)
+			got, err := svcspec.Forward(spec, image)
 			if err != nil {
-				t.Fatalf("forwardSpec: %v", err)
+				t.Fatalf("Forward: %v", err)
 			}
 
 			want := specDoc(t, spec)
@@ -109,7 +110,7 @@ func TestServiceForwardSpec(t *testing.T) {
 		"no container spec": `{"Name": "x", "TaskTemplate": {}}`,
 		"not an object":     `[1]`,
 	} {
-		if _, err := forwardSpec([]byte(spec), image); err == nil {
+		if _, err := svcspec.Forward([]byte(spec), image); err == nil {
 			t.Errorf("%s: a spec was made of %q", name, spec)
 		}
 	}

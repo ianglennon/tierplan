@@ -4,7 +4,6 @@
 package helper
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +13,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
@@ -49,7 +49,7 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 			return err
 		}
 		sent, err := r.writeSpec(ctx, func(spec json.RawMessage) (json.RawMessage, error) {
-			return forwardSpec(spec, r.plan.To.Image)
+			return svcspec.Forward(spec, r.plan.To.Image)
 		})
 		if err != nil {
 			return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStateChanged, nil, !sent, err)
@@ -100,19 +100,11 @@ func (r *run) writeSpec(ctx context.Context, patch func(json.RawMessage) (json.R
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return false, fmt.Errorf("read the service: %w", err)
 	}
-	was, err := decodeSpec(doc.Spec)
-	if err != nil {
-		return false, err
-	}
-	before, err := encodeSpec(was)
-	if err != nil {
-		return false, err
-	}
 	want, err := patch(doc.Spec)
 	if err != nil {
 		return false, err
 	}
-	if bytes.Equal(want, before) {
+	if svcspec.Same(want, doc.Spec) {
 		return false, nil
 	}
 	err = r.change(ctx, callTimeout, func(ctx context.Context) error {
@@ -166,53 +158,4 @@ func (r *run) newTask(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-}
-
-// decodeSpec reads a service's spec with every field it has and every number as it is written.
-func decodeSpec(spec json.RawMessage) (map[string]any, error) {
-	dec := json.NewDecoder(bytes.NewReader(spec))
-	dec.UseNumber()
-	var out map[string]any
-	if err := dec.Decode(&out); err != nil {
-		return nil, fmt.Errorf("read the service's spec: %w", err)
-	}
-	if out == nil {
-		return nil, errors.New("the service has no spec")
-	}
-	return out, nil
-}
-
-// encodeSpec writes a spec, its strings as they are.
-func encodeSpec(spec map[string]any) (json.RawMessage, error) {
-	var out bytes.Buffer
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(spec); err != nil {
-		return nil, fmt.Errorf("write the service's spec: %w", err)
-	}
-	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
-}
-
-// forwardSpec is spec, the spec of a service as the engine answers it, changed for the switch to image: the image and
-// three update settings, and nothing else (D-09, D-11). Stop-first, so that the old server has gone before the new one
-// opens the database, one task at a time, and pause, so that swarm does not roll back on its own over a database that
-// has been migrated. It works on the raw JSON, so that no field this program does not know is lost.
-func forwardSpec(spec json.RawMessage, image string) (json.RawMessage, error) {
-	s, err := decodeSpec(spec)
-	if err != nil {
-		return nil, err
-	}
-	task, _ := s["TaskTemplate"].(map[string]any)
-	cs, ok := task["ContainerSpec"].(map[string]any)
-	if !ok {
-		return nil, errors.New("the service's spec names no container")
-	}
-	cs["Image"] = image
-	update, ok := s["UpdateConfig"].(map[string]any)
-	if !ok {
-		update = map[string]any{}
-		s["UpdateConfig"] = update
-	}
-	update["Order"], update["Parallelism"], update["FailureAction"] = "stop-first", json.Number("1"), "pause"
-	return encodeSpec(s)
 }

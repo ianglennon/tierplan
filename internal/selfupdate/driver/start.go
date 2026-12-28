@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/helper"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -273,7 +274,7 @@ func (d *Driver) readServer(ctx context.Context, shape selfupdate.Shape) (selfup
 const serviceIDLabel = "com.docker.swarm.service.id"
 
 // readService is what the plan says of the swarm service whose task the server's container self is. Of the service's
-// spec it takes the image, the update settings, the replica count and the name, and no value besides.
+// spec it takes the image, the update settings, the replica count, the name and the fingerprint, and no value besides.
 func readService(ctx context.Context, cli *dockerx.Client, self container.InspectResponse, dataDir string) (*selfupdatewire.Service, error) {
 	id := self.Config.Labels[serviceIDLabel]
 	if id == "" {
@@ -283,16 +284,18 @@ func readService(ctx context.Context, cli *dockerx.Client, self container.Inspec
 	if err != nil {
 		return nil, err
 	}
-	var doc struct {
-		Spec struct {
-			UpdateConfig *struct {
-				Parallelism          uint64
-				FailureAction, Order string
-			}
-		}
-	}
+	// Of the spec the plan gets the update settings and a fingerprint, which is made of no value of it (D-06).
+	var doc struct{ Spec json.RawMessage }
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("read the service's update settings: %w", err)
+		return nil, fmt.Errorf("read the service: %w", err)
+	}
+	settings, err := svcspec.Settings(doc.Spec)
+	if err != nil {
+		return nil, err
+	}
+	fingerprint, err := svcspec.Fingerprint(doc.Spec)
+	if err != nil {
+		return nil, fmt.Errorf("make the fingerprint of the service's spec: %w", err)
 	}
 	host, err := cli.SelfHost(ctx)
 	if err != nil {
@@ -306,13 +309,10 @@ func readService(ctx context.Context, cli *dockerx.Client, self container.Inspec
 	if source == "" {
 		source = data.Source
 	}
-	svc := &selfupdatewire.Service{
+	return &selfupdatewire.Service{
 		ID: detail.ID, Name: detail.Name, NodeID: host.NodeID, Image: detail.Image, Replicas: detail.Replicas, DataSource: source,
-	}
-	if u := doc.Spec.UpdateConfig; u != nil {
-		svc.UpdateSettings = &selfupdatewire.UpdateSettings{Parallelism: u.Parallelism, FailureAction: u.FailureAction, Order: u.Order}
-	}
-	return svc, nil
+		UpdateSettings: settings, Fingerprint: fingerprint,
+	}, nil
 }
 
 // serverDigest is the digest under which the engine holds an image of TierPlan's server, empty for one that was built
