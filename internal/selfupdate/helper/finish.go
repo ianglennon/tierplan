@@ -40,6 +40,7 @@ func (r *run) makeFinal(ctx context.Context) error {
 		// Nothing is removed for a result that may not be on the disk. The helper is started again and looks.
 		return fmt.Errorf("write the result of the update: %w", err)
 	}
+	r.point("result written")
 	if !won {
 		r.Log.Warn("someone else has ended the update; the helper changes nothing more")
 		return errEnded

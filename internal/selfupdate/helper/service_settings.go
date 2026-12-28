@@ -120,6 +120,8 @@ func (r *run) setFlag(ctx context.Context) error {
 		res.SettingsNotRestored, res.DeliveredAt = true, told
 		if err := r.Folder.WriteResult(res); err != nil {
 			r.Log.Warn("cannot say in the result that the update settings were left behind", "error", err)
+		} else {
+			r.point("result flagged")
 		}
 		if err := r.pause(ctx); err != nil {
 			return err

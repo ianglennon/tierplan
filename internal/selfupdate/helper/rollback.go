@@ -312,6 +312,7 @@ func (r *run) writeRolledBack(ctx context.Context, res selfupdatewire.Result, re
 		if _, err := r.Folder.WriteFirstResult(res); err != nil {
 			return err
 		}
+		r.point("result written")
 		stands, _, err := r.Folder.ReadResult()
 		if err == nil && stands.By == selfupdatewire.PartyServer {
 			return errEnded
@@ -555,7 +556,11 @@ func (r *run) secondResult(ctx context.Context, reason selfupdatewire.Reason) er
 		}
 		res.Outcome, res.Step, res.Reason = selfupdatewire.OutcomeFailed, selfupdatewire.StepOldWatched, reason
 		res.FinishedAt, res.DeliveredAt = r.now(), time.Time{}
-		return r.Folder.WriteResult(res)
+		if err := r.Folder.WriteResult(res); err != nil {
+			return err
+		}
+		r.point("result replaced")
+		return nil
 	}
 	if err := r.tries(ctx, write); err != nil {
 		return err

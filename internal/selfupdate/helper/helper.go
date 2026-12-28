@@ -52,8 +52,8 @@ type Options struct {
 	beforeLook func()
 	// beforeResult, when set, runs between that question and the writing of the result updated. It is for the tests.
 	beforeResult func()
-	// After, when set, is called after each write of the journal and before and after each change of a container or of
-	// the data. An error from it ends the run there, with nothing more done or written, as a crash would. It is for the
+	// After, when set, is called after each write of the journal and of the result, and before and after each change of a
+	// container or of the data. An error from it ends the run there, with nothing more done or written, as a crash would. It is for the
 	// tests, and for a test build (faults.HelperStop).
 	After func(step string) error
 	// BootID names the run of the host that the helper is in. Empty means the kernel's own.
