@@ -39,7 +39,7 @@ func (s *Service) FailedUpdates(ctx context.Context, envID string) ([]FailedUpda
 	if want["service"] && s.Clusters != nil {
 		// A cluster that cannot be read has no services to name, so its failures say nothing for now.
 		if st, err := s.Clusters.State(ctx, envID); err == nil || !st.FetchedAt.IsZero() {
-			ws = append(ws, ServiceWorkloads(st.Read.Services)...)
+			ws = append(ws, s.serviceWorkloads(st.Read.Services)...)
 		}
 	}
 	if want["container"] && s.Aggregator != nil {
@@ -47,7 +47,7 @@ func (s *Service) FailedUpdates(ctx context.Context, envID string) ([]FailedUpda
 		if err != nil {
 			return nil, err
 		}
-		ws = append(ws, ContainerWorkloads(agg, s.textFunc(ctx, envID, agg))...)
+		ws = append(ws, s.containerWorkloads(ctx, envID, agg)...)
 	}
 	var failing []Workload
 	for _, w := range ws {

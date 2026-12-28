@@ -41,6 +41,9 @@ type Workload struct {
 	Labels             map[string]string
 	// Task is true for a task container of a swarm service: its update is the service's.
 	Task bool
+	// Own is true for the swarm service TierPlan runs in, and for the container it runs in. updates.Service sets it on the
+	// workloads it builds, from what it knows of itself; ServiceWorkloads and ContainerWorkloads alone leave it false.
+	Own bool
 	// ImageID is the ID of the image a container runs and RepoDigests the repo@digest names that image has
 	// on the node, empty for a service.
 	ImageID     string

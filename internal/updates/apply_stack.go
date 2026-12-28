@@ -88,11 +88,30 @@ type stackMember struct {
 	sv         ServiceVerdict
 }
 
+// runsIn says whether the stack of that name holds what TierPlan runs in. It is asked of all the stack's workloads: the deploy
+// of a stack's update writes each of its services, whichever of them were asked for (D-55).
+func runsIn(ws []Workload, stack string) bool {
+	return slices.ContainsFunc(ws, func(w Workload) bool { return w.Own && w.Stack == stack })
+}
+
+// ownStack is runsIn over a read of the environment's workloads. Where TierPlan knows nothing of itself, nothing is read.
+func (a *Applier) ownStack(ctx context.Context, envID, stack string) (bool, error) {
+	if a.Service == nil || a.Service.Self == nil {
+		return false, nil
+	}
+	ws, err := a.Service.Workloads(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	return runsIn(ws, stack), nil
+}
+
 // PlanStack works out which services of a stack an update changes. ErrWorkloadGone is returned when the environment has no
 // workload of that stack, or none of the services asked for. A service that is skipped or ignored is left out and named; a
 // service in any other state than update_available changes nothing. When Services names exactly one service and it has no
 // update, the answer says why (*NotUpdatableError, *CheckFailedError, ErrNothingToUpdate), as for a service on its own. With
-// Recheck, a *MovedError carries the services whose digest is not the one Expect names.
+// Recheck, a *MovedError carries the services whose digest is not the one Expect names. A stack TierPlan runs in is refused as
+// a whole (*NotUpdatableError, NotUpdatableOwn), before a registry is asked.
 func (a *Applier) PlanStack(ctx context.Context, req StackRequest) (StackPlan, error) {
 	if a.Service == nil {
 		return StackPlan{}, errors.New("updates: the applier is not wired")
@@ -109,6 +128,9 @@ func (a *Applier) PlanStack(ctx context.Context, req StackRequest) (StackPlan, e
 	members := stackMembers(req.Stack, per[req.Stack])
 	if len(members) == 0 {
 		return StackPlan{}, ErrWorkloadGone
+	}
+	if slices.ContainsFunc(members, func(m stackMember) bool { return m.sv.Workload.Own }) {
+		return StackPlan{}, &NotUpdatableError{Code: NotUpdatableOwn}
 	}
 	if len(req.Services) > 0 {
 		kept := members[:0:0]
@@ -230,6 +252,10 @@ func (a *Applier) recheckStack(ctx context.Context, req StackRequest) error {
 	ws, err := a.Service.Workloads(ctx, req.EnvID)
 	if err != nil {
 		return err
+	}
+	if runsIn(ws, req.Stack) {
+		// Before the check: a refused update stores nothing.
+		return &NotUpdatableError{Code: NotUpdatableOwn}
 	}
 	var members []Workload
 	for _, w := range ws {
