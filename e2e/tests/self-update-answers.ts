@@ -123,6 +123,7 @@ export function check(id: string, state: Check["state"], more: Partial<Check> = 
     dir: "",
     path: "",
     node: "",
+    service: "",
     command: "",
     busy: [],
     ...more,

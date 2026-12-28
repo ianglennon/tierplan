@@ -54,6 +54,7 @@ const CHECKS: Check[] = ["socket", "space", "idle", "verified", "pulled"].map((i
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
 }));

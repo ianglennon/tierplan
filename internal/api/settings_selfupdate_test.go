@@ -90,7 +90,7 @@ func TestReadinessBodyOfASwarm(t *testing.T) {
 		{"a drained node", func(c *dockertest.FakeConfig) { c.NodeRows[0].Availability = "drain" },
 			check("node_not_active", "node-1", "")},
 		{"an update that runs", func(c *dockertest.FakeConfig) { c.ServiceRows[0].UpdateState = "updating" },
-			check("update_running", "", "tp51_tierplan")},
+			check("update_running", "", "tp51-rec-stack_tierplan")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

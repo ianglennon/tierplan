@@ -59,7 +59,7 @@ type StartSelfUpdateOutput struct {
 // not_ready.
 type StartSelfUpdateProblem struct {
 	huma.ErrorModel
-	Checks []ReadinessCheckBody `json:"checks,omitempty" nullable:"false" doc:"All five readiness checks as they were made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready"`
+	Checks []ReadinessCheckBody `json:"checks,omitempty" nullable:"false" doc:"Every readiness check of the install as it was made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready"`
 }
 
 // startRefusals is the sentence of each refusal of the driver.

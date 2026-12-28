@@ -37,6 +37,7 @@ const check = (id: string, over: Partial<Check> = {}): Check => ({
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
   ...over,

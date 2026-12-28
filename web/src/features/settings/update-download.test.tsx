@@ -53,6 +53,7 @@ const passed = (id: Id): Check => ({
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
 });

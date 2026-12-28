@@ -32,9 +32,9 @@ type SelfInstallNodeBody struct {
 // InstallReasonBody is one reason why the install cannot be updated in one click, as a code with the values its
 // sentence needs. A value the code does not use is empty.
 type InstallReasonBody struct {
-	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs or data_anonymous"`
+	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs, data_anonymous or data_not_local"`
 	Node string `json:"node" doc:"The swarm node's host name, for swarm_worker and swarm_not_pinned"`
-	Dir  string `json:"dir" doc:"The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous"`
+	Dir  string `json:"dir" doc:"The configured data directory, for auto_remove, data_not_mounted, data_tmpfs, data_anonymous and data_not_local"`
 	Path string `json:"path" doc:"The Docker socket, for unmanaged when there is no socket"`
 }
 
@@ -118,14 +118,15 @@ type ReadinessBusyBody struct {
 
 // ReadinessCheckBody is the outcome of one readiness check. A field that the reason does not use is empty or 0.
 type ReadinessCheckBody struct {
-	ID      string              `json:"id" doc:"socket, space, idle, verified or pulled"`
+	ID      string              `json:"id" doc:"socket, swarm, space, idle, verified or pulled; swarm is a check of a swarm service only, and not of one on a worker"`
 	State   string              `json:"state" doc:"passed, failed, or unknown when the check could not be made, which is never passed"`
-	Reason  string              `json:"reason" doc:"Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command"`
+	Reason  string              `json:"reason" doc:"Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command"`
 	Free    int64               `json:"free" doc:"Bytes that are free on the volume of the data directory, for not_enough_space"`
 	Needed  int64               `json:"needed" doc:"Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space"`
 	Dir     string              `json:"dir" doc:"The data directory, for not_enough_space"`
 	Path    string              `json:"path" doc:"Where the Docker socket was looked for, for socket_missing"`
-	Node    string              `json:"node" doc:"The swarm node on which the image has to be pulled, for not_pulled in a swarm"`
+	Node    string              `json:"node" doc:"The swarm node on which the image has to be pulled, for not_pulled in a swarm, or on which swarm would place no new task, for node_not_ready and node_not_active"`
+	Service string              `json:"service" doc:"The swarm service that swarm is still updating, for update_running"`
 	Command string              `json:"command" doc:"The docker pull command of the verified release, for not_pulled"`
 	Busy    []ReadinessBusyBody `json:"busy" nullable:"false" doc:"What is in progress, for busy; empty otherwise"`
 }
@@ -135,7 +136,7 @@ type ReadinessBody struct {
 	Capability string                        `json:"capability" doc:"Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree"`
 	Target     Nullable[ReadinessTargetBody] `json:"target" doc:"The release the checks are about; null when there is none to move to or it could not be read"`
 	NoTarget   string                        `json:"noTarget" doc:"Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable"`
-	Checks     []ReadinessCheckBody          `json:"checks" nullable:"false" doc:"All five checks, the passed ones too, in the order socket, space, idle, verified, pulled"`
+	Checks     []ReadinessCheckBody          `json:"checks" nullable:"false" doc:"Every check of the install, the passed ones too, in the order socket, swarm, space, idle, verified, pulled; swarm is there for a swarm service on a manager, and for one whose node could not be read"`
 	// Confirmation ties a start to the release the person saw.
 	Confirmation string `json:"confirmation" doc:"What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again"`
 }
@@ -404,7 +405,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Method:      http.MethodGet,
 		Path:        "/api/settings/update-readiness",
 		Summary:     "Get whether an update of TierPlan could start",
-		Description: "Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, " +
+		Description: "The checks of this install, made at each request: the Docker socket takes the changes an update of its shape makes; for a swarm service on a manager, the swarm can carry the update out now; there is room for a snapshot of the database, no work is in progress that an update would interrupt, " +
 			"a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. " +
 			"A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. " +
 			"With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. " +
@@ -459,7 +460,7 @@ func readinessChecks(checks []selfupdate.Check) []ReadinessCheckBody {
 		check := ReadinessCheckBody{
 			ID: string(c.ID), State: string(c.State), Reason: string(c.Reason),
 			Free: int64(min(c.Free, math.MaxInt64)), Needed: int64(min(c.Needed, math.MaxInt64)), //nolint:gosec // bounded just before
-			Dir: c.Dir, Path: c.Path, Node: c.Node, Command: c.Command, Busy: []ReadinessBusyBody{},
+			Dir: c.Dir, Path: c.Path, Node: c.Node, Service: c.Service, Command: c.Command, Busy: []ReadinessBusyBody{},
 		}
 		for _, busy := range c.Busy {
 			check.Busy = append(check.Busy, ReadinessBusyBody{Kind: string(busy.Kind), Count: busy.Count})

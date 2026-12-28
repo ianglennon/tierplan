@@ -27,6 +27,7 @@ const check = (id: string, state = "passed", over: Partial<Check> = {}): Check =
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
   ...over,

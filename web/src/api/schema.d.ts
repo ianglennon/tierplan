@@ -6687,7 +6687,7 @@ export interface paths {
         };
         /**
          * Get whether an update of TierPlan could start
-         * @description Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.
+         * @description The checks of this install, made at each request: the Docker socket takes the changes an update of its shape makes; for a swarm service on a manager, the swarm can carry the update out now; there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.
          */
         get: operations["getUpdateReadiness"];
         put?: never;
@@ -12984,9 +12984,9 @@ export interface components {
             swarm: string;
         };
         InstallReasonBody: {
-            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs or data_anonymous */
+            /** @description unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs, data_anonymous or data_not_local */
             code: string;
-            /** @description The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous */
+            /** @description The configured data directory, for auto_remove, data_not_mounted, data_tmpfs, data_anonymous and data_not_local */
             dir: string;
             /** @description The swarm node's host name, for swarm_worker and swarm_not_pinned */
             node: string;
@@ -15228,7 +15228,7 @@ export interface components {
         ReadinessBody: {
             /** @description Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree */
             capability: string;
-            /** @description All five checks, the passed ones too, in the order socket, space, idle, verified, pulled */
+            /** @description Every check of the install, the passed ones too, in the order socket, swarm, space, idle, verified, pulled; swarm is there for a swarm service on a manager, and for one whose node could not be read */
             checks: components["schemas"]["ReadinessCheckBody"][];
             /** @description What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again */
             confirmation: string;
@@ -15258,19 +15258,21 @@ export interface components {
              * @description Bytes that are free on the volume of the data directory, for not_enough_space
              */
             free: number;
-            /** @description socket, space, idle, verified or pulled */
+            /** @description socket, swarm, space, idle, verified or pulled; swarm is a check of a swarm service only, and not of one on a worker */
             id: string;
             /**
              * Format: int64
              * @description Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space
              */
             needed: number;
-            /** @description The swarm node on which the image has to be pulled, for not_pulled in a swarm */
+            /** @description The swarm node on which the image has to be pulled, for not_pulled in a swarm, or on which swarm would place no new task, for node_not_ready and node_not_active */
             node: string;
             /** @description Where the Docker socket was looked for, for socket_missing */
             path: string;
-            /** @description Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command */
+            /** @description Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command */
             reason: string;
+            /** @description The swarm service that swarm is still updating, for update_running */
+            service: string;
             /** @description passed, failed, or unknown when the check could not be made, which is never passed */
             state: string;
         };
@@ -19242,7 +19244,7 @@ export interface components {
             currentPassword: string;
         };
         StartSelfUpdateProblem: {
-            /** @description All five readiness checks as they were made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready */
+            /** @description Every readiness check of the install as it was made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready */
             checks?: components["schemas"]["ReadinessCheckBody"][];
             /**
              * @description A human-readable explanation specific to this occurrence of the problem.
