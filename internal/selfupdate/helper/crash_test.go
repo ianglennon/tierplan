@@ -35,6 +35,24 @@ type outage struct {
 	reason selfupdatewire.Reason
 	// more, when set, alters the scene.
 	more func(*dockertest.FakeConfig, *selfupdatewire.Plan)
+	// coarse says that the run has the timing of the matrices (matrixPoll). The tests of an engine that goes away and of a
+	// late helper time what they do by the helper's own intervals and do not have it.
+	coarse bool
+}
+
+// inMatrix is the outage as the matrices of this file run it.
+func (o outage) inMatrix() outage {
+	o.coarse = true
+	return o
+}
+
+// matrixOutages are the forward update and every way back, as the matrices run them.
+func matrixOutages() []outage {
+	all := allOutages()
+	for i := range all {
+		all[i] = all[i].inMatrix()
+	}
+	return all
 }
 
 var (
@@ -76,10 +94,19 @@ func (o outage) scene(t *testing.T, more func(*dockertest.FakeConfig, *selfupdat
 	}
 	if o.reason != "" {
 		// The new server changes the schema once there is room for it.
-		b := newBroken(t, o.reason, extra)
-		c.scene = b.scene
-		return c
+		c.scene = newBroken(t, o.reason, extra).scene
+	} else {
+		c.forward(t, extra)
 	}
+	if o.coarse {
+		c.clock.poll = matrixPoll
+	}
+	return c
+}
+
+// forward is the scene of an update that nothing fails.
+func (c *crashing) forward(t *testing.T, extra func(*dockertest.FakeConfig, *selfupdatewire.Plan)) {
+	t.Helper()
 	c.scene = newScene(t, func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
 		threeNetworks(cfg, plan)
 		extra(cfg, plan)
@@ -92,7 +119,6 @@ func (o outage) scene(t *testing.T, more func(*dockertest.FakeConfig, *selfupdat
 			c.wrote(true)
 		}
 	}
-	return c
 }
 
 // servers are the IDs of the containers that run, without the helper's.
@@ -137,6 +163,9 @@ func (c *crashing) check(at string) {
 // runTo runs the helper with after told of every place, and returns what the run returned.
 func (c *crashing) runTo(after func(at string) error) error {
 	o := c.options()
+	if c.o.coarse {
+		o.Timing = Timing{Poll: matrixPoll, CheckEvery: matrixCheck, BeatEvery: matrixBeat}
+	}
 	o.After = func(at string) error {
 		c.check(at)
 		if after != nil {
@@ -273,11 +302,11 @@ func dieEverywhere[S cuttable](t *testing.T, fresh func(*testing.T) S, meanwhile
 }
 
 func TestCrashForward(t *testing.T) {
-	dieEverywhere(t, forwardOutage.fresh, nil)
+	dieEverywhere(t, forwardOutage.inMatrix().fresh, nil)
 }
 
 func TestCrashBackward(t *testing.T) {
-	for _, o := range backOutages {
+	for _, o := range matrixOutages()[1:] {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
 			dieEverywhere(t, o.fresh, nil)
@@ -291,7 +320,7 @@ func TestCrashBackward(t *testing.T) {
 // at one of the next two places of the run that follows, its neighbours, or at a far one.
 func TestCrashTwice(t *testing.T) {
 	second := []int{1, 2, 12}
-	for _, o := range []outage{forwardOutage, backOutages[3]} {
+	for _, o := range []outage{forwardOutage.inMatrix(), backOutages[3].inMatrix()} {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
 			places := placesOf(t, o.fresh(t))
@@ -324,7 +353,7 @@ func TestCrashTwice(t *testing.T) {
 // container is brought back even when it was stopped.
 func TestCrashWithEngineRestart(t *testing.T) {
 	for _, policy := range []string{"unless-stopped", "always"} {
-		for _, o := range allOutages() {
+		for _, o := range matrixOutages() {
 			o.more = withPolicy(policy)
 			t.Run(policy+", "+o.name, func(t *testing.T) {
 				t.Parallel()
@@ -339,7 +368,7 @@ func TestCrashWithEngineRestart(t *testing.T) {
 
 // An engine that did a change and whose answer is lost with the helper: the journal cannot say so.
 func TestCrashInvariants(t *testing.T) {
-	for _, o := range allOutages() {
+	for _, o := range matrixOutages() {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
 			clean := o.scene(t, nil)
@@ -435,7 +464,7 @@ func (c *scene) unchanged(at frozen, stopped string) {
 // back of the data there is no such place to take, since a move that is out is not given up half-way: no server runs
 // then, so none can have ended the update.
 func TestCrashEndedByTheServer(t *testing.T) {
-	for _, o := range allOutages() {
+	for _, o := range matrixOutages() {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
 			places := placesOf(t, o.fresh(t))

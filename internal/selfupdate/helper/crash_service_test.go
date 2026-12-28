@@ -30,8 +30,9 @@ import (
 // helper (swarmActs). What holds at every place: at most one container of the service runs, the files are moved only
 // with no replica and no container that runs, and the snapshot is never gone without having been put back.
 
-// The timing of the matrix. A run is made thousands of times here, so its polls, health checks and signs are far
-// apart: the places are the same, and a long wait has a handful of rounds instead of dozens.
+// The timing of the matrices, this one and that of crash_test.go. A run is made thousands of times in them, so its
+// polls, health checks and signs are far apart: the places are the same, and a long wait has a handful of rounds instead
+// of dozens.
 const (
 	matrixPoll  = 5 * time.Second
 	matrixCheck = 30 * time.Second
