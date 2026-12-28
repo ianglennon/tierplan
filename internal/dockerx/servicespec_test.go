@@ -257,6 +257,7 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 	})
 	t.Run("a limit that ran out", func(t *testing.T) {
 		c, writes := specEngine(t, http.StatusOK, "")
+		// wall-clock: the deadline passed decades ago, so the context has ended before the call and nothing waits
 		ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
 		defer cancel()
 		err := c.ServiceSpecUpdate(ctx, "svc1", 12, secretSpec)
