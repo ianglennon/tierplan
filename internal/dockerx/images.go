@@ -356,6 +356,11 @@ func (c *Client) ImageHistory(ctx context.Context, id string) ([]HistoryRow, err
 	return out, nil
 }
 
+// ImageTag gives an image a name.
+func (c *Client) ImageTag(ctx context.Context, imageID, ref string) error {
+	return errors.New("dockerx: ImageTag is not written")
+}
+
 // ImageUntag removes one name (repository:tag or repository@digest) of an image on this
 // node. The engine keeps the image while another name of it remains, and deletes it when
 // that was the last one, so removed says which happened. It never sends force: an image
