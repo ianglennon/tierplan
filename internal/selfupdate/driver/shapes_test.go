@@ -148,7 +148,11 @@ func shapesOfTheCode(t *testing.T) []selfupdate.Shape {
 		}
 		if kind, ok := spec.Type.(*ast.Ident); ok && kind.Name == "Shape" {
 			for _, v := range spec.Values {
-				value, err := strconv.Unquote(v.(*ast.BasicLit).Value)
+				lit, ok := v.(*ast.BasicLit)
+				if !ok {
+					t.Fatalf("a shape of shape.go is no string literal: %v", spec.Names)
+				}
+				value, err := strconv.Unquote(lit.Value)
 				if err != nil {
 					t.Fatal(err)
 				}
