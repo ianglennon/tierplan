@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { resources } from "@/i18n";
 import { GENERAL_FAILURES, useT } from "@/i18n/use-t";
-import { reportAnswer, resetUpdatingForTests } from "@/lib/updating";
+import { reportAnswer, reportChange, resetUpdatingForTests } from "@/lib/updating";
 
 const PAUSED = "TierPlan is being updated, so changes are paused.";
 
@@ -92,6 +92,23 @@ describe("a form's general failure while TierPlan is updated", () => {
     expect(result.current(key)).not.toBe(PAUSED);
     await act(held);
     expect(result.current(key)).toBe(PAUSED);
+  });
+
+  it("stays the pause's in a form that is open when it ends, until the next change", async () => {
+    const { result } = renderHook(() => useT());
+    const url = `${window.location.origin}/api/teams`;
+    const refusal = { type: "updating", title: "Service Unavailable", status: 503 };
+    await act(() => reportAnswer({ method: "POST", url }, Response.json(refusal, { status: 503 })));
+    expect(result.current("teams.create.errors.server")).toBe(PAUSED);
+    const version = { method: "GET", url: `${window.location.origin}/api/version` };
+    await act(() => reportAnswer(version, Response.json({ version: "v0.5.1" })));
+    expect(result.current("teams.create.errors.server")).toBe(
+      "Changes were paused while TierPlan was updated. Try again.",
+    );
+    act(() => reportChange());
+    expect(result.current("teams.create.errors.server")).toBe(
+      ENGLISH.get("teams.create.errors.server"),
+    );
   });
 
   it("is also said by a handler that was made before the pause was known", async () => {

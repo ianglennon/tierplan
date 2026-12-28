@@ -55,6 +55,8 @@ const PAUSED = "TierPlan is being updated, changes are paused.";
 const REFUSED = "Changes are paused while TierPlan is updated. This change was refused.";
 // What a form says of a failed change meanwhile.
 const HELD = "TierPlan is being updated, so changes are paused.";
+// And of the same one once the update is over.
+const HELD_BEFORE = "Changes were paused while TierPlan was updated. Try again.";
 const GUIDE = /\/blob\/main\/docs\/upgrade\.md#if-a-one-click-update-does-not-finish$/;
 
 const card = (page: Page) => page.locator("[data-updating-card]");
@@ -902,19 +904,18 @@ for (const { width, viewport } of [
 
       server.hold();
       await refused(other, team);
-      await button(team, "Cancel").click();
       await page.clock.runFor(PROBE_EVERY_MS);
-      await look("held", first([overlay(page)]), second([banner(other), toasts(other)]));
+      await look("held", first([overlay(page)]), second([team, banner(other), toasts(other)]));
 
       server.away = true;
       await page.clock.runFor(PROBE_EVERY_MS);
       await expect(lines(page)).toContainText("TierPlan is restarting.");
-      await look("away", first([overlay(page)]), second([banner(other)]));
+      await look("away", first([overlay(page)]), second([team, banner(other)]));
 
       server.hold();
       await page.clock.runFor(PROBE_EVERY_MS);
       await expect(lines(page)).toContainText("TierPlan is answering again.");
-      await look("back", first([overlay(page)]), second([banner(other)]));
+      await look("back", first([overlay(page)]), second([team, banner(other)]));
 
       server.end("rolledBack");
       await page.clock.runFor(PROBE_EVERY_MS);
@@ -927,6 +928,10 @@ for (const { width, viewport } of [
       await expect(lines(page)).toContainText("Your data is as it was before the update.");
       await page.clock.runFor(BANNER_ASKS_MS);
       await expect(banner(other)).toHaveText("Changes are no longer paused.");
+      // The form that was refused is still open and does not blame the server.
+      await expect(team.getByRole("alert")).toHaveText(HELD_BEFORE);
+      await button(team, "Cancel").click();
+      await expect(team).toHaveCount(0);
       await look(
         "rolled back",
         first([overlay(page)], [see(page)]),

@@ -4,7 +4,7 @@
 import createClient, { type Middleware } from "openapi-fetch";
 
 import { basePath, stripBase } from "@/lib/base-path";
-import { reportAnswer } from "@/lib/updating";
+import { reportAnswer, reportChange } from "@/lib/updating";
 import type { paths } from "./schema";
 
 // Same-origin typed client generated from the committed openapi.json. The base
@@ -141,8 +141,9 @@ async function accessChangeKind(
 
 const session: Middleware = {
   onRequest({ request }) {
-    if (csrfToken && MUTATING.has(request.method.toUpperCase())) {
-      request.headers.set("X-CSRF-Token", csrfToken);
+    if (MUTATING.has(request.method.toUpperCase())) {
+      reportChange();
+      if (csrfToken) request.headers.set("X-CSRF-Token", csrfToken);
     }
     return request;
   },

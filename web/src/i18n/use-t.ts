@@ -4,7 +4,7 @@
 import { useTranslation } from "react-i18next";
 
 import i18n, { resources } from "@/i18n";
-import { isPaused, usePaused } from "@/lib/updating";
+import { pauseReason, usePauseReason } from "@/lib/updating";
 
 type Options = Record<string, unknown>;
 
@@ -55,6 +55,8 @@ export const GENERAL_FAILURES: ReadonlySet<string> = new Set([
   "volumes.errors.generic",
 ]);
 
+const PAUSE_WORDS = { now: "common.updating.general", before: "common.updating.generalAfter" };
+
 // useT returns a translate function that finds the namespace from the first
 // segment of the key: "auth.login.error" is read from auth.json, and
 // "common.errors.unreachable" from common.json. Each namespace file nests its
@@ -63,12 +65,14 @@ export const GENERAL_FAILURES: ReadonlySet<string> = new Set([
 export function useT(): (key: string, options?: Options) => string {
   const { t } = useTranslation(Object.keys(resources.en));
   // Draws the caller again when the pause begins and ends.
-  usePaused();
+  usePauseReason();
   return (key, options) => {
     // While TierPlan is updated a general failure is said to be the pause (D-44). The pause is read at
     // the call: a handler may be older than the answer that began it. A failure from before the pause
-    // is read this way too, so the sentence says nothing of what became of any request.
-    const name = isPaused() && GENERAL_FAILURES.has(key) ? "common.updating.general" : key;
+    // is read this way too, so the sentence says nothing of what became of any request. After the
+    // pause a form may still show the refusal, which was no fault of the server.
+    const reason = GENERAL_FAILURES.has(key) ? pauseReason() : undefined;
+    const name = reason ? PAUSE_WORDS[reason] : key;
     return String(t(name, { ...options, ns: name.split(".")[0] }));
   };
 }

@@ -5,7 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, suspendSessionReactions } from "@/api/client";
 import { resetBasePathForTests } from "@/lib/base-path";
-import { isPaused, onChangeRefused, reportAnswer, resetUpdatingForTests } from "@/lib/updating";
+import {
+  isPaused,
+  onChangeRefused,
+  pauseReason,
+  reportAnswer,
+  reportChange,
+  resetUpdatingForTests,
+} from "@/lib/updating";
 
 const HEADER = { "X-TierPlan-Updating": "1" };
 const VERSION = { version: "v0.5.0", display: "v0.5.0 (abc1234)" };
@@ -110,5 +117,69 @@ describe("a refused change", () => {
     stop();
     await reportAnswer(asked("/api/settings", "PUT"), problem("updating"));
     expect(heard).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("why a general failure is on the screen", () => {
+  const refuse = () => reportAnswer(asked("/api/teams", "POST"), problem("updating"));
+  const over = () => reportAnswer(asked("/api/version"), Response.json(VERSION));
+
+  it("is the pause while it lasts, and the refusal once it is over", async () => {
+    expect(pauseReason()).toBeUndefined();
+    await refuse();
+    expect(pauseReason()).toBe("now");
+    await over();
+    expect(pauseReason()).toBe("before");
+  });
+
+  it("is nothing afterwards when no change was refused", async () => {
+    await held();
+    await reportAnswer(asked("/api/auth/login", "POST"), problem("updating"));
+    await over();
+    expect(pauseReason()).toBeUndefined();
+  });
+
+  it("is forgotten with the next change, before its answer", async () => {
+    await refuse();
+    reportChange();
+    await over();
+    expect(pauseReason()).toBe("before");
+    reportChange();
+    expect(pauseReason()).toBeUndefined();
+  });
+
+  it("is forgotten with a change sent during the pause that fails by itself", async () => {
+    await refuse();
+    await over();
+    await reportAnswer(asked("/api/teams", "POST"), Response.json({}, { status: 500 }));
+    expect(pauseReason()).toBeUndefined();
+  });
+
+  it("is forgotten with a read that the server fails, and kept with one it answers", async () => {
+    await refuse();
+    await over();
+    await reportAnswer(asked("/api/teams"), Response.json([]));
+    await reportAnswer(asked("/api/stacks/x"), Response.json({}, { status: 404 }));
+    expect(pauseReason()).toBe("before");
+    await reportAnswer(asked("/api/teams"), Response.json({}, { status: 500 }));
+    expect(pauseReason()).toBeUndefined();
+  });
+
+  it("is kept while a proxy answers for a TierPlan that restarts", async () => {
+    await refuse();
+    await reportAnswer(asked("/api/me"), new Response("Bad Gateway", { status: 502 }));
+    await over();
+    expect(pauseReason()).toBe("before");
+  });
+
+  it("is forgotten by a change that the client sends", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    await refuse();
+    await over();
+    await api.POST("/api/auth/logout").catch(() => undefined);
+    expect(pauseReason()).toBeUndefined();
   });
 });

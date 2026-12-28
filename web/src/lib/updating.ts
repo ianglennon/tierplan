@@ -35,6 +35,9 @@ export interface PauseState {
   // of the latest one.
   loaded?: Version;
   current?: Version;
+  // Whether a change was refused for the pause and nothing asked since then can have failed for a
+  // reason of its own. A form that is still open then says why, also once the pause is over.
+  refused?: boolean;
 }
 
 const START: PauseState = { paused: false, answers: 0 };
@@ -61,6 +64,28 @@ export function isPaused(): boolean {
 
 export function usePaused(): boolean {
   return useSyncExternalStore(watch, isPaused);
+}
+
+// pauseReason says whether a general failure is taken to be the pause: "now" while it lasts, "before"
+// when it is over and the failure on the screen can only be of a change that it refused.
+export function pauseReason(): "now" | "before" | undefined {
+  if (state.paused) return "now";
+  return state.refused ? "before" : undefined;
+}
+
+export function usePauseReason(): "now" | "before" | undefined {
+  return useSyncExternalStore(watch, pauseReason);
+}
+
+// forgetRefused ends "before": from here on a failure has a reason of its own.
+function forgetRefused(): void {
+  if (state.refused) set({ ...state, refused: false });
+}
+
+// reportChange is told of each change before it is sent. Its failure is not the old refusal, also when
+// no answer comes.
+export function reportChange(): void {
+  if (!state.paused) forgetRefused();
 }
 
 export function usePauseState(): PauseState {
@@ -112,6 +137,7 @@ export async function reportAnswer(
 
   if (held || version) {
     set({
+      ...state,
       paused: held,
       answers: held ? state.answers + 1 : state.answers,
       loaded: state.loaded ?? version,
@@ -119,7 +145,13 @@ export async function reportAnswer(
     });
   }
   if (refused && CHANGES.has(method) && !OWN_WORDS.has(path)) {
+    if (!state.refused) set({ ...state, refused: true });
     for (const listener of refusalListeners) listener();
+  } else if (
+    !held &&
+    (CHANGES.has(method) ? !response.ok : !state.paused && response.status >= 500)
+  ) {
+    forgetRefused();
   }
 }
 

@@ -35,6 +35,7 @@
       "reload": "Reload page",
       "toast": "Changes are paused while TierPlan is updated. This change was refused.",
       "general": "TierPlan is being updated, so changes are paused.",
+      "generalAfter": "Changes were paused while TierPlan was updated. Try again.",
       "signOut": "You're still signed in. TierPlan is being updated, so signing out didn't happen. Try again when it's done.",
       "list": "Paused while TierPlan is updated.",
       "stream": "TierPlan is being updated, so this can't start now. Try again in a few minutes."
