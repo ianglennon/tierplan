@@ -86,7 +86,7 @@ var exemptSites = []gateSite{
 	{"internal/ingressdeploy/vip_enable.go:vipRun.makeService", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/selfupdate/probes.go:askCreate", "the readiness check's question whether a create is let through: it names an image and a container that cannot exist, so nothing is made"},
 	{"internal/selfupdate/launch/launch.go:Start", "TierPlan's own update helper, not a compose stack: it runs the image of the server that is running"},
-	{"internal/selfupdate/helper/service.go:run.writeSpec", "writes TierPlan's own service with the image of a release whose signature was verified before the update began"},
+	{"internal/selfupdate/helper/service.go:run.writeSpecUntil", "writes TierPlan's own service: the image of a release whose signature was verified before the update began, the image that ran before it, and its replica count and update settings"},
 	{"internal/selfupdate/helper/replace.go:run.create", "TierPlan's own server container, not a compose stack: its image is a TierPlan release whose signature was verified before the update began"},
 }
 
