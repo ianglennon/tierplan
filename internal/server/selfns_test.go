@@ -61,7 +61,7 @@ func TestSelfFactsFromContainerLabels(t *testing.T) {
 	})
 }
 
-// A start-up read that cannot be made answers an error, which readSelfNamespace turns into no namespace.
+// A start-up read that cannot be made answers an error, which leaves the server's identity unknown.
 func TestReadSelfFactsNeedsContainerAndSocket(t *testing.T) {
 	if _, err := readSelfFacts(t.Context(), "", "c1"); err == nil {
 		t.Error("no socket: want an error")

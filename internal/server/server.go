@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
@@ -1081,7 +1082,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	monitor := envs.NewMonitor(log, nil, nil)
 	bo.self = checkedSelfID(ctx, socketPath, bo.self, info.Path, 0, log)
 	selfID := bo.self.ContainerID
-	selfNamespace := readSelfNamespace(ctx, socketPath, selfID, log)
+	// What the server is part of, for the stack lists and for what it refuses to do to itself (D-55).
+	selfIdentity := selfid.NewSource(ctx, selfIdentityReader(socketPath, selfID, log), time.Now)
+	selfNamespace := selfIdentity.Identity().StackNamespace
 	envSvc := envs.NewService(st, aud, monitor, cfg.DockerHost, selfID, nil)
 	// The dashboard counts and the four lists read one snapshot of Docker, cached
 	// for 5 seconds per environment (Pitfall 22, D-57).
@@ -1477,6 +1480,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ImageTexts: &updates.ImageTextCache{Inspect: updates.InspectImageTexts(aggregator)},
 		// Skips and ignores people set, read with the checks (D-15, D-16).
 		Ignores: &updates.IgnoreStore{Q: st.Q, W: st.Write},
+		// TierPlan's own service and stack, which no image update touches (D-55).
+		Self: selfIdentity,
 	}
 	gitDeps := api.GitDeps{
 		Git: gitClient, Conns: gitConns, Envs: envSvc, Audit: aud, Checker: checker, Log: log, Access: accessSvc, Instance: inst,

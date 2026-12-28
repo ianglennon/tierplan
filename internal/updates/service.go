@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
@@ -55,6 +56,9 @@ type Service struct {
 	// Failures holds the digest an update last failed with, per workload (IMG-07, D-14). A workload whose newest version is that
 	// digest reads rolled_back or rollback_failed instead of update_available. Nil means no failure is remembered.
 	Failures *FailureStore
+	// Self is what TierPlan knows of the container it runs in. Its service, and the stack that holds it, get no image update
+	// (NotUpdatableOwn). Nil means nothing is known, and nothing is refused.
+	Self *selfid.Source
 }
 
 // Snapshotter reads what an environment runs, node by node. *envs.Aggregator is one.
