@@ -162,3 +162,8 @@ func probeHost(host string) string {
 	}
 	return host
 }
+
+// HealthcheckOrQuiesced does not look at the note yet.
+func HealthcheckOrQuiesced(ctx context.Context, listen, certFile, _, _ string, _ time.Time) error {
+	return Healthcheck(ctx, listen, certFile)
+}

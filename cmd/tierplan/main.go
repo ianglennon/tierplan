@@ -80,11 +80,7 @@ func newRoot() *cobra.Command {
 			Short: "Exit 0 if the local server answers /healthz, else 1 (for the container HEALTHCHECK)",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				cfg, err := loadConfig(cmd)
-				if err != nil {
-					return err
-				}
-				return server.Healthcheck(cmd.Context(), cfg.Listen, server.HealthcheckCertFile(cfg))
+				return runHealthcheck(cmd, self)
 			},
 		},
 		&cobra.Command{
@@ -109,6 +105,15 @@ func newRoot() *cobra.Command {
 
 func loadConfig(cmd *cobra.Command) (config.Config, error) {
 	return config.Load(cmd.Flags(), os.Getenv, os.ReadFile)
+}
+
+// runHealthcheck does not look at the note yet.
+func runHealthcheck(cmd *cobra.Command, _ envs.SelfProcess) error {
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		return err
+	}
+	return server.Healthcheck(cmd.Context(), cfg.Listen, server.HealthcheckCertFile(cfg))
 }
 
 // writeOpenAPI needs no configuration, data directory or socket: it builds the

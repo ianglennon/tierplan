@@ -8,12 +8,19 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ianglennon/tierplan/internal/acme/acmetest"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/quiesce"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
 // The container HEALTHCHECK runs `tierplan healthcheck`, which is Healthcheck with the certificate
@@ -180,5 +187,81 @@ func TestHealthcheckWithNoCertificateFileNamesItAndProbesNothing(t *testing.T) {
 	err := Healthcheck(t.Context(), w.port(t), "")
 	if err == nil || !strings.Contains(err.Error(), "no certificate file") {
 		t.Errorf("an empty certificate file gave %v, want an error saying none was given", err)
+	}
+}
+
+// notAnswering is the listen address of a server that takes a connection and says nothing: what a health check finds of
+// a TierPlan that has stopped serving, with a port that stays the test's own.
+func notAnswering(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// noted keeps the note of the container id in dataDir, written at when. The clock is never moved, so it stays as it is.
+func noted(t *testing.T, dataDir, id string, when time.Time) {
+	t.Helper()
+	end := quiesce.Keep(t.Context(), dataDir, id, acmetest.NewClock(when), slog.New(slog.DiscardHandler))
+	t.Cleanup(end)
+}
+
+// The server that carries out an update has closed, and the engine must not take it for one that has hung: its check
+// passes by the note it keeps, and by nothing else (D-46).
+func TestHealthcheckWhileQuiesced(t *testing.T) {
+	const (
+		self  = "1111111111111111111111111111111111111111111111111111111111111111"
+		other = "2222222222222222222222222222222222222222222222222222222222222222"
+	)
+	w := startWire(t, nil, "")
+	cert := HealthcheckCertFile(w.cfg)
+
+	t.Run("the server answers", func(t *testing.T) {
+		if err := HealthcheckOrQuiesced(t.Context(), w.port(t), cert, t.TempDir(), "", fixedNow); err != nil {
+			t.Errorf("= %v", err)
+		}
+	})
+
+	cases := []struct {
+		name string
+		id   string
+		put  func(t *testing.T, dataDir string)
+		ok   bool
+	}{
+		{"a fresh note", self, func(t *testing.T, dir string) { noted(t, dir, self, fixedNow.Add(-59*time.Second)) }, true},
+		{"a stale note", self, func(t *testing.T, dir string) { noted(t, dir, self, fixedNow.Add(-61*time.Second)) }, false},
+		{"the note of another container", self, func(t *testing.T, dir string) { noted(t, dir, other, fixedNow) }, false},
+		{"no note", self, func(*testing.T, string) {}, false},
+		{"a plan without a result", self, func(t *testing.T, dir string) {
+			if err := exchange.Open(dir).WritePlan(selfupdatewire.Plan{UpdateID: "u1", CreatedAt: fixedNow}); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a process that does not know its container", "", func(t *testing.T, dir string) { noted(t, dir, self, fixedNow) }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir, listen := t.TempDir(), notAnswering(t)
+			c.put(t, dir)
+			err := HealthcheckOrQuiesced(t.Context(), listen, cert, dir, c.id, fixedNow)
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("= %v, want success", err)
+			case !c.ok && (err == nil || !strings.Contains(err.Error(), "/healthz")):
+				t.Errorf("= %v, want the error of the probe", err)
+			}
+		})
 	}
 }
