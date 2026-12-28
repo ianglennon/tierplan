@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -131,6 +132,8 @@ type authFixture struct {
 	pwLimiter *auth.IPLimiter
 	// updateStarter is what the start of an update of TierPlan itself is made with; nil means none.
 	updateStarter api.UpdateStarter
+	// selfUpdate is what the server reads its own install and its readiness with; nil means none.
+	selfUpdate *selfupdate.Service
 	// updateDownloads is what downloads the image of a release of TierPlan; nil means none.
 	updateDownloads api.UpdateDownloader
 	// updateFiles is the folder that says how an update of TierPlan itself went; nil means none.
@@ -549,7 +552,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	}
 	api.RegisterAccess(r, accessDeps)
-	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
+	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, SelfUpdate: f.selfUpdate, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
 	if f.vulndb != nil {
 		vd := *f.vulndb
 		if vd.Store == nil {
