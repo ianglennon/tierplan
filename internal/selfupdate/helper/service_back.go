@@ -410,11 +410,12 @@ func (r *run) leftToUser(ctx context.Context, res selfupdatewire.Result, reason 
 			return fmt.Errorf("write the result of the rolled back update: %w", err)
 		}
 	}
-	if err := r.secondResult(ctx, selfupdatewire.ReasonStateChanged); err != nil {
+	// The update settings are not written into a spec of somebody else's. The second result keeps the flag, which is set
+	// first so that a helper that is stopped between the two has said it.
+	if err := r.setFlag(ctx); err != nil {
 		return err
 	}
-	// The update settings are not written into a spec of somebody else's.
-	if err := r.setFlag(ctx); err != nil {
+	if err := r.secondResult(ctx, selfupdatewire.ReasonStateChanged); err != nil {
 		return err
 	}
 	return errors.Join(fmt.Errorf("the update was rolled back: %w", cause), r.removeSelf(ctx))
