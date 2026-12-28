@@ -30,8 +30,8 @@ const (
 
 // Spec is the helper's container: what it is called, and what the engine is asked to create. It is the most powerful
 // container that TierPlan makes, so it gets the least that works (D-20, D-55): the old image by its ID, the user
-// TierPlan drops to with the socket's group, three variables, the mounts that cover the data directory and the socket, no
-// network, a read-only root, no capability and no health check. Nothing else of the server's container comes with it,
+// TierPlan drops to with the socket's group, three variables, the mounts that cover the data directory and the socket (of
+// a bind mount further up, the data directory's folder alone), no network, a read-only root, no capability and no health check. Nothing else of the server's container comes with it,
 // but its label and AppArmor options and its user namespace, without which it may not reach the socket there.
 //
 // self is the inspect of the server that asks, plan's DataDir and SocketPath are paths inside it, and socketGID is the
@@ -131,6 +131,7 @@ type copiedMounts struct {
 
 // helperMounts are the mount that covers the data directory, the mount that covers the socket, and those inside the
 // data directory, which are part of it: a snapshot written into backups of its own must be there for the helper too.
+// Of a bind mount further up than the data directory, only the data directory's folder is mounted (D-39).
 func helperMounts(self container.InspectResponse, dataDir, socket string) (copiedMounts, error) {
 	out := copiedMounts{at: map[string]bool{}}
 	data, ok := selfupdate.DocumentDataMount(self, dataDir)
@@ -169,13 +170,18 @@ func helperMounts(self container.InspectResponse, dataDir, socket string) (copie
 		}
 	}
 	for _, m := range wanted {
-		if out.at[m.Destination] {
+		sub := ""
+		if m.Destination == data.Destination {
+			sub = within(m, dataDir)
+		}
+		at := path.Join(m.Destination, sub)
+		if out.at[at] {
 			continue
 		}
-		if err := out.copy(self.HostConfig, m); err != nil {
+		if err := out.copy(self.HostConfig, m, sub); err != nil {
 			return out, err
 		}
-		out.at[m.Destination] = true
+		out.at[at] = true
 	}
 	return out, nil
 }
@@ -194,13 +200,29 @@ func below(p, dir string) bool {
 	return p != dir && strings.HasPrefix(p, strings.TrimSuffix(dir, "/")+"/")
 }
 
-// copy adds the mount the server has at m. It is copied from what the server's container was asked for with, so that an
+// within is the folder that dir is in the bind mount m, which covers it from further up, and empty when m is mounted at
+// dir itself or is no bind mount. The rest of such a folder of the host is not the data, and the compose file and the
+// other files of a project can be in it. A volume is mounted whole: it is one of TierPlan's data, and engines before 26
+// cannot mount a folder of one.
+func within(m container.MountPoint, dir string) string {
+	if m.Type != mount.TypeBind || !below(dir, m.Destination) {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(dir, m.Destination), "/")
+}
+
+// copy adds the mount the server has at m, or with sub that folder of it alone. It is copied from what the server's container was asked for with, so that an
 // option such as a propagation or an SELinux flag is kept; a mount that was not asked for that way, one of
 // --volumes-from, is made from what the engine says is there.
-func (c *copiedMounts) copy(host *container.HostConfig, m container.MountPoint) error {
+func (c *copiedMounts) copy(host *container.HostConfig, m container.MountPoint, sub string) error {
+	target := path.Join(m.Destination, sub)
 	for _, bind := range host.Binds {
 		// source:target[:options]
 		if parts := strings.Split(bind, ":"); len(parts) >= 2 && path.Clean(parts[1]) == m.Destination {
+			if sub != "" {
+				parts[0], parts[1] = path.Join(parts[0], sub), target
+				bind = strings.Join(parts, ":")
+			}
 			c.binds = append(c.binds, bind)
 			return nil
 		}
@@ -216,14 +238,20 @@ func (c *copiedMounts) copy(host *container.HostConfig, m container.MountPoint) 
 			}
 			asked.Source = m.Name
 		}
+		if sub != "" {
+			asked.Source, asked.Target = path.Join(asked.Source, sub), target
+		}
 		c.mounts = append(c.mounts, asked)
 		return nil
 	}
 
-	made := mount.Mount{Type: m.Type, Target: m.Destination, ReadOnly: !m.RW}
+	made := mount.Mount{Type: m.Type, Target: target, ReadOnly: !m.RW}
 	switch m.Type {
 	case mount.TypeBind:
 		made.Source = m.Source
+		if sub != "" {
+			made.Source = path.Join(m.Source, sub)
+		}
 		if m.Propagation != "" {
 			made.BindOptions = &mount.BindOptions{Propagation: m.Propagation}
 		}
