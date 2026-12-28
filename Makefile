@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-reboot ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -947,6 +947,25 @@ self-update-reboot: web web-sbom
 	build new v0.5.1 "" ""; \
 	build schema v0.5.1 selfupdatetest exit; \
 	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run scripts/self-update-reboot.sh
+
+# The images that TestServerSelfUpdate (internal/agents, tag swarm) updates between: the old server
+# (v0.5.0), the new one (v0.5.1) and one whose new server ends after its migration (v0.5.2), all builds
+# of this tree with the tag selfupdatetest under fixed local tags. The runs use the API only, so no
+# pnpm is needed: web/dist is taken as it is, and the list of the web packages is an empty one. Not a
+# prerequisite of test-swarm yet (plan 53-14).
+SELF_UPDATE_TEST_DIST := .devdata/dist-selfupdate-test
+self-update-test-images:
+	@set -e; dist=$(SELF_UPDATE_TEST_DIST); \
+	mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp LICENSE NOTICE "$$dist/"; \
+	printf '{}\n' >"$$dist/build/sbom/tierplan-web.spdx.json"; \
+	build() { \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags selfupdatetest \
+	    -ldflags "-X $(PKG).Version=$$2 -X $(SELF_UPDATE_FAULTS).Server=$$3" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
+	  docker buildx build -q --platform linux/amd64 -f Dockerfile -t "tierplan-selfupdate-test:$$1" --load "$$dist" >/dev/null; \
+	}; \
+	build old v0.5.0 ""; \
+	build new v0.5.1 ""; \
+	build bad v0.5.2 exit
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real

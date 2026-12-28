@@ -76,7 +76,12 @@ func TestServiceForwardSpec(t *testing.T) {
 			}
 
 			want := specDoc(t, spec)
-			want["TaskTemplate"].(map[string]any)["ContainerSpec"].(map[string]any)["Image"] = image
+			task, _ := want["TaskTemplate"].(map[string]any)
+			cs, ok := task["ContainerSpec"].(map[string]any)
+			if !ok {
+				t.Fatal("the spec of the test has no container spec")
+			}
+			cs["Image"] = image
 			settings, ok := want["UpdateConfig"].(map[string]any)
 			if !ok {
 				settings = map[string]any{}
