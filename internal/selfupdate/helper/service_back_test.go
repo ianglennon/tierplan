@@ -661,7 +661,12 @@ func TestServiceBackOldUnhealthy(t *testing.T) {
 	if s.replicas() != 1 {
 		t.Errorf("%d replicas", s.replicas())
 	}
-	if got := s.sent(); len(got) < 3 || got[2] != (written{oldPinned, 1, switchSettings}) {
-		t.Errorf("writes %+v", got)
+	// The owner's update settings go back all the same, and nothing else is written after them.
+	want := written{oldPinned, 1, ownersSettings}
+	if got := s.sent(); len(got) != 4 || got[2] != (written{oldPinned, 1, switchSettings}) || got[3] != want {
+		t.Errorf("writes %+v, want the settings back with %+v", got, want)
+	}
+	if res.SettingsNotRestored {
+		t.Error("the result says that the settings were left behind")
 	}
 }
