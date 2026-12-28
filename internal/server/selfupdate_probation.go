@@ -376,14 +376,16 @@ func (w *updateWatch) endWithoutPlan(ctx context.Context, id string, journal sel
 		id = note.UpdateID
 	}
 	if id != "" {
+		// Without the plan, the note alone says whether the update was of a service.
+		ours := noted && note.UpdateID == id
 		res := selfupdatewire.Result{
 			UpdateID: id, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer, Step: journal.Step,
-			Reason: selfupdatewire.ReasonStateChanged, FinishedAt: w.clock.Now().UTC(),
+			Reason: selfupdatewire.ReasonStateChanged, FinishedAt: w.clock.Now().UTC(), Service: ours && note.Service,
 		}
 		if res.Step == "" {
 			res.Step = selfupdatewire.StepClaim
 		}
-		if noted && note.UpdateID == id {
+		if ours {
 			res.From, res.To, res.JobID, res.Actor, res.StartedAt = note.From, note.To, note.JobID, note.Actor, note.StartedAt
 		}
 		if err := w.clearTheWay(ctx, id); err != nil {

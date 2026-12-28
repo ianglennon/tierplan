@@ -217,6 +217,7 @@ func (d *Driver) fail(log *slog.Logger, plan selfupdatewire.Plan, reason selfupd
 		UpdateID: plan.UpdateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 		Step: selfupdatewire.StepClaim, Reason: reason, From: plan.From, To: plan.To, NothingChanged: true,
 		JobID: plan.JobID, Actor: plan.Actor, StartedAt: plan.CreatedAt, FinishedAt: d.clock.Now().UTC(),
+		Service: plan.Server.Service != nil,
 	})
 	if err != nil {
 		log.Error("could not write the result of the update", "reason", reason, "error", err)

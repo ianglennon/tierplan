@@ -133,6 +133,7 @@ func (s starter) role() updateStart {
 		UpdateID: plan.UpdateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 		Step: selfupdatewire.StepClaim, Reason: selfupdatewire.ReasonHelperUnclaimed, From: plan.From, To: plan.To,
 		NothingChanged: true, JobID: plan.JobID, Actor: plan.Actor, StartedAt: plan.CreatedAt, FinishedAt: time.Now().UTC(),
+		Service: plan.Server.Service != nil,
 	}
 	return st
 }

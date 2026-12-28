@@ -129,7 +129,7 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	records := d.records()
 	if err := outcome.Begin(ctx, records, outcome.Start{
 		UpdateID: plan.UpdateID, JobID: plan.JobID, Actor: req.Actor, From: plan.From, To: plan.To, StartedAt: now,
-		IP: req.IP, UserAgent: req.UserAgent,
+		IP: req.IP, UserAgent: req.UserAgent, Service: plan.Server.Service != nil,
 	}); err != nil {
 		return Started{}, err
 	}

@@ -396,7 +396,7 @@ func beginUpdate(t *testing.T, dir, updateID, jobID string, service ...bool) {
 	srv := buildOn(t, dir, emptyEngine(t))
 	p := startPlan()
 	check(t, outcome.Begin(context.Background(), outcomeDepsOf(srv, exchange.Open(dir)), outcome.Start{
-		Service: slices.Contains(service, true),
+		Service:  slices.Contains(service, true),
 		UpdateID: updateID, JobID: jobID, Actor: p.Actor, From: p.From, To: p.To, StartedAt: updateStartedAt,
 	}))
 	check(t, srv.Close())

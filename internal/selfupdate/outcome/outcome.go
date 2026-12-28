@@ -370,7 +370,7 @@ func SettleUnfinished(ctx context.Context, d Deps) error {
 		stopped := selfupdatewire.Result{
 			V: selfupdatewire.Version, UpdateID: s.UpdateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 			Reason: selfupdatewire.ReasonServerStopped, From: s.From, To: s.To, NothingChanged: true,
-			JobID: s.JobID, Actor: s.Actor, StartedAt: s.StartedAt, FinishedAt: d.now().UTC(),
+			JobID: s.JobID, Actor: s.Actor, StartedAt: s.StartedAt, FinishedAt: d.now().UTC(), Service: s.Service,
 		}
 		if !there {
 			// Of two results for one update the first stands, so what is in the file afterwards is what is told.
