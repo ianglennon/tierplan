@@ -42,8 +42,8 @@ func TestServiceTaskGood(t *testing.T) {
 	}
 }
 
-// long is an error of swarm's as long as none should be kept, with a secret of the service in it.
-var long = "cannot mount: key " + svcSecret + " refused " + strings.Repeat("très ", 600)
+// long is an error of swarm's as long as none should be kept, with values of the service's spec in it.
+var long = "cannot mount: key " + svcSecret + " refused by " + svcPlain + " at " + svcOption + " " + strings.Repeat("très ", 600)
 
 func TestServiceTaskFails(t *testing.T) {
 	image := func(outcome dockertest.ServiceImage) func(serviceSetup) {
@@ -64,7 +64,7 @@ func TestServiceTaskFails(t *testing.T) {
 	}{
 		"rejected": {
 			alter:  image(dockertest.ServiceImage{Outcome: dockertest.TaskRejected, Err: long}),
-			reason: selfupdatewire.ReasonStartFailed, to: 0, kept: "cannot mount: key <hidden> refused",
+			reason: selfupdatewire.ReasonStartFailed, to: 0, kept: "cannot mount: key <hidden> refused by <hidden> at <hidden>",
 		},
 		"pending": {
 			alter:  image(dockertest.ServiceImage{Outcome: dockertest.TaskPending, Err: "no suitable node (insufficient resources on 1 node)"}),

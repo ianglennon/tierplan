@@ -29,8 +29,11 @@ const (
 	svcName   = "tp_tp"
 	oldPinned = "registry.example/tierplan:0.5.0@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	newPinned = "registry.example/tierplan:0.5.1@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	// svcSecret is a value of the service's environment that no file, log or result may hold.
+	// svcSecret is a value of the service's environment that no file, log or result may hold, svcPlain one of a
+	// variable whose name does not say that it is a secret, and svcOption one of its log driver's options.
 	svcSecret = "svc-secret-7f3a9c"
+	svcPlain  = "upstream-5b1e0d"
+	svcOption = "collector-c40d2a"
 )
 
 // serviceScene is scene's counterpart for a server that is the task of a swarm service: a fake swarm of this node whose
@@ -67,13 +70,14 @@ func newServiceScene(t *testing.T, alter func(serviceSetup)) *serviceScene {
 		Annotations: swarm.Annotations{Name: svcName, Labels: map[string]string{"com.docker.stack.namespace": "tp"}},
 		TaskTemplate: swarm.TaskSpec{
 			ContainerSpec: &swarm.ContainerSpec{
-				Image: oldPinned, Env: []string{"TIERPLAN_ENCRYPTION_KEY=" + svcSecret},
+				Image: oldPinned, Env: []string{"TIERPLAN_ENCRYPTION_KEY=" + svcSecret, "TIERPLAN_UPSTREAM=" + svcPlain},
 				Mounts: []mount.Mount{
 					{Type: mount.TypeVolume, Source: "tp_data", Target: "/data"},
 					{Type: mount.TypeBind, Source: "/var/run/docker.sock", Target: "/var/run/docker.sock"},
 				},
 			},
-			Networks: []swarm.NetworkAttachmentConfig{{Target: "tp_net"}},
+			Networks:  []swarm.NetworkAttachmentConfig{{Target: "tp_net"}},
+			LogDriver: &swarm.Driver{Name: "gelf", Options: map[string]string{"gelf-address": svcOption}},
 		},
 		Mode:         swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
 		UpdateConfig: &swarm.UpdateConfig{Parallelism: 2, Order: "start-first", FailureAction: "rollback"},
@@ -242,13 +246,15 @@ func (s *serviceScene) updated() {
 
 func (s *serviceScene) holdsNoSecret() {
 	s.t.Helper()
-	if strings.Contains(s.logs.String(), svcSecret) {
-		s.t.Errorf("the log holds a value of the service's environment")
-	}
-	for _, file := range s.files() {
-		if strings.Contains(file, svcSecret) {
-			name, _, _ := strings.Cut(file, " ")
-			s.t.Errorf("%s holds a value of the service's environment", name)
+	for _, value := range []string{svcSecret, svcPlain, svcOption} {
+		if strings.Contains(s.logs.String(), value) {
+			s.t.Errorf("the log holds a value of the service's spec")
+		}
+		for _, file := range s.files() {
+			if strings.Contains(file, value) {
+				name, _, _ := strings.Cut(file, " ")
+				s.t.Errorf("%s holds a value of the service's spec", name)
+			}
 		}
 	}
 }

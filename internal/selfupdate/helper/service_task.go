@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/redact"
@@ -60,11 +61,10 @@ func (r *run) readService(ctx context.Context, ask func(context.Context, func(co
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return now, fmt.Errorf("read the service: %w", err)
 	}
-	var spec struct {
-		TaskTemplate struct{ ContainerSpec struct{ Env []string } }
-	}
+	// Read as the typed spec for its values alone: nothing is written from it.
+	var spec swarm.ServiceSpec
 	if err := json.Unmarshal(doc.Spec, &spec); err == nil {
-		r.secrets = redact.SecretEnvValues(spec.TaskTemplate.ContainerSpec.Env)
+		r.serviceSpec = spec
 	}
 	if u := doc.UpdateStatus; u != nil && u.State != r.swarmUpdate {
 		r.swarmUpdate = u.State
@@ -101,7 +101,12 @@ func (r *run) keepTaskError(rows []dockerx.TaskRow) {
 		if t.Err == "" {
 			continue
 		}
-		text, _ := redact.MaskLogLine(t.Err, r.secrets)
+		var env []string
+		if c := r.serviceSpec.TaskTemplate.ContainerSpec; c != nil {
+			env = c.Env
+		}
+		// Controls first: one written inside a value would hide it from the scrubber.
+		text, _ := redact.MaskLogLine(redact.ScrubServiceText(redact.StripControls(t.Err), r.serviceSpec), redact.SecretEnvValues(env))
 		if len(text) > maxTaskError {
 			text = strings.ToValidUTF8(text[:maxTaskError], "")
 		}
@@ -109,6 +114,20 @@ func (r *run) keepTaskError(rows []dockerx.TaskRow) {
 		return
 	}
 }
+
+// unsaid is err with the values of the service's spec blotted out of its text, and still of the same kind: the engine
+// quotes parts of a spec in some of its refusals (D-06).
+func (r *run) unsaid(err error) error {
+	return &scrubbed{text: redact.ScrubServiceText(err.Error(), r.serviceSpec), err: err}
+}
+
+type scrubbed struct {
+	text string
+	err  error
+}
+
+func (s *scrubbed) Error() string { return s.text }
+func (s *scrubbed) Unwrap() error { return s.err }
 
 // elsewhere is the verdict on a task that swarm put on another node, where the data is not (D-18).
 func (r *run) elsewhere(rows []dockerx.TaskRow) *Verdict {

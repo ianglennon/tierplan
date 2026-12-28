@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -16,6 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/swarm"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -556,4 +560,16 @@ func TestServiceNoLeader(t *testing.T) {
 			t.Error("the list was not away")
 		}
 	})
+}
+
+// The engine quotes parts of a spec in some of its refusals. What the helper logs of one holds none of its values, and
+// still says what kind of refusal it was.
+func TestServiceRefusalIsScrubbed(t *testing.T) {
+	r := &run{serviceSpec: swarm.ServiceSpec{TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{
+		Env: []string{"TIERPLAN_UPSTREAM=" + svcPlain},
+	}}}}
+	err := r.unsaid(fmt.Errorf("invalid argument %q: %w", svcPlain, dockerx.ErrServiceChanged))
+	if strings.Contains(err.Error(), svcPlain) || !errors.Is(err, dockerx.ErrServiceChanged) {
+		t.Errorf("the refusal as logged: %v", err)
+	}
 }

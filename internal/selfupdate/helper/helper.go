@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/moby/moby/api/types/swarm"
+
 	"github.com/ianglennon/tierplan/internal/datadir"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
@@ -114,9 +116,9 @@ type run struct {
 	// and empty otherwise. The journal goes on naming it until the watch is on a container of this boot, so that a
 	// helper that is cut off before then knows it too.
 	heldBoot string
-	// secrets are the values of the service's environment that no text kept may hold, taskError swarm's last word on
-	// a new task, masked, and swarmUpdate the state of the service's update that was last logged.
-	secrets     []string
+	// serviceSpec is the service's spec as last read, for what of it no text kept may hold, taskError swarm's last word
+	// on a new task, without that, and swarmUpdate the state of the service's update that was last logged.
+	serviceSpec swarm.ServiceSpec
 	taskError   string
 	swarmUpdate string
 	// unheard says that this run took up an update and has not heard from the engine yet (sign).

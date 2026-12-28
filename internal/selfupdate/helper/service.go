@@ -249,7 +249,7 @@ func (r *run) writeSpec(ctx context.Context, to places, patch func(json.RawMessa
 			// from an engine that answers may or may not have been taken: the next look tells.
 			again := errors.Is(err, dockerx.ErrServiceChanged) || errors.Is(err, errNoAnswer)
 			if tries++; !again || tries >= changeTries {
-				return sent, fmt.Errorf("update the service: %w", err)
+				return sent, fmt.Errorf("update the service: %w", r.unsaid(err))
 			}
 		}
 		if err := r.pause(ctx); err != nil {
