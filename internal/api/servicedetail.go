@@ -309,15 +309,19 @@ func getService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID, s
 
 	row, loop, muted, haveRow := serviceRow(ctx, d, envID, detail.ID)
 	body := serviceDetailBody(detail, shown, nets, row, haveRow, reveal)
-	body.TierPlanStackID = loadStackIDs(ctx, d.Store, envID, d.Log).confirmedFor(detail.Stack, detail.Labels)
+	known := loadStackIDs(ctx, d.Store, envID, d.Log)
+	body.TierPlanStackID = known.confirmedFor(detail.Stack, detail.Labels)
 	if loop != nil {
 		body.RestartLoop = restartLoopBody(*loop)
 	}
 	body.Muted = muted
 	if haveRow {
-		if verdicts, workloads, err := serviceUpdates(ctx, d, envID, []dockerx.ServiceRow{row}); err == nil {
+		// The read the row came from: it is there, since the row is.
+		st, _ := d.Clusters.State(ctx, envID)
+		if verdicts, workloads, err := serviceUpdates(ctx, d, envID, st.Read.Services, []dockerx.ServiceRow{row}); err == nil {
 			if v, ok := verdicts[row.ID]; ok {
 				body.Update = updateInfoOf(v, workloads[row.ID])
+				refuseOwnStack(body.Update, workloads[row.ID], known)
 			}
 		}
 	}

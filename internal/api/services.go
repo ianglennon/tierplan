@@ -483,7 +483,7 @@ func listServices(ctx context.Context, d ServicesDeps, envID string, in *Service
 	var workloads map[string]updates.Workload
 	if in.Updates == "available" {
 		var err error
-		verdicts, workloads, err = serviceUpdates(ctx, d, envID, rows)
+		verdicts, workloads, err = serviceUpdates(ctx, d, envID, all, rows)
 		if err != nil {
 			return ServiceListBody{}, updatesUnread()
 		}
@@ -499,7 +499,7 @@ func listServices(ctx context.Context, d ServicesDeps, envID string, in *Service
 	known := loadStackIDs(ctx, d.Store, envID, d.Log)
 	if verdicts == nil {
 		// A failed read is already logged; the list shows no update objects for it.
-		verdicts, workloads, _ = serviceUpdates(ctx, d, envID, shown)
+		verdicts, workloads, _ = serviceUpdates(ctx, d, envID, all, shown)
 	}
 	for _, row := range shown {
 		item := ServiceItem{
@@ -514,6 +514,7 @@ func listServices(ctx context.Context, d ServicesDeps, envID string, in *Service
 		}
 		if v, ok := verdicts[row.ID]; ok {
 			item.Update = updateInfoOf(v, workloads[row.ID])
+			refuseOwnStack(item.Update, workloads[row.ID], known)
 		}
 		body.Items = append(body.Items, item)
 	}
@@ -521,9 +522,10 @@ func listServices(ctx context.Context, d ServicesDeps, envID string, in *Service
 }
 
 // serviceUpdates judges the images of the rows shown, keyed by service ID, with the workload each verdict
-// is for. A failure to read the verdicts is logged and returned with none: a list shows no update objects
-// for it, and the filter by update refuses, since "nothing judged" is not "nothing to update".
-func serviceUpdates(ctx context.Context, d ServicesDeps, envID string, rows []dockerx.ServiceRow) (map[string]updates.Verdict, map[string]updates.Workload, error) {
+// is for. all are the services of the environment, which say what stack TierPlan runs in. A failure to read the
+// verdicts is logged and returned with none: a list shows no update objects for it, and the filter by update
+// refuses, since "nothing judged" is not "nothing to update".
+func serviceUpdates(ctx context.Context, d ServicesDeps, envID string, all, rows []dockerx.ServiceRow) (map[string]updates.Verdict, map[string]updates.Workload, error) {
 	if d.Updates == nil {
 		return nil, nil, errUpdatesUnread
 	}
@@ -532,7 +534,7 @@ func serviceUpdates(ctx context.Context, d ServicesDeps, envID string, rows []do
 		d.Log.Warn("could not judge the images of the services", "environment", envID, "error", err)
 		return nil, nil, err
 	}
-	ws := updates.ServiceWorkloads(rows)
+	ws := d.Updates.MarkedServiceWorkloads(all)
 	workloads := make(map[string]updates.Workload, len(ws))
 	for _, w := range ws {
 		workloads[w.ID] = w

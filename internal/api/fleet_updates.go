@@ -204,6 +204,8 @@ func fleetUpdateItem(wv updates.WorkloadVerdict, known stackIDs) FleetUpdateItem
 	info := updateInfoOf(v, w)
 	if w.Kind == fleetKindContainer {
 		info.Refusal = containerRefusal(w, known)
+	} else {
+		refuseOwnStack(info, w, known)
 	}
 	return FleetUpdateItem{
 		Kind: w.Kind, ID: w.ID, Name: strings.TrimPrefix(w.Name, "/"), Stack: w.Stack, TierPlanStackID: known.confirmedFor(w.Stack, w.Labels),

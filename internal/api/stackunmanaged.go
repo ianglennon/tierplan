@@ -251,7 +251,7 @@ func getUnmanagedStack(ctx context.Context, d StacksDeps, in *UnmanagedStackPath
 	body := UnmanagedStackBody{
 		Update: reads.stackUpdate(u.Name),
 		Name:   u.Name, Target: string(u.Target), State: string(u.State),
-		ServicesRunning: u.Running, ServicesTotal: u.Total, Services: stackServiceBodies(u.Rows, reads.updates().services[u.Name]),
+		ServicesRunning: u.Running, ServicesTotal: u.Total, Services: stackServiceBodies(u.Rows, reads.updates().services[u.Name], false),
 		FoundBy: UnmanagedFoundByBody{Label: stacks.LabelComposeProject, Value: u.Name},
 		Orphan:  u.OrphanID != "", Portainer: u.Portainer, Owner: u.Owner, Adoptable: u.Adoptable(), Reason: notAdoptableReason(u),
 	}

@@ -113,7 +113,7 @@ type UpdateInfoBody struct {
 	Holder           *UpdateHolderBody  `json:"holder,omitempty" doc:"Set when the state is busy: who holds the environment's operation lock, which an update cannot start under"`
 	JobID            string             `json:"jobId,omitempty" doc:"Left out unless set: when the state is updating, the update's job, which GET /api/env/{envId}/update-jobs/{jobId} follows"`
 	Failure          *UpdateFailureBody `json:"failure,omitempty" doc:"Left out unless set: when the state is rolled_back or rollback_failed, the update that failed with the version the tag still points at, which is not offered again until the tag points at another"`
-	Refusal          string             `json:"refusal,omitempty" enum:"compose_unmanaged,task_container" doc:"Left out unless set, and only on a container: why it gets no one-click update whatever its state. compose_unmanaged (it belongs to a Compose project TierPlan does not manage, so the action reads Adopt to update) or task_container (a task container of a swarm service is updated through its service)"`
+	Refusal          string             `json:"refusal,omitempty" enum:"compose_unmanaged,task_container,own_service" doc:"Left out unless set: why it gets no one-click update whatever its state. compose_unmanaged (only on a container: it belongs to a Compose project TierPlan does not manage, so the action reads Adopt to update), task_container (only on a container: a task container of a swarm service is updated through its service) or own_service (TierPlan runs in this service or in the stack or Compose project it is updated with, so TierPlan is updated in Settings > About)"`
 }
 
 // UpdateFailureBody is the update of a workload that failed and was put back (IMG-07, D-14).
@@ -148,6 +148,11 @@ func updateInfoOf(v updates.Verdict, w updates.Workload) *UpdateInfoBody {
 		ChangedPlatforms: append([]string{}, v.ChangedPlatforms...),
 		CheckedAt:        rfc3339(v.CheckedAt), SuccessAt: rfc3339(v.SuccessAt),
 		Note: v.Note, Task: w.Task, Ignore: updateIgnoreOf(v.Ignore), JobID: v.JobID,
+	}
+	// A swarm service is written alone or as part of its stack, and the own one neither way (D-55). The own container keeps what
+	// it has (containerRefusal).
+	if w.Kind == fleetKindService && w.Own {
+		b.Refusal = updates.NotUpdatableOwn
 	}
 	if v.Holder != nil {
 		h := holderBodyOf(*v.Holder)
@@ -305,9 +310,19 @@ func updateOfContainer(j updates.ContainerJudgement, id string, known stackIDs) 
 	return nil
 }
 
+// refuseOwnStack marks the update object of a service of a stack that holds TierPlan, when TierPlan manages that stack: an
+// update of one of its services is a deploy of the stack, which is refused as a whole (D-55). A service of a stack that was only
+// found on the engine is written alone, so it keeps its update.
+func refuseOwnStack(b *UpdateInfoBody, w updates.Workload, known stackIDs) {
+	if w.OwnStack && known.confirmedFor(w.Stack, w.Labels) != "" {
+		b.Refusal = updates.NotUpdatableOwn
+	}
+}
+
 // containerRefusal is why a container gets no one-click update of its own, empty when it does or is updated through a stack
-// TierPlan manages: a task container is updated through its service, and a container of a Compose project TierPlan does not
-// manage is adopted first (D-21). A container of a managed stack carries that stack's ID and the stack states it.
+// TierPlan manages: a task container is updated through its service, a container of a Compose project TierPlan does not
+// manage is adopted first (D-21), and a project TierPlan manages and runs in is not updated here (D-55). A container of a
+// managed stack carries that stack's ID and the stack states it.
 func containerRefusal(w updates.Workload, known stackIDs) string {
 	_, stackID, _ := stackOwner(w.Labels)
 	switch {
@@ -316,6 +331,9 @@ func containerRefusal(w updates.Workload, known stackIDs) string {
 	case w.Labels[stacks.LabelComposeProject] == "":
 		return ""
 	case stackID != "" && known.confirmedFor(containerStack(w.Labels), w.Labels) != "":
+		if w.OwnStack {
+			return updates.NotUpdatableOwn
+		}
 		return ""
 	}
 	return updates.NotUpdatableComposeUnmanaged

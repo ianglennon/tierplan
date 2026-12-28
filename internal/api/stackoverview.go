@@ -79,14 +79,15 @@ func listStackServices(ctx context.Context, d StacksDeps, in *StackPathInput) (*
 	if err != nil {
 		return nil, snapshotProblem(d.Log, in.EnvID, err)
 	}
-	body := StackServicesBody{Items: stackServiceBodies(rows, newStackReads(ctx, d, in.EnvID).updates().services[st.Name])}
+	body := StackServicesBody{Items: stackServiceBodies(rows, newStackReads(ctx, d, in.EnvID).updates().services[st.Name], true)}
 	return &StackServicesOutput{CacheControl: "no-store", Body: body}, nil
 }
 
 // stackServiceBodies draws the services of a stack as the answers carry them. Only names, states, images and
 // ports leave: never an environment value, a command or a log option of a service (D-47). judged are the
-// verdicts of the stack's services, by swarm service ID or, on a standalone host, by service name.
-func stackServiceBodies(rows []stackops.ServiceRow, judged map[string]updates.ServiceVerdict) []StackServiceBody {
+// verdicts of the stack's services, by swarm service ID or, on a standalone host, by service name. managed says the
+// stack is one TierPlan manages, which is updated as a whole.
+func stackServiceBodies(rows []stackops.ServiceRow, judged map[string]updates.ServiceVerdict, managed bool) []StackServiceBody {
 	out := make([]StackServiceBody, 0, len(rows))
 	for _, r := range rows {
 		item := StackServiceBody{
@@ -103,6 +104,9 @@ func stackServiceBodies(rows []stackops.ServiceRow, judged map[string]updates.Se
 		}
 		if v, ok := judged[key]; ok {
 			item.Update = updateInfoOf(v.Verdict, v.Workload)
+			if managed && v.Workload.OwnStack {
+				item.Update.Refusal = updates.NotUpdatableOwn
+			}
 		}
 		out = append(out, item)
 	}

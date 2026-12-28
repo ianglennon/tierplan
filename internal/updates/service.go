@@ -82,7 +82,7 @@ func (s *Service) staleAfter(envID string) time.Duration {
 	return defaultStaleAfter
 }
 
-// markOwn sets Own on the workloads TierPlan runs in, and answers them.
+// markOwn sets Own on the workloads TierPlan runs in and OwnStack on those of a stack that holds one, and answers them.
 func (s *Service) markOwn(ws []Workload) []Workload {
 	if s.Self == nil {
 		return ws
@@ -96,11 +96,15 @@ func (s *Service) markOwn(ws []Workload) []Workload {
 			ws[i].Own = id.OwnsContainer(ws[i].ID)
 		}
 	}
+	for i := range ws {
+		ws[i].OwnStack = ws[i].Stack != "" && runsIn(ws, ws[i].Stack)
+	}
 	return ws
 }
 
-// serviceWorkloads is ServiceWorkloads with TierPlan's own service marked.
-func (s *Service) serviceWorkloads(rows []dockerx.ServiceRow) []Workload {
+// MarkedServiceWorkloads is ServiceWorkloads with TierPlan's own service and stack marked. rows are all the services of the
+// environment: the stack of the own service is known only from the row of that service.
+func (s *Service) MarkedServiceWorkloads(rows []dockerx.ServiceRow) []Workload {
 	return s.markOwn(ServiceWorkloads(rows))
 }
 
@@ -115,7 +119,7 @@ func (s *Service) containerWorkloads(ctx context.Context, envID string, agg envs
 // platforms of the index a service runs come from memory, else from one read of that index by digest
 // from its registry, at most one for each distinct running digest. Nothing else is sent to a registry.
 func (s *Service) ServiceVerdicts(ctx context.Context, envID string, rows []dockerx.ServiceRow) (map[string]Verdict, error) {
-	return s.judge(ctx, envID, s.withPlatforms(ctx, envID, s.serviceWorkloads(rows)))
+	return s.judge(ctx, envID, s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(rows)))
 }
 
 // judge matches the stored checks to the workloads and judges each, keyed by workload ID. The verdicts are live: a workload with
@@ -358,7 +362,7 @@ func (s *Service) Tally(ctx context.Context, envID string) (Tally, error) {
 		if err != nil && st.FetchedAt.IsZero() {
 			return Tally{}, err
 		}
-		verdicts, err := s.judgeWith(ctx, envID, s.withPlatforms(ctx, envID, s.serviceWorkloads(st.Read.Services)), false)
+		verdicts, err := s.judgeWith(ctx, envID, s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(st.Read.Services)), false)
 		if err != nil {
 			return Tally{}, err
 		}
@@ -417,7 +421,7 @@ func (s *Service) EnvVerdicts(ctx context.Context, envID string) ([]WorkloadVerd
 		if err != nil && st.FetchedAt.IsZero() {
 			return nil, cov, err
 		}
-		ws := s.withPlatforms(ctx, envID, s.serviceWorkloads(st.Read.Services))
+		ws := s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(st.Read.Services))
 		verdicts, err := s.judge(ctx, envID, ws)
 		if err != nil {
 			return nil, cov, err
@@ -504,7 +508,7 @@ func (s *Service) StackVerdicts(ctx context.Context, envID string) (map[string]S
 		if err != nil && st.FetchedAt.IsZero() {
 			return nil, nil, err
 		}
-		ws := s.withPlatforms(ctx, envID, s.serviceWorkloads(st.Read.Services))
+		ws := s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(st.Read.Services))
 		verdicts, err := s.judge(ctx, envID, ws)
 		if err != nil {
 			return nil, nil, err
@@ -659,7 +663,7 @@ func (s *Service) Workloads(ctx context.Context, envID string) ([]Workload, erro
 		if err != nil {
 			return nil, err
 		}
-		ws = s.serviceWorkloads(st.Read.Services)
+		ws = s.MarkedServiceWorkloads(st.Read.Services)
 	}
 	if s.Aggregator != nil {
 		agg, _, err := s.Aggregator.Snapshot(ctx, envID)
