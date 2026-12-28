@@ -30,6 +30,8 @@ type FakeServiceUpdate struct {
 	Query     url.Values
 	Auth      string
 	Spec      swarm.ServiceSpec
+	// Raw is the body as it was sent, with what the decoding into Spec drops.
+	Raw []byte
 }
 
 // FakeServiceCreate is one service create the fake daemon accepted: the query and the

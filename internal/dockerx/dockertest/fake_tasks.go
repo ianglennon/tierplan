@@ -58,6 +58,9 @@ type FakeServiceTask struct {
 	// Placement is the task's own placement instead of the template's, as a task the swarm kept through
 	// a placement-only update carries.
 	Placement *swarm.Placement
+	// ContainerID is the task's container, "" for a task that has none. The exit code is the one of the fake's container
+	// of that ID.
+	ContainerID string
 }
 
 // withTaskStates returns c with the states SetTaskState gave the tasks that follow writes.
