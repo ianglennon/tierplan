@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
+	"github.com/ianglennon/tierplan/internal/selfupdate/quiesce"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -61,6 +63,8 @@ type driving struct {
 	folder  *exchange.Folder
 	started Started
 	plan    selfupdatewire.Plan
+	// noteClock dates the note that the server is alive, which only a test moves.
+	noteClock *acmetest.Clock
 }
 
 // newDriving starts an update and closes the database. set changes the fake engine's configuration.
@@ -83,7 +87,11 @@ func newDriving(t *testing.T, set func(*dockertest.FakeConfig)) *driving {
 	if err := s.st.Close(); err != nil {
 		t.Fatal(err)
 	}
-	return &driving{scene: s, d: d, clock: clock, folder: exchange.Open(s.dir), started: started, plan: *d.plan}
+	noteClock := acmetest.NewClock(beganAt)
+	d.noteClock = noteClock
+	return &driving{
+		scene: s, d: d, clock: clock, folder: exchange.Open(s.dir), started: started, plan: *d.plan, noteClock: noteClock,
+	}
 }
 
 // drive takes a context with no deadline of its own, such as the test's: a walk through minutes of the clock makes
@@ -224,7 +232,7 @@ func TestDriveHandsOver(t *testing.T) {
 	}
 
 	slices.Sort(atCreate)
-	if want := []string{"plan.json", "rolled-back.json", exchange.SignaturesFile}; !slices.Equal(atCreate, want) {
+	if want := []string{"plan.json", noteFile, "rolled-back.json", exchange.SignaturesFile}; !slices.Equal(atCreate, want) {
 		t.Errorf("the folder held %v when the helper was started, want %v", atCreate, want)
 	}
 	plan, there, err := s.folder.ReadPlan()
@@ -270,6 +278,157 @@ func TestDriveHandsOver(t *testing.T) {
 		if n := s.snapshotRows(query); n != 1 {
 			t.Errorf("%s = %d in the snapshot, want 1", query, n)
 		}
+	}
+}
+
+// noteFile is the note that the server is alive. It is spelled out, so that a change of the name is a change a test
+// sees.
+const noteFile = "quiesced.json"
+
+// wantNote fails unless the note of this server is in the folder and fresh.
+func (s *driving) wantNote(when string) {
+	s.t.Helper()
+	if !quiesce.Fresh(s.dir, selfID, s.noteClock.Now()) {
+		s.t.Fatalf("no fresh note %s", when)
+	}
+}
+
+// The engine must not take the server for hung while it carries out an update: the note that it is alive is there from
+// before the snapshot until Drive returns, however it returns, and not after (D-46).
+func TestDriveKeepsTheNote(t *testing.T) {
+	cases := []struct {
+		name string
+		// set arranges the way out. cancel ends the context of Drive.
+		set func(s *driving, cancel context.CancelFunc)
+		// check looks at what Drive returned, so that each case is known to have taken its way out.
+		check func(s *driving, err error)
+	}{
+		{
+			"snapshot failed",
+			func(s *driving, _ context.CancelFunc) {
+				if err := os.RemoveAll(filepath.Join(s.dir, "backups")); err != nil {
+					s.t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(s.dir, "backups"), nil, 0o600); err != nil {
+					s.t.Fatal(err)
+				}
+			},
+			func(s *driving, err error) {
+				if res, _ := s.result(); err != nil || res.Reason != selfupdatewire.ReasonSnapshotFailed {
+					s.t.Errorf("Drive = %v, result %+v", err, res)
+				}
+			},
+		},
+		{
+			"plan not written",
+			func(s *driving, _ context.CancelFunc) {
+				// A directory where the plan belongs.
+				s.d.beforePlan = func() {
+					s.wantNote("after the snapshot")
+					if err := os.MkdirAll(filepath.Join(s.folder.Path(selfupdatewire.PlanFile), "in-the-way"), 0o700); err != nil {
+						s.t.Fatal(err)
+					}
+				}
+			},
+			func(s *driving, err error) {
+				if res, _ := s.result(); err != nil || res.Reason != selfupdatewire.ReasonHelperUnclaimed || s.clock.waits != 0 {
+					s.t.Errorf("Drive = %v after %d waits, result %+v", err, s.clock.waits, res)
+				}
+			},
+		},
+		{
+			"helper withdrawn",
+			func(s *driving, _ context.CancelFunc) {
+				s.clock.onWait = func() { s.wantNote("while the claim is waited for") }
+			},
+			func(s *driving, err error) {
+				s.wantEndedByServer(selfupdatewire.ReasonHelperUnclaimed)
+				if err != nil || s.clock.waits == 0 {
+					s.t.Errorf("Drive = %v after %d waits", err, s.clock.waits)
+				}
+			},
+		},
+		{
+			"rolled back",
+			func(s *driving, _ context.CancelFunc) {
+				waits := 0
+				s.clock.onWait = func() {
+					waits++
+					switch waits {
+					case 1:
+						s.wantNote("when the helper was started")
+						s.claim()
+					case 2:
+						// It is renewed while the helper has the update.
+						s.noteClock.WaitArmed(s.t)
+						s.noteClock.Advance(10 * time.Second)
+						s.noteClock.WaitArmed(s.t)
+						raw, err := os.ReadFile(s.folder.Path(noteFile)) //nolint:gosec // a file of the test
+						if want := beganAt.Add(10 * time.Second).Format(time.RFC3339Nano); err != nil || !strings.Contains(string(raw), want) {
+							s.t.Fatalf("the note %q, %v, want one of %s", raw, err, want)
+						}
+					default:
+						s.wantNote("while the helper has the update")
+						s.end(selfupdatewire.OutcomeRolledBack, selfupdatewire.PartyHelper, false)
+					}
+				}
+			},
+			func(s *driving, err error) {
+				if res, _ := s.result(); err != nil || res.Outcome != selfupdatewire.OutcomeRolledBack {
+					s.t.Errorf("Drive = %v, result %+v", err, res)
+				}
+			},
+		},
+		{
+			"context ended during the snapshot",
+			func(s *driving, cancel context.CancelFunc) {
+				seen := s.d.beforeSnapshot
+				s.d.beforeSnapshot = func() {
+					seen()
+					cancel()
+				}
+			},
+			func(s *driving, err error) {
+				if !errors.Is(err, context.Canceled) || len(s.fake.Writes()) != 0 {
+					s.t.Errorf("Drive = %v, writes %q", err, s.fake.Writes())
+				}
+			},
+		},
+		{
+			"context ended while waiting",
+			func(s *driving, cancel context.CancelFunc) {
+				s.clock.onWait = func() {
+					s.wantNote("before the context ends")
+					cancel()
+				}
+			},
+			func(s *driving, err error) {
+				if !errors.Is(err, context.Canceled) {
+					s.t.Errorf("Drive = %v, want the context's end", err)
+				}
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newDriving(t, nil)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			began := false
+			s.d.beforeSnapshot = func() {
+				began = true
+				s.wantNote("before the snapshot")
+			}
+			c.set(s, cancel)
+			err := s.drive(ctx)
+			if !began {
+				t.Error("the snapshot did not begin")
+			}
+			c.check(s, err)
+			if _, err := os.Lstat(s.folder.Path(noteFile)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the note is still there after Drive returned: %v", err)
+			}
+		})
 	}
 }
 
