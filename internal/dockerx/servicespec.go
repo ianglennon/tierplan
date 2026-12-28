@@ -72,9 +72,10 @@ const serviceSpecUpdateTimeout = 30 * time.Second
 
 // ServiceSpecUpdate sends spec, byte for byte, as the new spec of the service id whose version is version. It is for a
 // spec that was read from the engine and patched as raw JSON: the client's own ServiceUpdate takes the typed spec, which
-// drops every field this client does not know. No registry credential goes with it, so the engine keeps the one of the
-// spec. The request is sent once and never again. It speaks the API version the client has agreed on with the engine,
-// so the caller has read something from it before, which a caller that has a version to send has done.
+// drops every field this client does not know. With a service that cannot exist it also asks whether this write would
+// be let through (D-56). No registry credential goes with it, so the engine keeps the one of the spec. The request is
+// sent once and never again. It speaks the API version the client has agreed on with the engine, so the caller has read
+// something from it, or written to it, before.
 //
 // What became of it:
 //   - nil: the engine took the spec;

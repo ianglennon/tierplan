@@ -249,7 +249,7 @@ func (s *Service) warnCheck(id CheckID, step string, err error) {
 }
 
 // checkSocket asks whether this process may write to the socket and whether what answers on it lets through every kind
-// of change an update makes (D-17, D-41, D-59). The mount's read-only flag is not looked at, since it does not stop
+// of change an update of the install in makes (D-17, D-41, D-56, D-59). The mount's read-only flag is not looked at, since it does not stop
 // writes to a socket.
 func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client, in Install) Check {
 	c := Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}

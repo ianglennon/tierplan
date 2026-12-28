@@ -570,7 +570,8 @@ func TestConcurrentProbesDoNotRace(t *testing.T) {
 // as a recreate copies that from the inspect document, so it is listed in methodsWithMobyTypes.
 // ServiceSpecUpdate (Phase 53, D-35) replaces the spec of one service with the raw JSON it is given, against the version
 // it is given, once. The update helper switches the server's own service with it and reads and patches the spec as raw
-// JSON, so that no field this client does not know is lost. No route calls it. It takes and returns no engine type.
+// JSON, so that no field this client does not know is lost. The readiness check calls it with a service that cannot
+// exist, to learn whether it would be let through (D-56). No route calls it. It takes and returns no engine type.
 // ImageTag (Phase 53, D-25, D-56) gives one image, named by its ID, one repository and tag. The update helper moves the
 // floating tag of the compose file to the new image with it, and the readiness check calls it with names that cannot
 // exist, to learn whether it would be let through. No route calls it. It takes and returns no engine type.

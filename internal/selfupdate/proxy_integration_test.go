@@ -79,6 +79,11 @@ func TestProbesChangeNothing(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cli.Close() })
 
+	// A read, so that the client has agreed on a version with the engine before the first write of a service, as the
+	// socket check's earlier questions have it do.
+	if _, err := cli.SelfHost(testsupport.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	// Outside a swarm the question about a service gets no answer that would pass, so it is asked of a service's shape
 	// only (D-56).
 	outside := helperCalls(SwarmStack, false)
@@ -91,6 +96,12 @@ func TestProbesChangeNothing(t *testing.T) {
 		"mkdir -p /tmp/empty && tar -C /tmp/empty -cf - . | docker import - bystander:1 && "+
 		"docker swarm init --advertise-addr eth0 && "+
 		"docker service create --detach --no-resolve-image --replicas 0 --name bystander bystander:1")
+	// The swarm makes its gateway network after init has returned, on Engine 24 late enough to fall between the lists.
+	// testsupport: external, the engine says nothing when the network is made
+	testsupport.WaitFor(t, "the swarm's gateway network", func() bool {
+		_, err := node.Sh(testsupport.Context(t), "docker network inspect docker_gwbridge")
+		return err == nil
+	})
 	before := engineLists(t, node)
 	for _, want := range []struct{ kind, name string }{
 		{"volume ", "bystander"}, {"network ", "bystander"}, {"tag bystander:1 ", ""}, {"service ", `"Name":"bystander"`},
