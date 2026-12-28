@@ -250,16 +250,26 @@ func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupd
 	res := r.result(selfupdatewire.OutcomeFailed, step, reason)
 	res.ExitCode, res.NothingChanged, res.TaskError = exitCode, nothingChanged, r.taskError
 	// A service that somebody else has changed is left as it is, with nothing put back: whoever reads this needs the
-	// snapshot's name (D-07).
-	if errors.Is(cause, errForeign) && !nothingChanged && r.plan.Snapshot != "" {
+	// snapshot's name (D-07). So does whoever reads that the data of a service was not put back, while the snapshot is
+	// still where it was.
+	foreign := errors.Is(cause, errForeign)
+	if !nothingChanged && r.plan.Snapshot != "" && (foreign || r.plan.Server.Service != nil && r.snapshotThere()) {
 		res.Snapshot = filepath.Base(r.plan.Snapshot)
-		r.Log.Error("the service is left as the other change made it. The data from before the update is in the snapshot",
-			"snapshot", selfupdatewire.BackupsDir+"/"+res.Snapshot, "guide", guide)
+		if foreign {
+			r.Log.Error("the service is left as the other change made it. The data from before the update is in the snapshot",
+				"snapshot", selfupdatewire.BackupsDir+"/"+res.Snapshot, "guide", guide)
+		}
 	}
 	if _, err := r.Folder.WriteFirstResult(res); err != nil {
 		return fmt.Errorf("write the result of the failed update: %w", err)
 	}
 	return errors.Join(fmt.Errorf("the update failed at %s (%s): %w", step, reason, cause), r.removeSelf(ctx))
+}
+
+// snapshotThere says whether the plan's snapshot is still among the backups.
+func (r *run) snapshotThere() bool {
+	info, err := os.Stat(filepath.Join(r.dataDir(), selfupdatewire.BackupsDir, filepath.Base(r.plan.Snapshot)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (r *run) now() time.Time { return r.Clock.Now().UTC() }

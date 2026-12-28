@@ -118,6 +118,10 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 		case res.Outcome == selfupdatewire.OutcomeRolledBack && res.By == selfupdatewire.PartyHelper:
 			// The old server still has to get its name and policy back, run and be watched.
 			at.next = selfupdatewire.StepOldRenamed
+			// A service has no old container: swarm makes a task of the old image again.
+			if r.plan.Server.Service != nil {
+				return at, nil
+			}
 			switch _, err := r.read(ctx, r.plan.Server.ContainerID); {
 			case dockerx.IsNotFound(err):
 				at.changed = errOldGone
@@ -296,11 +300,13 @@ func (r *run) carryOut(ctx context.Context) error {
 		return r.conclude(ctx, at)
 	case at.next == "":
 		return r.removeSelf(ctx)
-	case r.plan.Server.Service != nil:
-		return r.updateService(ctx, at)
 	case reason == selfupdatewire.ReasonRestoreFailed:
 		// That was decided, and is not tried again (D-36).
 		return r.restoreFailed(ctx, r.failureSoFar(), errors.New("the helper was stopped before it could say that the data was not put back"))
+	case r.plan.Server.Service != nil && slices.Contains(wayBackSteps, at.next):
+		return r.goBack(ctx, at)
+	case r.plan.Server.Service != nil:
+		return r.updateService(ctx, at)
 	case slices.Contains(wayBackSteps, at.next):
 		return r.goBack(ctx, at)
 	case at.unread != nil:
@@ -339,6 +345,9 @@ func (r *run) conclude(ctx context.Context, at standing) error {
 			return r.removeSelf(ctx)
 		}
 		f := failure{step: res.Step, reason: res.Reason, exitCode: res.ExitCode, cause: errors.New("the update was rolled back")}
+		if r.plan.Server.Service != nil {
+			return r.serviceBringBack(ctx, f, res, true)
+		}
 		return r.bringBack(ctx, f, res, true)
 	default:
 		return r.finish(ctx, res.Outcome == selfupdatewire.OutcomeUpdated)
@@ -371,8 +380,10 @@ func (r *run) goBack(ctx context.Context, at standing) error {
 	switch at.next {
 	case selfupdatewire.StepOldRenamed, selfupdatewire.StepOldPolicy, selfupdatewire.StepOldStarted, selfupdatewire.StepOldWatched:
 		// The data is back, and only the result could not be written.
-		res := r.result(selfupdatewire.OutcomeRolledBack, f.step, f.reason)
-		res.ExitCode, res.DataRestored = f.exitCode, true
+		if r.plan.Server.Service != nil {
+			r.readTaskError()
+		}
+		res := r.rolledBackResult(f)
 		written := r.writeRolledBack(ctx, res, f.reason)
 		if passes(ctx, written) {
 			return written
@@ -380,7 +391,13 @@ func (r *run) goBack(ctx context.Context, at standing) error {
 		if written != nil {
 			r.Log.Error("cannot write the result of the update; the old server is started all the same", "error", written)
 		}
+		if r.plan.Server.Service != nil {
+			return r.serviceBringBack(ctx, f, res, written == nil)
+		}
 		return r.bringBack(ctx, f, res, written == nil)
+	}
+	if r.plan.Server.Service != nil {
+		return r.serviceBack(ctx, f)
 	}
 	f.stopSent = at.next != selfupdatewire.StepLogsSaved
 	return r.rollback(ctx, f)
@@ -441,12 +458,8 @@ func (r *run) finalise(ctx context.Context, at standing) error {
 // run. A Verdict ends the update: it was taken up too often, or the server cannot be started.
 func (r *run) takeUp(ctx context.Context, made container.InspectResponse) (*Verdict, error) {
 	r.again = true
-	var n int
-	if err := r.record(func(j *selfupdatewire.Journal) { j.ResumeStarts++; n = j.ResumeStarts }); err != nil {
-		return &Verdict{Reason: selfupdatewire.ReasonStateChanged, Cause: fmt.Errorf("count the watch: %w", err)}, nil
-	}
-	if n > maxResumes {
-		return &Verdict{Reason: selfupdatewire.ReasonRestarted, Cause: errors.New("the watch over the new server was begun too often")}, nil
+	if v := r.countResume(); v != nil {
+		return v, nil
 	}
 	// A server that the engine has restarted after an exit has failed, as the first look sees (D-29).
 	if made.State == nil || made.State.Running || made.State.Restarting || made.RestartCount > 0 {
@@ -459,6 +472,18 @@ func (r *run) takeUp(ctx context.Context, made container.InspectResponse) (*Verd
 		return &Verdict{Reason: selfupdatewire.ReasonStartFailed, Cause: err}, nil
 	}
 	return nil, nil
+}
+
+// countResume counts a watch that is taken up again, with a Verdict when that was done too often (D-29).
+func (r *run) countResume() *Verdict {
+	var n int
+	if err := r.record(func(j *selfupdatewire.Journal) { j.ResumeStarts++; n = j.ResumeStarts }); err != nil {
+		return &Verdict{Reason: selfupdatewire.ReasonStateChanged, Cause: fmt.Errorf("count the watch: %w", err)}
+	}
+	if n > maxResumes {
+		return &Verdict{Reason: selfupdatewire.ReasonRestarted, Cause: errors.New("the watch over the new server was begun too often")}
+	}
+	return nil
 }
 
 // startNew starts the new server's container, unless done says that there is nothing to start.

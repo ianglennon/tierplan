@@ -166,6 +166,17 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 		sent, err := r.writeSpec(ctx, atSwitched, func(spec json.RawMessage) (json.RawMessage, error) {
 			return svcspec.Forward(spec, r.plan.To.Image)
 		})
+		if err != nil && (sent || resumed) && !errors.Is(err, errForeign) && !passes(ctx, err) {
+			// The write may have been taken all the same, and then the way back is what is left.
+			switch _, at, lerr := r.own(ctx); {
+			case lerr == nil && at.is(atSwitched):
+				return r.serviceBack(ctx, failure{
+					step: selfupdatewire.StepStarted, reason: selfupdatewire.ReasonStateChanged, cause: err,
+				})
+			case errors.Is(lerr, errForeign) || passes(ctx, lerr):
+				err = lerr
+			}
+		}
 		if err != nil {
 			return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStateChanged, nil, !sent && !resumed, err)
 		}
@@ -173,29 +184,41 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 			return err
 		}
 	}
-	r.sight = r.sightTask
-	id, verdict, err := r.newTask(ctx)
+	verdict, err := r.watchTask(ctx)
 	if err != nil {
 		return r.fail(ctx, selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, nil, false, err)
-	}
-	if verdict == nil {
-		// The watch is of this container now, on this boot of the host.
-		r.heldBoot = ""
-		if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
-			r.Log.Warn("cannot write the new server's container into the journal", "error", err)
-		}
-		if verdict, err = r.Observe(ctx, id); err != nil {
-			return err
-		}
 	}
 	// A deploy by somebody else ends the new server's task too, or may leave it running: either way it is looked for.
 	if err := r.asWritten(ctx); err != nil {
 		return r.fail(ctx, selfupdatewire.StepObserving, selfupdatewire.ReasonStateChanged, nil, false, err)
 	}
 	if verdict != nil {
-		return r.fail(ctx, selfupdatewire.StepObserving, verdict.Reason, verdict.ExitCode, false, verdict.Cause)
+		return r.serviceBack(ctx, failure{
+			step: selfupdatewire.StepObserving, reason: verdict.Reason, exitCode: verdict.ExitCode, cause: verdict.Cause,
+		})
 	}
 	return r.makeFinal(ctx)
+}
+
+// watchTask finds the new server's task and watches its container, with a Verdict when it is not good. A watch that was
+// taken up again too often is one of a server that has restarted (D-29). The error is one that passes, or errForeign.
+func (r *run) watchTask(ctx context.Context) (*Verdict, error) {
+	if r.again {
+		if v := r.countResume(); v != nil {
+			return v, nil
+		}
+	}
+	r.sight = r.sightTask
+	id, verdict, err := r.newTask(ctx)
+	if err != nil || verdict != nil {
+		return verdict, err
+	}
+	// The watch is of this container now, on this boot of the host.
+	r.heldBoot = ""
+	if err := r.record(func(j *selfupdatewire.Journal) { j.NewContainerID = id }); err != nil {
+		r.Log.Warn("cannot write the new server's container into the journal", "error", err)
+	}
+	return r.Observe(ctx, id)
 }
 
 // writeSpec brings the service to the place to: it looks first, and where the service is not there yet it patches the

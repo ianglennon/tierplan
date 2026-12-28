@@ -81,12 +81,9 @@ func (r *run) once(ctx context.Context, read func(context.Context) error) error 
 // tasks are the service's tasks of this update, the newest first: those of the new image that swarm made since its last
 // task of another one. An earlier attempt at this version may have left tasks behind.
 func (r *run) tasks(ctx context.Context) ([]dockerx.TaskRow, error) {
-	var rows []dockerx.TaskRow
-	if err := r.once(ctx, func(ctx context.Context) (err error) {
-		rows, err = r.Engine.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{r.plan.Server.Service.ID}})
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the tasks of the service: %w", err)
+	rows, err := r.serviceTasks(ctx)
+	if err != nil {
+		return nil, err
 	}
 	if i := slices.IndexFunc(rows, func(t dockerx.TaskRow) bool { return t.Image != r.plan.To.Image }); i >= 0 {
 		rows = rows[:i]

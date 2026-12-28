@@ -6,6 +6,7 @@ package helper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -154,7 +155,7 @@ func TestServiceBack(t *testing.T) {
 			reason: selfupdatewire.ReasonConfigDiffers, log: true,
 		},
 		"an old image without a digest": {
-			alter: byID, reason: selfupdatewire.ReasonExited, exit: 3, old: oldImageID, log: true,
+			alter: byID, reason: selfupdatewire.ReasonExited, exit: 3, old: oldImageID, log: true, kept: "non-zero exit (3)",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -185,6 +186,10 @@ func TestServiceBack(t *testing.T) {
 				}
 				if got := s.dataFiles()[2]; got != snapshot {
 					t.Error("the snapshot moved before the scale to 0")
+				}
+				word, _, err := s.folder.ReadOwn(taskErrorFile, maxTaskError)
+				if err != nil || c.kept == "" && len(word) != 0 || !strings.Contains(string(word), c.kept) {
+					t.Errorf("swarm's word on the task before the scale to 0: %q, %v", word, err)
 				}
 			})
 			s.at("before db_restored", func() {
@@ -234,8 +239,8 @@ func TestServiceBack(t *testing.T) {
 				t.Errorf("the service has %s with %d replicas: %v", now, replicas, err)
 			}
 			in, err := s.client.ContainerInspectFull(context.Background(), s.running())
-			if err != nil || in.Image != oldImageID {
-				t.Errorf("the running server is of the image %s: %v", in.Image, err)
+			if err != nil || in.Config.Image != old {
+				t.Errorf("the running server is not of the old image %s: %v", old, err)
 			}
 			if got := s.journal().Step; got != selfupdatewire.StepOldWatched {
 				t.Errorf("the journal says %s", got)
@@ -296,13 +301,15 @@ func TestServiceBackHoldsTheData(t *testing.T) {
 		// restored says that the way back goes through, and waits is how long the helper waits at least.
 		restored bool
 		waits    time.Duration
+		// says is what the log says of the condition that did not hold.
+		says string
 	}{
 		"a container of the service still runs": {
 			hold: func(s *serviceScene) {
 				s.fake.HoldServiceStops(svcName)
 				s.fake.SetServiceTasks(svcName, done)
 			},
-			waits: 70 * time.Second,
+			waits: 70 * time.Second, says: "of the service is running",
 		},
 		"for its stop grace period and a minute": {
 			alter: func(set serviceSetup) {
@@ -313,13 +320,14 @@ func TestServiceBackHoldsTheData(t *testing.T) {
 				s.fake.HoldServiceStops(svcName)
 				s.fake.SetServiceTasks(svcName, done)
 			},
-			waits: 105 * time.Second,
+			waits: 105 * time.Second, says: "may still run after 1m45s",
 		},
 		"a task here is not at its end": {
 			hold: func(s *serviceScene) { s.fake.SetServiceTasks(svcName, busy) }, waits: 70 * time.Second,
+			says: "-scripted-1 of the service is running",
 		},
 		"another holds the lock": {
-			hold: func(s *serviceScene) { lock(s) }, waits: lockLimit,
+			hold: func(s *serviceScene) { lock(s) }, waits: lockLimit, says: datadir.ErrLocked.Error(),
 		},
 		"a task shows while the helper waits for the lock": {
 			hold: func(s *serviceScene) {
@@ -329,7 +337,7 @@ func TestServiceBackHoldsTheData(t *testing.T) {
 					release()
 				})
 			},
-			waits: 70 * time.Second,
+			waits: 70 * time.Second, says: "-scripted-1 of the service is running",
 		},
 		"the container goes after a while": {
 			hold: func(s *serviceScene) {
@@ -378,6 +386,10 @@ func TestServiceBackHoldsTheData(t *testing.T) {
 			}
 			if got := s.journal().Reason; got != selfupdatewire.ReasonRestoreFailed {
 				t.Errorf("the journal says %s", got)
+			}
+			if logs := s.logs.String(); c.says == "" || !strings.Contains(logs, c.says) ||
+				!strings.Contains(logs, "docker service scale "+svcName+"=0") {
+				t.Errorf("the log does not say %q and how to hold the service still:\n%s", c.says, logs)
 			}
 		})
 	}
@@ -514,7 +526,9 @@ func TestServiceBackForeignChange(t *testing.T) {
 		"a deploy before the scale to 0": {look(selfupdatewire.StepNewRemoved), anotherImage},
 		"a label while the helper waits for the task to go": {
 			func(s *serviceScene, change func()) {
-				s.at("before new_removed", func() { s.fake.HoldServiceStops(svcName) })
+				s.at("before new_removed", func() {
+					s.fake.SetServiceTasks(svcName, dockertest.FakeServiceTask{Node: "node-a", State: "running", Desired: "shutdown"})
+				})
 				s.each = func() {
 					if s.journal().Step == selfupdatewire.StepNewRemoved {
 						change()
@@ -571,6 +585,61 @@ func TestServiceBackForeignChange(t *testing.T) {
 			}
 			if !strings.Contains(s.logs.String(), "is put back and is the live database. The service was changed by someone else") {
 				t.Errorf("the log does not say what is left:\n%s", s.logs)
+			}
+		})
+	}
+}
+
+// A helper that is cut off anywhere on the way back goes on from there, and ends with the old server on the old data.
+func TestServiceBackTakenUpAgain(t *testing.T) {
+	// points runs an update that goes back and names every point of the way back.
+	points := func() []string {
+		s := newServiceScene(t, exits)
+		var all []string
+		s.after = func(step string) error {
+			if len(all) > 0 || step == "journal "+string(selfupdatewire.StepLogsSaved) {
+				all = append(all, step)
+			}
+			return nil
+		}
+		s.fails(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
+		return all
+	}()
+	if !slices.Contains(points, "files remove the restored database") || !slices.Contains(points, "after old_started") {
+		t.Fatalf("the points of the way back: %q", points)
+	}
+	for i, point := range points {
+		if point == "before remove helper" {
+			continue
+		}
+		t.Run(fmt.Sprintf("%d %s", i, point), func(t *testing.T) {
+			s := newServiceScene(t, exits)
+			snapshot := s.dataFiles()[2]
+			n := -1
+			s.cut("", func(step string) bool {
+				if n >= 0 || step == "journal "+string(selfupdatewire.StepLogsSaved) {
+					n++
+				}
+				if n >= 0 && step == "before db_restored" && s.replicas() != 0 {
+					t.Error("the files are moved while the service has a replica")
+				}
+				return n == i
+			})
+			if err := s.runOn(""); err == nil {
+				t.Fatalf("the update passed\n%s", s.logs)
+			}
+			res := s.ended(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
+			if !res.DataRestored || !strings.Contains(res.TaskError, "non-zero exit (3)") {
+				t.Errorf("result %+v", res)
+			}
+			if got := s.dataFiles(); got[0] != snapshot || got[1] != "" || got[2] != "" {
+				t.Errorf("the database is not the snapshot\n%s", s.logs)
+			}
+			if now, replicas, err := svcspec.Read(s.spec()); err != nil || now != oldPinned || replicas != 1 {
+				t.Errorf("the service has %s with %d replicas: %v\n%s", now, replicas, err, s.logs)
+			}
+			if log, _, there := s.savedLog(); !there || !strings.Contains(log, "the new server is here") {
+				t.Errorf("failed.log: %q", log)
 			}
 		})
 	}

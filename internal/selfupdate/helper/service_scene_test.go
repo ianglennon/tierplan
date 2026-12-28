@@ -219,7 +219,13 @@ func (s *serviceScene) healthEnds(code int) {
 
 func (s *serviceScene) options() Options {
 	o := s.scene.options()
-	o.After = s.after
+	// A test may set the hook while the helper runs.
+	o.After = func(step string) error {
+		if s.after != nil {
+			return s.after(step)
+		}
+		return nil
+	}
 	return o
 }
 

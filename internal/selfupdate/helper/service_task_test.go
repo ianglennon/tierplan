@@ -104,7 +104,7 @@ func TestServiceTaskFails(t *testing.T) {
 			reason: selfupdatewire.ReasonExited, to: 2 * time.Second, exit: 3, kept: "non-zero exit (3)",
 		},
 		"unhealthy": {
-			begin:  func(s *serviceScene) { s.healthEnds(1) },
+			begin:  func(s *serviceScene) { s.newHealth = 1 },
 			reason: selfupdatewire.ReasonUnhealthy, to: 10 * time.Second,
 		},
 	} {

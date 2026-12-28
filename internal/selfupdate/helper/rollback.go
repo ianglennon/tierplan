@@ -390,7 +390,8 @@ func (r *run) bringBack(ctx context.Context, f failure, res selfupdatewire.Resul
 	}
 	if started == nil {
 		var err error
-		if good, err = r.watchOld(ctx); err != nil {
+		old := func(context.Context) (string, error) { return id, nil }
+		if good, err = r.watchOld(ctx, old); err != nil {
 			return err
 		}
 	} else {
@@ -488,9 +489,9 @@ func (r *run) startOld(ctx context.Context) error {
 }
 
 // watchOld says whether the old server answers within oldLimit. The health command or ready.json, either is enough
-// (D-37). The time the engine is away is added to the limit. The error is one that passes.
-func (r *run) watchOld(ctx context.Context) (bool, error) {
-	id := r.plan.Server.ContainerID
+// (D-37). container is asked at every look which one the old server is in, empty while there is none. The time the
+// engine is away is added to the limit. The error is one that passes.
+func (r *run) watchOld(ctx context.Context, container func(context.Context) (string, error)) (bool, error) {
 	next := r.now()
 	var gone time.Time
 	for deadline := next.Add(oldLimit); ; {
@@ -504,15 +505,22 @@ func (r *run) watchOld(ctx context.Context) (bool, error) {
 		if r.sinceBeat() >= r.Timing.BeatEvery {
 			r.beat()
 		}
-		if _, said := r.ready(id, r.plan.From.Version); said {
-			return true, nil
+		id, unfound := container(ctx)
+		if id != "" {
+			if _, said := r.ready(id, r.plan.From.Version); said {
+				return true, nil
+			}
 		}
 		if began := r.now(); !began.Before(next) {
-			res, err := r.healthCheck(ctx, id)
+			var res dockerx.ExecResult
+			err := unfound
+			if err == nil && id != "" {
+				res, err = r.healthCheck(ctx, id)
+			}
 			switch {
 			case passes(ctx, err):
 				return false, err
-			case err == nil && res.ExitCode == 0:
+			case err == nil && id != "" && res.ExitCode == 0:
 				return true, nil
 			}
 			since := gone
@@ -636,13 +644,20 @@ func (r *run) restoreFailed(ctx context.Context, f failure, cause error) error {
 	}
 	said := "the data from before the update could not be put back: the old server is not started, and is not started again by itself. " +
 		"The snapshot is in backups/ of the data directory"
+	var about []any
+	if svc := r.plan.Server.Service; svc != nil {
+		// Swarm starts a server for every replica, whatever the data holds then.
+		said = "the data from before the update could not be put back: the old server is not started. Leave the service without " +
+			"a replica until the data is back. The snapshot is in backups/ of the data directory"
+		about = []any{"command", "docker service scale " + svc.Name + "=0"}
+	}
 	// The snapshot may have moved already, when only what came after the move failed.
 	if _, err := os.Stat(filepath.Join(r.dataDir(), selfupdatewire.BackupsDir, filepath.Base(r.plan.Snapshot))); errors.Is(err, fs.ErrNotExist) &&
 		r.restoreState() != "" {
 		said = "the putting back of the data did not finish: the old server is not started, and is not started again by itself. " +
 			"The snapshot has been moved from backups/ into the database's place"
 	}
-	r.Log.Error(said, "folder", selfupdatewire.BackupsDir+"/", "guide", guide)
+	r.Log.Error(said, append(about, "folder", selfupdatewire.BackupsDir+"/", "guide", guide)...)
 	return r.fail(ctx, selfupdatewire.StepDBRestored, selfupdatewire.ReasonRestoreFailed, f.exitCode, false, errors.Join(cause, f.error()))
 }
 
