@@ -46,8 +46,8 @@ const stackSpec = `{
   "SomethingNew": {"b": 2, "a": [1, 2]}
 }`
 
-// decodeSpec reads a spec with its numbers as they are written.
-func decodeSpec(t *testing.T, raw []byte) map[string]any {
+// specDoc reads a spec with its numbers as they are written.
+func specDoc(t *testing.T, raw []byte) map[string]any {
 	t.Helper()
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -75,7 +75,7 @@ func TestServiceForwardSpec(t *testing.T) {
 				t.Fatalf("forwardSpec: %v", err)
 			}
 
-			want := decodeSpec(t, spec)
+			want := specDoc(t, spec)
 			want["TaskTemplate"].(map[string]any)["ContainerSpec"].(map[string]any)["Image"] = image
 			settings, ok := want["UpdateConfig"].(map[string]any)
 			if !ok {
@@ -86,7 +86,7 @@ func TestServiceForwardSpec(t *testing.T) {
 			settings["Parallelism"] = json.Number("1")
 			settings["FailureAction"] = "pause"
 
-			if have := decodeSpec(t, got); !reflect.DeepEqual(have, want) {
+			if have := specDoc(t, got); !reflect.DeepEqual(have, want) {
 				t.Errorf("patched spec\n%s\nwant it to differ from the spec in the image and the update settings only", got)
 			}
 			if !bytes.Contains(got, []byte("a<b&c>d")) {

@@ -52,21 +52,14 @@ func (r *run) makeFinal(ctx context.Context) error {
 // every case the helper's own container. What cannot be removed is logged and stays; the update is as final as before.
 func (r *run) finish(ctx context.Context, updated bool) error {
 	if updated {
-		err := r.tidy(ctx, "the update worked, but the old container could not be removed", func(ctx context.Context) error {
-			return r.change(ctx, callTimeout, func(ctx context.Context) error {
-				// Without its volumes (D-30), and by its ID: nothing else can have it.
-				err := r.Engine.ContainerRemove(ctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
-				if dockerx.IsNotFound(err) {
-					return nil
-				}
+		// A service has no old container to remove: swarm removes that of the old task.
+		if r.plan.Server.Service == nil {
+			if err := r.removeOld(ctx); err != nil {
 				return err
-			})
-		}, "container", r.plan.Server.Name+"-"+r.plan.UpdateID)
-		if err != nil {
-			return err
+			}
 		}
 		dataDir := r.dataDir()
-		err = r.tidy(ctx, "the update worked, but older snapshots could not be removed", func(ctx context.Context) error {
+		err := r.tidy(ctx, "the update worked, but older snapshots could not be removed", func(ctx context.Context) error {
 			return r.change(ctx, callTimeout, func(context.Context) error {
 				return backup.PrunePreUpdate(dataDir, backup.KeepPreUpdate, r.plan.Snapshot)
 			})
@@ -76,6 +69,20 @@ func (r *run) finish(ctx context.Context, updated bool) error {
 		}
 	}
 	return r.removeSelf(ctx)
+}
+
+// removeOld removes the old server's container.
+func (r *run) removeOld(ctx context.Context) error {
+	return r.tidy(ctx, "the update worked, but the old container could not be removed", func(ctx context.Context) error {
+		return r.change(ctx, callTimeout, func(ctx context.Context) error {
+			// Without its volumes (D-30), and by its ID: nothing else can have it.
+			err := r.Engine.ContainerRemove(ctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
+			if dockerx.IsNotFound(err) {
+				return nil
+			}
+			return err
+		})
+	}, "container", r.plan.Server.Name+"-"+r.plan.UpdateID)
 }
 
 // tidy tries one thing that is left, and logs failed when it cannot be done. It returns an error only when the helper

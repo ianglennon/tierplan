@@ -161,6 +161,35 @@ type Server struct {
 	DataDir    string    `json:"dataDir"`
 	SocketPath string    `json:"socketPath"`
 	Networks   []Network `json:"networks"`
+	// Service is the swarm service whose task the server is, nil for a server that is not one.
+	Service *Service `json:"service,omitempty"`
+}
+
+// Service is the swarm service that runs the server. The helper updates the service and not the container, and the way
+// back writes the image and the update settings again (D-06, D-51). Of the service's spec nothing else is in the file,
+// and no other value of it may be added.
+type Service struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// NodeID is the swarm node the server ran on. The data is there.
+	NodeID string `json:"nodeId"`
+	// Image is the image of the spec, as it was written there, and Replicas the replica count of the spec.
+	Image    string `json:"image"`
+	Replicas uint64 `json:"replicas"`
+	// UpdateSettings are those of the spec, nil for a spec that had none.
+	UpdateSettings *UpdateSettings `json:"updateSettings,omitempty"`
+	// Fingerprint is a digest of the names that the rest of the spec is made of, by which a change of the service by
+	// someone else is told. It is made of no value. Empty when the server that wrote the plan made none.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// DataSource is the volume's name, or the path on the node, of what is mounted as the data directory.
+	DataSource string `json:"dataSource"`
+}
+
+// UpdateSettings are the three update settings of a service that a self-update writes.
+type UpdateSettings struct {
+	Parallelism   uint64 `json:"parallelism"`
+	FailureAction string `json:"failureAction"`
+	Order         string `json:"order"`
 }
 
 // Actor is who started the update.

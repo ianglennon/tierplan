@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/helper"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
@@ -173,7 +174,7 @@ func (d *Driver) prepare(ctx context.Context, req Request) (selfupdatewire.Plan,
 	if err != nil {
 		return none, err
 	}
-	plan, err := d.readServer(ctx)
+	plan, err := d.readServer(ctx, in.Shape)
 	if err != nil {
 		return none, err
 	}
@@ -207,9 +208,9 @@ func (d *Driver) confirmed(ctx context.Context, req Request) (release.Target, er
 	return target, nil
 }
 
-// readServer is the part of the plan that the server's own container and its image say, read while it runs: a stopped
-// container no longer shows the MAC address somebody chose (D-60).
-func (d *Driver) readServer(ctx context.Context) (selfupdatewire.Plan, error) {
+// readServer is the part of the plan that the server's own container, its image and, for a task of a swarm service, the
+// service say, read while it runs: a stopped container no longer shows the MAC address somebody chose (D-60).
+func (d *Driver) readServer(ctx context.Context, shape selfupdate.Shape) (selfupdatewire.Plan, error) {
 	var plan selfupdatewire.Plan
 	ctx, cancel := context.WithTimeout(ctx, engineLimit)
 	defer cancel()
@@ -260,7 +261,58 @@ func (d *Driver) readServer(ctx context.Context) (selfupdatewire.Plan, error) {
 		},
 		StopTimeoutSeconds: stop, DataDir: dataDir, SocketPath: d.o.SocketPath, Networks: networks(self),
 	}
+	if shape == selfupdate.SwarmStack || shape == selfupdate.SwarmService {
+		if plan.Server.Service, err = readService(ctx, cli, self, dataDir); err != nil {
+			return plan, fmt.Errorf("read TierPlan's own service: %w", err)
+		}
+	}
 	return plan, nil
+}
+
+// serviceIDLabel is the label swarm puts on a task's container with the ID of its service.
+const serviceIDLabel = "com.docker.swarm.service.id"
+
+// readService is what the plan says of the swarm service whose task the server's container self is. Of the service's
+// spec it takes the image, the update settings, the replica count and the name, and no value besides.
+func readService(ctx context.Context, cli *dockerx.Client, self container.InspectResponse, dataDir string) (*selfupdatewire.Service, error) {
+	id := self.Config.Labels[serviceIDLabel]
+	if id == "" {
+		return nil, errors.New("the container does not name its service")
+	}
+	detail, raw, err := cli.ServiceInspect(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Spec struct {
+			UpdateConfig *struct {
+				Parallelism          uint64
+				FailureAction, Order string
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("read the service's update settings: %w", err)
+	}
+	host, err := cli.SelfHost(ctx)
+	if err != nil {
+		return nil, err
+	}
+	data, ok := selfupdate.DocumentDataMount(self, dataDir)
+	if !ok || host.NodeID == "" {
+		return nil, errors.New("the engine does not say where the data is")
+	}
+	source := data.Name
+	if source == "" {
+		source = data.Source
+	}
+	svc := &selfupdatewire.Service{
+		ID: detail.ID, Name: detail.Name, NodeID: host.NodeID, Image: detail.Image, Replicas: detail.Replicas, DataSource: source,
+	}
+	if u := doc.Spec.UpdateConfig; u != nil {
+		svc.UpdateSettings = &selfupdatewire.UpdateSettings{Parallelism: u.Parallelism, FailureAction: u.FailureAction, Order: u.Order}
+	}
+	return svc, nil
 }
 
 // serverDigest is the digest under which the engine holds an image of TierPlan's server, empty for one that was built

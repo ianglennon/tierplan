@@ -133,10 +133,20 @@ func (r *run) resume(ctx context.Context) (standing, error) {
 		return at, errEnded
 	case !claimed:
 		at.next = selfupdatewire.StepClaim
-		at.old, err = r.oldContainer(ctx)
+		// A service has no container of the server's own to look at: the service is read before it is written.
+		if r.plan.Server.Service == nil {
+			at.old, err = r.oldContainer(ctx)
+		}
 		return at, err
 	}
 	at.claimed = true
+	if r.plan.Server.Service != nil {
+		at.next = r.journal.Step
+		if at.next == "" {
+			at.next = selfupdatewire.StepClaim
+		}
+		return at, nil
+	}
 	r.facts(ctx, &at)
 	return at, nil
 }
@@ -283,6 +293,8 @@ func (r *run) carryOut(ctx context.Context) error {
 		return r.conclude(ctx, at)
 	case at.next == "":
 		return r.removeSelf(ctx)
+	case r.plan.Server.Service != nil:
+		return r.updateService(ctx, at)
 	case reason == selfupdatewire.ReasonRestoreFailed:
 		// That was decided, and is not tried again (D-36).
 		return r.restoreFailed(ctx, r.failureSoFar(), errors.New("the helper was stopped before it could say that the data was not put back"))

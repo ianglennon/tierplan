@@ -23,6 +23,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -161,10 +162,11 @@ func (d *Driver) startDownload(ctx context.Context, req DownloadRequest) (string
 }
 
 // supported is nil for an install that TierPlan updates in one click, and the refusal of any other. What could not be
-// read is told apart from what is not supported; a socket that is refused stays refused, so it is the latter.
+// read is told apart from what is not supported; a socket that is refused stays refused, so it is the latter. A test
+// build takes every shape that is capable of it (faults.EveryShape).
 func supported(in selfupdate.Install) error {
 	switch {
-	case in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Yes:
+	case in.Capability.Verdict == selfupdate.Yes && (in.Shape == selfupdate.DockerRun || faults.EveryShape):
 		return nil
 	case in.Shape == selfupdate.Unreadable && in.Reason != selfupdate.SocketRefused,
 		in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Unknown:

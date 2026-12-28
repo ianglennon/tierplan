@@ -314,6 +314,9 @@ func TestFrozenHoldsNoValueOfTheContainer(t *testing.T) {
 		PlanFile: slices.Concat([]string{"v", "updateId", "createdAt"}, release("from"), release("to"), []string{
 			"server.containerId", "server.name", "server.restartPolicy.name", "server.restartPolicy.maximumRetryCount",
 			"server.stopTimeoutSeconds", "server.dataDir", "server.socketPath", "server.networks[].name", "server.networks[].macAddress",
+			"server.service.id", "server.service.name", "server.service.nodeId", "server.service.image", "server.service.replicas",
+			"server.service.updateSettings.parallelism", "server.service.updateSettings.failureAction", "server.service.updateSettings.order",
+			"server.service.fingerprint", "server.service.dataSource",
 			"snapshot", "databaseBytes", "readyLimitSeconds", "soakSeconds", "jobId", "actor.id", "actor.name",
 		}),
 		ClaimFile: {"v", "updateId", "by", "at"},

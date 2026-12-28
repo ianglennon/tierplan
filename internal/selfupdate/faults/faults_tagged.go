@@ -51,6 +51,11 @@ func choose(name string) error {
 	return fmt.Errorf("unknown test fault %q", name)
 }
 
+// EveryShape is a server that updates itself in one click whatever way it was installed, when the install is capable of
+// it: the updates of the other shapes are run here while they are built. Plan 53-14 lifts the refusal in a published
+// build and removes this.
+const EveryShape = true
+
 const (
 	// ExtraVersion is the number of the one more migration, above every real one.
 	ExtraVersion = 99999

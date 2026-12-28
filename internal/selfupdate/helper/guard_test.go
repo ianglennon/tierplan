@@ -333,7 +333,7 @@ func TestGuardLimitsACall(t *testing.T) {
 
 // reads are the methods of the engine's client that change nothing. Every other method counts as a write, one that is
 // added later included.
-var reads = []string{"Close", "ContainerInspectFull", "ContainerLogs", "Snapshot", "ContainerOwnership", "ImageDetail", "Networks", "Probe"}
+var reads = []string{"Close", "ContainerInspectFull", "ContainerLogs", "Snapshot", "ContainerOwnership", "ImageDetail", "Networks", "Probe", "ServiceInspect", "Tasks"}
 
 // outsideTheGuard lists, with file and line, what in src changes a container or the data without going through the
 // guard: a method of the engine's client that writes, backup.PutBack or backup.PrunePreUpdate outside a function that is
