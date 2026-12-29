@@ -81,3 +81,20 @@ describe("editRefusalOf a network the swarm did not allocate", () => {
     expect(r.message).toBe(detail);
   });
 });
+
+describe("editRefusalOf the own service", () => {
+  it("says that TierPlan runs in it, not the server's words and not the stack's", () => {
+    const r = editRefusalOf(
+      t,
+      new ServiceActionError(409, "own_service", new Map(), "Server words."),
+      ctx,
+    );
+    expect(r).toMatchObject({
+      message:
+        "TierPlan runs in this service, so it isn't changed from here. Nothing was changed.",
+      reload: false,
+      made: 0,
+      denied: false,
+    });
+  });
+});

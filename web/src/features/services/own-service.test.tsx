@@ -10,13 +10,16 @@ import type { components } from "@/api/schema";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
+import { ServiceEditorPage } from "@/features/service-editor/editor-page";
 import { ServiceList } from "@/features/services/service-list";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
+import { specBody } from "@/test-service";
 
 // The services list and TierPlan's own service (D-55): the mark, the one reason on every write item,
-// the note of the bulk scale dialog and the words for a refusal the server makes all the same.
+// the note of the bulk scale dialog and the words for a refusal the server makes all the same. The
+// edit page, which is also reached by its address, explains instead of offering a form.
 
 const ENV = "e1";
 const REASON = "TierPlan runs in this service. Update it in Settings > About.";
@@ -81,6 +84,8 @@ let client: QueryClient;
 let items: ServiceItem[];
 let role: Role;
 let sent: { method: string; path: string; body: unknown }[];
+// What the server answers the edit page of the own service.
+let editorSpec: components["schemas"]["ServiceSpecBody"];
 // What the server answers a write with.
 let write: (method: string, path: string) => Response;
 
@@ -102,6 +107,7 @@ beforeEach(() => {
   items = [svc(), own()];
   role = "admin";
   sent = [];
+  editorSpec = specBody({ name: "tierplan_server", own: true });
   write = () => Response.json({}, { status: 404 });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 1 } } });
   setCsrfToken(null);
@@ -111,6 +117,7 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
       if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
+      if (path === `/api/env/${ENV}/services/id-own/spec`) return Response.json(editorSpec);
       if (path === `/api/env/${ENV}/services`) {
         return Response.json({
           items,
@@ -303,4 +310,49 @@ describe("the services list: the server refuses all the same", () => {
     expect(await within(dialog).findByText(REFUSED)).toBeTruthy();
     expect(within(dialog).queryByText(/Something went wrong/)).toBeNull();
   });
+});
+
+describe("the edit page of the own service", () => {
+  function openEditor() {
+    return render(
+      <QueryClientProvider client={client}>
+        <TestRouter>
+          <TooltipProvider>
+            <ServiceEditorPage envId={ENV} serviceId="id-own" />
+          </TooltipProvider>
+        </TestRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  // In a stack and in none: the own reason wins over the stack's page.
+  it.each(["tierplan", ""])(
+    "offers no form, only About and the way back, for a service in the stack %j",
+    async (stack) => {
+      editorSpec = specBody({ name: "tierplan_server", own: true, stack });
+      openEditor();
+      expect(
+        await screen.findByRole("heading", {
+          name: "TierPlan's own service can't be edited here",
+          level: 2,
+        }),
+      ).toBeTruthy();
+      expect(
+        screen.getByText(
+          "It isn't changed from here. To update TierPlan, open Settings > About. You can still read its logs and inspect it.",
+        ),
+      ).toBeTruthy();
+      const links = screen
+        .getAllByRole("link")
+        .filter((l) => /^(Open About|Back to service)$/.test(l.textContent ?? ""));
+      expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([
+        ["Open About", "/settings/about"],
+        ["Back to service", `/env/${ENV}/services/id-own`],
+      ]);
+      expect(screen.queryByRole("tab")).toBeNull();
+      expect(screen.queryByRole("textbox")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Review changes" })).toBeNull();
+      expect(sent).toEqual([]);
+    },
+  );
 });
