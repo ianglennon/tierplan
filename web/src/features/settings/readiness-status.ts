@@ -139,7 +139,11 @@ function socketWords(check: Check): Words {
 // What a person runs on a manager about a failed swarm check, drawn as code.
 function swarmCommand(check: Check): string {
   if (check.reason === "node_not_ready") return "docker node ls";
-  if (check.reason === "node_not_active") return "docker node update --availability active";
+  if (check.reason === "node_not_active") {
+    // A node reports its own name, so one that a shell would read as more than a name is not put in.
+    const node = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(check.node) ? check.node : "NODE-HOSTNAME";
+    return `docker node update --availability active ${node}`;
+  }
   return `docker service ps ${check.service}`;
 }
 

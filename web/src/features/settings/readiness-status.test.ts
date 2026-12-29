@@ -308,7 +308,7 @@ describe("update readiness: the swarm check", () => {
       failed("node_not_active", { node: "swarm-02" }),
       "swarm-02 is paused or drained.",
       [
-        `${NO_PLACE} Make it active with docker node update --availability active on a manager, then choose Check again.`,
+        `${NO_PLACE} Make it active with docker node update --availability active swarm-02 on a manager, then choose Check again.`,
       ],
     ],
     [
@@ -348,7 +348,17 @@ describe("update readiness: the swarm check", () => {
 
   it.each([
     ["node_not_ready", {}, "docker node ls"],
-    ["node_not_active", {}, "docker node update --availability active"],
+    [
+      "node_not_active",
+      { node: "swarm-02.example" },
+      "docker node update --availability active swarm-02.example",
+    ],
+    ["node_not_active", {}, "docker node update --availability active NODE-HOSTNAME"],
+    [
+      "node_not_active",
+      { node: "a; reboot" },
+      "docker node update --availability active NODE-HOSTNAME",
+    ],
     ["update_running", { service: "infra_tierplan" }, "docker service ps infra_tierplan"],
   ])("sets the command of %s as code", (reason, over, command) => {
     const [detail] = lineOf(swarm(failed(reason, over))).details;

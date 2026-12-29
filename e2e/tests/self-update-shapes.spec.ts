@@ -166,7 +166,7 @@ const SWARM_CHECKS: {
     state: "failed",
     reason: "node_not_active",
     says: `${LONG.node} is paused or drained.`,
-    command: "docker node update --availability active",
+    command: `docker node update --availability active ${LONG.node}`,
   },
   {
     name: "a service still being updated",

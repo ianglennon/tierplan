@@ -541,7 +541,7 @@ describe("Update readiness: the swarm check", () => {
     expect(item.querySelector("div")?.className).toContain("wrap-anywhere");
     expect(item.querySelector("div")?.className).toContain("min-w-0");
     expect(Array.from(item.querySelectorAll("code"), (c) => c.textContent)).toEqual([
-      "docker node update --availability active",
+      "docker node update --availability active NODE-HOSTNAME",
     ]);
   });
 
