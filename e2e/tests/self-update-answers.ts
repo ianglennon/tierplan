@@ -323,6 +323,9 @@ function notes(cast: Cast): Schemas["ReleaseNotesListBody"] {
 const bare = (cast: Cast) => cast.from.slice(1);
 const minorOf = (version: string) => version.slice(1).split(".").slice(0, 2).join(".");
 
+// A compose service has no stack's name before it, as a service of a swarm stack has.
+const composeService = (cast: Cast) => cast.service.slice(cast.service.indexOf("_") + 1);
+
 // What the compose or stack file named when it was last applied, as the server compares it with what
 // runs. The lines and the commands are the server's, long as it writes them.
 export function fileImage(
@@ -349,8 +352,8 @@ export function fileImage(
   const steps =
     kind === "compose"
       ? [
-          { kind: "compose_pull", command: `${compose} pull ${cast.service}` },
-          { kind: "compose_up", command: `${compose} up -d --no-deps ${cast.service}` },
+          { kind: "compose_pull", command: `${compose} pull ${composeService(cast)}` },
+          { kind: "compose_up", command: `${compose} up -d --no-deps ${composeService(cast)}` },
         ]
       : [{ kind: "stack_deploy", command: `docker stack deploy -c STACK_FILE ${cast.stack}` }];
   return {
@@ -363,7 +366,7 @@ export function fileImage(
     minor: state === "unreadable" ? "" : minorOf(cast.from),
     proposedLine: drifted ? `image: ${repo}:${minorOf(cast.from)}` : "",
     exactLine: drifted ? `image: ${repo}:${bare(cast)}@${DIGEST}` : "",
-    service: cast.service,
+    service: kind === "compose" ? composeService(cast) : cast.service,
     paths: kind === "compose" && drifted ? [cast.path] : [],
     steps: drifted ? steps : [],
     ...more,
@@ -402,8 +405,8 @@ export function installOf(cast: Cast, shape: Shape): Install {
     return {
       ...base,
       project: cast.stack,
-      service: cast.service,
-      container: `${cast.stack}-${cast.service}-1`,
+      service: composeService(cast),
+      container: `${cast.stack}-${composeService(cast)}-1`,
       projectDir: cast.path.slice(0, cast.path.lastIndexOf("/")),
       image,
     };
