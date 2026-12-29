@@ -51,6 +51,7 @@ type ServiceSpecBody struct {
 	TierPlanStackID string         `json:"tierplanStackId" doc:"The ID of the TierPlan stack the service belongs to: set only when this environment holds a stack with that ID under the stack name above (tierplan.stack.id). Empty for a stack TierPlan does not manage"`
 	Agent           bool           `json:"agent" doc:"True for a TierPlan agent service"`
 	Ingress         bool           `json:"ingress" doc:"True for TierPlan's ingress proxy service (the tierplan-ingress service with TierPlan's component label): its spec is readable but every change is refused as ingress_owned, so the editor shows it read-only; switch ingress off to remove it"`
+	Own             bool           `json:"own" doc:"True for the service TierPlan itself runs in: its reads stay open and every change is refused as own_service"`
 	Masked          bool           `json:"masked" doc:"True when a value was replaced by the placeholder <hidden> because the caller may not reveal secrets on this environment"`
 	Spec            map[string]any `json:"spec" doc:"The service's spec as the manager states it (Name, Labels, TaskTemplate, Mode, ...), with the values of the environment variables, the command line, the health check command and the log driver's options replaced by <hidden> unless the caller holds secrets.reveal"`
 	PreviousSpec    map[string]any `json:"previousSpec,omitempty" doc:"The spec before the last update, masked the same way; absent when the service was never updated, so there is nothing to roll back to"`
@@ -133,6 +134,7 @@ func registerServiceActions(r *httpx.Router, d ServicesDeps) {
 			"A lookup that fails is 422 image_unresolved (errors name image.ref, image.host and reason) and nothing is sent: a force update never falls back to the unpinned tag. " +
 			"An image that names a digest and no tag is not re-pinned: the answer says pinned false with reason digest_only. " +
 			"A version that is not the current one is 409 service_changed; 409 not_a_swarm for a standalone host. Works on a service that belongs to a stack. " +
+			"The service TierPlan itself runs in is refused: 409 own_service, before anything is looked up or sent; TierPlan is updated in Settings > About. " +
 			"Repeating it replaces every task again: each call is its own rollout. " +
 			"Needs services.control (Operator) on the environment. Every attempt on a service that exists is audited as service.force_updated.",
 		Tags: []string{"environments"},
@@ -155,6 +157,7 @@ func registerServiceActions(r *httpx.Router, d ServicesDeps) {
 		Description: "Sends the service's current spec with rollback=previous and the version, once and never retried; the manager swaps the current and the previous spec, so a second rollback goes back to the spec just replaced. " +
 			"The registry credential for the previous spec's image is sent with it. The answer is 202: the rollout continues in the swarm. " +
 			"A service that has no previous spec is 409 no_previous_spec. " +
+			"The service TierPlan itself runs in is refused: 409 own_service, before anything is sent; TierPlan is updated in Settings > About. " +
 			"The previous spec is judged by the same host-access policy as an apply: a caller below env Admin is refused 403 privileged_service, with each setting in errors, when it binds the Docker socket or a host path outside /srv, /mnt and /media, adds a capability, lowers the sandbox or joins the host network, and nothing is sent. " +
 			"A caller without secrets.reveal is refused 403 secret_reveal_required when the previous spec uses a secret the current one does not, and nothing is sent. " +
 			"A previous spec with a secret reference whose SecretName is not the name of the secret its SecretID points at is refused 422 spec_invalid, whoever rolls back, and nothing is sent. " +
@@ -181,6 +184,7 @@ func registerServiceActions(r *httpx.Router, d ServicesDeps) {
 		Summary: "Remove a service",
 		Description: "Removes one service, once and never retried: the swarm stops its tasks and deletes the service. Its images, volumes, networks, secrets and configs stay. " +
 			"TierPlan's ingress proxy service is refused: 409 ingress_owned, before anything is sent; switch ingress off to remove it. " +
+			"The service TierPlan itself runs in is refused: 409 own_service, before anything is sent, with or without confirm. " +
 			"A service that belongs to a stack (com.docker.stack.namespace) is refused: 409 stack_owned, with the stack in errors as stack, before anything is sent. " +
 			"TierPlan's own agent service is removed only when confirm is its name, else 422 confirmation_required and nothing is sent. " +
 			"404 service_not_found for a service that is not there; 409 not_a_swarm for a standalone host. " +
@@ -236,6 +240,9 @@ func forceUpdateService(ctx context.Context, d ServicesDeps, p *rbac.Principal, 
 		wo.id, wo.name, wo.image = detail.ID, detail.Name, detail.Image
 		if detail.Ingress {
 			return swarmops.ErrIngressOwned
+		}
+		if err := refuseOwnService(d, detail.ID); err != nil {
+			return err
 		}
 		version := in.Body.Version
 		if version == 0 {
@@ -317,6 +324,9 @@ func rollbackService(ctx context.Context, d ServicesDeps, p *rbac.Principal, env
 		wo.id, wo.name, wo.image = detail.ID, detail.Name, detail.Image
 		if detail.Ingress {
 			return swarmops.ErrIngressOwned
+		}
+		if err := refuseOwnService(d, detail.ID); err != nil {
+			return err
 		}
 		if detail.Version != in.Body.Version {
 			return dockerx.ErrServiceChanged
@@ -418,6 +428,10 @@ func removeService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID
 		if detail.Ingress {
 			return &serviceRemoveRefusedError{code: problemIngressOwned, problem: ingressOwnedError()}
 		}
+		// Before the stack's answer: this one says where TierPlan is changed.
+		if err := refuseOwnService(d, detail.ID); err != nil {
+			return err
+		}
 		if s, id, owned := stackOwner(detail.Labels); owned {
 			stack = s
 			known := loadStackIDs(writeCtx, d.Store, envID, d.Log)
@@ -469,6 +483,8 @@ func serviceActionProblem(d ServicesDeps, envID, failedType string, err error) (
 	switch {
 	case errors.Is(err, swarmops.ErrIngressOwned):
 		return problemIngressOwned, ingressOwnedError()
+	case errors.Is(err, swarmops.ErrOwnService):
+		return problemOwnService, ownServiceError()
 	case errors.As(err, &unresolvedErr):
 		return problemImageUnresolved, &huma.ErrorModel{
 			Type: problemImageUnresolved, Title: http.StatusText(http.StatusUnprocessableEntity), Status: http.StatusUnprocessableEntity,

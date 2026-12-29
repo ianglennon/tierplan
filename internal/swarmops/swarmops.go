@@ -55,6 +55,8 @@ var (
 	// ErrIngressOwned means the service is TierPlan's ingress proxy (the component label and the reserved
 	// name), which is changed by switching ingress on or off and never by hand (D-29).
 	ErrIngressOwned = errors.New("swarmops: the service is TierPlan's ingress proxy")
+	// ErrOwnService means the service is the one TierPlan runs in, which is changed only by the self-update (D-55).
+	ErrOwnService = errors.New("swarmops: the service is the one TierPlan runs in")
 	// ErrRefused means the host-escalation policy refuses the spec for this caller. The error is
 	// a *RefusedError.
 	ErrRefused = errors.New("swarmops: the spec needs Admin")

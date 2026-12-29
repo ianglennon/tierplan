@@ -123,6 +123,7 @@ type ServiceDetailBody struct {
 	TierPlanStackID string `json:"tierplanStackId" doc:"The ID of the TierPlan stack the service belongs to: set only when this environment holds a stack with that ID under the stack name above (tierplan.stack.id). Empty for a stack TierPlan does not manage"`
 	Agent           bool   `json:"agent" doc:"True for a TierPlan agent service"`
 	Ingress         bool   `json:"ingress" doc:"True for TierPlan's ingress proxy service (the tierplan-ingress service with TierPlan's component label): read-only here; switch ingress off to remove it"`
+	Own             bool   `json:"own" doc:"True for the service TierPlan itself runs in: its reads stay open and every change is refused as own_service"`
 	CreatedAt       string `json:"createdAt" format:"date-time" doc:"When the service was created"`
 	UpdatedAt       string `json:"updatedAt" format:"date-time" doc:"When the service's spec last changed"`
 
@@ -264,7 +265,7 @@ func getServiceSpec(ctx context.Context, d ServicesDeps, p *rbac.Principal, envI
 	return ServiceSpecBody{
 		Version: detail.Version, Name: detail.Name, Mode: detail.Mode, Stack: detail.Stack,
 		TierPlanStackID: loadStackIDs(ctx, d.Store, envID, d.Log).confirmedFor(detail.Stack, detail.Labels), Agent: detail.Agent, Ingress: detail.Ingress,
-		Masked: masked, Spec: spec, PreviousSpec: previous,
+		Own: d.Self.OwnsService(detail.ID), Masked: masked, Spec: spec, PreviousSpec: previous,
 	}, nil
 }
 
@@ -311,6 +312,7 @@ func getService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID, s
 	body := serviceDetailBody(detail, shown, nets, row, haveRow, reveal)
 	known := loadStackIDs(ctx, d.Store, envID, d.Log)
 	body.TierPlanStackID = known.confirmedFor(detail.Stack, detail.Labels)
+	body.Own = d.Self.OwnsService(detail.ID)
 	if loop != nil {
 		body.RestartLoop = restartLoopBody(*loop)
 	}
