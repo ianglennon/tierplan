@@ -79,7 +79,7 @@ export function RemoveServiceDialog({
     if (isLostAction(err)) return t("actions.refusal.lost");
     switch (err.type) {
       case "stack_owned":
-        return t("services.remove.stackOwned", { stack: err.fields.get("stack") ?? "" });
+        return t("services.remove.stackOwnedRefused", { stack: err.fields.get("stack") ?? "" });
       case "confirmation_required":
         return t("services.remove.confirmRequired", { name });
       case "no_manager_connected":

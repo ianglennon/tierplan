@@ -236,7 +236,7 @@
     },
     "refusal": {
       "service_changed": "This service was changed by someone else while you were editing. Reload it, then make your changes again.",
-      "stack_owned": "This service is managed by a stack, so it can't be edited here. Change it through the stack.",
+      "stack_owned": "This service is managed by a stack, so it can't be edited here. Change it where the stack is defined.",
       "spec_invalid": "The spec can't be read: {{message}}.",
       "spec_invalid_bare": "The spec can't be read as a service spec.",
       "spec_rejected": "Docker rejected these settings: {{message}}",

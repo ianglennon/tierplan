@@ -191,7 +191,9 @@ describe("RemoveServiceDialog", () => {
     const { onClose, onRemoved } = mount();
     fireEvent.click(screen.getByRole("button", { name: "Remove service" }));
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("Managed by stack shop. Change it through the stack.");
+    expect(alert.textContent).toContain(
+      "Managed by stack shop. Change it where the stack is defined.",
+    );
     expect(onClose).not.toHaveBeenCalled();
     expect(onRemoved).not.toHaveBeenCalled();
     expect(screen.getByRole("alertdialog", { name: "Remove web?" })).toBeTruthy();

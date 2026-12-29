@@ -97,3 +97,13 @@ describe("editRefusalOf the own service", () => {
     });
   });
 });
+
+describe("editRefusalOf a service a stack owns", () => {
+  // The words hold for every stack: also for the one TierPlan runs in, which is not deployed from it.
+  it("says to change it where the stack is defined", () => {
+    const r = editRefusalOf(t, new ServiceActionError(409, "stack_owned"), ctx);
+    expect(r.message).toBe(
+      "This service is managed by a stack, so it can't be edited here. Change it where the stack is defined.",
+    );
+  });
+});
