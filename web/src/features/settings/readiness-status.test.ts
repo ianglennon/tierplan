@@ -267,6 +267,140 @@ describe("update readiness: what is not understood is never ready", () => {
   });
 });
 
+const CHECK_LOG = "Choose Check again. If it keeps failing, see the server log.";
+
+// A swarm service on a manager has one check more (D-13). The page lists it only when the answer has
+// it, in its place after the socket.
+describe("update readiness: the swarm check", () => {
+  const PASSES = "The swarm can carry out an update now.";
+  const NO_PLACE = "Swarm wouldn't start the new TierPlan on it.";
+  const swarm = (
+    over: Partial<Check> = {},
+    others: Partial<Record<Id, Partial<Check>>> = {},
+    rest: Partial<ReadinessInfo> = {},
+  ): ReadinessInfo => {
+    const info = answer(others, rest);
+    info.checks.splice(1, 0, check("swarm", over.state ?? "passed", over));
+    return info;
+  };
+  const lineOf = (info: ReadinessInfo) => {
+    const line = readinessStatus(info).checks.find((c) => c.id === "swarm");
+    if (!line) throw new Error("no line for swarm");
+    return line;
+  };
+
+  it.each<[string, Partial<Check>, string, string[]]>([
+    ["it passed", {}, PASSES, []],
+    [
+      "no_quorum",
+      failed("no_quorum"),
+      "The swarm has no leader, so no service can be changed.",
+      ["Check that enough managers are running and can reach each other, then choose Check again."],
+    ],
+    [
+      "node_not_ready",
+      failed("node_not_ready", { node: "swarm-02" }),
+      "swarm-02 isn't ready in the swarm.",
+      [`${NO_PLACE} Check it with docker node ls on a manager, then choose Check again.`],
+    ],
+    [
+      "node_not_active",
+      failed("node_not_active", { node: "swarm-02" }),
+      "swarm-02 is paused or drained.",
+      [
+        `${NO_PLACE} Make it active with docker node update --availability active on a manager, then choose Check again.`,
+      ],
+    ],
+    [
+      "update_running",
+      failed("update_running", { service: "infra_tierplan" }),
+      "Swarm is still updating TierPlan's service.",
+      [
+        "Wait for it to finish, then choose Check again. If it doesn't finish, run docker service ps infra_tierplan on a manager.",
+      ],
+    ],
+    ["an unknown reason", failed("a_new_code"), "The swarm check failed.", [CHECK_LOG]],
+    ["a reason named like a method", failed("toString"), "The swarm check failed.", [CHECK_LOG]],
+    ["not checked", unknown("engine_no_answer"), "TierPlan couldn't check the swarm.", [CHECK_LOG]],
+    [
+      "not checked, any reason",
+      unknown("no_quorum"),
+      "TierPlan couldn't check the swarm.",
+      [CHECK_LOG],
+    ],
+    [
+      "a state of a newer server",
+      { state: "later" },
+      "TierPlan couldn't check the swarm.",
+      [CHECK_LOG],
+    ],
+  ])("words %s", (_what, over, sentence, details) => {
+    const line = lineOf(swarm(over));
+    expect(words(line)).toEqual({
+      state: over.state === "failed" ? "failed" : over.state ? "unknown" : "passed",
+      sentence,
+      busy: [],
+      details,
+      command: null,
+    });
+    expect(line.sentence.key).not.toContain("extra");
+  });
+
+  it.each([
+    ["node_not_ready", {}, "docker node ls"],
+    ["node_not_active", {}, "docker node update --availability active"],
+    ["update_running", { service: "infra_tierplan" }, "docker service ps infra_tierplan"],
+  ])("sets the command of %s as code", (reason, over, command) => {
+    const [detail] = lineOf(swarm(failed(reason, over))).details;
+    expect(detail?.mono).toEqual({ command });
+    // The words come from the page and the command is put in: it is not written into the text.
+    expect(i18n.getResource("en", "settings", detail?.key ?? "")).toContain("{{command}}");
+  });
+
+  it("is listed only when the answer has it", () => {
+    expect(ids(answer())).toEqual(IDS.map((id) => `${id} passed`));
+  });
+
+  it("is second in the fixed order, whatever order the checks came in", () => {
+    const info = swarm();
+    info.checks.reverse();
+    expect(ids(info)).toEqual(
+      ["socket", "swarm", "space", "idle", "verified", "pulled"].map((id) => `${id} passed`),
+    );
+    expect(read(info)).toEqual({ row: "ready", summary: READY, muted: null });
+  });
+
+  it("is second within its group", () => {
+    const info = swarm(failed("no_quorum"), {
+      socket: failed("changes_refused"),
+      idle: failed("busy"),
+    });
+    expect(ids(info).slice(0, 3)).toEqual(["socket failed", "swarm failed", "idle failed"]);
+  });
+
+  // Without a leader the socket question gets no answer either: both rows are shown.
+  it("stands before a socket check that could not be made when it failed", () => {
+    const info = swarm(failed("no_quorum"), { socket: unknown("engine_no_answer") });
+    expect(ids(info).slice(0, 2)).toEqual(["swarm failed", "socket unknown"]);
+    expect(read(info).summary).toBe("Not ready. 1 failed, 1 couldn't be checked.");
+  });
+
+  it.each([
+    ["failed", failed("update_running"), "Not ready. 1 check failed."],
+    ["not checked", unknown("engine_no_answer"), "Not ready. 1 check couldn't be made."],
+  ])("is counted when it %s", (_what, over, summary) => {
+    expect(read(swarm(over))).toEqual({ row: "notReady", summary, muted: null });
+  });
+
+  it.each([
+    ["failed", failed("no_quorum"), OTHERS],
+    ["passed", {}, null],
+  ])("counts with no release to move to when it %s", (_what, over, muted) => {
+    const info = swarm(over, NO_RELEASE, { target: null, noTarget: "up_to_date" });
+    expect(read(info)).toEqual({ row: "noTarget", summary: NOTHING_TO, muted });
+  });
+});
+
 describe("update readiness: the order of the checks", () => {
   it("keeps the fixed order for checks that all passed, whatever order they came in", () => {
     const info = answer();
@@ -292,7 +426,6 @@ describe("update readiness: the order of the checks", () => {
   });
 });
 
-const CHECK_LOG = "Choose Check again. If it keeps failing, see the server log.";
 const ENGINE =
   "The engine didn't answer as expected. Check that Docker is running, then choose Check again.";
 const CHECK_NOW = "Choose Check now under TierPlan updates, then Check again.";

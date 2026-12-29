@@ -522,6 +522,38 @@ describe("Update readiness: the focus", () => {
   });
 });
 
+// Node and service names are chosen by users and can be 255 characters without a space (D-13).
+describe("Update readiness: the swarm check", () => {
+  const LONG = "n".repeat(255);
+  const SERVICE = "s".repeat(255);
+  const swarm = (over: Partial<Check>): ReadinessInfo => ({
+    ...READY,
+    shape: "swarm_stack",
+    checks: [...PASSED, check("swarm", { state: "failed", ...over })],
+  });
+
+  it("wraps a node's name, drawn as text, and sets the command as code", async () => {
+    const node = `<img src=x>${LONG}`;
+    await opened(swarm({ reason: "node_not_active", node }));
+    const [item] = items() as [HTMLLIElement];
+    expect(item.textContent).toContain(`${node} is paused or drained.`);
+    expect(item.querySelector("img")).toBeNull();
+    expect(item.querySelector("div")?.className).toContain("wrap-anywhere");
+    expect(item.querySelector("div")?.className).toContain("min-w-0");
+    expect(Array.from(item.querySelectorAll("code"), (c) => c.textContent)).toEqual([
+      "docker node update --availability active",
+    ]);
+  });
+
+  it("lets a long service name break inside the command", async () => {
+    await opened(swarm({ reason: "update_running", service: SERVICE }));
+    const code = items()[0]?.querySelector("code");
+    expect(code?.textContent).toBe(`docker service ps ${SERVICE}`);
+    expect(code?.className).toContain("break-all");
+    expect(code?.className).toContain("min-w-0");
+  });
+});
+
 describe("Update readiness: with the state of an update", () => {
   const BUTTON_OR_HOST =
     "Choose Update to v0.5.0 under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again.";

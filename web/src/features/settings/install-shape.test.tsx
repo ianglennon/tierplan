@@ -652,6 +652,12 @@ const CAPABILITY_REASONS = [
     why: "The data directory /data is on an anonymous volume, which is easy to lose.",
     fix: RESTORE,
   },
+  {
+    code: "data_not_local",
+    extra: { dir: "/data" },
+    why: "The data directory /data is on a network volume, such as NFS, or on another volume driver. A one-click update on a swarm needs it to stay on one node.",
+    fix: "Update by hand. For one click, take a backup and restore it into a service whose data is on a plain local volume or a bind mount.",
+  },
 ];
 
 describe("How TierPlan was installed: one-click update", () => {
@@ -676,7 +682,7 @@ describe("How TierPlan was installed: one-click update", () => {
     },
   );
 
-  it("has words for each of the nine codes of the server", () => {
+  it("has words for each of the ten codes of the server", () => {
     expect(new Set(CAPABILITY_REASONS.map((c) => c.code))).toEqual(
       new Set([
         "unmanaged",
@@ -688,6 +694,7 @@ describe("How TierPlan was installed: one-click update", () => {
         "data_not_mounted",
         "data_tmpfs",
         "data_anonymous",
+        "data_not_local",
       ]),
     );
   });
@@ -714,6 +721,18 @@ describe("How TierPlan was installed: one-click update", () => {
     expect(within(section()).queryByRole("alert")).toBeNull();
     expect(list.querySelector("svg")).toBeNull();
     expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  it("says of data on a network volume why, what to do and that it can be done by hand", async () => {
+    const dir = `/${"d".repeat(255)}`;
+    const capability = refused([reason("data_not_local", { dir })]);
+    await drawn({ ...STACK, capability, manual: manualOf("update") }, NO);
+    const item = within(section()).getAllByRole("listitem")[0] as HTMLElement;
+    expect(item.className).toContain("wrap-anywhere");
+    const shown = within(item).getByText(dir);
+    expect(shown.tagName).toBe("CODE");
+    expect(shown.className).toContain("break-all");
+    expect(follows(item, screen.getByText(BY_HAND))).toBe(true);
   });
 
   it("says that there may be more reasons when part of the install could not be read", async () => {
