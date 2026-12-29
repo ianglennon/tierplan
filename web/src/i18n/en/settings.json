@@ -913,7 +913,7 @@
               "node_not_ready": "Swarm wouldn't start the new TierPlan on it. Check it with {{command}} on a manager, then choose Check again.",
               "node_not_active": "Swarm wouldn't start the new TierPlan on it. Make it active with {{command}} on a manager, then choose Check again.",
               "update_running": "Wait for it to finish, then choose Check again. If it doesn't finish, run {{command}} on a manager.",
-              "spec_not_running": "An update that failed would go back to what the service says, not to this TierPlan. Deploy the version and settings that run now, or take back the last change with {{command}} on a manager, then choose Check again."
+              "spec_not_running": "An update that failed would go back to what the service says, not to this TierPlan. Deploy the version and settings that run now, then choose Check again. Where a deploy that failed was the last change to the service, {{command}} on a manager takes it back instead."
             },
             "unknown": "TierPlan couldn't check the swarm.",
             "unknownFix": "Choose Check again. If it keeps failing, see the server log."

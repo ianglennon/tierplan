@@ -144,6 +144,9 @@ func docOneClickSentences(t *testing.T) []string {
 		"[When your file names an older version](#when-your-file-names-an-older-version)",
 		"does not touch the other services of your stack or project",
 		"Do not run `docker service rollback` for TierPlan",
+		"a service whose last change was a deploy that failed",
+		"also by the same deploy run a second time, a rollback does not take it back",
+		"Where the failed deploy was the last change to the service, `docker service rollback NAME` on a manager",
 		// The health check (D-45).
 		fmt.Sprintf("The image allows %s for a start", guideWords(docImageStartPeriod(t))),
 		"`healthcheck:` of your own",

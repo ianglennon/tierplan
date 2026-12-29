@@ -324,7 +324,7 @@ describe("update readiness: the swarm check", () => {
       failed("spec_not_running", { service: "infra_tierplan" }),
       "TierPlan's service is no longer set to what TierPlan runs.",
       [
-        "An update that failed would go back to what the service says, not to this TierPlan. Deploy the version and settings that run now, or take back the last change with docker service rollback infra_tierplan on a manager, then choose Check again.",
+        "An update that failed would go back to what the service says, not to this TierPlan. Deploy the version and settings that run now, then choose Check again. Where a deploy that failed was the last change to the service, docker service rollback infra_tierplan on a manager takes it back instead.",
       ],
     ],
     ["an unknown reason", failed("a_new_code"), "The swarm check failed.", [CHECK_LOG]],
