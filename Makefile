@@ -942,7 +942,7 @@ self-update-route-smoke: web web-sbom
 # stack of the swarm guide are each installed on the first manager, updated, rolled back and, where
 # the shape has them, their file corrected and the way back by hand of docs/upgrade.md run. SHAPES
 # names the shapes, by default all four. The three server images are those of the route smoke; the
-# agent of the witness environment is built beside them. About 20 minutes after the build. Needs the
+# agent of the witness environment is built beside them. About 10 minutes after the build. Needs the
 # dev swarm (scripts/dev-swarm.sh up), Docker with buildx, pnpm, curl, jq, openssl, python3 and the
 # images registry:2, alpine:latest and docker:29-dind. Not part of CI.
 self-update-shapes-smoke: web web-sbom

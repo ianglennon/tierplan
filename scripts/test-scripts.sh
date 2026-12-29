@@ -2249,6 +2249,41 @@ expect fail "self-update-route-smoke-missing-image" route_smoke STUB_IMAGE_RC=1
 expect_out "self-update-route-smoke-missing-image says so" "FAIL: the image stub:old is not built"
 expect pass "self-update-route-smoke-missing-image makes nothing" test "$(grep -cv '^image inspect ' "${scratch}/route-calls")" = 0
 
+# --- self-update-shapes-smoke: what it refuses on the dev swarm before it changes anything (53-24) ---
+# The run itself is `make self-update-shapes-smoke`; the stub knows no node, so no engine is touched.
+shapes_smoke() {
+  : >"${scratch}/shapes-calls"
+  env SELF_UPDATE_DOCKER="${shape_stub}" INSTALL_SHAPE_LOCK="${scratch}/shapes-lock" STUB_CALLS="${scratch}/shapes-calls" \
+    OLD_IMAGE=stub:old GOOD_IMAGE=stub:good BAD_IMAGE=stub:bad AGENT_IMAGE=stub:agent STUB_IMAGE_RC="$1" "${@:2}" \
+    scripts/self-update-shapes-smoke.sh
+}
+expect pass "self-update-shapes-smoke-syntax" bash -n scripts/self-update-shapes-smoke.sh
+expect fail "self-update-shapes-smoke-unknown-shape" shapes_smoke 0 SHAPES="compose nonsense"
+expect_out "self-update-shapes-smoke-unknown-shape says so" 'there is no shape "nonsense"'
+expect pass "self-update-shapes-smoke-unknown-shape asks docker nothing" test ! -s "${scratch}/shapes-calls"
+expect fail "self-update-shapes-smoke-missing-image" shapes_smoke 1
+expect_out "self-update-shapes-smoke-missing-image says so" "FAIL: the image stub:old is not built"
+expect_out "self-update-shapes-smoke-missing-image fails as a run" "SELF-UPDATE SHAPES FAIL"
+expect pass "self-update-shapes-smoke-missing-image makes nothing" only_reads "${scratch}/shapes-calls"
+expect fail "self-update-shapes-smoke-missing-nodes" shapes_smoke 0
+expect_out "self-update-shapes-smoke-missing-nodes says so" "FAIL: the dev swarm nodes are not running"
+expect pass "self-update-shapes-smoke-missing-nodes makes nothing" only_reads "${scratch}/shapes-calls"
+# The lock is that of install-shape-smoke: both take port 7480 of the same node.
+second_shapes_smoke() { flock -n "${scratch}/shapes-lock" bash -c "$(declare -f shapes_smoke); scratch='${scratch}' shape_stub='${shape_stub}' shapes_smoke 0"; }
+expect fail "self-update-shapes-smoke-second-run" second_shapes_smoke
+expect_out "self-update-shapes-smoke-second-run says so" "FAIL: another run of self-update-shapes-smoke or install-shape-smoke holds"
+expect pass "self-update-shapes-smoke-second-run asks docker nothing" test ! -s "${scratch}/shapes-calls"
+# It reaches the dev swarm only, as containers of this machine: no other host and no other address.
+dev_swarm_only() {
+  ! grep -nwE 'ssh|scp|rsync' "$1" || return 1
+  ! grep -noE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$1" | grep -vE ':(127\.0\.0\.1|0\.0\.0\.0)$' || return 1
+  ! grep -nE 'DOCKER_HOST=|DOCKER_CONTEXT=[^d]|docker +(-H|--host|--context)' "$1" || return 1
+  [ "$(grep -oE 'tierplan-dev-[a-z][0-9]' "$1" | sort -u | tr '\n' ' ')" = "tierplan-dev-m1 tierplan-dev-m2 tierplan-dev-m3 tierplan-dev-w1 " ]
+}
+expect pass "self-update-shapes-smoke reaches the dev swarm only" dev_swarm_only scripts/self-update-shapes-smoke.sh
+printf 'ssh root@192.0.2.1 docker ps\n' >"${scratch}/elsewhere.sh"
+expect fail "self-update-shapes-smoke-other-host-is-caught" dev_swarm_only "${scratch}/elsewhere.sh"
+
 # --- self-update-reboot: what it refuses before it asks docker for anything it would have to remove (52-32) ---
 # The run itself needs a virtual machine: make self-update-reboot.
 reboot_run() {
@@ -2357,6 +2392,8 @@ expect fail "self-update-route-smoke-interrupted" interrupted self-update-route-
 expect pass "self-update-route-smoke-interrupted removes its three images" own_images_removed 3
 expect fail "self-update-reboot-interrupted" interrupted self-update-reboot
 expect pass "self-update-reboot-interrupted removes its three images" own_images_removed 3
+expect fail "self-update-shapes-smoke-interrupted" interrupted self-update-shapes-smoke
+expect pass "self-update-shapes-smoke-interrupted removes its four images" own_images_removed 4
 # A comparison that cannot be made is no pass.
 same_settings_of() { # WORK
   bash -c 'set -euo pipefail; . scripts/self-update-lib.sh; WORK="$1"

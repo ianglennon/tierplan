@@ -39,7 +39,7 @@
 #
 # Run it with `make self-update-shapes-smoke`, which builds the images. It needs the dev swarm
 # (scripts/dev-swarm.sh up), Docker with buildx, curl, jq, openssl, python3 and the images registry:2,
-# alpine:latest and docker:29-dind, which are pulled when they are not there. About 20 minutes after
+# alpine:latest and docker:29-dind, which are pulled when they are not there. About 10 minutes after
 # the build. It is not part of CI.
 #
 # Environment: OLD_IMAGE, GOOD_IMAGE and BAD_IMAGE (local tags of v0.5.0, v0.5.1 and v0.5.2, built
