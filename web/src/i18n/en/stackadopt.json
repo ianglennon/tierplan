@@ -12,7 +12,7 @@
       "breadcrumbCurrent": "Adopt"
     },
     "envValues": {
-      "title": "Environment values are copied in as they are",
+      "title": "Environment values and volume driver options are copied in as they are",
       "body": "That includes passwords. Move secret values to Variables after adopting. Secrets and configs that already exist stay as they are and are referenced as external."
     },
     "footer": {

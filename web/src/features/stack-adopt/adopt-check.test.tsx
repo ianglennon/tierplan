@@ -655,7 +655,7 @@ describe("the alerts", () => {
       "Created by TierPlan (another instance or a lost record)",
       "This stack looks like it was created by Portainer",
       "Deploying this stack needs Admin",
-      "Environment values are copied in as they are",
+      "Environment values and volume driver options are copied in as they are",
     ];
     const nodes = await Promise.all(titles.map((t) => screen.findByText(t)));
     for (let i = 1; i < nodes.length; i += 1) {
