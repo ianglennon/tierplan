@@ -16,6 +16,21 @@
       "rotateStaysStacks": "{{name}} stays until the services of your stacks and TierPlan's own service use {{new}}.",
       "rotateDoneNone": "Created {{new}}. No service was changed.",
       "rotateStopped": "TierPlan runs in {{service}}, so it wasn't changed."
+    },
+    "stack": {
+      "reason": "TierPlan runs in this stack. Update it in Settings > About.",
+      "reason_standalone": "TierPlan runs in this project. Update it in Settings > About.",
+      "alertTitle": "TierPlan runs in this stack",
+      "alertTitle_standalone": "TierPlan runs in this project",
+      "body": "It isn't deployed, stopped or removed from here. To update TierPlan, open Settings > About. You can still edit the draft, compare it and read the logs.",
+      "refused": "TierPlan runs in this stack, so it isn't changed from here. Nothing was changed.",
+      "refused_standalone": "TierPlan runs in this project, so it isn't changed from here. Nothing was changed.",
+      "git": "TierPlan runs in this stack, so automatic deploys and webhooks don't run for it.",
+      "git_standalone": "TierPlan runs in this project, so automatic deploys and webhooks don't run for it.",
+      "neighbour": "TierPlan runs in this stack, so it isn't deployed from here. You can still scale, force update and roll back here, until your own file sets those again."
+    },
+    "update": {
+      "title": "TierPlan isn't updated from here"
     }
   }
 }

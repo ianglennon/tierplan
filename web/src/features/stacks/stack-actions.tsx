@@ -27,6 +27,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEnvName } from "@/features/resources/use-env-name";
 import { followStackOperation, refusalKey } from "@/features/stacks/follow-operation";
+import { ownStackNeeds, ownStackWords } from "@/features/stacks/own-stack";
 import { RemoveStackDialog } from "@/features/stacks/remove-stack-dialog";
 import { StopStackDialog } from "@/features/stacks/stop-stack-dialog";
 import { StoppedAlert } from "@/features/stacks/stopped-alert";
@@ -66,7 +67,7 @@ export const canUpdateImages = canStop;
 
 type LifecycleStack = Pick<
   StackDetail,
-  "id" | "envId" | "name" | "target" | "state" | "source" | "update"
+  "id" | "envId" | "name" | "target" | "state" | "source" | "update" | "own"
 >;
 
 interface StackActionsProps {
@@ -77,7 +78,7 @@ interface StackActionsProps {
 // of it. A start that creates services again is a deploy to follow, so it opens the console; one that only
 // scales opens nothing, and the answer is a toast when the job ends. A refusal is a toast, since a start has
 // no dialog to keep it in. It is shared by the header, the row menu and the stopped alert.
-export function useStackStart(stack: Pick<StackDetail, "id" | "envId" | "name">) {
+export function useStackStart(stack: Pick<StackDetail, "id" | "envId" | "name" | "target">) {
   const t = useT();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -108,7 +109,7 @@ export function useStackStart(stack: Pick<StackDetail, "id" | "envId" | "name">)
           ),
       });
     } catch (e) {
-      const reason = t(refusalKey(e as DeployRequestError));
+      const reason = t(refusalKey(e as DeployRequestError), ownStackWords(stack));
       toastError(t("stackStop.toast.startFailed", { name: stack.name, reason }));
     }
   }
@@ -204,17 +205,26 @@ export function PullAndRedeployAction({ stack }: { stack: PullStack }) {
 }
 
 // StoppedAlertWithStart is the stopped alert of a stack's page with its Start stack wired for a user who may
-// deploy. Anyone else gets the alert without the button.
+// deploy. Anyone else gets the alert without the button, and TierPlan's own stack gets it off with why.
 export function StoppedAlertWithStart({ stack }: { stack: StackDetail }) {
+  const t = useT();
+  const own = ownStackNeeds(t, stack);
   const needs = useNeeds("stacks.deploy", stack.envId);
   const { start } = useStackStart(stack);
-  return <StoppedAlert stack={stack} onStart={needs.allowed ? () => void start() : undefined} />;
+  return (
+    <StoppedAlert
+      stack={stack}
+      blocked={own?.reason}
+      onStart={!own && needs.allowed ? () => void start() : undefined}
+    />
+  );
 }
 
 // StackActions are the Update images…, Stop stack… and Start stack buttons of a stack's header (UI-SPEC "Stack
 // page"): all outline, Stop only while there is something to stop and Start only while the stack is stopped. A
 // user who may not deploy sees the one that applies off, with the role it takes; a user whose permissions are
-// not known yet sees nothing rather than a button that may turn off.
+// not known yet sees nothing rather than a button that may turn off. On the stack TierPlan runs in, everyone sees
+// them off with that reason instead (D-55), and Remove… the same way.
 export function StackActions({ stack }: StackActionsProps) {
   return (
     <>
@@ -241,7 +251,8 @@ function scanOf(name: string) {
 // way on the stack. The dialog sits beside the menu and not in it, so it outlives the menu closing.
 export function StackMoreMenu({ stack }: StackActionsProps) {
   const t = useT();
-  const needs = useNeeds("stacks.delete", stack.envId);
+  const role = useNeeds("stacks.delete", stack.envId);
+  const needs = ownStackNeeds(t, stack) ?? role;
   const gitNeeds = useNeeds("git.manage", stack.envId);
   const navigate = useNavigate();
   // An inline or adopted stack can be pointed at a repository (D-24). Only an Admin of the environment is offered it.
@@ -327,7 +338,9 @@ export function StackMoreMenu({ stack }: StackActionsProps) {
 // running to update, and it is not there while an operation is under way on the stack.
 function UpdateImagesAction({ stack }: StackActionsProps) {
   const t = useT();
-  const needs = useNeeds("stacks.deploy", stack.envId);
+  const own = ownStackNeeds(t, stack);
+  const role = useNeeds("stacks.deploy", stack.envId);
+  const needs = own ?? role;
   const [open, setOpen] = useState(false);
   if (isOperating(stack.state)) return null;
   if (!needs.allowed && !needs.reason) return null;
@@ -364,6 +377,7 @@ function UpdateImagesAction({ stack }: StackActionsProps) {
 // "Adopt to update…" (D-09).
 function UpdateStackAction({ stack }: StackActionsProps) {
   const t = useT();
+  const own = ownStackNeeds(t, stack);
   const needs = useNeeds("services.control", stack.envId);
   const deploys = useNeeds("stacks.deploy", stack.envId);
   const envName = useEnvName(stack.envId);
@@ -371,8 +385,8 @@ function UpdateStackAction({ stack }: StackActionsProps) {
   const [reviewing, setReviewing] = useState(false);
   const count = stack.update?.state === "update_available" ? stack.update.count : 0;
   if (count <= 0 || isOperating(stack.state) || stack.source === "unmanaged") return null;
-  const allowed = needs.allowed && deploys.allowed;
-  const reason = allowed ? undefined : (needs.reason ?? deploys.reason);
+  const allowed = !own && needs.allowed && deploys.allowed;
+  const reason = allowed ? undefined : (own?.reason ?? needs.reason ?? deploys.reason);
   if (!allowed && !reason) return null;
   return (
     <>
@@ -409,7 +423,8 @@ function UpdateStackAction({ stack }: StackActionsProps) {
 // StopStartAction is the Stop stack… or Start stack button the stack's state calls for, or nothing.
 function StopStartAction({ stack }: StackActionsProps) {
   const t = useT();
-  const needs = useNeeds("stacks.deploy", stack.envId);
+  const role = useNeeds("stacks.deploy", stack.envId);
+  const needs = ownStackNeeds(t, stack) ?? role;
   const { start, pending } = useStackStart(stack);
   const [stopping, setStopping] = useState(false);
 

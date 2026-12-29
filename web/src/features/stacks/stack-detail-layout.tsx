@@ -24,6 +24,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsScroller, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SelfContainerBadge } from "@/features/containers/self-container-badge";
 import { useEnvName } from "@/features/resources/use-env-name";
 import { AutoDeployPausedAlert } from "@/features/stack-git/auto-deploy-paused-alert";
 import { GitStrip } from "@/features/stack-git/git-strip";
@@ -39,6 +40,7 @@ import { DeployBanner } from "@/features/stacks/deploy-banner";
 import { DeployFailedAlert } from "@/features/stacks/deploy-failed-alert";
 import { DraftBanner } from "@/features/stacks/draft-banner";
 import { OperationLockAlert } from "@/features/stacks/operation-lock-alert";
+import { OwnStackNotice } from "@/features/stacks/own-stack";
 import {
   PullAndRedeployAction,
   StackActions,
@@ -397,6 +399,7 @@ function ManagedStackDetailLayout({ envId, stackId, children, flow, editing }: M
                   <Badge variant="outline">{t(`stacks.source.${data.source}`)}</Badge>
                 )}
                 {data.hasDraft ? <Badge variant="outline">{t("stacks.draft")}</Badge> : null}
+                {data.own ? <SelfContainerBadge kind="server" /> : null}
               </div>
               <p className="text-sm text-muted-foreground">
                 {data.lastDeployedAt ? (
@@ -428,6 +431,8 @@ function ManagedStackDetailLayout({ envId, stackId, children, flow, editing }: M
       {/* The Git strip of a stack from a repository: under the header and above the alerts, on every tab. The Review
           and the console routes show the flow caption instead and do not repeat it. */}
       {data && !flow ? <GitStrip stack={data} /> : null}
+      {/* The stack TierPlan runs in: why nothing is changed here, on every tab and on the Review (D-55). */}
+      {data ? <OwnStackNotice stack={data} /> : null}
       {/* The alerts, in the order of UI-SPEC "Stack page": an operation under way, the last deploy that
           stopped, another operation holding the environment, a stack that is stopped, a git stack that cannot sync, auto-deploy that is paused, a draft that waits.
           The console is the operation's own page, so it does not warn about itself, and a stack that

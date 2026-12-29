@@ -27,6 +27,7 @@ import {
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { followStackOperation } from "@/features/stacks/follow-operation";
+import { ownStackWords } from "@/features/stacks/own-stack";
 import { RemovalProgress } from "@/features/stacks/removal-progress";
 import { VolumePicker, volumeKey } from "@/features/stacks/volume-picker";
 import { useT } from "@/i18n/use-t";
@@ -47,6 +48,8 @@ function refusalKey(error: DeployRequestError): string {
     case "volume_not_owned":
     case "stack_not_found":
       return `stackRemove.refusal.${error.type}`;
+    case "own_stack":
+      return "ownSelf.stack.refused";
     default:
       return "stackRemove.refusal.other";
   }
@@ -159,7 +162,7 @@ export function RemoveStackDialog({ stack, open, onOpenChange }: RemoveStackDial
       setRefusal(
         t("stackRemove.dialog.failed", {
           name: stack.name,
-          reason: t(refusalKey(e as DeployRequestError)),
+          reason: t(refusalKey(e as DeployRequestError), ownStackWords(stack)),
         }),
       );
     } finally {

@@ -19,10 +19,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { SelfContainerBadge } from "@/features/containers/self-container-badge";
 import { type Column, TruncatedText } from "@/features/resources/resource-table";
 import { shortSha } from "@/features/stack-git/sha-link";
 import { BehindBadge, GitSourceBadge, SyncErrorBadge } from "@/features/stack-git/sync-badges";
 import { DriftBadge } from "@/features/stacks/drift-badge";
+import { ownStackNeeds } from "@/features/stacks/own-stack";
 import { RemoveStackDialog } from "@/features/stacks/remove-stack-dialog";
 import {
   canStart,
@@ -112,17 +114,23 @@ function PullItem({ row, label }: { row: StackRow; label: string }) {
 // RowActions is the row menu of the stack lists: Open stack for everyone, Deploy… (which opens the
 // review) for a user who may deploy and, for anyone else, disabled with the reason, and Stop stack… (which
 // opens its dialog) or Start stack (which starts at once) by the stack's state, off the same way. The server
-// decides either way. The dialog sits beside the menu and not in it, so it outlives the menu closing.
+// decides either way. The dialog sits beside the menu and not in it, so it outlives the menu closing. The row of the
+// stack TierPlan runs in has Update images…, Stop or Start and Remove… off for everyone, with that reason (D-55);
+// Deploy… stays, and leads to the review, which compares and deploys nothing.
 function RowActions({ row, onOpenChange, disabled }: RowActionsProps) {
   const t = useT();
+  const own = ownStackNeeds(t, row);
   const deploy = useNeeds("stacks.deploy", row.envId);
+  // What a change of the stack takes: nothing on the own stack, and the permission on any other.
+  const change = own ?? deploy;
   const { start } = useStackStart(row);
   // The check of a stack from a repository is held here and not in the menu: it goes on, and reads the lists again when
   // it ends, after the menu has closed.
   const sourceCheck = useCheckStackGit(row.envId, row.id, {
     onError: () => toastError(t("stackGit.check.failed")),
   });
-  const remove = useNeeds("stacks.delete", row.envId);
+  const removal = useNeeds("stacks.delete", row.envId);
+  const remove = own ?? removal;
   const [stopping, setStopping] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [updating, setUpdating] = useState(false);
@@ -176,17 +184,17 @@ function RowActions({ row, onOpenChange, disabled }: RowActionsProps) {
           )}
           <NeedsTooltip
             reason={
-              deploy.allowed
+              change.allowed
                 ? updatable
                   ? undefined
                   : t("stackUpdate.actions.nothing")
-                : deploy.reason
+                : change.reason
             }
           >
             <DropdownMenuItem
               className="max-md:min-h-11"
               onSelect={() => {
-                if (deploy.allowed && updatable) setUpdating(true);
+                if (change.allowed && updatable) setUpdating(true);
               }}
             >
               {t("stackUpdate.actions.update")}
@@ -194,11 +202,11 @@ function RowActions({ row, onOpenChange, disabled }: RowActionsProps) {
           </NeedsTooltip>
           {row.git && row.git.refKind !== "commit" ? <CheckNowItem {...sourceCheck} /> : null}
           {stoppable || canStart(row.state) ? (
-            <NeedsTooltip reason={deploy.allowed ? undefined : deploy.reason}>
+            <NeedsTooltip reason={change.allowed ? undefined : change.reason}>
               <DropdownMenuItem
                 className="max-md:min-h-11"
                 onSelect={() => {
-                  if (!deploy.allowed) return;
+                  if (!change.allowed) return;
                   if (stoppable) setStopping(true);
                   else void start();
                 }}
@@ -225,10 +233,10 @@ function RowActions({ row, onOpenChange, disabled }: RowActionsProps) {
           ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      {updatable && deploy.allowed ? (
+      {updatable && change.allowed ? (
         <UpdateImagesDialog stack={row} open={updating} onOpenChange={setUpdating} />
       ) : null}
-      {stoppable && deploy.allowed ? (
+      {stoppable && change.allowed ? (
         <StopStackDialog stack={row} open={stopping} onOpenChange={setStopping} />
       ) : null}
       {remove.allowed ? (
@@ -352,6 +360,7 @@ export function stackColumns(
               <TruncatedText>{s.name}</TruncatedText>
             </Link>
             {s.hasDraft ? <Badge variant="outline">{t("stacks.draft")}</Badge> : null}
+            {s.own ? <SelfContainerBadge kind="server" /> : null}
             <DriftBadge drift={s.drift} />
             <BehindBadge git={s.git} />
             <SyncErrorBadge git={s.git} />

@@ -58,7 +58,8 @@ export function followStackOperation(queryClient: QueryClient, op: FollowedOpera
   });
 }
 
-// refusalKey is the key of the words for a stop or a start the server refused or could not reach.
+// refusalKey is the key of the words for a stop or a start the server refused or could not reach. The words for
+// TierPlan's own stack have a second set for a compose project, so a caller translates the key with ownStackWords.
 export function refusalKey(error: DeployRequestError): string {
   if (error.status === 0) return "stackStop.refusal.unreachable";
   switch (error.type) {
@@ -67,6 +68,8 @@ export function refusalKey(error: DeployRequestError): string {
     case "operation_locked":
     case "privileged_compose":
       return `stackStop.refusal.${error.type}`;
+    case "own_stack":
+      return "ownSelf.stack.refused";
     default:
       return "stackStop.refusal.other";
   }

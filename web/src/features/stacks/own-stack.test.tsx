@@ -2,7 +2,15 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,7 +26,8 @@ import { StackDetailLayout } from "@/features/stacks/stack-detail-layout";
 import { StackList } from "@/features/stacks/stack-list";
 import { StopStackDialog } from "@/features/stacks/stop-stack-dialog";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
-import i18n from "@/i18n";
+import { useT } from "@/i18n/use-t";
+import "@/i18n";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
 import { vulnSummary } from "@/test-vulns";
@@ -37,8 +46,6 @@ const REFUSED = "TierPlan runs in this stack, so it isn't changed from here. Not
 const NOTICE =
   "It isn't deployed, stopped or removed from here. To update TierPlan, open Settings > About. You can still edit the draft, compare it and read the logs.";
 const MARK = "TierPlan (this instance)";
-
-const t = (key: string, options?: Record<string, unknown>) => String(i18n.t(key, options));
 
 type Role = "viewer" | "operator" | "admin";
 let role: Role;
@@ -197,13 +204,17 @@ async function openMenu(name: string) {
 const HEADER = ["Update stack (2)", "Update images…", "Stop stack…"] as const;
 
 describe("the words for TierPlan's own stack", () => {
+  const translator = () => renderHook(() => useT()).result.current;
+
   it("says nothing about a stack that is not TierPlan's own", () => {
+    const t = translator();
     expect(ownStackNeeds(t, stack({ own: false }))).toBeUndefined();
     expect(ownStackNeeds(t, stack({ own: undefined }))).toBeUndefined();
     expect(ownStackNeeds(t, undefined)).toBeUndefined();
   });
 
   it("says stack on a swarm and project on a standalone host", () => {
+    const t = translator();
     expect(ownStackNeeds(t, stack())).toEqual({ allowed: false, reason: REASON });
     expect(ownStackNeeds(t, stack({ target: "standalone" }))).toEqual({
       allowed: false,
@@ -212,6 +223,7 @@ describe("the words for TierPlan's own stack", () => {
   });
 
   it("words the server's refusal own_stack", () => {
+    const t = translator();
     const err = new DeployRequestError(409, "own_stack", [], "the server's sentence");
     expect(t(refusalKey(err), ownStackWords(stack()))).toBe(REFUSED);
     expect(t(refusalKey(err), ownStackWords(stack({ target: "standalone" })))).toBe(
@@ -354,7 +366,7 @@ describe("the page of TierPlan's own stack", () => {
     expect(screen.getByText(MARK)).toBeTruthy();
     const tabs = screen.getByRole("tablist");
     expect(notice.compareDocumentPosition(tabs) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Editor" })).toBeTruthy();
+    expect(within(tabs).getByRole("tab", { name: "Editor" })).toBeTruthy();
   });
 
   it("keeps Start stack of the stopped alert off", async () => {
@@ -414,7 +426,9 @@ describe("the confirm of an update the server does not offer", () => {
     expect(await screen.findByText("TierPlan isn't updated from here")).toBeTruthy();
     expect(screen.queryByText("Nothing to update")).toBeNull();
     expect(
-      screen.getByText("TierPlan runs in this service or in its stack. Update TierPlan in Settings > About."),
+      screen.getByText(
+        "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About.",
+      ),
     ).toBeTruthy();
   });
 });
