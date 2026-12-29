@@ -26,9 +26,8 @@ var (
 	// quotedColon matches "name": "value" and name: 'value', a quoted value after a colon; a JSON log
 	// line is written this way.
 	quotedColon = regexp.MustCompile(`"?([A-Za-z_][A-Za-z0-9_.-]*)"?\s*:\s*("[^"]*"|'[^']*')`)
-	// bareColon matches name: value with a space after the colon. A clock time (12:30:45) has none. The "other=" before
-	// the name, if there is one, is matched too: the name is then a value.
-	bareColon = regexp.MustCompile(`(?i)((?:\b[A-Za-z_][A-Za-z0-9_.-]*=)?)\b([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+((?:(?:bearer|basic|token|digest)\s+)?[^\s"',;]+)`)
+	// bareColon matches name: value with a space after the colon. A clock time (12:30:45) has none.
+	bareColon = regexp.MustCompile(`(?i)\b([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+((?:(?:bearer|basic|token|digest)\s+)?[^\s"',;]+)`)
 	// namedValue matches a name=value pair: a name of letters, digits, dots, dashes and underscores,
 	// an equals sign, and a value that is a quoted text or a run without spaces.
 	namedValue = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s"']+)`)
@@ -67,13 +66,12 @@ func MaskLogLine(line string, secrets []string) (string, bool) {
 	})
 	out = bareColon.ReplaceAllStringFunc(out, func(m string) string {
 		sub := bareColon.FindStringSubmatch(m)
-		// The value of a secret pair, as in "password=x: denied", is no name: the pair is hidden below, and the word
-		// after the colon is not its value.
-		valueOfSecret := sub[1] != "" && secretName(strings.TrimSuffix(sub[1], "="))
-		if valueOfSecret || !secretName(sub[2]) || strings.Contains(sub[3], Placeholder) {
+		// The name can be the value of a pair before it, as in "token=password: x": what follows is hidden all the same,
+		// and with it the word after a secret value that itself names a secret (A2-WR-02).
+		if !secretName(sub[1]) || strings.Contains(sub[2], Placeholder) {
 			return m
 		}
-		return m[:len(m)-len(sub[3])] + Placeholder
+		return m[:len(m)-len(sub[2])] + Placeholder
 	})
 	out = namedValue.ReplaceAllStringFunc(out, maskPair)
 	masked := out != base
@@ -84,11 +82,11 @@ func MaskLogLine(line string, secrets []string) (string, bool) {
 // options, as a mount's, is one match: the first pair in it whose name looks like a secret is hidden with all that
 // follows it, since a password can hold a comma.
 func maskPair(m string) string {
-	if strings.HasSuffix(m, "="+Placeholder) {
-		return m
-	}
-	// A colon at the end of the run ends the value and is no part of it.
+	// A colon at the end of the run ends the value and is no part of it, unless it is all the value there is.
 	run := strings.TrimSuffix(m, ":")
+	if strings.HasSuffix(run, "=") {
+		run = m
+	}
 	// tail is what stays behind a pair inside the run: the quote that closes the run's value, and the colon.
 	tail := m[len(run):]
 	if last := run[len(run)-1]; last == '"' || last == '\'' {
