@@ -417,8 +417,11 @@ export function ResourceTable<T>({
     <div className="mx-auto flex w-full max-w-7xl flex-col gap-4">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h1 className="text-2xl font-semibold">{title ?? t(`${key}.title`)}</h1>
+        {/* The caption can name the environment, which has no place to break it in where its owner gave it none. */}
         {data && !bulkBar ? (
-          <span className="text-sm text-muted-foreground tabular-nums">{caption}</span>
+          <span className="min-w-0 text-sm wrap-anywhere text-muted-foreground tabular-nums">
+            {caption}
+          </span>
         ) : null}
         {data ? captionExtra : null}
         {actions}

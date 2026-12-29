@@ -565,7 +565,8 @@ export function ReviewPage({
                       : t("stackReview.title", { name })}
           </h3>
         )}
-        <p className="text-sm text-muted-foreground">
+        {/* The environment's name has no place to break it in where its owner gave it none. */}
+        <p className="text-sm wrap-anywhere text-muted-foreground">
           {restore
             ? seq === undefined
               ? t("stackRestore.review.bodyPending")

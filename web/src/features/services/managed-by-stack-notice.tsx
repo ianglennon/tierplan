@@ -36,7 +36,10 @@ export function ManagedByStackNotice({ envId, stack, tierplanStackId }: ManagedB
   return (
     <Alert>
       <Info aria-hidden="true" />
-      <AlertTitle>{t("servicedetail.stackOwned.title", { stack })}</AlertTitle>
+      {/* A stack's name has no place to break it in, and a title that only breaks words would widen the notice. */}
+      <AlertTitle className="wrap-anywhere">
+        {t("servicedetail.stackOwned.title", { stack })}
+      </AlertTitle>
       <AlertDescription>
         {t(own ? "ownSelf.stack.neighbour" : "servicedetail.stackOwned.body")}
       </AlertDescription>

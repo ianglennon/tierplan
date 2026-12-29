@@ -126,7 +126,8 @@ export function RotateDialog({ kind, envId, object, onClose }: RotateDialogProps
         if (!open && !busy.current) onClose();
       }}
     >
-      <DialogContent className="max-h-[90svh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-200">
+      {/* A secret's name has no place to break it in: the column takes the dialog's width and no more. */}
+      <DialogContent className="max-h-[90svh] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-200">
         {object ? (
           <RotateBody
             key={object.id}
@@ -292,8 +293,8 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="break-words">{title}</DialogTitle>
-        <DialogDescription>
+        <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
           {t("secrets.rotate.body", { kind: kindWord, name: object.name })}
         </DialogDescription>
         {step !== "run" ? (
@@ -303,7 +304,7 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
         ) : null}
       </DialogHeader>
 
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto wrap-anywhere">
         {/* Step 1 stays mounted behind the later steps: the value field hands its owner an empty value when
             it goes away, and going back to step 1 keeps what was typed. */}
         <form
@@ -468,7 +469,8 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
                           const rows = [
                             <TableRow key={u.serviceId}>
                               <TableCell className="align-top font-mono break-all whitespace-normal">
-                                {u.service}
+                                {/* The words of the change would leave a short name a few letters a line. */}
+                                <div className="min-w-[15ch] sm:min-w-[24ch]">{u.service}</div>
                               </TableCell>
                               <TableCell className="align-top break-all whitespace-normal">
                                 {u.stack || t("secrets.rotate.table.none")}

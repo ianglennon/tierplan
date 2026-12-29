@@ -401,7 +401,8 @@ function ManagedStackDetailLayout({ envId, stackId, children, flow, editing }: M
                 {data.hasDraft ? <Badge variant="outline">{t("stacks.draft")}</Badge> : null}
                 {data.own ? <SelfContainerBadge kind="server" /> : null}
               </div>
-              <p className="text-sm text-muted-foreground">
+              {/* The environment's name has no place to break it in where its owner gave it none. */}
+              <p className="text-sm wrap-anywhere text-muted-foreground">
                 {data.lastDeployedAt ? (
                   <>
                     {t("stacks.detail.meta.deployedPrefix", { env: envName })}{" "}
