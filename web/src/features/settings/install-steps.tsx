@@ -444,7 +444,9 @@ function ManualSteps({ info, manual }: { info: InstallInfo; manual: Manual }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h3 className="font-semibold">{t(`${MANUAL}.heading`, { version: manual.version })}</h3>
+        <h3 className="font-semibold wrap-anywhere">
+          {t(`${MANUAL}.heading`, { version: manual.version })}
+        </h3>
         {manual.skipped ? <p className="text-muted-foreground">{t(`${MANUAL}.skipped`)}</p> : null}
       </div>
       <Intro info={info} manual={manual} />
