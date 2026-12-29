@@ -142,6 +142,9 @@ type ReadinessBody struct {
 	Checks     []ReadinessCheckBody          `json:"checks" nullable:"false" doc:"Every check of the install, the passed ones too, in the order socket, swarm, space, idle, verified, pulled; swarm is there for a swarm service on a manager, and for one whose node could not be read"`
 	// Confirmation ties a start to the release the person saw.
 	Confirmation string `json:"confirmation" doc:"What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again"`
+	// Shape and FileAfter are what the dialog words itself by, read with the confirmation so that the two belong together.
+	Shape     string        `json:"shape" doc:"How TierPlan was installed, as shape of GET /api/settings/install: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable"`
+	FileAfter FileAfterBody `json:"fileAfter" doc:"What the compose or stack file will name once the server runs the version of target"`
 }
 
 // ReadinessOutput wraps ReadinessBody for huma.
@@ -432,6 +435,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Description: "The checks of this install, made at each request: the Docker socket takes the changes an update of its shape makes; for a swarm service on a manager, the swarm can carry the update out now; there is room for a snapshot of the database, no work is in progress that an update would interrupt, " +
 			"a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. " +
 			"A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. " +
+			"It also says how TierPlan was installed, and what a compose or stack file will name once the server runs the release. " +
 			"With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. " +
 			"An answer is true for the moment it was read only. The request changes nothing on a host. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.",
@@ -469,7 +473,10 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 }
 
 func readinessBody(p selfupdate.Preflight) ReadinessBody {
-	b := ReadinessBody{Capability: string(p.Capability.Verdict), NoTarget: string(p.NoTarget)}
+	b := ReadinessBody{
+		Capability: string(p.Capability.Verdict), NoTarget: string(p.NoTarget),
+		Shape: string(p.Shape), FileAfter: fileAfterBody(p.FileAfter),
+	}
 	if p.Target != nil {
 		b.Target = Some(ReadinessTargetBody{Version: p.Target.Version, Skipped: p.Target.Skipped})
 	}

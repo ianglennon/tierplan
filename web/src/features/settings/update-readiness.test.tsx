@@ -50,6 +50,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   confirmation: "",
   checks: PASSED,
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 
 const NOT_PULLED = check("pulled", { state: "failed", reason: "not_pulled", command: PULL });

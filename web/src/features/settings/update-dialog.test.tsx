@@ -91,6 +91,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: checks(),
   confirmation: "confirm-v0.5.1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 const NEWER: ReadinessInfo = {
   ...READY,

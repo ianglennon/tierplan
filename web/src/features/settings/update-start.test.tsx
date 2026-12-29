@@ -70,6 +70,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: CHECKS,
   confirmation: "confirm-1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 
 // A made-up password that would be noticed wherever it was kept. No assertion prints it.

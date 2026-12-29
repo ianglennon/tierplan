@@ -148,6 +148,8 @@ export function readiness(
     noTarget: "",
     checks: CHECKS.map((id) => failed.find((c) => c.id === id) ?? check(id, "passed")),
     confirmation: `${cast.to}@${DIGEST}`,
+    shape: "docker_run",
+    fileAfter: { state: "none", tag: "" },
     ...more,
   };
 }

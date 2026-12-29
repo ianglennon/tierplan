@@ -129,6 +129,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: CHECKS,
   confirmation: "confirm-1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 
 const GUIDE =

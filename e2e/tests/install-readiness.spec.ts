@@ -247,6 +247,8 @@ const readiness = (checks: ReturnType<typeof check>[]) => ({
   noTarget: "",
   checks,
   confirmation: "confirm-1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 });
 
 const PULL = `docker pull ${IMAGE}`;

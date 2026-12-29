@@ -6687,7 +6687,7 @@ export interface paths {
         };
         /**
          * Get whether an update of TierPlan could start
-         * @description The checks of this install, made at each request: the Docker socket takes the changes an update of its shape makes; for a swarm service on a manager, the swarm can carry the update out now; there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.
+         * @description The checks of this install, made at each request: the Docker socket takes the changes an update of its shape makes; for a swarm service on a manager, the swarm can carry the update out now; there is room for a snapshot of the database, no work is in progress that an update would interrupt, a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. It also says how TierPlan was installed, and what a compose or stack file will name once the server runs the release. With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. An answer is true for the moment it was read only. The request changes nothing on a host. 409 self_update_unavailable when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.
          */
         get: operations["getUpdateReadiness"];
         put?: never;
@@ -9913,6 +9913,12 @@ export interface components {
             envId: string;
             /** @description Its name */
             envName: string;
+        };
+        FileAfterBody: {
+            /** @description older: the file will name an older version than the one that runs; stays: it names the running minor alone, so it stays right; unknown: the two cannot be compared; none: there is nothing to say, as for an install without a file, without a release to move to, or a file that already names the new version or a later one */
+            state: string;
+            /** @description The minor of the new version, X.Y without a v, which the file names or is to be changed to; empty when the state is unknown or none */
+            tag: string;
         };
         FileImageBody: {
             /** @description The image line that stays on the version that runs, with its digest when that is known; empty as proposedLine */
@@ -15264,8 +15270,12 @@ export interface components {
             checks: components["schemas"]["ReadinessCheckBody"][];
             /** @description What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again */
             confirmation: string;
+            /** @description What the compose or stack file will name once the server runs the version of target */
+            fileAfter: components["schemas"]["FileAfterBody"];
             /** @description Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable */
             noTarget: string;
+            /** @description How TierPlan was installed, as shape of GET /api/settings/install: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable */
+            shape: string;
             /** @description The release the checks are about; null when there is none to move to or it could not be read */
             target: components["schemas"]["ReadinessTargetBody"] | null;
         };

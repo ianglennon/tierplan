@@ -43,6 +43,8 @@ function answer(
     target: { version: "v0.5.0", skipped: false, image: "", rolledBack: null },
     noTarget: "",
     confirmation: "",
+    shape: "docker_run",
+    fileAfter: { state: "none", tag: "" },
     checks: IDS.map((id) => check(id, "passed", over[id])),
     ...rest,
   };

@@ -47,6 +47,17 @@ func fileImageBody(f *selfupdate.FileImage) Nullable[FileImageBody] {
 	return Some(b)
 }
 
+// FileAfterBody is what a compose or stack file will name once the server runs another version.
+type FileAfterBody struct {
+	State string `json:"state" doc:"older: the file will name an older version than the one that runs; stays: it names the running minor alone, so it stays right; unknown: the two cannot be compared; none: there is nothing to say, as for an install without a file, without a release to move to, or a file that already names the new version or a later one"`
+	Tag   string `json:"tag" doc:"The minor of the new version, X.Y without a v, which the file names or is to be changed to; empty when the state is unknown or none"`
+}
+
+// fileAfterBody is a as the readiness answer tells it.
+func fileAfterBody(a selfupdate.Afterwards) FileAfterBody {
+	return FileAfterBody{State: string(a.State), Tag: a.Tag}
+}
+
 // updateUnfinished says whether an update of TierPlan has begun and has not ended, so that nothing is said of the file:
 // what it would be read from is between two states. Files that cannot be read count as an unfinished update, as they do
 // to exchange.Unfinished.
