@@ -149,7 +149,7 @@ func TestServiceTaskFails(t *testing.T) {
 }
 
 // Swarm's word on a mount that failed can hold the options of the volume's driver, among them the password of a CIFS
-// share: none of them is kept.
+// share: that is not kept, and the rest says what failed.
 func TestServiceTaskErrorOfAFailedMount(t *testing.T) {
 	const options = "addr=10.0.0.1,username=cifs-user-41,password=cifs-pass-9d1"
 	s := newServiceScene(t, func(set serviceSetup) {
@@ -169,10 +169,11 @@ func TestServiceTaskErrorOfAFailedMount(t *testing.T) {
 	if !strings.Contains(res.TaskError, "permission denied") {
 		t.Errorf("task error %q, want swarm's words kept", res.TaskError)
 	}
-	for _, value := range []string{"cifs-pass-9d1", "cifs-user-41"} {
-		if strings.Contains(res.TaskError, value) || strings.Contains(s.logs.String(), value) {
-			t.Errorf("a value of the mount's driver options is kept: %q\n%s", res.TaskError, s.logs)
-		}
+	if strings.Contains(res.TaskError, "cifs-pass-9d1") || strings.Contains(s.logs.String(), "cifs-pass-9d1") {
+		t.Errorf("the password of the mount's driver options is kept: %q\n%s", res.TaskError, s.logs)
+	}
+	if !strings.Contains(res.TaskError, "addr=10.0.0.1,username=cifs-user-41,password=<hidden>") {
+		t.Errorf("task error %q, want the address and the user kept", res.TaskError)
 	}
 }
 

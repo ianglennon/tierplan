@@ -386,7 +386,8 @@ const minScrub = 4
 
 // ScrubServiceText returns text with every secret-bearing value of spec replaced by Placeholder:
 // the values of its environment, each element of its Command and Args, the command of its health
-// check, the values of its log options and those of its mounts' volume drivers. Docker echoes parts of a spec in some of its error
+// check, the values of its log options and what is secret in the options of its mounts' volume drivers
+// (driverSecrets). Docker echoes parts of a spec in some of its error
 // messages, and a caller who may not reveal secrets must not read them there (Pitfall 7). A value
 // shorter than four characters is left alone, since it cannot be told from the prose around it.
 func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
@@ -413,20 +414,12 @@ func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
 				add(v)
 			}
 		}
-		// A volume driver's options can carry a password, as the "o" of a CIFS share does, where it is one of a list:
-		// the whole value, each part of the list and what a part names are each replaced.
 		for _, m := range cs.Mounts {
 			if m.VolumeOptions == nil || m.VolumeOptions.DriverConfig == nil {
 				continue
 			}
-			for _, v := range m.VolumeOptions.DriverConfig.Options {
-				add(v)
-				for part := range strings.SplitSeq(v, ",") {
-					add(part)
-					if _, named, has := strings.Cut(part, "="); has {
-						add(named)
-					}
-				}
+			for name, v := range m.VolumeOptions.DriverConfig.Options {
+				driverSecrets(name, v, add)
 			}
 		}
 	}
@@ -445,4 +438,48 @@ func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
 		pairs = append(pairs, v, Placeholder)
 	}
 	return strings.NewReplacer(pairs...).Replace(text)
+}
+
+// driverSecrets gives add what is secret in one option of a volume driver, by the rules that the mask has: the value of
+// an option whose name is a secret's, the value of a part of a list whose name is one, as the password of a CIFS share's
+// "o", and the user and password of a share path. A path, an address and a plain flag are left, since they are what an
+// error is about (A2-WR-01).
+func driverSecrets(name, value string, add func(string)) {
+	for _, m := range userInfo.FindAllString(value, -1) {
+		info := strings.TrimSuffix(strings.TrimPrefix(m, "//"), "@")
+		add(info)
+		if _, password, has := strings.Cut(info, ":"); has {
+			add(password)
+		}
+	}
+	parts := strings.Split(value, ",")
+	if secretName(name) {
+		add(value)
+		for _, part := range parts {
+			add(part)
+		}
+		return
+	}
+	for i, part := range parts {
+		of, secret, has := strings.Cut(part, "=")
+		if !has || !secretName(of) || secret == "" {
+			continue
+		}
+		// The pieces with no "=" that follow may be the rest of a password that holds a comma, which cifs writes
+		// doubled, or plain flags. They are replaced together with what is before them, never on their own.
+		for _, next := range append([]string{""}, parts[i+1:]...) {
+			if next != "" && strings.Contains(next, "=") {
+				break
+			}
+			if next != "" {
+				secret += "," + next
+			}
+			add(secret)
+			add(strings.ReplaceAll(secret, ",,", ","))
+			// A password too short to be replaced on its own goes with its name.
+			if first, _, _ := strings.Cut(secret, ","); len(first) < minScrub {
+				add(of + "=" + secret)
+			}
+		}
+	}
 }
