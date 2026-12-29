@@ -128,7 +128,7 @@ func (b *standaloneBuild) build() (Result, error) {
 	if err := b.declare(project); err != nil {
 		return Result{}, err
 	}
-	yml, err := marshal(project, &b.subs)
+	yml, err := marshal(project, b.in.Base, &b.subs)
 	if err != nil {
 		return Result{}, err
 	}

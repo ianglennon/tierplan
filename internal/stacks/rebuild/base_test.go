@@ -269,3 +269,42 @@ func TestStandaloneRebuildWithBaseWritesSecretVariablesByName(t *testing.T) {
 		t.Errorf("the file should name the secret variable and hold no secret value:\n%s", text)
 	}
 }
+
+// A standalone project's volume keeps the config hash it has on the host while its secret is written as the variable.
+func TestStandaloneRebuildWithBaseHidesSecretsInsideLongerValues(t *testing.T) {
+	t.Parallel()
+	file := "services:\n  web:\n    image: nginx:1.27\n    environment:\n      URL: db://app:${PW}@db\n    volumes:\n      - share:/share\n" +
+		"volumes:\n  share:\n    driver: local\n    driver_opts:\n      type: cifs\n      o: username=app,password=${PW}\n      device: //nas/share\n"
+	load := func(pw string) *stacks.Loaded {
+		l, err := stacks.Deployable(testsupport.Context(t), stacks.CheckInput{
+			Name: "shop", Target: stacks.TargetStandalone,
+			Copy: stacks.WorkingCopy{
+				Files: []stacks.File{{Path: stacks.ComposeFile, Content: []byte(file)}},
+				Vars:  []stacks.Var{{Name: "PW", Value: pw, Secret: true}},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Deployable: %v", err)
+		}
+		return l
+	}
+	h := stackopstest.Foreign(t, "shop", strings.ReplaceAll(file, "${PW}", "s3cr3t"))
+	for name, marked := range map[string]bool{"with marks": true, "without marks": false} {
+		in := hostInputOf(t, h)
+		in.Base = &rebuild.Base{Project: load("s3cr3t").Project, SecretValues: map[string]string{"s3cr3t": "PW"}}
+		if marked {
+			in.Base.Marked, in.Base.Marks = load("a-mark").Project, map[string]rebuild.Mark{"a-mark": {Name: "PW", Value: "s3cr3t"}}
+		}
+		res, err := rebuild.Standalone(in)
+		if err != nil {
+			t.Fatalf("%s: Standalone: %v", name, err)
+		}
+		text := string(res.YAML)
+		if strings.Contains(text, "s3cr3t") || !strings.Contains(text, "URL: db://app:${PW}@db") || !strings.Contains(text, "o: username=app,password=${PW}") {
+			t.Errorf("%s: the file should name the variable and hold no secret value:\n%s", name, text)
+		}
+		if got := res.Project.Volumes["share"].DriverOpts["o"]; got != "username=app,password=s3cr3t" {
+			t.Errorf("%s: the project the hash is made of has %q", name, got)
+		}
+	}
+}

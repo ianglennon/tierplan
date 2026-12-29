@@ -16,18 +16,26 @@ import (
 // Adoption rebuilds a stack nobody has described, so it has no Base and writes what runs as literals (D-15). A
 // stack that has a deployed revision keeps what that revision said where the engine cannot say it better: the
 // stack's own secrets and configs stay files, its networks and volumes keep the declarations the file gave them,
-// an image keeps the text it was written with while it is still the image that runs, and a value that is one of
-// the stack's secret variables is written as that variable, so no secret's value is ever copied into the file.
+// an image keeps the text it was written with while it is still the image that runs, and a value that is or holds the
+// value of one of the stack's secret variables is written with that variable (writeSecrets says where, and where not).
 type Base struct {
 	// Project is the deployed revision's compose file, loaded and interpolated as every deploy loads it.
 	Project *types.Project
 	// SecretValues maps the value of each secret variable of the revision to the variable's name. An environment
 	// value, a command or an entrypoint word equal to one of them is written as ${NAME}.
 	SecretValues map[string]string
+	// Marked is Project loaded with a mark in the place of the value of each secret variable, and Marks is the variable
+	// of each mark. They say where the file used a variable, alone or inside a longer value. Marked is nil when there is
+	// none.
+	Marked *types.Project
+	Marks  map[string]Mark
 	// ImageText is the image of each service as the revision's file wrote it, by the service's name in the file
 	// (nginx:${TAG} where Project holds nginx:1.27). A service with no entry has Project's text.
 	ImageText map[string]string
 }
+
+// Mark is the secret variable a mark of Base.Marked stands for.
+type Mark struct{ Name, Value string }
 
 // ImageTextOf reads, from a compose file as written, the image of each service as the file wrote it. A service
 // whose image is not one plain word is left out, so a value that could not be put back in place without changing
@@ -146,6 +154,14 @@ func (s *substitutions) apply(n *yaml.Node) {
 	if n.Kind == yaml.ScalarNode {
 		if t, ok := s.text[n.Value]; ok {
 			n.Value, n.Style = t, 0
+			return
+		}
+		// A short mount or port is made of several values, and each can be a placeholder.
+		if strings.Contains(n.Value, placeholderPrefix) {
+			for p, t := range s.text {
+				n.Value = strings.ReplaceAll(n.Value, p, t)
+			}
+			n.Style = 0
 		}
 		return
 	}

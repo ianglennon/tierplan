@@ -94,7 +94,7 @@ func Swarm(in SwarmInput) (Result, error) {
 	if len(b.configs) > 0 {
 		project.Configs = b.configs
 	}
-	yml, err := marshal(project, &b.subs)
+	yml, err := marshal(project, b.in.Base, &b.subs)
 	if err != nil {
 		return Result{}, err
 	}

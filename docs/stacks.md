@@ -818,9 +818,11 @@ change made after it.
 - **Accept live into draft** (Operator, `stacks.update`). It makes what runs the stack's **next draft**: TierPlan
   rebuilds the compose file from the running services **on top of the deployed revision**, then you review and
   deploy it, which records a revision. It sends nothing to the engine. Because it starts from the revision, the
-  secrets and configs the stack made stay declared as files, a value that equals a secret variable's is written as
-  `${NAME}`, and an image keeps the text you wrote (`nginx:${TAG}`) while it is still the image that runs, so no
-  secret is copied into `compose.yaml`. If a saved draft holds changes, a dialog asks **Replace the draft?**, naming who
+  secrets and configs the stack made stay declared as files, a secret variable's value is written as `${NAME}`, also
+  inside a longer value such as a database address, and an image keeps the text you wrote (`nginx:${TAG}`) while it is
+  still the image that runs. Up to v0.4.0 a secret inside a longer value, a label, a log option or a volume driver
+  option was copied into `compose.yaml` as it is: if you used **Accept live into draft** there, look through the
+  stack's file and its History for one, and change that secret if people who may not know it can read the stack. If a saved draft holds changes, a dialog asks **Replace the draft?**, naming who
   saved it and when (*Keep draft* is focused), because the draft, its files and variables are replaced and that
   cannot be undone. If somebody saved the draft after you opened the page it is refused (`draft_conflict`).
   It is audited as `stack.drift_accepted`. Note that a live value that is not a secret variable's, such as a key

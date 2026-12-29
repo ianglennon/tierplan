@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/compose-spec/compose-go/v2/types"
+
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/stacks/rebuild"
 )
@@ -48,8 +50,8 @@ type AcceptLiveResult struct {
 // AcceptLive turns what runs into the stack's next draft (D-23). The draft becomes the deployed revision's files and
 // variables with a compose.yaml rebuilt from the engine by the adoption rebuilder (D-12), made on top of that
 // revision (D-54): the stack's own secrets and configs stay the files they were, an image keeps the text it was
-// written with while it is the image that runs, and a value that is a secret variable's is written as ${NAME}, so
-// no secret's value is copied into the file. The person reviews the draft and deploys it, which records a revision.
+// written with while it is the image that runs, and a value that is or holds a secret variable's is written
+// with ${NAME} (rebuild.Base), so the secret variables' values are not copied into the file. The person reviews the draft and deploys it, which records a revision.
 //
 // Nothing is written to any engine: the rebuild only reads. A rebuild that fails, or whose file does not pass the
 // check every stack passes against the revision's own variables and files, leaves the draft as it was. A draft that
@@ -135,7 +137,50 @@ func baseOf(ctx context.Context, st Stack, copy stacks.WorkingCopy) (*rebuild.Ba
 			base.SecretValues[v.Value] = v.Name
 		}
 	}
+	markSecrets(ctx, st, copy, base)
 	return base, nil
+}
+
+// markSecrets loads the revision once more with a mark in the place of each secret variable's value, which tells the
+// rebuild where the file used the variable. A variable in a place that takes no text, a number's, keeps the file from
+// loading, so then each is tried by itself and those are left out.
+func markSecrets(ctx context.Context, st Stack, copy stacks.WorkingCopy, base *rebuild.Base) {
+	load := func(marks map[string]rebuild.Mark) *types.Project {
+		marked := copy
+		marked.Vars = slices.Clone(copy.Vars)
+		for mark, m := range marks {
+			i := slices.IndexFunc(marked.Vars, func(v stacks.Var) bool { return v.Name == m.Name })
+			marked.Vars[i].Value = mark
+		}
+		// ingress: unattached, as the base's own load is
+		res := stacks.Check(ctx, stacks.CheckInput{Name: st.Name, Target: st.Target, Copy: marked})
+		if res.Loaded == nil {
+			return nil
+		}
+		return res.Loaded.Project
+	}
+	all := map[string]rebuild.Mark{}
+	for i, v := range copy.Vars {
+		if v.Secret && v.Value != "" {
+			all[fmt.Sprintf("tierplan-secret-mark-%d-", i)] = rebuild.Mark{Name: v.Name, Value: v.Value}
+		}
+	}
+	if len(all) == 0 {
+		return
+	}
+	if p := load(all); p != nil {
+		base.Marked, base.Marks = p, all
+		return
+	}
+	some := map[string]rebuild.Mark{}
+	for mark, m := range all {
+		if load(map[string]rebuild.Mark{mark: m}) != nil {
+			some[mark] = m
+		}
+	}
+	if p := load(some); len(some) > 0 && p != nil {
+		base.Marked, base.Marks = p, some
+	}
 }
 
 // imageTextOf is the image of each service as the working copy's compose files wrote it: the image a later

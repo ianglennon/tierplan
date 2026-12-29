@@ -30,18 +30,18 @@ import (
 //   - a list of networks that carry nothing is a plain list, a secret or a config reference that carries only its
 //     name is that name, a memory size is written with its unit, and the keys of a service come in the order
 //     people write them (image first, deploy last) instead of compose-go's field order.
-func Marshal(p *types.Project) ([]byte, error) { return marshal(p, nil) }
+func Marshal(p *types.Project) ([]byte, error) { return marshal(p, nil, nil) }
 
 // marshal is Marshal with the substitutions of a rebuild on a base (see Base) put in the tree after the dollar
-// signs are doubled, so the text they carry (${NAME}) is written as it is.
-func marshal(p *types.Project, subs *substitutions) ([]byte, error) {
-	raw, err := p.MarshalYAML()
+// signs are doubled, so the text they carry (${NAME}) is written as it is, and with the values of the base's secret
+// variables written as the variables.
+func marshal(p *types.Project, base *Base, subs *substitutions) ([]byte, error) {
+	doc, err := treeOf(p)
 	if err != nil {
-		return nil, fmt.Errorf("rebuild: marshal: %w", err)
+		return nil, err
 	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("rebuild: read back: %w", err)
+	if err := base.writeSecrets(doc, subs); err != nil {
+		return nil, err
 	}
 	if len(doc.Content) == 1 && doc.Content[0].Kind == yaml.MappingNode {
 		root := doc.Content[0]
@@ -59,12 +59,12 @@ func marshal(p *types.Project, subs *substitutions) ([]byte, error) {
 			}
 		}
 	}
-	escapeDollars(&doc)
-	subs.apply(&doc)
+	escapeDollars(doc)
+	subs.apply(doc)
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
-	if err := enc.Encode(&doc); err != nil {
+	if err := enc.Encode(doc); err != nil {
 		return nil, fmt.Errorf("rebuild: encode: %w", err)
 	}
 	if err := enc.Close(); err != nil {
