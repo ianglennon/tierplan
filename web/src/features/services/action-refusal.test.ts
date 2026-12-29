@@ -97,3 +97,15 @@ describe("refusalOf ingress_owned", () => {
     }
   });
 });
+
+describe("refusalOf own_service", () => {
+  it("says TierPlan runs in the service and that nothing was changed, for both actions", () => {
+    for (const action of ["update", "rollback"] as const) {
+      const r = refusalOf(t, new ServiceActionError(409, "own_service"), { ...ctx, action });
+      expect(r.message).toBe(
+        "TierPlan runs in this service, so it isn't changed from here. Nothing was changed.",
+      );
+      expect(r.agentPolicy).toBe(false);
+    }
+  });
+});

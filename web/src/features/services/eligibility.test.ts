@@ -64,3 +64,15 @@ describe("scaleEligibility and the ingress proxy", () => {
     expect(scaleEligibility({ mode: "replicated", stack: "", ingress: false }).eligible).toBe(true);
   });
 });
+
+describe("scaleEligibility and the own service", () => {
+  it("skips it with the own note, before the mode decides", () => {
+    for (const mode of ["global", "replicated"]) {
+      expect(scaleEligibility({ mode, stack: "tierplan", own: true })).toEqual({
+        eligible: false,
+        note: "own",
+        stack: "tierplan",
+      });
+    }
+  });
+});
