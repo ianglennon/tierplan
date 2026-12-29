@@ -53,7 +53,7 @@ func TestCompareFileImage(t *testing.T) {
 		tag("0.4.0@"+otherDigest, FileOlder, "0.4.0"),
 		tag("0.4@"+otherDigest, FileOlder, "0.4"),
 		tag("0.4@"+runningDigest, FileMatches, "0.4"),
-		tag("0.6.0@"+otherDigest, FileNewer, "0.6.0"),
+		tag("0.6.0@"+otherDigest, FileOtherImage, ""),
 		{fileRepo + "@" + runningDigest, FileMatches, ""},
 		{fileRepo + "@" + otherDigest, FileOtherImage, ""},
 		tag("edge@"+runningDigest, FileMatches, ""),

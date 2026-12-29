@@ -24,7 +24,7 @@ var versionTag = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.(0|[1
 type FileState string
 
 // The states. FileOtherImage is that the reference has a digest that is not the running one, and no older version to
-// name. FileUnknown is that the two cannot be compared, which is never a warning.
+// name: its tag gives no warning of its own. FileUnknown is that the two cannot be compared, which is never a warning.
 const (
 	FileMatches    FileState = "matches"
 	FileNewer      FileState = "newer"
@@ -127,8 +127,8 @@ func CompareFileImage(ref string, running Running) FileVersion {
 	case r.digest == "":
 	case slices.Contains(running.Digests, r.digest):
 		out.State = FileMatches
-	case r.version == "" || out.State == FileMatches:
-		// The tag says nothing against it, so the other digest is all there is to say.
+	case r.version == "" || out.State == FileMatches || out.State == FileNewer:
+		// The tag gives no warning, so the other digest is all there is to say.
 		out.State = FileOtherImage
 		return out
 	}
