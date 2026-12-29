@@ -787,6 +787,15 @@ func TestStartRecordsTheFingerprint(t *testing.T) {
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("service %+v, settings %+v, want %+v, settings %+v", *got, got.UpdateSettings, want, want.UpdateSettings)
 	}
+
+	// The plan is kept on the volume: no environment value of the container or the service goes into it.
+	kept, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(kept, []byte("svc1")) || bytes.Contains(kept, []byte("canary-value")) {
+		t.Errorf("the plan has no service or holds an environment value: %s", kept)
+	}
 }
 
 func TestStartOnce(t *testing.T) {
