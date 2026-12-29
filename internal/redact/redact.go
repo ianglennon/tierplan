@@ -107,7 +107,8 @@ func CanReveal(ctx context.Context, c *rbac.Checker, p *rbac.Principal, envID st
 // false. Otherwise the value of every Config.Env entry ("NAME=value" becomes
 // "NAME=<hidden>") is replaced by Placeholder and the rest of the document is kept
 // as it was, re-encoded with two-space indentation; every HostConfig.LogConfig.Config
-// option value is replaced the same way. The command line is withheld too, wherever
+// option value is replaced the same way, and every value of the volume driver options
+// of HostConfig.Mounts, the mounts as the container was asked for. The command line is withheld too, wherever
 // the document carries it: Config.Cmd, Config.Entrypoint, Path and Args become one
 // Placeholder when they are not empty, and the command of Config.Healthcheck.Test is
 // replaced while its mode (CMD, CMD-SHELL, NONE) stays. masked is true when anything was
@@ -149,6 +150,10 @@ func MaskContainerInspect(raw []byte, reveal bool) (out []byte, masked bool, err
 	// The log driver's options can hold credentials too (a Splunk token, a syslog
 	// address with a password): every value goes, the option names stay.
 	if host, ok := doc["HostConfig"].(map[string]any); ok {
+		// A mount's volume driver options can hold the password of a share.
+		if maskMountsDoc(host, "Mounts") {
+			masked = true
+		}
 		if lc, ok := host["LogConfig"].(map[string]any); ok {
 			if opts, ok := lc["Config"].(map[string]any); ok {
 				for name := range opts {
