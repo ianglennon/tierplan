@@ -136,9 +136,11 @@ func TestFileOutdatedItem(t *testing.T) {
 		f.releaseNotice = func(context.Context) (string, error) { return "v0.6.0", nil }
 		deliver(t, f.updateRecords(t), updateResult("up-1", selfupdatewire.OutcomeUpdated))
 
+		f.bellOnceRead(t, cookie)
+		_, w := f.warnings(t, cookie)
 		var ids []string
-		for _, it := range f.bellOnceRead(t, cookie)["items"].([]any) {
-			ids = append(ids, it.(map[string]any)["id"].(string))
+		for _, it := range w.Items {
+			ids = append(ids, it.ID)
 		}
 		if !slices.Equal(ids, []string{"update_outcome", "file_outdated", "release_available"}) {
 			t.Errorf("the items are %v", ids)
