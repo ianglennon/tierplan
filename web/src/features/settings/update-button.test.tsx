@@ -55,8 +55,6 @@ const UPDATING: SelfUpdateInfo = { ...IDLE, button: "hidden", inProgress: RUNNIN
 
 const BUTTON = "Update to v0.5.1";
 const IN_PROGRESS = "An update to v0.5.1 is in progress.";
-const SHAPE =
-  "TierPlan can't yet update this kind of install in one click. Update it by hand, with the steps under How TierPlan was installed.";
 
 let me: typeof ADMIN;
 let releases: object;
@@ -101,9 +99,6 @@ function renderSection() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TierPlanUpdates />
-        <h2 id="install-heading" tabIndex={-1}>
-          How TierPlan was installed
-        </h2>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -158,13 +153,6 @@ describe("when the button is drawn", () => {
       state: UPDATING,
       me: ADMIN,
       lines: [IN_PROGRESS],
-    },
-    {
-      name: "the server says unsupported_shape",
-      releases: OFFERED,
-      state: { ...IDLE, button: "unsupported_shape" },
-      me: ADMIN,
-      lines: [SHAPE],
     },
     {
       name: "the server says hidden",
@@ -230,16 +218,6 @@ describe("when the button is drawn", () => {
     await waitFor(() => expect(button()).toBeNull());
     expect(lines()).toEqual([]);
   });
-
-  it("goes to the heading of the install section from the line's link", async () => {
-    stateAnswer = answer({ ...IDLE, button: "unsupported_shape" });
-    renderSection();
-    await loaded();
-    const link = within(section()).getByRole("link", { name: "How TierPlan was installed" });
-    expect(link.getAttribute("href")).toBe("#install");
-    act(() => link.click());
-    expect(document.activeElement?.id).toBe("install-heading");
-  });
 });
 
 describe("a button that leaves the page with the focus on it", () => {
@@ -283,11 +261,6 @@ describe("updateButtonView", () => {
       { kind: "inProgress", version: "v0.5.1" },
     ],
     ["show", { state: IDLE, offer, mayUpdate: true }, { kind: "button", version: "v0.5.1" }],
-    [
-      "unsupported_shape",
-      { state: { ...IDLE, button: "unsupported_shape" }, offer, mayUpdate: true },
-      { kind: "unsupportedShape" },
-    ],
     ["hidden", { state: { ...IDLE, button: "hidden" }, offer, mayUpdate: true }, { kind: "none" }],
   ] as const)("says of %s", (_name, given, view) => {
     expect(updateButtonView(given)).toEqual(view);

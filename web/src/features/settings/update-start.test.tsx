@@ -449,6 +449,24 @@ describe("a refusal", () => {
     expect(password().value === "").toBe(true);
   });
 
+  // A node demoted while the start waits for running requests answers not_ready with every check
+  // passed: the capability is the reason, and the read after the refusal says so.
+  it("of 409 not_ready without a failed check ends at what the install can't do", async () => {
+    startAnswer = () => {
+      readinessAnswer = () => Response.json({ ...READY, capability: "no" });
+      return problem(409, "not_ready", { checks: CHECKS })();
+    };
+    await open();
+    await start();
+    expect(alerts()).toEqual(["TierPlan isn't ready to update. Nothing was started."]);
+    expect(dialog().textContent).toContain(
+      "This install can't be updated in one click. See How TierPlan was installed.",
+    );
+    expect(listed()).toEqual([]);
+    expect(field()).toBeNull();
+    expect(footer()).toEqual(["Close"]);
+  });
+
   // C-WR-03: a Docker that did not answer is a passing fault. The dialog stays as it was, so that the
   // person can try again, also while Docker is still away.
   it("of 409 install_unreadable keeps the password field and the button", async () => {
@@ -485,7 +503,7 @@ describe("a refusal", () => {
     await open();
     await start();
     expect(alerts()).toEqual([
-      "TierPlan can't update this kind of install in one click. Nothing was started.",
+      "This install can't be updated in one click. Nothing was started. How TierPlan was installed says why.",
     ]);
     expect(field()).toBeNull();
     expect(footer()).toEqual(["Close"]);

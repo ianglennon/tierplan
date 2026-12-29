@@ -63,15 +63,11 @@ const answer =
     Response.json(body, { status });
 
 let installAnswer: () => Response | Promise<Response>;
-let stateAnswer: () => Response;
-// The state of an update, of which the section reads only whether there is a button.
-const state = (button: string) => answer({ button, inProgress: null, download: null, last: null });
 let calls: { method: string; path: string }[];
 
 beforeEach(() => {
   calls = [];
   installAnswer = answer(DOCKER_RUN);
-  stateAnswer = state("show");
   queryClient.setDefaultOptions({ queries: { retry: false } });
   vi.stubGlobal(
     "fetch",
@@ -79,7 +75,6 @@ beforeEach(() => {
       const path = new URL(req.url).pathname;
       calls.push({ method: req.method, path });
       if (path === "/api/settings/install") return installAnswer();
-      if (path === "/api/settings/self-update") return stateAnswer();
       return Response.json({}, { status: 404 });
     }),
   );
@@ -804,44 +799,19 @@ describe("How TierPlan was installed: one-click update", () => {
   });
 });
 
-// An install that could be updated in one click, of a shape that this version does not update so
-// (D-73).
-describe("How TierPlan was installed: a shape this version can't update in one click", () => {
-  const YES_NOT_YET =
-    "This install can be updated in one click, but not yet by this version of TierPlan.";
-
+// The capability is about the install, and every shape that can be updated in one click is told the
+// same (D-02). Whether there is a button now is told where the button is.
+describe("How TierPlan was installed: the four shapes of one click", () => {
   it.each([
     ["a swarm stack", STACK, STACK_SENTENCE],
+    ["a swarm service", SERVICE, SERVICE_SENTENCE],
     ["a compose project", COMPOSE, COMPOSE_SENTENCE],
-  ])("says so of %s, in place of the plain yes", async (_what, body, sentence) => {
-    stateAnswer = state("unsupported_shape");
+    ["a single container", DOCKER_RUN, RUN_SENTENCE],
+  ])("says the plain yes of %s, without the state of an update", async (_what, body, sentence) => {
     await drawn(body, sentence);
-    const line = await screen.findByText(YES_NOT_YET);
-    expect(line.className).toContain("font-semibold");
-    expect(screen.queryByText(YES)).toBeNull();
+    await act(() => settled(queryClient));
+    expect(screen.getByText(YES).className).toContain("font-semibold");
+    expect(calls.map((c) => c.path)).toEqual(["/api/settings/install"]);
     expect(within(section()).queryByRole("button")).toBeNull();
-  });
-
-  it.each([
-    ["a button shows", state("show")],
-    ["the button is hidden", state("hidden")],
-    ["the state could not be read", answer({}, 500)],
-  ])("says the plain yes when %s", async (_what, given) => {
-    stateAnswer = given;
-    await drawn(DOCKER_RUN, RUN_SENTENCE);
-    await act(() => settled(queryClient));
-    expect(screen.getByText(YES)).toBeTruthy();
-    expect(screen.queryByText(YES_NOT_YET)).toBeNull();
-  });
-
-  it.each([
-    ["no", refused([reason("data_tmpfs", { dir: "/data" })]), NO],
-    ["unknown", UNKNOWN_VERDICT, UNKNOWN],
-  ])("leaves a verdict of %s as it is", async (_what, capability, sentence) => {
-    stateAnswer = state("unsupported_shape");
-    await drawn({ ...STACK, capability }, STACK_SENTENCE);
-    await act(() => settled(queryClient));
-    expect(screen.getByText(sentence)).toBeTruthy();
-    expect(screen.queryByText(YES_NOT_YET)).toBeNull();
   });
 });

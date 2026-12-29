@@ -558,8 +558,6 @@ describe("Update readiness: with the state of an update", () => {
   const BUTTON_OR_HOST =
     "Choose Update to v0.5.0 under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again.";
   const HOST = "Run this on the host where TierPlan runs, then choose Check again.";
-  const NOT_YET =
-    "Every check passed, but TierPlan can't yet update this kind of install in one click.";
 
   it("names the button that downloads the image, to one who is shown it", async () => {
     await opened(withChecks(NOT_PULLED));
@@ -580,15 +578,5 @@ describe("Update readiness: with the state of an update", () => {
     await opened(withChecks(NOT_PULLED));
     expect(screen.getByText(HOST)).toBeTruthy();
     expect(screen.queryByText(BUTTON_OR_HOST)).toBeNull();
-  });
-
-  it("says and announces that this kind of install can't be updated yet", async () => {
-    stateAnswer = state("unsupported_shape");
-    await opened();
-    await screen.findByText(NOT_YET);
-    expect(screen.queryByText(READY_SENTENCE)).toBeNull();
-    await press();
-    await waitFor(() => expect(announced()).toBe(`Readiness checked. ${NOT_YET}`));
-    expect(stateReads()).toBe(2);
   });
 });

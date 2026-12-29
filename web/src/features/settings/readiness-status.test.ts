@@ -685,8 +685,6 @@ describe("update readiness: work in progress", () => {
 describe("update readiness: with the state of an update", () => {
   const BUTTON_OR_HOST =
     "Choose Update to v0.5.0 under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again.";
-  const NOT_YET =
-    "Every check passed, but TierPlan can't yet update this kind of install in one click.";
   const missing = (over: Partial<Check> = {}, rest: Partial<ReadinessInfo> = {}) =>
     answer({ pulled: failed("not_pulled", { command: PULL, ...over }) }, rest);
   const pulled = (info: ReadinessInfo, button?: Button) => {
@@ -713,12 +711,9 @@ describe("update readiness: with the state of an update", () => {
     });
   });
 
-  it.each([undefined, "hidden", "unsupported_shape"] as const)(
-    "names no button when the state says %s",
-    (button) => {
-      expect(pulled(missing(), button)).toMatchObject({ details: [RUN_HOST], command: PULL });
-    },
-  );
+  it.each([undefined, "hidden"] as const)("names no button when the state says %s", (button) => {
+    expect(pulled(missing(), button)).toMatchObject({ details: [RUN_HOST], command: PULL });
+  });
 
   it("names no button for a version that was skipped, which has none", () => {
     const info = missing(
@@ -733,19 +728,6 @@ describe("update readiness: with the state of an update", () => {
     expect(pulled(info, "show").details).toEqual([CHECK_LOG]);
   });
 
-  it("says of a ready install that this version can't update it yet", () => {
-    expect(summaryOf(answer(), "unsupported_shape")).toEqual({
-      row: "unsupportedShape",
-      summary: NOT_YET,
-      muted: null,
-    });
-    const skipped = answer(
-      {},
-      { target: { version: "v0.5.0", skipped: true, image: "", rolledBack: null } },
-    );
-    expect(summaryOf(skipped, "unsupported_shape").muted).toBe(SKIPPED);
-  });
-
   it.each([undefined, "show", "hidden"] as const)("says ready when the state says %s", (button) => {
     expect(summaryOf(answer(), button)).toEqual({ row: "ready", summary: READY, muted: null });
   });
@@ -755,8 +737,8 @@ describe("update readiness: with the state of an update", () => {
     ["a failed check", answer({ socket: failed("socket_denied") }), "notReady"],
     ["an install that can't", answer({}, { capability: "no" }), "notCapable"],
     ["an install not known", answer({}, { capability: "unknown" }), "capabilityUnknown"],
-  ])("keeps the row of %s whatever the shape is", (_what, info, row) => {
-    expect(readinessStatus(info, "unsupported_shape").row).toBe(row);
+  ])("keeps the row of %s when there is a button", (_what, info, row) => {
+    expect(readinessStatus(info, "show").row).toBe(row);
   });
 
   it("says nowhere on About that TierPlan does not download the image (D-73)", () => {

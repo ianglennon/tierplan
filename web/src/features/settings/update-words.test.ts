@@ -197,7 +197,7 @@ const REFUSALS: [string, string][] = [
   ],
   [
     "shape_unsupported",
-    "TierPlan can't update this kind of install in one click. Nothing was started.",
+    "This install can't be updated in one click. Nothing was started. How TierPlan was installed says why.",
   ],
   [
     "image_settings_unreadable",
@@ -269,7 +269,7 @@ const WHY: Record<string, string> = {
 
 const RUNS = "An update is running.";
 const WHY_REFUSED: [string, number, string][] = [
-  ["shape_unsupported", 409, "TierPlan can't update this kind of install in one click."],
+  ["shape_unsupported", 409, "This install can't be updated in one click."],
   [
     "install_unreadable",
     409,
