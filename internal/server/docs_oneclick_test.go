@@ -219,6 +219,13 @@ const (
 	docLossWords  = "**everything that was changed since the update is lost**"
 )
 
+// docPutBack is what says that the snapshot has been put back: it is gone from backups and there is a database. A
+// snapshot that is gone without a database says no such thing, and going on would have TierPlan make an empty one.
+const (
+	docPutBack    = "If that file is not in `backups/` and `tierplan.db` is there, it has been put back already"
+	docNoDatabase = "If that file is not in `backups/` and `tierplan.db` is not there either, stop: "
+)
+
 func checkUnfinishedGuide(doc, lostLog string) []string {
 	sec := guideSection(doc, upgradeUnfinishedSection)
 	if sec == "" {
@@ -253,6 +260,10 @@ func checkUnfinishedGuide(doc, lostLog string) []string {
 		"[If the old container is gone](#if-the-old-container-is-gone)",
 		"With compose, put the old image in your compose file",
 	})
+
+	bad = append(bad, docLacks(docHandPart, docWords(docPart(sec, docHandPart)), []string{
+		docPutBack, docNoDatabase + "do not go on with these steps, and start no TierPlan",
+	})...)
 
 	// Look, stop and remove the helper, see that no server runs, the database, the name, the policy, the start.
 	hand := strings.Join(docCommands(docPart(sec, docHandPart)), "\n")
@@ -326,6 +337,7 @@ func TestDocsUnfinishedUpdate(t *testing.T) {
 		{"the database is copied first", "docker stop \"$NAME\"", "true"},
 		{"no word of the loss", "everything that was changed", "some things that changed"},
 		{"a volume is removed", `docker rm "$NAME"`, `docker rm -v "$NAME"`},
+		{"put back without a look for the database", "and `tierplan.db` is there, it has been", "it has been"},
 	} {
 		if len(checkUnfinishedGuide(strings.ReplaceAll(doc, c.old, c.new), lostLog)) == 0 {
 			t.Errorf("%s: the check reports nothing", c.name)

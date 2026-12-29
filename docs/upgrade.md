@@ -1121,9 +1121,12 @@ order. The database is touched only after nothing of TierPlan runs any more.
    docker run --rm --volumes-from "$OLD" alpine ls -l /data /data/backups
    ```
 
-   If that file is not in `backups/`, it has been put back already: go on with step 4. If it is there,
-   put its name in place of `SNAPSHOT` and run this. It copies, so the file stays in `backups/`, and
-   it needs free space for one more database.
+   If that file is not in `backups/` and `tierplan.db` is there, it has been put back already: go on
+   with step 4. If that file is not in `backups/` and `tierplan.db` is not there either, stop: do not
+   go on with these steps, and start no TierPlan, or it makes a new, empty database. A backup of your
+   own is then the way back, as under [Rolling back](#rolling-back). If the file is there, put its name
+   in place of `SNAPSHOT` and run this. It copies, so the file stays in `backups/`, and it needs free
+   space for one more database.
 
    ```sh
    docker run --rm --volumes-from "$OLD" alpine sh -c \
@@ -1300,6 +1303,11 @@ Put it into the shell. A volume name with a typing error makes a new, empty volu
 DATA=PASTE-THE-SOURCE
 ```
 
+Some installs keep a part of the data on a mount of its own, such as a share at `/data/backups`: a
+line whose target lies below that target. Add every such line to each `docker run` of these parts,
+after `-v "$DATA":/data`, at the same place below `/data`, as in `-v "SOURCE":/data/backups` with the
+line's source in place of `SOURCE`. Without it, these commands show an empty folder there.
+
 Then read what the update wrote into the data. A service's containers come and go with its tasks, so
 this reads through the volume itself. With `TIERPLAN_DATA_DIR` set, still mount it at `/data`.
 
@@ -1388,15 +1396,20 @@ database, and it can start the newer version on it.
    started meanwhile has made a new one: remove it as in step 1. Don't go on while it prints anything.
 
 4. Put the database back, **only** when the table said so, or when TierPlan refused to start. In every
-   other case leave the database as it is, and go on with step 5. List the folder:
+   other case leave the database as it is, and go on with step 5. The file to take is the one
+   `snapshot` names in `plan.json`. List the folder:
 
    ```sh
    docker run --rm -v "$DATA":/data alpine ls -l /data /data/backups
    ```
 
-   If the file that `snapshot` names is not in `backups/`, it has been put back already: go on with
-   step 5. If it is there, put its name in place of `SNAPSHOT` and run this. It copies, so the file
-   stays in `backups/`, and it needs free space for one more database.
+   If that file is not in `backups/` and `tierplan.db` is there, it has been put back already: go on
+   with step 5. If that file is not in `backups/` and `tierplan.db` is not there either, stop: do not
+   set the update aside, or TierPlan starts on a new, empty database. Look whether the command has
+   every mount of the data, as under [Look on a swarm](#look-on-a-swarm). If the file is nowhere, a
+   backup of your own is the way back, as under [Rolling back](#rolling-back). If the file is there,
+   put its name in place of `SNAPSHOT` and run this. It copies, so the file stays in `backups/`, and
+   it needs free space for one more database.
 
    ```sh
    docker run --rm -v "$DATA":/data alpine sh -c \

@@ -60,6 +60,15 @@ func checkSwarmWayBack(doc string) []string {
 			bad = append(bad, fmt.Sprintf("section %q has no part %q", upgradeUnfinishedSection, name))
 		}
 	}
+	// A mount below the data's is a part of the data: without it the listing shows an empty folder.
+	bad = append(bad, docLacks(docSwarmLookPart, docWords(look), []string{
+		"a line whose target lies below that target",
+		"Add every such line to each `docker run` of these parts",
+		`-v "SOURCE":/data/backups`,
+	})...)
+	bad = append(bad, docLacks(docSwarmHandPart, docWords(hand), []string{
+		docPutBack, docNoDatabase + "do not set the update aside",
+	})...)
 	bad = append(bad, docInOrder(docSwarmHandPart, strings.Join(docCommands(hand), "\n"), docSwarmSteps())...)
 	// The listing is what says that the copy may be made.
 	bad = append(bad, docInOrder(docSwarmHandPart, docWords(hand), []string{"This must print nothing", "cp -p /data/"})...)
