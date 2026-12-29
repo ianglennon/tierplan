@@ -11,6 +11,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/rbac/compose"
 	"github.com/ianglennon/tierplan/internal/rbac/swarmspec"
+	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/stacks/convert"
 	"github.com/ianglennon/tierplan/internal/stacks/lint"
@@ -171,6 +172,12 @@ func (d Deps) Policy(ctx context.Context, caller Caller, envID string, copy stac
 // an Admin for. plan is the converted swarm stack, or the empty plan for a standalone host. Every text goes through
 // the masker of the working copy.
 func (d Deps) HostAccess(copy stacks.WorkingCopy, plan convert.Plan) (PolicyResult, error) {
+	return d.hostAccess(copy, plan, false)
+}
+
+// hostAccess is HostAccess; with hideDriverOptions a setting that would quote a volume driver option quotes
+// redact.Placeholder for it, for a reader who may not reveal secrets of a definition made from what runs.
+func (d Deps) hostAccess(copy stacks.WorkingCopy, plan convert.Plan, hideDriverOptions bool) (PolicyResult, error) {
 	contents := copy.ComposeContents()
 	m := stacks.NewMasker(copy.Vars, copy.MaskFiles())
 	var res PolicyResult
@@ -201,6 +208,9 @@ func (d Deps) HostAccess(copy stacks.WorkingCopy, plan convert.Plan) (PolicyResu
 			continue
 		}
 		for _, f := range findings {
+			if hideDriverOptions && quotesDriverOption(f.Key) {
+				f.Value = redact.Placeholder
+			}
 			text := describeFinding(f)
 			if f.Service != "" {
 				text += " in " + f.Service
@@ -230,6 +240,9 @@ func (d Deps) HostAccess(copy stacks.WorkingCopy, plan convert.Plan) (PolicyResu
 			if pos, ok := ix.Lookup("services." + sp.Short); ok {
 				line = pos.Line
 				file = fileOfPos(pos, file)
+			}
+			if hideDriverOptions && quotesDriverOption(f.Key) {
+				f.Value = redact.Placeholder
 			}
 			list(describeSpecFinding(f)+" in "+sp.Short, file, line)
 		}
@@ -286,6 +299,12 @@ func kindOf(rule string) string {
 		return KindHostNamespaces
 	}
 	return KindUnresolvedValue
+}
+
+// quotesDriverOption reports whether the value of a finding at key is a volume driver option: a compose key under a
+// volume's driver_opts, or a path under the DriverConfig.Options of a mount.
+func quotesDriverOption(key string) bool {
+	return strings.Contains(key, "driver_opts.") || strings.Contains(key, ".VolumeOptions.DriverConfig.Options.")
 }
 
 // describeFinding says what a compose finding is, the way a refusal names it.

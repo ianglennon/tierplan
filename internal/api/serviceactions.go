@@ -346,6 +346,11 @@ func rollbackService(ctx context.Context, d ServicesDeps, p *rbac.Principal, env
 			return err
 		}
 		if !dec.Allowed {
+			// The caller sent no spec, so a caller without secrets.reveal reads no volume driver option of the
+			// previous one.
+			if !redact.CanReveal(writeCtx, d.Checker, p, envID) {
+				dec = redact.ServiceDecision(dec, swarm.ServiceSpec{})
+			}
 			return &swarmops.RefusedError{Reason: dec.Reason, Message: dec.Message, Findings: dec.Findings}
 		}
 		var prev swarm.ServiceSpec
