@@ -78,11 +78,15 @@ func (d Deps) AcceptLive(ctx context.Context, repo Repo, in AcceptLiveInput) (Ac
 	if !ok {
 		return AcceptLiveResult{}, ErrNoDeployedRevision
 	}
+	if files := deployed.Copy.ComposeFiles; len(files) > 1 || len(files) == 1 && files[0] != stacks.ComposeFile {
+		// The rebuilt file is all of them merged, and the draft would merge them into it once more.
+		return AcceptLiveResult{}, &RebuildError{Reason: "the stack is made of several compose files, and what runs can't be written back into them. Change the files in the editor instead"}
+	}
 	base, err := baseOf(ctx, in.Stack, deployed.Copy)
 	if err != nil {
 		return AcceptLiveResult{}, err
 	}
-	if base.Newer, err = newerSecrets(ctx, repo, in.Stack.ID, deployed, current); err != nil {
+	if base.Others, err = otherSecrets(ctx, repo, in.Stack.ID, deployed); err != nil {
 		return AcceptLiveResult{}, err
 	}
 	res, err := d.RebuildLive(ctx, in.EnvID, in.Stack, RebuildOptions{Reveal: true, Base: base, Beside: deployed.Copy})
@@ -125,7 +129,7 @@ func baseOf(ctx context.Context, st Stack, copy stacks.WorkingCopy) (*rebuild.Ba
 	}
 	base := &rebuild.Base{
 		Project: loaded.Project, SecretValues: map[string]string{},
-		ImageText: imageTextOf(copy),
+		ImageText: imageTextOf(copy), FileEnv: secretFileEnv(copy),
 	}
 	// Two secret variables with one value are written as the one whose name sorts first, so the same input gives
 	// the same file.

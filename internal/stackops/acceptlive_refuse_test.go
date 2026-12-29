@@ -212,3 +212,73 @@ func TestAcceptLiveFindsOneBadVariableAmongMany(t *testing.T) {
 		t.Fatalf("accept = %v, want a refusal that names D", err)
 	}
 }
+
+// docker service rollback brings an earlier password back, which the deployed revision does not know either.
+func TestAcceptLiveRefusesTheSecretOfAnEarlierRevision(t *testing.T) {
+	t.Parallel()
+	compose := webHead + "    environment:\n      URL: db://u:${PW}@h\n"
+	rig := newAcceptRigOf(t, composeCopy(compose, secretVars("PW", "oldpassword1")))
+	ctx := testsupport.Context(t)
+	if _, _, err := rig.repo.SaveDraft(ctx, rig.st.ID, 1, "ada", composeCopy(compose, secretVars("PW", "newpassword2"))); err != nil {
+		t.Fatal(err)
+	}
+	goodRevision(t, repoFixture{repo: rig.repo, envID: rig.envID}, rig.st.ID, "ada")
+
+	_, err := rig.accept(t, 2) // the service still runs with the first one
+	var refused *stackops.RebuildError
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "secret variable PW") || strings.Contains(err.Error(), "oldpassword1") {
+		t.Fatalf("accept = %v, want a refusal that names PW and no value", err)
+	}
+	rig.changeLive(t, func(s *swarm.ServiceSpec) { s.TaskTemplate.ContainerSpec.Env = []string{"URL=db://u:newpassword2@h"} })
+	if got, _ := rig.acceptedAt(t, 2); !strings.Contains(got, "URL: db://u:${PW}@h") {
+		t.Errorf("compose.yaml:\n%s", got)
+	}
+}
+
+// A secret variable that only the draft has yet stops nothing: no service can run with it.
+func TestAcceptLiveIgnoresASecretOnlyTheDraftHas(t *testing.T) {
+	t.Parallel()
+	compose := "services:\n  web:\n    image: postgres:16\n    environment:\n      DB_PASSWORD: hunter2hunter2\n"
+	rig := newAcceptRigOf(t, composeCopy(compose, nil))
+	draft := composeCopy(strings.ReplaceAll(compose, "hunter2hunter2", "${PW}"), secretVars("PW", "hunter2hunter2", "X", "postgres"))
+	if _, _, err := rig.repo.SaveDraft(testsupport.Context(t), rig.st.ID, 1, "ada", draft); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := rig.acceptedAt(t, 2); !strings.Contains(got, "image: postgres:16\n") {
+		t.Errorf("compose.yaml:\n%s", got)
+	}
+}
+
+// The loader sorts extra_hosts, so the mark of a host name can stand in another place than the name.
+func TestAcceptLiveKeepsASecretHostNameThatSortsFirst(t *testing.T) {
+	t.Parallel()
+	rig := newAcceptRigOf(t, composeCopy(webHead+"    extra_hosts:\n      - \"${H}:10.0.0.1\"\n      - \"db.internal:10.0.0.2\"\n", secretVars("H", "api.corp.example")))
+	if got, _ := rig.accepted(t); strings.Contains(got, "api.corp") || !strings.Contains(got, "${H}") || !strings.Contains(got, "db.internal") {
+		t.Errorf("compose.yaml:\n%s", got)
+	}
+}
+
+func TestAcceptLiveRefusesValuesOfASecretEnvFile(t *testing.T) {
+	t.Parallel()
+	copy := composeCopy(webHead+"    env_file: [app.env]\n", nil)
+	copy.Files = append(copy.Files, stacks.File{Path: "app.env", Content: []byte("TOKEN=filetoken-9\n"), Secret: true})
+	rig := newAcceptRigOf(t, copy)
+	_, err := rig.accept(t, 1)
+	var refused *stackops.RebuildError
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "app.env") || strings.Contains(err.Error(), "filetoken") {
+		t.Fatalf("accept = %v, want a refusal that names app.env and no value", err)
+	}
+}
+
+func TestAcceptLiveRefusesAStackOfSeveralComposeFiles(t *testing.T) {
+	t.Parallel()
+	copy := composeCopy(webHead, nil)
+	copy.Files = append(copy.Files, stacks.File{Path: "over.yaml", Content: []byte("services:\n  web:\n    environment:\n      MODE: prod\n")})
+	copy.ComposeFiles = []string{stacks.ComposeFile, "over.yaml"}
+	rig := newAcceptRigOf(t, copy)
+	_, err := rig.accept(t, 1)
+	var refused *stackops.RebuildError
+	if !errors.As(err, &refused) || !strings.Contains(refused.Reason, "several compose files") {
+		t.Fatalf("accept = %v, want a refusal", err)
+	}
+}

@@ -26,8 +26,10 @@ type SecretError struct {
 	Variable string
 	// Place is where in the file, services.web.command.
 	Place string
-	// Newer says the value is the variable's in a later deploy, which did not succeed.
-	Newer bool
+	// Other says the value is the variable's in another revision than the deployed one.
+	Other bool
+	// File is the secret file the value comes from, "" for a variable's.
+	File string
 }
 
 func (e *SecretError) Error() string {
@@ -35,9 +37,12 @@ func (e *SecretError) Error() string {
 	if e.Variable != "" {
 		what = "the secret variable " + e.Variable
 	}
-	if e.Newer {
-		return "what runs at " + e.Place + " holds the value " + what +
-			" got in a later deploy that did not succeed. Deploy the stack again or restore it first"
+	switch {
+	case e.File != "":
+		return "the value from the secret file " + e.File + " would be readable at " + e.Place + ". Change the file in the editor instead"
+	case e.Other:
+		return "what runs at " + e.Place + " holds a value that " + what +
+			" has in another revision, not in the deployed one. Deploy the stack again or restore it first"
 	}
 	return "the value of " + what + " would be readable at " + e.Place +
 		", because TierPlan can't write the variable there. Change the file in the editor instead"
@@ -149,21 +154,26 @@ func walk(n *yaml.Node, path []string, onKey, onValue func(path []string, n *yam
 	}
 }
 
-// learn compares the base's project with the marked one, place by place. With no marked project nothing is known, and
-// every value is searched as one that was changed.
+// learn compares the base's project with the marked one, place by place. A base with no secret variable has no marked
+// project and is all plain. With secret variables and no marked project nothing is known, and every value is searched as
+// one that was changed.
 func (b *Base) learn() (*known, error) {
 	k := &known{
 		text: map[string]string{}, plain: map[string]bool{}, broken: map[string]bool{},
 		anywhere: map[string]string{}, keys: map[string]bool{},
 	}
-	if b.Marked == nil {
-		return k, nil
+	with := b.Marked
+	if with == nil {
+		if len(b.SecretValues) > 0 {
+			return k, nil
+		}
+		with = b.Project
 	}
 	real, err := treeOf(b.Project)
 	if err != nil {
 		return nil, err
 	}
-	marked, err := treeOf(b.Marked)
+	marked, err := treeOf(with)
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +207,9 @@ func (c comparison) compare(real, marked *yaml.Node, path []string) {
 			c.lost(real.Content[i+1], at)
 		}
 	case real.Kind == yaml.SequenceNode && marked.Kind == yaml.SequenceNode && len(real.Content) == len(marked.Content):
+		to := c.sorted(real.Content, marked.Content)
 		for i := range real.Content {
-			c.compare(real.Content[i], marked.Content[i], append(slices.Clone(path), item(i)))
+			c.compare(real.Content[i], marked.Content[to[i]], append(slices.Clone(path), item(i)))
 		}
 	case real.Kind == yaml.ScalarNode && marked.Kind == yaml.ScalarNode:
 		c.value(real, marked, path)
@@ -216,6 +227,36 @@ func (c comparison) compare(real, marked *yaml.Node, path []string) {
 	default:
 		c.lost(real, path)
 	}
+}
+
+// sorted is the marked item of each real one. The loader sorts some lists (extra_hosts), where a mark can stand in another
+// place than its value. Where not every item has its own, they are taken as they stand.
+func (c comparison) sorted(real, marked []*yaml.Node) []int {
+	as, to := make([]int, len(real)), make([]int, len(real))
+	used := make([]bool, len(marked))
+	for i := range as {
+		as[i], to[i] = i, -1
+	}
+	is := func(i, j int) bool {
+		return !used[j] && real[i].Kind == yaml.ScalarNode && marked[j].Kind == yaml.ScalarNode &&
+			c.toValue.Replace(marked[j].Value) == real[i].Value
+	}
+	for i := range real {
+		if is(i, i) {
+			to[i], used[i] = i, true
+		}
+	}
+	for i := range real {
+		for j := 0; j < len(marked) && to[i] < 0; j++ {
+			if is(i, j) {
+				to[i], used[j] = j, true
+			}
+		}
+		if to[i] < 0 {
+			return as
+		}
+	}
+	return to
 }
 
 // lost is a part of the project that the marked one has nothing like.
@@ -262,7 +303,7 @@ func sameNumber(v string, real *yaml.Node) bool {
 // text it was. In a place for a person's own values, one that was changed outside TierPlan has the parts that are a
 // secret variable's value replaced.
 func (b *Base) writeSecrets(doc *yaml.Node, subs *substitutions) error {
-	if b == nil || b.Project == nil || len(b.SecretValues)+len(b.Newer) == 0 {
+	if b == nil || b.Project == nil || len(b.SecretValues)+len(b.Others)+len(b.FileEnv) == 0 {
 		return nil
 	}
 	k, err := b.learn()
@@ -279,10 +320,6 @@ func (b *Base) writeSecrets(doc *yaml.Node, subs *substitutions) error {
 		_, secret := k.anywhere[n.Value]
 		if k.broken[place(loose(path), n.Value)] || secret && !k.keys[n.Value] {
 			fail(&SecretError{Place: cmp.Or(shown(path), "the top of the file")})
-			return
-		}
-		if name := b.newerIn(n.Value); name != "" && !k.keys[n.Value] {
-			fail(&SecretError{Variable: name, Place: shown(path), Newer: true})
 		}
 	}
 	walk(rootOf(doc), nil, onKey, func(path []string, n *yaml.Node) {
@@ -307,6 +344,11 @@ func (b *Base) textOf(k *known, path []string, n *yaml.Node) (string, bool, *Sec
 	if text, ok := k.text[exact]; ok {
 		return text, true, nil
 	}
+	if len(path) == 4 && path[0] == "services" && path[2] == "environment" {
+		if file := b.FileEnv[path[3]+"="+n.Value]; file != "" {
+			return "", false, &SecretError{Place: shown(path), File: file}
+		}
+	}
 	if k.plain[exact] {
 		return "", false, nil
 	}
@@ -319,8 +361,9 @@ func (b *Base) textOf(k *known, path []string, n *yaml.Node) (string, bool, *Sec
 	if k.plain[any] || n.Tag != "!!str" {
 		return "", false, nil
 	}
-	if name := b.newerIn(n.Value); name != "" {
-		return "", false, &SecretError{Variable: name, Place: shown(path), Newer: true}
+	image := len(path) == 3 && path[0] == "services" && path[2] == "image"
+	if name := b.otherIn(n.Value); name != "" && !image {
+		return "", false, &SecretError{Variable: name, Place: shown(path), Other: true}
 	}
 	named := len(path) > 0 && path[len(path)-1] == "name"
 	if text, ok := k.anywhere[n.Value]; ok && (named || isValuePlace(path)) {
@@ -335,9 +378,9 @@ func (b *Base) textOf(k *known, path []string, n *yaml.Node) (string, bool, *Sec
 	return b.hideParts(path, n.Value)
 }
 
-// newerIn is the variable of Newer whose value is in v, "" for none.
-func (b *Base) newerIn(v string) string {
-	for _, s := range b.Newer {
+// otherIn is the variable of Others whose value is in v, "" for none.
+func (b *Base) otherIn(v string) string {
+	for _, s := range b.Others {
 		if s.Value != "" && (v == s.Value || len(s.Value) >= minHiddenPart && strings.Contains(v, s.Value)) {
 			return s.Name
 		}

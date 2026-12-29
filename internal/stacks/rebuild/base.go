@@ -30,9 +30,13 @@ type Base struct {
 	// none.
 	Marked *types.Project
 	Marks  map[string]Secret
-	// Newer are the secret variables that got another value in a later deploy, which did not succeed. A service may run
-	// with such a value, and ${NAME} would not mean it: the file is refused then.
-	Newer []Secret
+	// Others are the secret variables that have another value in another revision. After a deploy that did not succeed,
+	// or a service that was rolled back by hand, a service runs with such a value, and ${NAME} would not mean it: the file
+	// is refused then.
+	Others []Secret
+	// FileEnv is the secret file each KEY=value of the stack's secret env files comes from. The file would hold the value
+	// as a literal, so it is refused.
+	FileEnv map[string]string
 	// ImageText is the image of each service as the revision's file wrote it, by the service's name in the file
 	// (nginx:${TAG} where Project holds nginx:1.27). A service with no entry has Project's text.
 	ImageText map[string]string

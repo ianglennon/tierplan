@@ -69,7 +69,12 @@ func newAcceptSecretsRig(t *testing.T) *acceptRig {
 // accepted accepts what runs and gives the draft's compose.yaml, which has to load as a deploy loads it.
 func (r *acceptRig) accepted(t *testing.T) (string, *stacks.Loaded) {
 	t.Helper()
-	if _, err := r.accept(t, 1); err != nil {
+	return r.acceptedAt(t, 1)
+}
+
+func (r *acceptRig) acceptedAt(t *testing.T, version int64) (string, *stacks.Loaded) {
+	t.Helper()
+	if _, err := r.accept(t, version); err != nil {
 		t.Fatalf("AcceptLive: %v", err)
 	}
 	ctx := testsupport.Context(t)

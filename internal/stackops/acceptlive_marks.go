@@ -8,54 +8,87 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/compose-spec/compose-go/v2/dotenv"
 	"github.com/compose-spec/compose-go/v2/types"
 
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/stacks/rebuild"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
 
 // markDeadline bounds all the loads that place the marks.
 const markDeadline = 15 * time.Second
 
-// newerSecrets are the secret variables that have another value in the draft or in a revision after the deployed one
-// than the deployed one gave them. A deploy that failed part-way leaves services that run with such a value.
-func newerSecrets(ctx context.Context, repo Repo, stackID string, deployed, draft Snapshot) ([]rebuild.Secret, error) {
+// otherSecrets are the secret variables that have another value in another kept revision than the deployed one gave
+// them. A deploy that failed part-way leaves services that run with a later one, and docker service rollback brings an
+// earlier one back.
+func otherSecrets(ctx context.Context, repo Repo, stackID string, deployed Snapshot) ([]rebuild.Secret, error) {
 	was := map[string]bool{}
 	for _, v := range deployed.Copy.Vars {
 		if v.Secret {
 			was[v.Value] = true
 		}
 	}
-	var out []rebuild.Secret
-	add := func(vars []stacks.Var) {
-		for _, v := range vars {
-			s := rebuild.Secret{Name: v.Name, Value: v.Value}
-			if v.Secret && v.Value != "" && !was[v.Value] && !slices.Contains(out, s) {
-				out = append(out, s)
-			}
-		}
-	}
-	add(draft.Copy.Vars)
-	last, err := repo.Store.RQ.LatestAttemptSeq(ctx, stackID)
+	revs, err := repo.Store.RQ.ListRevisions(ctx, sqlc.ListRevisionsParams{StackID: stackID, Limit: math.MaxInt64})
 	if err != nil {
-		return nil, fmt.Errorf("stackops: read the last revision: %w", err)
+		return nil, fmt.Errorf("stackops: read the revisions: %w", err)
 	}
-	for seq := deployed.Seq + 1; seq <= last; seq++ {
-		rev, err := repo.Revision(ctx, stackID, seq)
+	var out []rebuild.Secret
+	for _, row := range revs {
+		if row.Seq == deployed.Seq {
+			continue
+		}
+		rev, err := repo.Revision(ctx, stackID, row.Seq)
 		if errors.Is(err, ErrRevisionNotFound) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		add(rev.Copy.Vars)
+		for _, v := range rev.Copy.Vars {
+			s := rebuild.Secret{Name: v.Name, Value: v.Value}
+			if v.Secret && v.Value != "" && !was[v.Value] && !slices.Contains(out, s) {
+				out = append(out, s)
+			}
+		}
 	}
 	return out, nil
+}
+
+// secretFileEnv is the file of each KEY=value line of the secret files that a compose file can name as an env_file.
+func secretFileEnv(copy stacks.WorkingCopy) map[string]string {
+	uses := slices.ContainsFunc(copy.ComposeContents(), func(c stacks.ComposeContent) bool { return bytes.Contains(c.Content, []byte("env_file")) })
+	if !uses {
+		return nil
+	}
+	out := map[string]string{}
+	for _, f := range copy.Files {
+		if !f.Secret {
+			continue
+		}
+		env, err := dotenv.UnmarshalBytesWithLookup(f.Content, func(name string) (string, bool) {
+			i := slices.IndexFunc(copy.Vars, func(v stacks.Var) bool { return v.Name == name })
+			if i < 0 {
+				return "", false
+			}
+			return copy.Vars[i].Value, true
+		})
+		if err != nil {
+			continue // a file that is no list of variables gives a service none
+		}
+		for k, v := range env {
+			if v != "" {
+				out[k+"="+v] = f.Path
+			}
+		}
+	}
+	return out
 }
 
 // markSecrets loads the revision once more with a mark in the place of each secret variable's value, which tells the
@@ -141,7 +174,7 @@ func (m *marker) shaped(i int, s shape) string {
 
 // unused is a number in the range that no file, variable or other mark holds, "" for none.
 func (m *marker) unused(from, to, i int) string {
-	for n := from + i; n <= to; n++ {
+	for n := from + i; n <= to && m.ctx.Err() == nil; n++ {
 		s := strconv.Itoa(n)
 		taken := slices.ContainsFunc(m.copy.Files, func(f stacks.File) bool { return bytes.Contains(f.Content, []byte(s)) }) ||
 			slices.ContainsFunc(m.copy.Vars, func(v stacks.Var) bool { return strings.Contains(v.Value, s) })
