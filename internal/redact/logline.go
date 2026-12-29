@@ -26,6 +26,8 @@ var (
 	// quotedColon matches "name": "value" and name: 'value', a quoted value after a colon; a JSON log
 	// line is written this way.
 	quotedColon = regexp.MustCompile(`"?([A-Za-z_][A-Za-z0-9_.-]*)"?\s*:\s*("[^"]*"|'[^']*')`)
+	// pairAfterColon matches name: other=value, where the whole pair is what the name stands before.
+	pairAfterColon = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+([A-Za-z_][A-Za-z0-9_.-]*=(?:"[^"]*"|'[^']*'|[^\s"']*))`)
 	// bareColon matches name: value with a space after the colon. A clock time (12:30:45) has none.
 	bareColon = regexp.MustCompile(`(?i)\b([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+((?:(?:bearer|basic|token|digest)\s+)?[^\s"',;]+)`)
 	// namedValue matches a name=value pair: a name of letters, digits, dots, dashes and underscores,
@@ -63,6 +65,14 @@ func MaskLogLine(line string, secrets []string) (string, bool) {
 		}
 		quote := sub[2][:1]
 		return m[:len(m)-len(sub[2])] + quote + Placeholder + quote
+	})
+	// Before bareColon, which would take the pair's name and leave what follows a quote or a semicolon in the line.
+	out = pairAfterColon.ReplaceAllStringFunc(out, func(m string) string {
+		sub := pairAfterColon.FindStringSubmatch(m)
+		if !secretName(sub[1]) || strings.Contains(sub[2], Placeholder) {
+			return m
+		}
+		return m[:len(m)-len(sub[2])] + Placeholder
 	})
 	out = bareColon.ReplaceAllStringFunc(out, func(m string) string {
 		sub := bareColon.FindStringSubmatch(m)

@@ -417,9 +417,15 @@ func onlyMountAt(mounts []mount.Mount, target string) (found mount.Mount, ok boo
 	return found, ok
 }
 
+// mounted says whether one of mounts is of source.
+func mounted(mounts []mount.Mount, source string) bool {
+	return slices.ContainsFunc(mounts, func(m mount.Mount) bool { return m.Source == source })
+}
+
 // mergeMounts puts back each volume driver option submitted as Placeholder: the value of the same
 // option of the mount of cur at the same target, while the volume driver is the one that mount
-// has. A target that either list has twice names no mount, so nothing is taken for it.
+// has. A target that either list has twice names no mount, so nothing is taken for it, nor for a
+// volume that cur mounts elsewhere: it would be made with the options of another one.
 func mergeMounts(cur, sub []mount.Mount) ([]mount.Mount, error) {
 	out := sub
 	copied := false
@@ -436,7 +442,8 @@ func mergeMounts(cur, sub []mount.Mount) ([]mount.Mount, error) {
 			v, ok := "", false
 			_, one := onlyMountAt(sub, m.Target)
 			if was, found := onlyMountAt(cur, m.Target); one && found && driverOptions(was) != nil &&
-				was.VolumeOptions.DriverConfig.Name == m.VolumeOptions.DriverConfig.Name {
+				was.VolumeOptions.DriverConfig.Name == m.VolumeOptions.DriverConfig.Name &&
+				(m.Source == "" || m.Source == was.Source || !mounted(cur, m.Source)) {
 				v, ok = was.VolumeOptions.DriverConfig.Options[name]
 			}
 			if !ok {
@@ -631,11 +638,12 @@ func driverSecrets(name, value string, add func(string)) {
 		}
 		// The pieces with no "=" that follow may be the rest of a password that holds a comma, which cifs writes
 		// doubled, or plain flags. They are replaced together with what is before them, never on their own.
-		for _, next := range append([]string{""}, parts[i+1:]...) {
-			if next != "" && strings.Contains(next, "=") {
+		// An empty piece is a doubled comma, and what comes after it is of the password also where it holds a "=".
+		for j, next := range append([]string{""}, parts[i+1:]...) {
+			if strings.Contains(next, "=") && (j < 2 || parts[i+j-1] != "") {
 				break
 			}
-			if next != "" {
+			if j > 0 {
 				secret += "," + next
 			}
 			add(secret)
