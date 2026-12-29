@@ -43,7 +43,10 @@ const answer =
   (body: unknown, status = 200) =>
   () =>
     Response.json(body, { status });
-const has = (text: string, truncated = false) => answer({ text, truncated });
+const has = (text: string, truncated = false, taskError = "") =>
+  answer({ text, truncated, taskError });
+// The answer of a task that swarm had something to say of.
+const said = (taskError: string, text = "") => has(text, false, taskError);
 
 function later() {
   let give: (response: Response) => void = () => {};
@@ -158,7 +161,9 @@ describe("LastUpdateLog", () => {
     });
     expect(within(busy).getByRole("status").textContent).toBe("Loading the log…");
     expect(busy.querySelectorAll("[data-slot=skeleton]")).toHaveLength(3);
-    await act(async () => held.give(Response.json({ text: "one\n", truncated: false })));
+    await act(async () =>
+      held.give(Response.json({ text: "one\n", truncated: false, taskError: "" })),
+    );
     expect(await screen.findByRole("region", { name: "Log of v0.5.1" })).toBeTruthy();
     expect(block().querySelector("[aria-busy]")).toBeNull();
   });
@@ -223,6 +228,55 @@ describe("LastUpdateLog", () => {
     expect(screen.queryByText(NOTE)).toBeNull();
     await act(() => settled(queryClient));
     expect(reads()).toBe(0);
+  });
+
+  const SWARMS = "Swarm's error";
+  const TASK_ERROR = "invalid mount config for type bind: bind source path does not exist";
+  const errorText = () => screen.getByText(SWARMS).nextElementSibling as HTMLElement;
+
+  it("shows swarm's error above the lines", async () => {
+    logAnswer = said(TASK_ERROR, "first line\n");
+    renderLog();
+    expect(screen.queryByText(SWARMS)).toBeNull();
+    await open();
+    expect(region().textContent).toBe(`${SWARMS}${TASK_ERROR}first line`);
+    expect(errorText().textContent).toBe(TASK_ERROR);
+    expect(screen.queryByText(NONE)).toBeNull();
+    expect(reads()).toBe(1);
+  });
+
+  it("shows swarm's error with the sentence that no log lines were kept", async () => {
+    logAnswer = said(TASK_ERROR);
+    renderLog();
+    expect(trigger()?.textContent).toBe("Show the log");
+    await open();
+    expect(region().textContent).toBe(`${SWARMS}${TASK_ERROR}${NONE}`);
+    expect(trigger()?.textContent).toBe("Hide the log");
+  });
+
+  it("draws swarm's error as plain text that wraps, however long it is", async () => {
+    const markup = `<img src=x onerror=alert(1)> <a href="https://evil.example/">x</a>\n${"e".repeat(1000)}`;
+    logAnswer = said(markup);
+    renderLog();
+    await open();
+    expect(errorText().textContent).toBe(markup);
+    expect(errorText().childElementCount).toBe(0);
+    for (const name of ["font-mono", "text-xs", "whitespace-pre-wrap", "wrap-anywhere"]) {
+      expect(errorText().classList.contains(name)).toBe(true);
+    }
+  });
+
+  it.each([
+    ["with the lines", "one\ntwo\n", `${TASK_ERROR}\none\ntwo\n`],
+    ["alone", "", `${TASK_ERROR}\n`],
+  ])("copies swarm's error %s", async (_name, text, copied) => {
+    const writeText = vi.fn(async (_text: string) => {});
+    stubClipboard(writeText);
+    logAnswer = said(TASK_ERROR, text);
+    renderLog();
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Copy log" }));
+    await waitFor(() => expect(writeText.mock.calls).toEqual([[copied]]));
   });
 
   it("takes colour codes and control characters out of the lines", async () => {

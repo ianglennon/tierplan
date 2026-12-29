@@ -487,6 +487,16 @@ describe("the waiting screen", () => {
     );
   });
 
+  it("words the reason of a swarm service as a swarm's", async () => {
+    await open();
+    await watch();
+    await then(oldWith(result({ outcome: "failed", reason: "stop_failed", service: true })));
+    expect(lines()).toEqual([
+      "Swarm couldn't stop the running TierPlan.",
+      "TierPlan can't say that everything is as it was. Check your environments and stacks.",
+    ]);
+  });
+
   it("tells an update that failed, with the way to the manual steps", async () => {
     await open();
     await watch();

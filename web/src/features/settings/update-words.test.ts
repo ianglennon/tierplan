@@ -88,6 +88,17 @@ const REASONS: Record<string, string> = {
   state_changed: STATE_CHANGED,
 };
 
+// The sentences of a swarm service that replace those of a container (D-07, D-17, D-18).
+const SERVICE_REASONS: Record<string, string> = {
+  stop_failed: "Swarm couldn't stop the running TierPlan.",
+  create_failed: "TierPlan couldn't change its swarm service.",
+  start_failed: "Swarm couldn't start a task with the new version.",
+  config_differs:
+    "The new TierPlan didn't run on this node with the same data directory, so it wasn't kept.",
+  state_changed:
+    "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed TierPlan's service, such as a stack deploy.",
+};
+
 const RESTORED = "Your data is as it was before the update.";
 const NOTHING = "Nothing was changed.";
 const UNSURE =
@@ -100,14 +111,31 @@ describe("update words: reasons", () => {
   });
 
   it.each(REASON_CODES)("words %s", (code) => {
-    expect(say(reasonKey(code))).toBe(REASONS[code]);
+    expect(say(reasonKey(code, false))).toBe(REASONS[code]);
+  });
+
+  it.each(REASON_CODES)("words %s of a swarm service", (code) => {
+    expect(say(reasonKey(code, true))).toBe(SERVICE_REASONS[code] ?? REASONS[code]);
+  });
+
+  it("has a swarm's own sentence for a reason of the server only", () => {
+    const own = JSON.parse(source("web/src/i18n/en/settings.json")).settings.about.update
+      .reasonService as Record<string, string>;
+    expect(own).toEqual(SERVICE_REASONS);
+    for (const code of Object.keys(own)) expect(REASON_CODES).toContain(code);
+  });
+
+  it.each(REASON_CODES)("words %s as of a container where the server says nothing", (code) => {
+    expect(say(reasonKey(code, undefined))).toBe(REASONS[code]);
   });
 
   it.each(["a_new_reason", "unknown", "", "other", "toString"])(
     "gives the last row for %j, and never the code",
     (code) => {
-      expect(i18n.exists(reasonKey(code), { ns: "settings" })).toBe(true);
-      expect(say(reasonKey(code))).toBe(OTHER_REASON);
+      for (const service of [false, true]) {
+        expect(i18n.exists(reasonKey(code, service), { ns: "settings" })).toBe(true);
+        expect(say(reasonKey(code, service))).toBe(OTHER_REASON);
+      }
     },
   );
 
@@ -119,7 +147,7 @@ describe("update words: reasons", () => {
     [false, false],
   ])("says the same of state_changed with %s and %s", (nothingChanged, dataRestored) => {
     const last = { outcome: "failed", reason: "state_changed", nothingChanged, dataRestored };
-    expect(say(reasonKey(last.reason))).toBe(STATE_CHANGED);
+    expect(say(reasonKey(last.reason, false))).toBe(STATE_CHANGED);
   });
 });
 

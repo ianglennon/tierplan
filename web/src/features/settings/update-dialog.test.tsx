@@ -339,6 +339,22 @@ describe("the body of the dialog", () => {
     expect(body.indexOf("was tried before")).toBeLessThan(body.indexOf("Running now"));
   });
 
+  it.each([
+    { shape: "swarm_stack", sentence: "Swarm couldn't start a task with the new version." },
+    { shape: "swarm_service", sentence: "Swarm couldn't start a task with the new version." },
+    { shape: "compose", sentence: "Docker couldn't start the new container." },
+    { shape: "docker_run", sentence: "Docker couldn't start the new container." },
+  ])("words the reason of that rollback for $shape", async ({ shape, sentence }) => {
+    const at = "2026-12-20T10:00:00Z";
+    readinessAnswer = answer({
+      ...READY,
+      shape,
+      target: { ...READY.target, rolledBack: { at, reason: "start_failed" } },
+    });
+    await open();
+    expect(within(dialog()).getByText(/was tried before/).textContent).toContain(` ${sentence} `);
+  });
+
   it("has no such box for a version that was never rolled back", async () => {
     await open();
     expect(within(dialog()).queryByText(/was tried before/)).toBeNull();
