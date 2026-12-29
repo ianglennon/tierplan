@@ -62,6 +62,8 @@ export interface Watch {
   updateId: string | null;
   // The version the update is to.
   version: string;
+  // How TierPlan was installed, when the start gave it. It changes only what is said when late.
+  shape: WatchedUpdate["shape"];
   // The last result the page knew of before a start that got no answer.
   previous: string | undefined;
   // The display of the version the page was loaded with, when known.
@@ -93,6 +95,7 @@ export function startWatch(watched: WatchedUpdate, loaded: string | undefined, n
   return {
     updateId: unknown ? null : watched.updateId,
     version: watched.version,
+    shape: watched.shape,
     previous: unknown ? watched.previous : undefined,
     loaded,
     first: undefined,

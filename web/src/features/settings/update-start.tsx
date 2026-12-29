@@ -11,6 +11,7 @@ import {
   type StartAnswer,
   selfUpdateQuery,
   startSelfUpdate,
+  type WatchedUpdate,
   watchUpdate,
 } from "@/api/selfupdate";
 import { PasswordField } from "@/features/account/password-field";
@@ -77,11 +78,14 @@ export function refusalOf({
 
 export function useUpdateStart({
   confirmation,
+  shape,
   sending,
   onStarted,
 }: {
   // The value that ties the start to the release the person was shown.
   confirmation: string;
+  // How TierPlan was installed, from the same readiness answer as confirmation.
+  shape: WatchedUpdate["shape"];
   // Set while the request is out. The dialog reads it to stay open.
   sending: RefObject<boolean>;
   // The request is over and there is something to wait for.
@@ -95,8 +99,13 @@ export function useUpdateStart({
   const pending = sentWith !== null;
   useBlockUnload(pending);
 
-  // Everything here happens also when the page was left while the request was out.
-  const answered = (version: string, previous: string | undefined, answer: StartAnswer) => {
+  // Everything here happens also when the page was left while the request was out. what is what
+  // the page waits for, as it was at the press.
+  const answered = (
+    what: Pick<WatchedUpdate, "version" | "shape">,
+    previous: string | undefined,
+    answer: StartAnswer,
+  ) => {
     sending.current = false;
     if (field.current) field.current.value = "";
     setSentWith(null);
@@ -106,11 +115,11 @@ export function useUpdateStart({
       watchUpdate(
         answer.kind === "started"
           ? {
+              ...what,
               updateId: answer.updateId,
-              version,
               giveUpAfterSeconds: answer.giveUpAfterSeconds,
             }
-          : { unknown: true, version, previous },
+          : { ...what, unknown: true, previous },
       );
       onStarted();
     }
@@ -142,7 +151,7 @@ export function useUpdateStart({
     // What the page knew of before the press. A start that gets no answer goes by it.
     const previous = client.getQueryData(selfUpdateQuery.queryKey)?.last?.updateId;
     void startSelfUpdate({ currentPassword, confirmation }).then((answer) =>
-      answered(version, previous, answer),
+      answered({ version, shape }, previous, answer),
     );
   };
 

@@ -394,7 +394,12 @@
           "late": {
             "silent": "TierPlan hasn't come back",
             "answering": "The update is taking too long",
-            "body": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers first. This page keeps checking."
+            "body": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers first. This page keeps checking.",
+            "byShape": {
+              "compose": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers or run docker compose for this project first. This page keeps checking.",
+              "swarm_stack": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers, deploy the stack or change TierPlan's service first. This page keeps checking.",
+              "swarm_service": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers or change TierPlan's service first. This page keeps checking."
+            }
           },
           "see": "See what happened",
           "signIn": "Sign in",

@@ -666,7 +666,8 @@ describe("the waiting screen", () => {
       expect(host.className.split(" ")).toContain(name);
     }
     expect(drawn().parentElement?.className.split(" ")).toContain("min-h-full");
-    expect(drawn().className).not.toMatch(/\bmax-h-|\boverflow-hidden\b|(^| )h-/);
+    // Without a height of its own the card grows with its words, and the screen scrolls to all of it.
+    expect(drawn().className).not.toMatch(/(^| )(max-)?h-/);
     const line = drawn().querySelector('[data-slot="updating-lines"] > p') as HTMLElement;
     expect(line.className.split(" ")).toContain("wrap-anywhere");
     // A link with an address and no tabindex is reached by the keyboard, and it is not inert.

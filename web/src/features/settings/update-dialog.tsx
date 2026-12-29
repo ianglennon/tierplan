@@ -258,7 +258,7 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
     read && !held && (readiness.isError || (!readiness.data && readiness.errorUpdateCount > 0));
   const answer = read && !failed ? readiness.data : undefined;
   const confirmation = answer?.confirmation ?? "";
-  const start = useUpdateStart({ confirmation, sending, onStarted: onClose });
+  const start = useUpdateStart({ confirmation, shape: answer?.shape, sending, onStarted: onClose });
   const { refusal, pending } = start;
   const { version, changed, seen } = useShownTarget(pressed, answer, start.forget);
   const download = useUpdateDownload({ state: state.data, version });
