@@ -8,7 +8,14 @@
       "refused": "TierPlan runs in this service, so it isn't changed from here. Nothing was changed.",
       "bulkNote": "TierPlan runs in this service",
       "editorTitle": "TierPlan's own service can't be edited here",
-      "back": "Back to service"
+      "back": "Back to service",
+      "rotateSkipped": "TierPlan runs in this service. Point it at the new {{kind}} yourself, in your own file or command, then the old one can be removed.",
+      "rotateLeft_one": "TierPlan leaves {{count, number}} service as it is. {{name}} stays until it uses the new version.",
+      "rotateLeft_other": "TierPlan leaves {{count, number}} services as they are. {{name}} stays until they use the new version.",
+      "rotateStays": "{{name}} stays until TierPlan's own service uses {{new}}.",
+      "rotateStaysStacks": "{{name}} stays until the services of your stacks and TierPlan's own service use {{new}}.",
+      "rotateDoneNone": "Created {{new}}. No service was changed.",
+      "rotateStopped": "TierPlan runs in {{service}}, so it wasn't changed."
     }
   }
 }
