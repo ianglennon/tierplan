@@ -22,6 +22,29 @@
       "dismissName": "Dismiss the TierPlan update notice",
       "dismissFailed": "Couldn't dismiss the notice. Try again."
     },
+    "file": {
+      "compose": {
+        "older": {
+          "title": "Your compose file named TierPlan {{named}}",
+          "body": "That was when it was last applied. Change it before you apply it again: an older TierPlan won't start on a database that a newer one has changed."
+        },
+        "other_image": {
+          "title": "Your compose file named another image",
+          "body": "That was when it was last applied. Check it before you apply it again: an older TierPlan won't start on a database that a newer one has changed."
+        }
+      },
+      "stack": {
+        "older": {
+          "title": "Your stack file named TierPlan {{named}}",
+          "body": "That was when it was last applied. Change it before you deploy it again: an older TierPlan won't start on a database that a newer one has changed."
+        },
+        "other_image": {
+          "title": "Your stack file named another image",
+          "body": "That was when it was last applied. Check it before you deploy it again: an older TierPlan won't start on a database that a newer one has changed."
+        }
+      },
+      "view": "View in About"
+    },
     "release": {
       "title": "TierPlan {{version}} is available",
       "body": "The release notes and the upgrade guide are linked in Settings > About.",
