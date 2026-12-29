@@ -157,6 +157,9 @@ type authFixture struct {
 	// releaseNotice feeds the release_available item of GET /api/warnings (phase 50); nil means no notice. A test
 	// sets it before the request, and it is read through a closure.
 	releaseNotice func(context.Context) (string, error)
+	// fileFacts is what the bell and the install route share of the compose or stack file; nil means none. A test sets
+	// it and calls build again.
+	fileFacts *selfupdate.FileFacts
 	// registryEgress is the policy the credential tests dial through (plan 05-11); a test
 	// that talks to a registry of its own sets one that trusts that registry's certificate.
 	registryEgress registry.EgressPolicy
@@ -533,6 +536,13 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			}
 			return f.releaseNotice(ctx)
 		},
+		FileOutdated: func(ctx context.Context) (*selfupdate.FileFact, bool) {
+			if f.fileFacts == nil {
+				return nil, false
+			}
+			return f.fileFacts.Outdated(ctx)
+		},
+		UpdateDriver: f.updateStarter, UpdateFiles: f.updateFiles,
 		// The manager is built later in the fixture, so the feed reads it when asked.
 		IngressCerts: func(ctx context.Context) ([]ingresscert.Alert, error) {
 			if f.ingressCerts == nil {
@@ -552,7 +562,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	}
 	api.RegisterAccess(r, accessDeps)
-	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, SelfUpdate: f.selfUpdate, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
+	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, SelfUpdate: f.selfUpdate, FileFacts: f.fileFacts, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
 	if f.vulndb != nil {
 		vd := *f.vulndb
 		if vd.Store == nil {

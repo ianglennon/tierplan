@@ -215,6 +215,8 @@ type Server struct {
 	restart *restarter
 	// updateDriver starts a one-click update of TierPlan and carries it on once the server has closed.
 	updateDriver *driver.Driver
+	// fileFacts is what the bell knows of the compose or stack file of TierPlan's own install.
+	fileFacts *selfupdate.FileFacts
 
 	// listening is closed by Run once its address is bound, and never when the
 	// bind fails. listeningOnce keeps a second Run from closing it twice.
@@ -1660,6 +1662,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	selfUpdate := buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
 		return busyNow(jobHub, stackLocks, inflight, updater, backups, restart, &restoreApplying, info.Path, log)
 	}, log)
+	// What the bell knows of the compose or stack file, which it reads apart from the request.
+	fileFacts := selfupdate.NewFileFacts(ctx, selfUpdate.Install, time.Now)
 	// What starts a one-click update of this server, and carries it on once the server has closed.
 	updateDriver := buildUpdateDriver(driver.Options{
 		Install: selfUpdate, Releases: releases, Gate: hold, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
@@ -1898,6 +1902,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressHub:       ingressHub,
 		hold:             hold,
 		updateDriver:     updateDriver,
+		fileFacts:        fileFacts,
 		update: &updateWatch{
 			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
 			dataDir: info.Path, socketPath: socketPath, containerID: selfID, clock: updateClock, step: bo.heldStep, log: log,

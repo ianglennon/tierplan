@@ -94,6 +94,9 @@ type SettingsDeps struct {
 	Releases *release.Service
 	// SelfUpdate reads TierPlan's own install. Nil means none: its routes answer 409.
 	SelfUpdate *selfupdate.Service
+	// FileFacts is what the bell knows of the compose or stack file; a read of the install tells it what it saw. Nil
+	// means none.
+	FileFacts *selfupdate.FileFacts
 	// UpdateDriver starts a one-click update of TierPlan. Nil means none: the route that starts one answers 409.
 	UpdateDriver UpdateStarter
 	// UpdateDownloads downloads the image of the release on offer. Nil means none: its routes answer 409.

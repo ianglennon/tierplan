@@ -26,6 +26,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingressrecon"
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -141,6 +143,13 @@ type AccountDeps struct {
 	// release_available item. It is read on every request and must make no request of its own. Nil means none. An
 	// error is logged and lists nothing: the bell never fails for it.
 	ReleaseNotice func(ctx context.Context) (string, error)
+	// FileOutdated is what the bell may know of a compose or stack file that named an older or another image, for the
+	// file_outdated item. It is asked on every read, so it must answer from memory. Nil means none.
+	FileOutdated func(ctx context.Context) (*selfupdate.FileFact, bool)
+	// UpdateDriver and UpdateFiles say whether an update of TierPlan is unfinished, while which nothing is told of the
+	// file. They are those of SettingsDeps.
+	UpdateDriver UpdateStarter
+	UpdateFiles  *exchange.Folder
 	// ListenPort is the port TierPlan listens on, which the renewal-failed fix names when Let's
 	// Encrypt cannot reach it.
 	ListenPort int
