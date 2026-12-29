@@ -150,8 +150,7 @@ function refuse(t: Translate, e: ServiceActionError, ctx: EditRefusalContext): E
     case "placeholder_unmatched": {
       const path = e.entries[0]?.location ?? "";
       const [, target, option] = DRIVER_OPTION_PATH.exec(path) ?? [];
-      if (option === undefined)
-        return say(t("specEditor.refusal.placeholder_unmatched", { path }));
+      if (option === undefined) return say(t("specEditor.refusal.placeholder_unmatched", { path }));
       const key = ctx.action === "create" ? "driver_option_create" : "driver_option";
       return say(t(`specEditor.refusal.${key}`, { target, option }));
     }

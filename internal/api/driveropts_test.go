@@ -24,7 +24,7 @@ import (
 // Docker or a definition that gets deployed.
 
 const (
-	cifsPassword = "cifs-pw-1234"
+	cifsPassword = "cifs-pw-1234" //nolint:gosec // G101: a fake password the tests check is hidden
 	cifsDevice   = "//nas-hidden/share"
 )
 
