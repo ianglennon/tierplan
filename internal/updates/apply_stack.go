@@ -88,22 +88,30 @@ type stackMember struct {
 	sv         ServiceVerdict
 }
 
-// runsIn says whether the stack of that name holds what TierPlan runs in. It is asked of all the stack's workloads: the deploy
-// of a stack's update writes each of its services, whichever of them were asked for (D-55).
-func runsIn(ws []Workload, stack string) bool {
-	return slices.ContainsFunc(ws, func(w Workload) bool { return w.Own && w.Stack == stack })
+// holdsOwn says whether the stack of that name holds what TierPlan runs in. It is asked of all the stack's workloads: the
+// deploy of a stack's update writes each of its services, whichever of them were asked for (D-55). swarm says that the
+// environment is a swarm: a container that is no task then belongs to a Compose project, which is not a stack of the swarm,
+// whatever its name. A task container still counts, for where the own service is not among the workloads.
+func holdsOwn(ws []Workload, stack string, swarm bool) bool {
+	return slices.ContainsFunc(ws, func(w Workload) bool {
+		return w.Own && w.Stack == stack && (!swarm || w.Kind == "service" || w.Task)
+	})
 }
 
-// ownStack is runsIn over a read of the environment's workloads. Where TierPlan knows nothing of itself, nothing is read.
+// ownStack is holdsOwn over a read of the environment's workloads. Where TierPlan knows nothing of itself, nothing is read.
 func (a *Applier) ownStack(ctx context.Context, envID, stack string) (bool, error) {
 	if a.Service == nil || a.Service.Self == nil {
 		return false, nil
+	}
+	swarm, err := a.Service.isSwarm(ctx, envID)
+	if err != nil {
+		return false, err
 	}
 	ws, err := a.Service.Workloads(ctx, envID)
 	if err != nil {
 		return false, err
 	}
-	return runsIn(ws, stack), nil
+	return holdsOwn(ws, stack, swarm), nil
 }
 
 // PlanStack works out which services of a stack an update changes. ErrWorkloadGone is returned when the environment has no
@@ -121,11 +129,20 @@ func (a *Applier) PlanStack(ctx context.Context, req StackRequest) (StackPlan, e
 			return StackPlan{}, err
 		}
 	}
+	swarm, err := a.Service.isSwarm(ctx, req.EnvID)
+	if err != nil {
+		return StackPlan{}, err
+	}
 	_, per, err := a.Service.StackVerdicts(ctx, req.EnvID)
 	if err != nil {
 		return StackPlan{}, err
 	}
 	members := stackMembers(req.Stack, per[req.Stack])
+	if swarm {
+		// The verdicts group the containers of a Compose project under its name too: they are no part of a swarm stack, which
+		// is deployed as services alone.
+		members = slices.DeleteFunc(members, func(m stackMember) bool { return m.sv.Workload.Kind != "service" })
+	}
 	if len(members) == 0 {
 		return StackPlan{}, ErrWorkloadGone
 	}
@@ -249,17 +266,21 @@ func (a *Applier) recheckStack(ctx context.Context, req StackRequest) error {
 	if a.Service.Checker == nil {
 		return errors.New("updates: the applier has no checker")
 	}
+	swarm, err := a.Service.isSwarm(ctx, req.EnvID)
+	if err != nil {
+		return err
+	}
 	ws, err := a.Service.Workloads(ctx, req.EnvID)
 	if err != nil {
 		return err
 	}
-	if runsIn(ws, req.Stack) {
+	if holdsOwn(ws, req.Stack, swarm) {
 		// Before the check: a refused update stores nothing.
 		return &NotUpdatableError{Code: NotUpdatableOwn}
 	}
 	var members []Workload
 	for _, w := range ws {
-		if w.Stack != req.Stack || w.Task || !w.Checkable() {
+		if w.Stack != req.Stack || w.Task || !w.Checkable() || (swarm && w.Kind != "service") {
 			continue
 		}
 		if w.Kind == "container" && w.Labels[stacks.LabelComposeService] == "" {

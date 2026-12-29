@@ -303,6 +303,74 @@ func TestOwnStackImagesRefused(t *testing.T) {
 	})
 }
 
+// On a swarm a container that is no task belongs to a Compose project, which is no stack of the swarm, whatever its name. A
+// TierPlan that Compose runs on a node of a swarm it manages does not make the swarm stack of its project's name its own, and
+// that container is no part of an update of the stack.
+func TestOwnProjectNamedLikeASwarmStack(t *testing.T) {
+	t.Parallel()
+	rig := func(t *testing.T) *applyRig {
+		t.Helper()
+		r := containerRig(t, func(c *dockertest.FakeConfig) {
+			c.ServiceRows = []dockertest.FakeService{inStack(swarmService("monitoring_web", 'a'), "monitoring", "stack-1")}
+		}, composeContainer("f", "monitoring-tierplan-1", "monitoring", "tierplan"))
+		r.applier.ManagedStack = func(context.Context, string, string) (bool, error) { return true, nil }
+		r.knows(t, selfid.Identity{ContainerID: strings.Repeat("f", 64), ComposeProject: "monitoring", ComposeService: "tierplan"})
+		r.offer("monitoring_web", dg('b'))
+		r.offer("app", dg('b'))
+		return r
+	}
+
+	t.Run("update the stack", func(t *testing.T) {
+		t.Parallel()
+		r := rig(t)
+		// The check of the first plan is what the second one reads.
+		for _, recheck := range []bool{true, false} {
+			plan, err := r.applier.PlanStack(testsupport.Context(t), updates.StackRequest{EnvID: r.envID, Stack: "monitoring", Recheck: recheck})
+			if err != nil || len(plan.Targets) != 1 || plan.Targets[0].Key != "monitoring_web" {
+				t.Errorf("PlanStack(recheck %v) = %+v, %v, want monitoring_web alone", recheck, plan, err)
+			}
+		}
+		p, err := r.applier.Preview(testsupport.Context(t), r.envID, "service", "monitoring_web")
+		if err != nil || !p.Offered || len(p.Items) != 1 || p.Items[0].Name != "monitoring_web" {
+			t.Errorf("Preview(monitoring_web) = %+v, %v, want it offered alone", p, err)
+		}
+	})
+
+	t.Run("bulk", func(t *testing.T) {
+		t.Parallel()
+		r := rig(t)
+		req := r.bulkRequest("", "monitoring_web")
+		req.StackDeploy = true
+		var handed []string
+		req.StackItem = func(_ context.Context, _ *jobs.Reporter, in updates.StackItemInput) error {
+			handed = append(handed, in.Stack)
+			return nil
+		}
+		_, skipped := r.runBulk(t, req)
+		if len(skipped) != 0 || !slices.Equal(handed, []string{"monitoring"}) {
+			t.Errorf("skipped = %+v, handed to the deploy = %v, want the stack handed over", skipped, handed)
+		}
+	})
+
+	t.Run("recovery", func(t *testing.T) {
+		t.Parallel()
+		r := rig(t)
+		run := updates.Run{
+			ID: "run-m", EnvID: r.envID, Kind: "stack", Workload: "monitoring", WorkloadID: "stack-1", StackID: "stack-1",
+			Items: []updates.RunItem{{Service: "monitoring_web", Image: "registry.test/team/monitoring_web:1", FromDigest: dg('a'), ToDigest: dg('b')}},
+			State: updates.RunRunning, Actor: "user-1", RevisionSeq: 2, StartedAt: t0,
+		}
+		if err := r.runs.Insert(context.Background(), run); err != nil {
+			t.Fatal(err)
+		}
+		called := false
+		r.recoverNow(t, func(context.Context, updates.Run) error { called = true; return nil })
+		if !called {
+			t.Errorf("run = %+v: recovery left the stack as TierPlan's own", r.runOf(t, run.ID))
+		}
+	})
+}
+
 func TestOwnServiceRecoveryLeavesIt(t *testing.T) {
 	t.Parallel()
 	own := selfid.Identity{ServiceID: "svc-web", ServiceName: "web"}

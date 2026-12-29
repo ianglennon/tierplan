@@ -96,8 +96,9 @@ func (s *Service) markOwn(ws []Workload) []Workload {
 			ws[i].Own = id.OwnsContainer(ws[i].ID)
 		}
 	}
+	// The services and the containers of a swarm are marked apart, so a Compose project is not taken for a stack of the swarm.
 	for i := range ws {
-		ws[i].OwnStack = ws[i].Stack != "" && runsIn(ws, ws[i].Stack)
+		ws[i].OwnStack = ws[i].Stack != "" && holdsOwn(ws, ws[i].Stack, false)
 	}
 	return ws
 }
@@ -651,12 +652,9 @@ func (s *Service) find(ctx context.Context, envID, kind, name string, unique boo
 // containers cannot be read is an error unless it is a swarm, which the services still answer for.
 func (s *Service) Workloads(ctx context.Context, envID string) ([]Workload, error) {
 	var ws []Workload
-	swarm := false
-	if s.Clusters != nil {
-		var err error
-		if swarm, err = s.Clusters.IsSwarm(ctx, envID); err != nil {
-			return nil, err
-		}
+	swarm, err := s.isSwarm(ctx, envID)
+	if err != nil {
+		return nil, err
 	}
 	if swarm {
 		st, err := s.Clusters.State(ctx, envID)
@@ -678,6 +676,14 @@ func (s *Service) Workloads(ctx context.Context, envID string) ([]Workload, erro
 		ws[i].EnvID = envID
 	}
 	return ws, nil
+}
+
+// isSwarm says whether the environment is a swarm. A Service without Clusters reads none.
+func (s *Service) isSwarm(ctx context.Context, envID string) (bool, error) {
+	if s.Clusters == nil {
+		return false, nil
+	}
+	return s.Clusters.IsSwarm(ctx, envID)
 }
 
 // LastChecked is when the newest check of an image the environment runs was made, whatever came of it, and

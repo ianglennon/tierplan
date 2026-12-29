@@ -330,11 +330,15 @@ func (a *Applier) bulkWorks(ctx context.Context, req BulkRequest) ([]*bulkWork, 
 
 		if stackID != "" && a.Service.Self != nil {
 			// A stack TierPlan runs in is left out before a run is made for it, whatever the caller may deploy.
+			swarm, err := a.Service.isSwarm(ctx, req.EnvID)
+			if err != nil {
+				return nil, nil, err
+			}
 			ws, err := workloads()
 			if err != nil {
 				return nil, nil, err
 			}
-			if runsIn(ws, stackName) {
+			if holdsOwn(ws, stackName, swarm) {
 				skip(it, NotUpdatableOwn)
 				continue
 			}
