@@ -29,6 +29,7 @@ const NOT_GENERAL = [
   "settings.about.readiness.checks.idle.unknownFix",
   "settings.about.readiness.checks.pulled.unknownFix.other",
   "settings.about.readiness.checks.space.unknownFix",
+  "settings.about.readiness.checks.swarm.unknownFix",
   "settings.about.readiness.checks.verified.otherFix",
   "settings.about.update.download.why.other",
   "settings.about.update.reason.other",

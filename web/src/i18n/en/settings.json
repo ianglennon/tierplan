@@ -478,6 +478,7 @@
             "data_not_mounted": "The data directory {{dir}} isn't on a volume or a bind mount. A new container would start empty.",
             "data_tmpfs": "The data directory {{dir}} is in memory (tmpfs or ramfs). A new container would start empty.",
             "data_anonymous": "The data directory {{dir}} is on an anonymous volume, which is easy to lose.",
+            "data_not_local": "The data directory {{dir}} is on a network volume, such as NFS, or on another volume driver. A one-click update on a swarm needs it to stay on one node.",
             "other": "TierPlan found a reason it has no words for ({{code}})."
           }
         },
@@ -493,6 +494,7 @@
           "data_not_mounted": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "data_tmpfs": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "data_anonymous": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
+          "data_not_local": "Update by hand. For one click, take a backup and restore it into a service whose data is on a plain local volume or a bind mount.",
           "other": "See the upgrade guide."
         },
         "manual": {
@@ -779,6 +781,24 @@
               "other": "Choose Check again. If it keeps failing, see the server log."
             },
             "copyLabel": "the download command"
+          },
+          "swarm": {
+            "passed": "The swarm can carry out an update now.",
+            "failed": {
+              "no_quorum": "The swarm has no leader, so no service can be changed.",
+              "node_not_ready": "{{node}} isn't ready in the swarm.",
+              "node_not_active": "{{node}} is paused or drained.",
+              "update_running": "Swarm is still updating TierPlan's service.",
+              "other": "The swarm check failed."
+            },
+            "fix": {
+              "no_quorum": "Check that enough managers are running and can reach each other, then choose Check again.",
+              "node_not_ready": "Swarm wouldn't start the new TierPlan on it. Check it with {{command}} on a manager, then choose Check again.",
+              "node_not_active": "Swarm wouldn't start the new TierPlan on it. Make it active with {{command}} on a manager, then choose Check again.",
+              "update_running": "Wait for it to finish, then choose Check again. If it doesn't finish, run {{command}} on a manager."
+            },
+            "unknown": "TierPlan couldn't check the swarm.",
+            "unknownFix": "Choose Check again. If it keeps failing, see the server log."
           },
           "extra": {
             "failed": "Another check failed.",

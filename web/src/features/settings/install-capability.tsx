@@ -24,6 +24,7 @@ const CODES: readonly string[] = [
   "data_not_mounted",
   "data_tmpfs",
   "data_anonymous",
+  "data_not_local",
 ];
 // Why an install is unmanaged. One sentence says why one click is out, and each has its own advice.
 const UNMANAGED: readonly string[] = ["not_in_container", "no_socket", "container_unknown"];
