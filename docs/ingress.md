@@ -338,7 +338,7 @@ replaced, which costs every route about one to two seconds of failed requests at
 moved twice per switch (see [How fast it moves](#how-fast-it-moves)). On a standalone host the proxy container is made
 again. Switch at a quiet time.
 
-**On a swarm**, TierPlan does not change its own service: an update would stop the task that sent it, and your next
+**On a swarm**, TierPlan does not put its own service on the network: the change would restart the task that asked for it, and your next
 `docker stack deploy` would drop a network TierPlan had added. You add the network instead, **after** switching the route on,
 because TierPlan makes `tierplan-self` then, and a stack deploy that names an external network that does not exist fails. Until
 you do, the route reads `self_not_attached` and serves nothing. Add these lines to the stack file TierPlan was deployed from,
