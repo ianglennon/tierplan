@@ -28,7 +28,12 @@ func (s *serviceScene) deploys(image string) {
 	if err := json.Unmarshal(s.spec(), &spec); err != nil {
 		s.t.Fatal(err)
 	}
-	spec["TaskTemplate"].(map[string]any)["ContainerSpec"].(map[string]any)["Image"] = image
+	task, _ := spec["TaskTemplate"].(map[string]any)
+	cs, ok := task["ContainerSpec"].(map[string]any)
+	if !ok {
+		s.t.Fatal("the spec has no container spec")
+	}
+	cs["Image"] = image
 	raw, err := json.Marshal(spec)
 	if err != nil {
 		s.t.Fatal(err)

@@ -137,8 +137,7 @@ func TestServiceWayBackWriteRefusedForGood(t *testing.T) {
 // write that fails.
 func TestServiceWayBackReadGoesOnFailing(t *testing.T) {
 	var broken atomic.Bool
-	var s *serviceScene
-	s = newServiceScene(t, func(set serviceSetup) {
+	s := newServiceScene(t, func(set serviceSetup) {
 		exits(set)
 		set.cfg.FailRead = func(path string) string {
 			if broken.Load() && strings.HasPrefix(path, "/tasks") {
