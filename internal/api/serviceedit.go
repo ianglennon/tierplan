@@ -663,6 +663,20 @@ func kindsSentence(kinds []string) string {
 	return strings.Join(nouns[:len(nouns)-1], ", ") + " and " + nouns[len(nouns)-1]
 }
 
+// placeholderUnmatchedDetail is what a <hidden> with no value behind it at path is told. A volume driver option has its
+// own words: the service may well have the option, on a mount that was given another destination or volume driver.
+func placeholderUnmatchedDetail(path string, create bool) string {
+	if !strings.Contains(path, ".VolumeOptions.DriverConfig.Options[") {
+		return "A hidden value in the spec has nothing behind it: " + path + " isn't in the service. Type its value or remove it."
+	}
+	lead := "A hidden volume driver option has nothing behind it: " + path + ". "
+	if create {
+		return lead + "A new service has no value to keep, so type the option's value."
+	}
+	return lead + "A hidden value is kept only for a mount with the destination and volume driver it has on the service now. " +
+		"Put them back, or type the option's value."
+}
+
 // serviceEditProblem turns the error of a review or an apply into the code its audit row records and
 // the problem the SPA words. None of the sentences holds a value of the spec.
 func serviceEditProblem(ctx context.Context, d ServicesDeps, envID string, err error) (string, error) {
@@ -702,7 +716,7 @@ func serviceWriteProblem(ctx context.Context, d ServicesDeps, envID, failed stri
 			&huma.ErrorDetail{Location: ph.Path, Message: "reserved"})
 	case errors.As(err, &ph):
 		return problem(http.StatusUnprocessableEntity, problemPlaceholderNoMatch,
-			"A hidden value in the spec has nothing behind it: "+ph.Path+" isn't in the service. Type its value or remove it.",
+			placeholderUnmatchedDetail(ph.Path, failed == problemCreateFailed),
 			&huma.ErrorDetail{Location: ph.Path, Message: "unmatched"})
 	case errors.Is(err, swarmops.ErrNameImmutable):
 		return problem(http.StatusUnprocessableEntity, problemNameImmutable, "A service's name can't be changed. Create a new service instead.")

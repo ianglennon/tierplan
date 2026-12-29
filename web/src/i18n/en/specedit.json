@@ -244,6 +244,8 @@
       "mode_immutable": "A service's mode can't change.",
       "stack_label_reserved": "Labels starting with com.docker.stack. are reserved.",
       "placeholder_unmatched": "A hidden value in the spec has nothing behind it: {{path}} isn't in the service. Type its value or remove it.",
+      "driver_option": "The volume driver option {{option}} of the mount at {{target}} is hidden, and there's no value to keep for it. A hidden value is kept only while the mount has the destination and volume driver the service has now. Put them back, or type the value in the Spec tab.",
+      "driver_option_create": "The volume driver option {{option}} of the mount at {{target}} is hidden, and a new service has no value to keep. Type the value in the Spec tab.",
       "placeholder_reserved": "<hidden> is what TierPlan shows for a value it withholds, so it can't be a value. Type the real value or remove it.",
       "objects_missing": "The spec names objects that don't exist: {{list}}. Create them first, then review again.",
       "missingKinds": {

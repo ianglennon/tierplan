@@ -107,3 +107,30 @@ describe("editRefusalOf a service a stack owns", () => {
     );
   });
 });
+
+describe("editRefusalOf a hidden volume driver option", () => {
+  const unmatched = (location: string) =>
+    new ServiceActionError(422, "placeholder_unmatched", new Map(), undefined, [
+      { location, message: "unmatched" },
+    ]);
+  const path = "TaskTemplate.ContainerSpec.Mounts[/srv/data].VolumeOptions.DriverConfig.Options[o]";
+
+  it("says which mount has to keep its destination and driver", () => {
+    expect(editRefusalOf(t, unmatched(path), ctx).message).toBe(
+      "The volume driver option o of the mount at /srv/data is hidden, and there's no value to keep for it. A hidden value is kept only while the mount has the destination and volume driver the service has now. Put them back, or type the value in the Spec tab.",
+    );
+  });
+
+  it("asks a new service for the value", () => {
+    expect(editRefusalOf(t, unmatched(path), { ...ctx, action: "create" }).message).toBe(
+      "The volume driver option o of the mount at /srv/data is hidden, and a new service has no value to keep. Type the value in the Spec tab.",
+    );
+  });
+
+  it("keeps the general words for any other hidden value", () => {
+    const env = "TaskTemplate.ContainerSpec.Env[TOKEN]";
+    expect(editRefusalOf(t, unmatched(env), ctx).message).toBe(
+      `A hidden value in the spec has nothing behind it: ${env} isn't in the service. Type its value or remove it.`,
+    );
+  });
+});
