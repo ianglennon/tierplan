@@ -115,6 +115,9 @@ func TestEngineAwayAnywhere(t *testing.T) {
 						continue
 					}
 					seen[place] = true
+					if (len(seen)-1)%stride != 0 {
+						continue
+					}
 					for _, d := range []time.Duration{40 * time.Second, 6 * time.Minute, noReturn} {
 						t.Run(fmt.Sprintf("%03d %s for %s", i+1, place, d), func(t *testing.T) {
 							t.Parallel()

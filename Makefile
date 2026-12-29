@@ -131,6 +131,11 @@ test-go:
 	  { $(call TAGGED_SELFUPDATE_TEST,$${left}s); } || rc=1; \
 	fi; \
 	left=$$(( end - $$(date +%s) )); \
+	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the whole crash matrix of the update helper" >&2; rc=1; else \
+	  echo "test-go: the whole crash matrix of the update helper, without -race ($${left}s left of the $$TEST_BUDGET budget)"; \
+	  $(GOTESTSUM) --format pkgname --jsonfile $(CURDIR)/$(TEST_RESULTS)/go-helper-matrix.json -- ./internal/selfupdate/helper -count=1 -shuffle=on -timeout $${left}s || rc=1; \
+	fi; \
+	left=$$(( end - $$(date +%s) )); \
 	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the ingress no-new-privileges test" >&2; rc=1; else \
 	  echo "test-go: ingress no-new-privileges test, cgo off and without -race ($${left}s left of the $$TEST_BUDGET budget)"; \
 	  out=$$(cd ingress && CGO_ENABLED=0 go test ./internal/traefikproc -run '^TestSetNoNewPrivs$$' -count=1 -v -timeout $${left}s 2>&1) || { printf '%s\n' "$$out"; rc=1; }; \

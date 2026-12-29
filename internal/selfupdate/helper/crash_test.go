@@ -285,6 +285,9 @@ func dieEverywhere[S cuttable](t *testing.T, fresh func(*testing.T) S, meanwhile
 	t.Helper()
 	places := placesOf(t, fresh(t))
 	for i, place := range places {
+		if i%stride != 0 {
+			continue
+		}
 		t.Run(fmt.Sprintf("%03d %s", i+1, place), func(t *testing.T) {
 			t.Parallel()
 			c := fresh(t)
@@ -330,6 +333,9 @@ func TestCrashTwice(t *testing.T) {
 					continue
 				}
 				seen[place] = true
+				if (len(seen)-1)%stride != 0 {
+					continue
+				}
 				for _, j := range second {
 					t.Run(fmt.Sprintf("%03d %s then %d", i+1, place, j), func(t *testing.T) {
 						t.Parallel()
@@ -477,7 +483,7 @@ func TestCrashEndedByTheServer(t *testing.T) {
 				case "after db_restored":
 					moving, inMove = false, false
 				}
-				if inMove {
+				if inMove || i%stride != 0 {
 					continue
 				}
 				ways := []bool{false}

@@ -558,7 +558,7 @@ func TestCrashServiceTwice(t *testing.T) {
 					continue
 				}
 				seen[place] = true
-				if len(seen)%3 != 1 {
+				if len(seen)%(3*stride) != 1 {
 					continue
 				}
 				t.Run(fmt.Sprintf("%03d %s", i+1, place), func(t *testing.T) {
@@ -617,6 +617,9 @@ func TestCrashServiceWithEngineRestart(t *testing.T) {
 				}
 				places := placesOf(t, fresh(t))
 				for i, place := range places {
+					if i%stride != 0 {
+						continue
+					}
 					t.Run(fmt.Sprintf("%03d %s", i+1, place), func(t *testing.T) {
 						t.Parallel()
 						s := fresh(t)
@@ -663,6 +666,9 @@ func TestCrashServiceForeignChange(t *testing.T) {
 			places := placesOf(t, o.fresh(t))
 			for name, deploy := range deploys {
 				for i, place := range places {
+					if i%stride != 0 {
+						continue
+					}
 					for _, dies := range []bool{false, true} {
 						t.Run(fmt.Sprintf("%s at %03d %s, dies %v", name, i+1, place, dies), func(t *testing.T) {
 							t.Parallel()
@@ -722,7 +728,7 @@ func TestCrashServiceEndedByTheServer(t *testing.T) {
 				case "after db_restored":
 					moving, inMove = false, false
 				}
-				if inMove {
+				if inMove || i%stride != 0 {
 					continue
 				}
 				for _, dies := range []bool{false, true} {
