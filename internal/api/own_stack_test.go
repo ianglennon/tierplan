@@ -399,12 +399,12 @@ func TestOwnStackUpdateRefused(t *testing.T) {
 			return s
 		}
 		f, e := updateEnvOf(t, heads, nil, stackOf("tp_web", "tp"), stackOf("other_web", "other"))
-		operator := f.caller(t, e, "operator-1", "operator")
 		if rec := f.checkNow(t, e); rec.code != http.StatusOK {
 			t.Fatalf("check now: %d %s", rec.code, rec.body)
 		}
 		f.runsAs(t, selfid.Identity{ServiceID: "svc-tp_web", ServiceName: "tp_web", StackNamespace: "tp"})
-		operator = f.caller(t, e, "operator-2", "operator")
+		// A caller is made after runsAs, which builds the router again.
+		operator := f.caller(t, e, "operator-1", "operator")
 
 		rec := operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "tp", nil))
 		ownRefusal(t, "update of the own, unmanaged stack", rec.Code, rec.Body.Bytes())
