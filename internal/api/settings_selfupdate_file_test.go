@@ -57,6 +57,7 @@ type fileInstall struct {
 // swarm-worker.json was recorded on.
 func recordedInstall(t *testing.T, name string) *fileInstall {
 	t.Helper()
+	//nolint:gosec // G304: a recorded install of this repository, named by the test
 	b, err := os.ReadFile(filepath.Join("..", "selfupdate", "testdata", name))
 	if err != nil {
 		t.Fatal(err)
