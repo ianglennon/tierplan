@@ -225,14 +225,29 @@ func TestMigrateRefusesDowngrade(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// An older binary (migrations up to 36) meets the schema at version 37.
-	_, err = store.Migrate(ctx, s, store.MigrateOptions{AppVersion: "v1", DataDir: dir, Migrations: plus(t, 0)})
-	if !errors.Is(err, store.ErrDowngrade) {
-		t.Fatalf("error = %v, want ErrDowngrade", err)
-	}
-	for _, want := range []string{"version 37", "version 36", up.SnapshotPath} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q does not contain %q", err, want)
+	// An older binary (migrations up to 36) meets the schema at version 37. A compose or stack file that was not
+	// corrected after an update is how that comes about, so the message says so and where the guide is (D-34).
+	const sentence = "If you start TierPlan from a compose or stack file, that file probably names an older version"
+	for name, tc := range map[string]struct{ source, end string }{
+		"with the source address": {
+			"https://example.org/tierplan",
+			sentence + ". See https://example.org/tierplan/blob/main/docs/upgrade.md#when-your-file-names-an-older-version",
+		},
+		"without it": {"", sentence},
+	} {
+		_, err = store.Migrate(ctx, s, store.MigrateOptions{
+			AppVersion: "v1", DataDir: dir, Migrations: plus(t, 0), SourceURL: tc.source,
+		})
+		if !errors.Is(err, store.ErrDowngrade) {
+			t.Fatalf("%s: error = %v, want ErrDowngrade", name, err)
+		}
+		for _, want := range []string{"version 37", "version 36", up.SnapshotPath} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: error %q does not contain %q", name, err, want)
+			}
+		}
+		if end := "restore the newest backup: " + up.SnapshotPath + ". " + tc.end; !strings.HasSuffix(err.Error(), end) {
+			t.Errorf("%s: error %q does not end with %q", name, err, end)
 		}
 	}
 	if got, _ := s.Q.GetMeta(ctx, "app_version"); got != "v2" {

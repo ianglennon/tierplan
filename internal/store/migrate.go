@@ -71,6 +71,9 @@ type MigrateOptions struct {
 	FreeBytes func(path string) (uint64, error)
 	// Now supplies the snapshot timestamp.
 	Now func() time.Time
+	// SourceURL is the address of TierPlan's source (buildinfo.Info.SourceURL), where the refusal of a newer database
+	// points to the guide. Empty means no link.
+	SourceURL string
 }
 
 // MigrateResult describes what Migrate did.
