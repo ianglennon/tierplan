@@ -3,6 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
@@ -14,7 +15,10 @@ import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { JobsIndicator } from "@/features/jobs/jobs-indicator";
 import { DeployConsole } from "@/features/stack-deploy/deploy-console";
 import { AutoDeployPausedAlert } from "@/features/stack-git/auto-deploy-paused-alert";
+import { GitStrip } from "@/features/stack-git/git-strip";
 import { GitTab } from "@/features/stack-git/git-tab";
+import { SyncErrorBadge } from "@/features/stack-git/sync-badges";
+import { SyncErrorAlert } from "@/features/stack-git/sync-error-alert";
 import { RevisionTable } from "@/features/stack-history/revision-table";
 import { LastDeployedCell } from "@/features/stacks/stack-columns";
 import "@/i18n";
@@ -59,6 +63,9 @@ function makeGit(over: Partial<StackGit> = {}): StackGit {
   };
 }
 
+// Whether the stack is the one TierPlan runs in.
+let own: boolean;
+
 function makeStack(git: StackGit): StackDetail {
   return {
     id: "s1",
@@ -75,6 +82,7 @@ function makeStack(git: StackGit): StackDetail {
     createdAt: "2026-10-19T10:00:00Z",
     stopped: false,
     git,
+    ...(own ? { own: true } : {}),
   } as StackDetail;
 }
 
@@ -96,6 +104,7 @@ let environmentsFail: boolean;
 
 beforeEach(() => {
   git = makeGit();
+  own = false;
   role = "operator";
   instanceAdmin = false;
   puts = [];
@@ -684,5 +693,127 @@ describe("the stack lists", () => {
   it("keeps the commit and the person for a deploy somebody pressed", async () => {
     mountCell(stackOf({ lastDeployedBy: "ada" }));
     expect(await screen.findByText("0123456 · by ada")).toBeTruthy();
+  });
+});
+
+describe("the git cards of the stack TierPlan runs in", () => {
+  const NOTE = "TierPlan runs in this project, so automatic deploys and webhooks don't run for it.";
+  const REASON = "TierPlan runs in this project. Update it in Settings > About.";
+
+  const webhookCard = () => screen.findByRole("region", { name: "Webhook" });
+
+  it("says on both cards that nothing deploys by itself", async () => {
+    own = true;
+    mountTab();
+    expect(await within(await card()).findByText(NOTE)).toBeTruthy();
+    expect(await within(await webhookCard()).findByText(NOTE)).toBeTruthy();
+  });
+
+  it("says nothing of the kind for any other stack", async () => {
+    mountTab();
+    await autoSwitch(await card());
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("keeps auto-deploy from being turned on, with why", async () => {
+    own = true;
+    mountTab();
+    const c = await card();
+    await within(c).findByText(NOTE);
+    const sw = within(c).getByRole("switch", { name: "Deploy changes automatically" });
+    await waitFor(() => expect(sw.getAttribute("aria-disabled")).toBe("true"));
+    toasts.info.mockReset();
+    fireEvent.click(sw);
+    expect(toasts.info).toHaveBeenCalledWith(REASON);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(puts).toEqual([]);
+  });
+
+  it("lets auto-deploy that is on be turned off", async () => {
+    own = true;
+    git = makeGit({ autoDeploy: true });
+    mountTab();
+    const c = await card();
+    await within(c).findByText(NOTE);
+    const sw = await autoSwitch(c);
+    expect(sw.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(sw);
+    await waitFor(() => expect(puts).toEqual([{ enabled: false }]));
+  });
+
+  it("keeps Resume… off", async () => {
+    own = true;
+    git = makeGit({ autoDeploy: true, autoDeployPaused: true, autoDeployPausedReason: "owner" });
+    mountTab();
+    const c = await card();
+    await within(c).findByText(NOTE);
+    const resume = await within(c).findByRole("button", { name: "Resume…" });
+    await waitFor(() => expect(resume.getAttribute("aria-disabled")).toBe("true"));
+    fireEvent.click(resume);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("keeps Turn on auto-deploy… off in the alert after a roll back", async () => {
+    own = true;
+    git = makeGit({
+      autoDeploy: false,
+      autoDeployPaused: true,
+      autoDeployPausedReason: "rollback",
+      status: "behind",
+      behind: 1,
+    });
+    mountAlert(makeStack(git));
+    const turnOn = await screen.findByRole("button", { name: "Turn on auto-deploy…" });
+    await waitFor(() => expect(turnOn.getAttribute("aria-disabled")).toBe("true"));
+    toasts.info.mockReset();
+    fireEvent.click(turnOn);
+    expect(toasts.info).toHaveBeenCalledWith(REASON);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+});
+
+describe("a held back automatic deploy of the stack TierPlan runs in", () => {
+  const NOTE = "TierPlan runs in this project, so automatic deploys and webhooks don't run for it.";
+  const blocked = () =>
+    makeGit({
+      status: "error",
+      reasonCode: "auto_deploy_blocked",
+      reasonDetail: "This is the Compose project TierPlan itself runs in.",
+    });
+
+  const mountNode = (node: ReactNode) =>
+    render(
+      <QueryClientProvider client={client}>
+        <TestRouter>
+          <TooltipProvider>{node}</TooltipProvider>
+        </TestRouter>
+      </QueryClientProvider>,
+    );
+
+  it("reads as the note in the sync error alert", () => {
+    own = true;
+    mountNode(<SyncErrorAlert stack={makeStack(blocked())} />);
+    const alert = document.querySelector("[data-slot=sync-error-alert]") as HTMLElement;
+    expect(alert.textContent).toContain(NOTE);
+    expect(alert.textContent).not.toContain("is waiting");
+  });
+
+  it("reads as the note in the git strip and in the list's badge", () => {
+    own = true;
+    mountNode(
+      <>
+        <GitStrip stack={makeStack(blocked())} />
+        <SyncErrorBadge git={blocked()} stack={makeStack(blocked())} />
+      </>,
+    );
+    expect(screen.getAllByText(NOTE)).toHaveLength(2);
+    expect(screen.queryByText(/is waiting/)).toBeNull();
+  });
+
+  it("keeps the reason of any other stack", () => {
+    mountNode(<SyncErrorAlert stack={makeStack(blocked())} />);
+    const alert = document.querySelector("[data-slot=sync-error-alert]") as HTMLElement;
+    expect(alert.textContent).toContain("is waiting");
+    expect(alert.textContent).not.toContain(NOTE);
   });
 });

@@ -17,6 +17,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import { DeployRequestError, type StackDetail } from "@/api/stacks";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { RollbackAction } from "@/features/stack-deploy/deploy-result";
+import { RestoreAction } from "@/features/stack-drift/restore-action";
+import { HistoryPage } from "@/features/stack-history/history-page";
 import { refusalKey } from "@/features/stacks/follow-operation";
 import { GlobalStackList } from "@/features/stacks/global-stack-list";
 import { ownStackNeeds, ownStackWords } from "@/features/stacks/own-stack";
@@ -83,6 +86,23 @@ function stack(over: Partial<StackDetail> = {}): StackDetail {
   } as StackDetail;
 }
 
+const revision = (seq: number, over: Record<string, unknown> = {}) => ({
+  seq,
+  origin: "deploy",
+  restoredFrom: 0,
+  outcome: "good",
+  createdBy: "ada",
+  createdAt: "2026-10-20T10:00:00Z",
+  failedService: "",
+  code: "",
+  reason: "",
+  deployed: false,
+  images: [],
+  pinned: 0,
+  adoptedFrom: "",
+  ...over,
+});
+
 const refusal409 = () =>
   Response.json(
     { type: "own_stack", title: "Conflict", status: 409, detail: "the server's sentence" },
@@ -134,6 +154,13 @@ beforeEach(() => {
           externals: [],
           notReporting: [],
           hasDraft: false,
+        });
+      }
+      if (path === `/api/env/${ENV}/stacks/s1/revisions`) {
+        return Response.json({
+          items: [revision(2, { deployed: true }), revision(1)],
+          capped: false,
+          kept: 20,
         });
       }
       const counts = { degraded: 0, stopped: 0, draft: 0, deployFailed: 0, drifted: 0 };
@@ -430,5 +457,43 @@ describe("the confirm of an update the server does not offer", () => {
         "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About.",
       ),
     ).toBeTruthy();
+  });
+});
+
+describe("the history and drift of TierPlan's own stack", () => {
+  it.each<Role>(["viewer", "operator", "admin"])(
+    "keeps the roll back off for %s, in the card and the row menu",
+    async (who) => {
+      role = who;
+      mount(<HistoryPage envId={ENV} stackId="s1" rev={1} />);
+
+      const button = await screen.findByRole("button", { name: "Roll back to revision #1" });
+      await waitFor(() => expectOff(button));
+      await openMenu("Actions for revision #1");
+      expectOff(await screen.findByRole("menuitem", { name: "Roll back to revision #1…" }));
+      expect(screen.queryByRole("link", { name: /Roll back to revision/ })).toBeNull();
+    },
+  );
+
+  it("keeps Redeploy to restore off", async () => {
+    mount(<RestoreAction envId={ENV} stackId="s1" drifted variant="default" />);
+    const button = await screen.findByRole("button", { name: "Redeploy to restore" });
+    await waitFor(() => expectOff(button));
+  });
+
+  it("keeps the roll back after a failed deploy off", async () => {
+    mount(<RollbackAction envId={ENV} stackId="s1" retry={false} revision={1} />);
+    const button = await screen.findByRole("button", { name: "Roll back to previous version" });
+    await waitFor(() => expectOff(button));
+    expect(posts).toEqual([]);
+  });
+
+  it("words a roll back the server refused all the same", async () => {
+    detail = stack({ own: undefined }) as unknown as Record<string, unknown>;
+    mount(<RollbackAction envId={ENV} stackId="s1" retry={false} revision={1} />);
+    const button = await screen.findByRole("button", { name: "Roll back to previous version" });
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(button);
+    await waitFor(() => expect(toasts.error).toHaveBeenCalledWith(REFUSED));
   });
 });

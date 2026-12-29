@@ -102,6 +102,9 @@ const refused = () =>
 const problem = (status: number, type: string) =>
   Response.json({ type, title: "x", status, detail: "d" }, { status });
 
+// Whether the stack reviewed is the one TierPlan runs in.
+let own: boolean;
+
 beforeEach(() => {
   sent = [];
   lock = undefined;
@@ -111,6 +114,7 @@ beforeEach(() => {
   rollback = () => Response.json({ jobId: "j9", revision: 4 }, { status: 202 });
   draftSaved = false;
   target = "swarm";
+  own = false;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
   vi.stubGlobal(
@@ -149,6 +153,7 @@ beforeEach(() => {
           stopped: false,
           ...(draftSaved ? { draftSavedAt: "2026-10-19T12:00:00Z", draftSavedBy: "ada" } : {}),
           ...(lock ? { lock } : {}),
+          ...(own ? { own: true } : {}),
         });
       }
       if (path === `/api/env/${ENV}/stacks/${STACK}/review`) return review();
@@ -2114,4 +2119,67 @@ describe("the stored verdict would block", () => {
       expect(screen.queryByRole("button", { name: "Deploy anyway…" })).toBeNull();
     },
   );
+});
+
+describe("the review of the stack TierPlan runs in", () => {
+  const REASON = "TierPlan runs in this stack. Update it in Settings > About.";
+
+  it("draws the comparison and holds Deploy stack back with why", async () => {
+    own = true;
+    mount();
+    expect(await screen.findByRole("tab", { name: "Changes" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Review web" })).toBeTruthy();
+    await waitFor(() => expect(deployButton().getAttribute("aria-disabled")).toBe("true"));
+    const described = deployButton().getAttribute("aria-describedby") ?? "";
+    expect(described).not.toBe("");
+    expect(screen.getAllByText(REASON).length).toBeGreaterThan(0);
+    fireEvent.click(deployButton());
+    expect(posts("/deploys")).toEqual([]);
+  });
+
+  it("says project for a compose project", async () => {
+    own = true;
+    target = "standalone";
+    mount();
+    expect(
+      (await screen.findAllByText("TierPlan runs in this project. Update it in Settings > About."))
+        .length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("words a deploy the server refused all the same", async () => {
+    deploy = () => problem(409, "own_stack");
+    mount();
+    await screen.findByRole("tab", { name: "Changes" });
+    await waitFor(() => expect(deployButton().getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(deployButton());
+    expect(
+      await screen.findByText(
+        "TierPlan runs in this stack, so it isn't changed from here. Nothing was changed.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("holds Roll back stack back the same way", async () => {
+    own = true;
+    mount({ mode: "rollback", revision: 2 });
+    const button = await screen.findByRole("button", { name: "Roll back stack" });
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
+    expect(screen.getAllByText(REASON).length).toBeGreaterThan(0);
+    fireEvent.click(button);
+    expect(posts("/rollback")).toEqual([]);
+  });
+
+  it("words a roll back the server refused all the same", async () => {
+    rollback = () => problem(409, "own_stack");
+    mount({ mode: "rollback", revision: 2 });
+    const button = await screen.findByRole("button", { name: "Roll back stack" });
+    await waitFor(() => expect(button.getAttribute("aria-disabled")).toBeNull());
+    fireEvent.click(button);
+    expect(
+      await screen.findByText(
+        "TierPlan runs in this stack, so it isn't changed from here. Nothing was changed.",
+      ),
+    ).toBeTruthy();
+  });
 });
