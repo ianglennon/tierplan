@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
@@ -23,8 +24,9 @@ import (
 // RebuildOptions say how a live rebuild is made.
 type RebuildOptions struct {
 	// Reveal is whether the caller may read the values the engine holds for the stack: an environment value, a
-	// command, a health check command, a log option (secrets.reveal). Without it the specs are masked before the
-	// file is made, so nothing the caller may not read is ever in it (D-47).
+	// command, a health check command, a log option, a volume driver option (secrets.reveal). Without it none of
+	// them is in the file (D-47): the specs are masked before the file is made, and the driver options of a
+	// standalone project's volumes before the file that is answered is written.
 	Reveal bool
 	// Base, when set, is the definition the stack already has, which the rebuild is made on top of (D-54): the
 	// stack's own secrets and configs stay files, an image keeps the text it was written with, and a value that
@@ -62,11 +64,14 @@ var ErrRebuildTarget = errors.New("stackops: rebuilding a stack for this target 
 // namespace, every network, and the names of the secrets and configs): the content of a secret or a config is
 // never read (D-13). A standalone project is rebuilt from its containers and images, read from the host, and
 // from its networks and volumes. Whatever the target, a caller without secrets.reveal gets <hidden> where the
-// engine holds an environment value, a command, a health check command or a log option, because the specs and
-// the inspect documents are masked before the file is made (D-47).
+// engine holds an environment value, a command, a health check command, a log option or a volume driver option
+// (D-47). The specs and the inspect documents are masked before the file is made. The volumes of a standalone
+// project are first rendered as they are, since which rendering the engine's config hash matches is decided on the
+// real options, and the file is then written again with the values hidden.
 //
 // The rebuilt file has to pass stacks.Check, the check every stack passes before it is deployed; one that does not
-// is a *RebuildError naming the first problem.
+// is a *RebuildError naming the first problem. A file made for a caller without secrets.reveal is not held to the
+// one rule it breaks on purpose, that no volume driver option is <hidden>: the check keeps it from being deployed.
 func (d Deps) RebuildLive(ctx context.Context, envID string, st Stack, o RebuildOptions) (rebuild.Result, error) {
 	switch st.Target {
 	case stacks.TargetSwarm:
@@ -78,13 +83,14 @@ func (d Deps) RebuildLive(ctx context.Context, envID string, st Stack, o Rebuild
 }
 
 // checkRebuilt is the check every stack passes, held against a rebuilt file: the first error is the rebuild's.
-func checkRebuilt(ctx context.Context, st Stack, res rebuild.Result, beside stacks.WorkingCopy) error {
+// Without reveal the file shows <hidden> for a volume driver option, which is no error of the rebuild.
+func checkRebuilt(ctx context.Context, st Stack, res rebuild.Result, beside stacks.WorkingCopy, reveal bool) error {
 	// ingress: unattached, rebuild is never attached (D-20)
 	check := stacks.Check(ctx, stacks.CheckInput{
 		Name: st.Name, Target: st.Target, Copy: composeBeside(beside, res.YAML),
 	})
 	for _, p := range check.Problems {
-		if p.Severity == stacks.SeverityError {
+		if p.Severity == stacks.SeverityError && (reveal || p.Code != stacks.CodeHiddenValue) {
 			return &RebuildError{Reason: p.Message}
 		}
 	}
@@ -144,7 +150,7 @@ func (d Deps) rebuildSwarm(ctx context.Context, envID string, st Stack, o Rebuil
 	if err != nil {
 		return rebuild.Result{}, &RebuildError{Reason: err.Error()}
 	}
-	if err := checkRebuilt(ctx, st, res, o.Beside); err != nil {
+	if err := checkRebuilt(ctx, st, res, o.Beside, o.Reveal); err != nil {
 		return rebuild.Result{}, err
 	}
 	res.Fingerprint = swarmFingerprint(owned)
@@ -227,11 +233,21 @@ func (d Deps) rebuildStandalone(ctx context.Context, envID string, st Stack, o R
 		return rebuild.Result{}, &RebuildError{Reason: "no container of " + st.Name + " is on the host"}
 	}
 	in.Base = o.Base
-	res, err := d.rebuildMatchingHashes(ctx, st, in, o.Beside)
+	res, err := d.rebuildMatchingHashes(ctx, st, &in, o.Beside)
 	if err != nil {
+		var bad *RebuildError
+		if !o.Reveal && errors.As(err, &bad) {
+			bad.Reason = withoutOptionValues(bad.Reason, in.Volumes)
+		}
 		return rebuild.Result{}, err
 	}
-	if err := checkRebuilt(ctx, st, res, o.Beside); err != nil {
+	// The same renderings, with the driver options' values hidden.
+	if !o.Reveal && hideVolumeOptions(in.Volumes) {
+		if res, err = rebuild.Standalone(in); err != nil {
+			return rebuild.Result{}, &RebuildError{Reason: err.Error()}
+		}
+	}
+	if err := checkRebuilt(ctx, st, res, o.Beside, o.Reveal); err != nil {
 		return rebuild.Result{}, err
 	}
 	res.Fingerprint = fingerprint
@@ -246,9 +262,10 @@ func (d Deps) rebuildStandalone(ctx context.Context, envID string, st Stack, o R
 // deploy loads and prepares it, and the SDK's own hash of the object is compared with the label; the first
 // rendering that is equal is kept. When none is, the object is written external, with a note, and the SDK never
 // touches it. An object with no label is left alone by the SDK whatever it is declared as, and keeps the first.
-func (d Deps) rebuildMatchingHashes(ctx context.Context, st Stack, in rebuild.StandaloneInput, beside stacks.WorkingCopy) (rebuild.Result, error) {
+// The renderings kept are left in in.Choice.
+func (d Deps) rebuildMatchingHashes(ctx context.Context, st Stack, in *rebuild.StandaloneInput, beside stacks.WorkingCopy) (rebuild.Result, error) {
 	in.Choice = map[string]int{}
-	res, err := rebuild.Standalone(in)
+	res, err := rebuild.Standalone(*in)
 	if err != nil {
 		return rebuild.Result{}, &RebuildError{Reason: err.Error()}
 	}
@@ -257,7 +274,7 @@ func (d Deps) rebuildMatchingHashes(ctx context.Context, st Stack, in rebuild.St
 		if o.Treatment != rebuild.TreatmentOwned || (o.Kind != rebuild.KindNetwork && o.Kind != rebuild.KindVolume) {
 			continue
 		}
-		label := hashLabel(in, o)
+		label := hashLabel(*in, o)
 		if label == "" {
 			continue
 		}
@@ -265,7 +282,7 @@ func (d Deps) rebuildMatchingHashes(ctx context.Context, st Stack, in rebuild.St
 		matched := -1
 		for i := range res.Variants[pick] {
 			in.Choice[pick] = i
-			trial, err := rebuild.Standalone(in)
+			trial, err := rebuild.Standalone(*in)
 			if err != nil {
 				return rebuild.Result{}, &RebuildError{Reason: err.Error()}
 			}
@@ -284,11 +301,47 @@ func (d Deps) rebuildMatchingHashes(ctx context.Context, st Stack, in rebuild.St
 	if !changed {
 		return res, nil
 	}
-	res, err = rebuild.Standalone(in)
+	res, err = rebuild.Standalone(*in)
 	if err != nil {
 		return rebuild.Result{}, &RebuildError{Reason: err.Error()}
 	}
 	return res, nil
+}
+
+// hideVolumeOptions replaces every value of the volumes' driver options by redact.Placeholder, keeping the names, and
+// reports whether there was one.
+func hideVolumeOptions(volumes []rebuild.VolumeInfo) (hid bool) {
+	for i, v := range volumes {
+		if len(v.Options) == 0 {
+			continue
+		}
+		options := make(map[string]string, len(v.Options))
+		for name := range v.Options {
+			options[name] = redact.Placeholder
+		}
+		volumes[i].Options, hid = options, true
+	}
+	return hid
+}
+
+// withoutOptionValues is text with every value of the volumes' driver options replaced by redact.Placeholder: what a
+// refused rebuild says may quote what it was given. A value shorter than four characters cannot be told from the words
+// around it.
+func withoutOptionValues(text string, volumes []rebuild.VolumeInfo) string {
+	var values []string
+	for _, v := range volumes {
+		for _, value := range v.Options {
+			if len(value) >= 4 {
+				values = append(values, value)
+			}
+		}
+	}
+	// Longest first, so a value that holds another is replaced whole.
+	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
+	for _, value := range values {
+		text = strings.ReplaceAll(text, value, redact.Placeholder)
+	}
+	return text
 }
 
 // hashLabel is the config hash the host holds for an owned network or volume: empty for an object made by a Compose
