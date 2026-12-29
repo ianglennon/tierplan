@@ -12,8 +12,13 @@
 #                    as before, and no change was accepted while it ran.
 #   rolled back      a release that dies after its migration: the version and the data from just
 #                    before are back. A service had no replica while its database was put back.
+#   file corrected   compose and the stack. About and the bell say that the file names an older
+#                    version. The line About proposes is put into the file, its commands are run as
+#                    they are written, and the warning is gone.
+#   back by hand     all but docker run. The helper is taken away in the middle of an update that
+#                    fails, and the way back of docs/upgrade.md is run from the page, block by block.
 #
-# The compose and stack files have the same hash before and after every update.
+# The compose and stack files have the same hash before and after every update and every way back.
 #
 # The images are builds of this tree with the tag selfupdatetest. On the first manager, and only
 # there, a registry answers as ghcr.io: a certificate authority of its own under certs.d, the name
@@ -715,6 +720,30 @@ no_value_in_the_exchange_folder() {
   ! printf '%s\n' "${VALUE}" | eng_in sh -c 'grep -rlF -f - "$1"' sh "${FOLDER}" | grep -q .
 }
 
+# viewer_sees_nothing signs a user without any role in: the bell is refused to them, or has no entry
+# of the file.
+viewer_sees_nothing() {
+  local body
+  cp "${WORK}/jar" "${WORK}/jar.admin"
+  local admin_csrf="${CSRF}" ok=1
+  rm -f "${WORK}/jar"
+  CSRF=""
+  body="$(P="${VIEWER_PW}" jq -cn '{username: "viewer", password: env.P}')"
+  api POST /api/auth/login "${body}"
+  if [ "${CODE}" = 200 ]; then
+    CSRF="$(answer .csrfToken)"
+    api GET /api/warnings
+    if [ "${CODE}" = 403 ] || { [ "${CODE}" = 200 ] && jq -e 'all(.items[]; .id != "file_outdated")' "${WORK}/api.out" >/dev/null; }; then
+      ok=0
+      echo "NOTE: ${SCENARIO}: the bell answers a user without any role with ${CODE}"
+    fi
+  fi
+  [ "${ok}" = 0 ] || echo "  status ${CODE}, $(answer '[.items[]? | .id] | tojson' | cut -c1-300)"
+  mv "${WORK}/jar.admin" "${WORK}/jar"
+  CSRF="${admin_csrf}"
+  return "${ok}"
+}
+
 witnesses() {
   check "the admin's session from before is still signed in" still_signed_in
   check "the admin signs in again" sign_in
@@ -829,6 +858,10 @@ part_updated() {
   check "the snapshot file is there" the_snapshot_is_there "${OLD_VERSION}"
   check "the bell says updated" bell_says updated
   check "a change is accepted" changes_work_again "${SHAPE}-updated"
+  if ! has_file; then
+    check "the install answer names no file" install_names_no_file
+    check "the bell has no entry of a file" bell_has_no_file
+  fi
 }
 
 part_rolled_back() {
@@ -858,6 +891,491 @@ part_rolled_back() {
   check "the database has nothing of the failed version's migration" the_data_is_the_old_one
   check "the bell warns of the rollback" bell_says rolled_back
   check "a change is accepted" changes_work_again "${SHAPE}-rolled"
+}
+
+# ---- the file that names an older version ----
+
+install_answer() {
+  api GET /api/settings/install
+  [ "${CODE}" = 200 ] && cp "${WORK}/api.out" "${WORK}/install.json"
+}
+
+# file_says STATE NAMED: the install answer's fileImage.
+file_says() {
+  install_answer || return 1
+  jq -e --arg s "$1" --arg n "$2" --arg k "$([ "${SHAPE}" = compose ] && echo compose || echo stack)" \
+    '.fileImage.kind == $k and .fileImage.state == $s and .fileImage.named == $n' "${WORK}/install.json" >/dev/null && return 0
+  echo "  status ${CODE}, fileImage $(jq -c '.fileImage' "${WORK}/install.json" | cut -c1-400)"
+  return 1
+}
+
+install_names_no_file() { install_answer && jq -e '.fileImage == null' "${WORK}/install.json" >/dev/null; }
+
+# The install answer is read first: the bell is answered from what was last read.
+bell_has_no_file() {
+  install_answer || return 1
+  api GET /api/warnings
+  [ "${CODE}" = 200 ] && jq -e 'all(.items[]; .id != "file_outdated")' "${WORK}/api.out" >/dev/null && return 0
+  echo "  status ${CODE}, $(answer '[.items[] | {id, file}] | tojson' | cut -c1-300)"
+  return 1
+}
+
+bell_warns_of_the_file() {
+  api GET /api/warnings
+  [ "${CODE}" = 200 ] && jq -e --arg n "${OLD_VERSION#v}" --arg k "$([ "${SHAPE}" = compose ] && echo compose || echo stack)" \
+    '[.items[] | select(.id == "file_outdated") | .file | select(.kind == $k and .state == "older" and .named == $n)] | length == 1' \
+    "${WORK}/api.out" >/dev/null && return 0
+  echo "  status ${CODE}, $(answer '[.items[] | {id, file}] | tojson' | cut -c1-300)"
+  return 1
+}
+
+# older_says_it_is_the_file starts the older image by hand on a copy of the data that a newer TierPlan
+# has migrated, and reads its log. The builds of this run have one schema, so the copy is given one
+# version more.
+older_says_it_is_the_file() {
+  local volume="${PREFIX}older-data" name="${PREFIX}older" mount rc=1 _
+  ndocker "${M1}" volume create --label "${LABEL}" "${volume}" >/dev/null || return 1
+  ndocker "${M1}" run --rm --label "${LABEL}" -v "${VOLUME}:/from:ro" -v "${volume}:/to" "${ALPINE_IMAGE}" \
+    sh -c 'cp -a /from/. /to/ && rm -rf /to/selfupdate /to/backups /to/tierplan.db-shm' || return 1
+  mount="$(edocker volume inspect -f '{{.Mountpoint}}' "${volume}")" || return 1
+  rm -rf "${WORK}/older"
+  mkdir "${WORK}/older"
+  eng cat "${mount}/tierplan.db" >"${WORK}/older/tierplan.db" || return 1
+  if eng test -s "${mount}/tierplan.db-wal"; then
+    eng cat "${mount}/tierplan.db-wal" >"${WORK}/older/tierplan.db-wal" || return 1
+  fi
+  python3 -I -c '
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("PRAGMA journal_mode=DELETE")
+db.execute("INSERT INTO goose_db_version (version_id, is_applied) VALUES (?, 1)", (int(sys.argv[2]),))
+db.commit()
+db.close()
+' "${WORK}/older/tierplan.db" "${FAULT_SCHEMA}" || return 1
+  # Written into the file that is there, which keeps its owner.
+  eng_in sh -c 'cat >"$1/tierplan.db" && rm -f "$1/tierplan.db-wal"' sh "${mount}" <"${WORK}/older/tierplan.db" || return 1
+  ndocker "${M1}" run -d --name "${name}" --label "${LABEL}" -v "${volume}:/data" \
+    "${REPOSITORY}@${DIGEST[${OLD_VERSION#v}]}" >/dev/null || return 1
+  for _ in $(seq 1 90); do
+    [ "$(ndocker "${M1}" inspect -f '{{.State.Running}}' "${name}")" = false ] && break
+    sleep 1
+  done
+  ndocker "${M1}" logs "${name}" >"${WORK}/older.log" 2>&1 || true
+  if grep -qF 'the database schema is newer than this TierPlan version' "${WORK}/older.log" \
+    && grep -qF 'that file probably names an older version' "${WORK}/older.log" \
+    && grep -qF 'docs/upgrade.md#when-your-file-names-an-older-version' "${WORK}/older.log"; then
+    rc=0
+  else
+    echo "  the older image's log ends: $(tail -n 2 "${WORK}/older.log" | redact | cut -c1-300 | tr '\n' ' ')"
+  fi
+  ndocker "${M1}" rm -f "${name}" >/dev/null || rc=1
+  ndocker "${M1}" volume rm "${volume}" >/dev/null || rc=1
+  return "${rc}"
+}
+
+# write_image_line LINE puts LINE where the image line of TierPlan's service is in the file.
+write_image_line() {
+  local file="${COMPOSE_FILE}"
+  [ "${SHAPE}" = compose ] || file="${STACK_FILE_ON_NODE}"
+  # shellcheck disable=SC2016
+  eng sh -c 'sed "s|^\( *\)image: ghcr\.io/ianglennon/tierplan[:@].*\$|\1$2|" "$1" >"$1.new" && cat "$1.new" >"$1" && rm "$1.new" && grep -qF -- "$2" "$1"' \
+    sh "${file}" "$1"
+}
+
+# run_the_steps runs the commands of the install answer that was kept, as they are written. STACK_FILE
+# stands for the path of the file, as the page says.
+run_the_steps() {
+  local n i command kind
+  n="$(jq '.fileImage.steps | length' "${WORK}/answer.json")"
+  [ "${n}" -gt 0 ] || { echo "  the answer has no command"; return 1; }
+  for ((i = 0; i < n; i++)); do
+    kind="$(jq -r ".fileImage.steps[${i}].kind" "${WORK}/answer.json")"
+    command="$(jq -r ".fileImage.steps[${i}].command" "${WORK}/answer.json")"
+    command="${command//STACK_FILE/${STACK_FILE_ON_NODE}}"
+    echo "NOTE: ${SCENARIO}: ${kind}: ${command}"
+    printf '%s\n' "${command}" | eng_in sh >"${WORK}/step.log" 2>&1 \
+      || { echo "  ${kind} failed: $(tail -n 3 "${WORK}/step.log" | cut -c1-300 | tr '\n' ' ')"; return 1; }
+  done
+}
+
+# server_id is what changes when TierPlan is started anew: the container and when it started.
+server_id() { inspect "$(server_name)" | jq -r '"\(.Id) \(.State.StartedAt)"'; }
+
+# starts_since TIME counts the containers of TierPlan's service that were started since TIME.
+starts_since() {
+  local filter="label=com.docker.compose.service=tierplan"
+  ! is_service || filter="label=com.docker.swarm.service.name=${SERVICE}"
+  sleep 1
+  edocker events --since "$1" --until "$(eng date +%s)" --filter type=container --filter event=start --filter "${filter}" --format '{{.Actor.ID}}' | grep -c . || true
+}
+
+# runs_reference REFERENCE waits for TierPlan's container to be made from REFERENCE, which swarm may
+# have added a digest to, and to answer.
+runs_reference() {
+  local _ is=""
+  for _ in $(seq 1 180); do
+    NAME="$(server_name)"
+    if [ -n "${NAME}" ]; then
+      is="$(inspect "${NAME}" | jq -r 'select(.State.Running) | .Config.Image' 2>/dev/null || true)"
+      [[ "${is}" != "$1" && "${is}" != "$1@"* ]] || break
+    fi
+    sleep 1
+  done
+  [[ "${is}" == "$1" || "${is}" == "$1@"* ]] || { echo "  TierPlan's container is made from ${is:-nothing}, want $1"; return 1; }
+  holds_no_more
+}
+
+# apply LINE REFERENCE: LINE goes into the file, the answer's commands run, TierPlan is restarted once
+# and runs REFERENCE.
+apply() {
+  local since starts was
+  was="$(server_id)"
+  since="$(eng date +%s)"
+  write_image_line "$1" || { bad "the line could not be put into the file"; return 1; }
+  check "the answer's commands run as they are written, with \"$1\"" run_the_steps
+  check "TierPlan runs what the file names" runs_reference "$2"
+  starts="$(starts_since "${since}")"
+  check "TierPlan was restarted once (${starts} starts)" test "${starts}" = 1
+  check "it is another start than before" test "$(server_id)" != "${was}"
+  check "About says that the file matches" file_says matches "$3"
+  check "the bell has no entry of a file" bell_has_no_file
+  check "there is one TierPlan and no helper" one_tierplan
+  check "it is ${GOOD_VERSION}" is_version "${GOOD_VERSION}"
+  witnesses
+}
+
+once_more_changes_nothing() {
+  local was since starts
+  was="$(server_id)"
+  since="$(eng date +%s)"
+  run_the_steps || return 1
+  holds_no_more || return 1
+  starts="$(starts_since "${since}")"
+  [ "$(server_id)" = "${was}" ] && [ "${starts}" = 0 ] && return 0
+  echo "  ${starts} starts, TierPlan is $(server_id | cut -c1-12), was $(cut -c1-12 <<<"${was}")"
+  return 1
+}
+
+part_file_corrected() {
+  local proposed exact was other
+  if [ "${SHAPE}" = compose ]; then
+    was="$(server_id)"
+    other="$(ndocker "${M1}" inspect -f '{{.Id}} {{.State.StartedAt}}' "${PROJECT}-other-1")"
+    check "docker compose up -d with the unchanged file runs" node_sh "cd '${COMPOSE_DIR}' && docker compose up -d >/dev/null 2>&1"
+    check "it leaves TierPlan's container alone" test "$(server_id)" = "${was}"
+    check "it leaves the other service alone" test "$(ndocker "${M1}" inspect -f '{{.Id}} {{.State.StartedAt}}' "${PROJECT}-other-1")" = "${other}"
+  fi
+  check "About says that the file names ${OLD_VERSION#v}, older than what runs" file_says older "${OLD_VERSION#v}"
+  cp "${WORK}/install.json" "${WORK}/answer.json"
+  proposed="$(jq -r .fileImage.proposedLine "${WORK}/answer.json")"
+  exact="$(jq -r .fileImage.exactLine "${WORK}/answer.json")"
+  echo "NOTE: ${SCENARIO}: proposed \"${proposed}\", exact \"${exact}\""
+  check "the proposed line names the running minor" test "${proposed}" = "image: ${REPOSITORY}:${LINE_TAG}"
+  check "the exact line names the running version with its digest" test "${exact}" = "image: ${REPOSITORY}:${GOOD_VERSION#v}@${DIGEST[${GOOD_VERSION#v}]}"
+  check "the bell warns the admin of the file" bell_warns_of_the_file
+  check "a user without rights sees nothing of the file" viewer_sees_nothing
+  check "an older TierPlan on the newer database says that the file is probably it" older_says_it_is_the_file
+  check "nothing of this changed the file" file_unchanged "${SUM_BEFORE}"
+
+  apply "${proposed}" "${REPOSITORY}:${LINE_TAG}" "${LINE_TAG}" || return 1
+  if [ "${SHAPE}" = compose ]; then
+    # The other line of the same answer, with its digest.
+    apply "${exact}" "${REPOSITORY}:${GOOD_VERSION#v}@${DIGEST[${GOOD_VERSION#v}]}" "${GOOD_VERSION#v}" || return 1
+  fi
+  check "the same commands once more change nothing" once_more_changes_nothing
+  check "a change is accepted" changes_work_again "${SHAPE}-file"
+}
+
+# ---- the way back by hand, from the page ----
+
+# guide_blocks HEADING FOLDER writes each sh block of the part of docs/upgrade.md under HEADING to
+# FOLDER/1, FOLDER/2 and so on, without the indentation of a list.
+guide_blocks() {
+  rm -rf "$2"
+  mkdir -p "$2"
+  awk -v heading="$1" -v dir="$2" '
+    $0 == heading { inside = 1; next }
+    !inside { next }
+    !block && /^##+ / { exit }
+    !block && /^ *```sh$/ { block = 1; match($0, /^ */); indent = RLENGTH; n++; next }
+    block && /^ *```$/ { block = 0; next }
+    block { print substr($0, indent + 1) >(dir "/" n) }
+  ' docs/upgrade.md
+}
+
+guide_count() { find "$1" -type f | wc -l; }
+
+# One shell on the node, in which the blocks are run one after another, as the page says.
+GUIDE_OUT=""
+GUIDE_RC=0
+guide_open() {
+  # shellcheck disable=SC2016
+  coproc GUIDE { "${DOCKER}" exec -i "${ENGINE}" sh -c 'cd "$1" && exec sh 2>&1' sh "${ON_NODE}"; }
+}
+
+guide_close() {
+  local pid="${GUIDE_PID:-}" in="${GUIDE[1]:-}"
+  [ -n "${pid}" ] || return 0
+  exec {in}>&-
+  wait "${pid}" 2>/dev/null || true
+}
+
+# guide TEXT runs TEXT in that shell. Its output is in GUIDE_OUT and its exit status in GUIDE_RC.
+guide() {
+  local line
+  GUIDE_OUT=""
+  GUIDE_RC=1
+  printf '{\n%s\n} </dev/null\nrc=$?; printf "\\n__end__ %%s\\n" "$rc"\n' "$1" >&"${GUIDE[1]}" || return 1
+  while IFS= read -r -t 600 line <&"${GUIDE[0]}"; do
+    if [[ "${line}" == "__end__ "* ]]; then
+      GUIDE_RC="${line#* }"
+      return 0
+    fi
+    GUIDE_OUT+="${line}"$'\n'
+  done
+  return 1
+}
+
+# step NAME TEXT [WANTED]: the block runs, and its output holds WANTED. Where it does not, the output is
+# shown without the lines that speak of a token.
+step() {
+  local shown
+  if guide "$2" && { [ "$#" -lt 3 ] || [[ "${GUIDE_OUT}" == *"$3"* ]]; }; then
+    pass "guide: $1"
+    return 0
+  fi
+  shown="$(redact <<<"${GUIDE_OUT}" | grep -v '^$' | tail -n 4 | cut -c1-250 | tr '\n' ' ')"
+  bad "guide: $1" "exit ${GUIDE_RC}: ${shown}"
+  return 1
+}
+
+# silent NAME TEXT: the block prints nothing, as the page says it must.
+silent() {
+  if guide "$2" && [ -z "$(tr -d '[:space:]' <<<"${GUIDE_OUT}")" ]; then
+    pass "guide: $1"
+    return 0
+  fi
+  bad "guide: $1" "it printed $(redact <<<"${GUIDE_OUT}" | grep -v '^$' | head -n 3 | tr '\n' ' ')"
+  return 1
+}
+
+plan_of() { eng cat "${FOLDER}/plan.json" | jq -r "$1"; }
+
+# begin_stuck VERSION starts an update to the release that fails, and leaves it to be stopped.
+begin_stuck() {
+  offered "$1" && downloads "$1" && all_checks_pass || return 1
+  take_before || return 1
+  # The tasks of before: swarm keeps the failed one of the update that was rolled back.
+  if is_service; then
+    node_sh "docker service ps -q --no-trunc '${SERVICE}' >'${ON_NODE}/tasks.before'" || return 1
+  fi
+  post_start || return 1
+  HELPER="tierplan-update-helper-${UPDATE_ID}"
+}
+
+# wait_on_node TEXT waits on the node, up to two minutes, for TEXT to succeed.
+wait_on_node() {
+  node_sh "i=0; until $1; do i=\$((i+1)); [ \$i -lt 1200 ] || exit 1; sleep 0.1; done"
+}
+
+# lose_the_helper_of_a_service: the helper is paused after the switch, the new version fails, the
+# service is brought to no replica and the helper is gone. TierPlan cannot leave this by itself.
+lose_the_helper_of_a_service() {
+  wait_on_node "docker service inspect --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' '${SERVICE}' | grep -qF ':${BAD_VERSION#v}@' && docker pause '${HELPER}' >/dev/null 2>&1" \
+    || { echo "  the service was not switched"; return 1; }
+  wait_on_node "docker service ps --no-trunc --format '{{.ID}} {{.Image}} {{.CurrentState}}' '${SERVICE}' | grep -vF -f '${ON_NODE}/tasks.before' | grep -F ':${BAD_VERSION#v}@' | grep -q ' Failed '" \
+    || { echo "  no task of the new version failed"; return 1; }
+  ndocker "${M1}" service scale "${SERVICE}=0" >/dev/null || return 1
+  ndocker "${M1}" rm -f "${HELPER}" >/dev/null
+}
+
+# lose_the_helper_of_compose: the helper is paused once the new container runs beside the renamed old
+# one, the new version fails and is started again by its restart policy, somebody stops it and the
+# helper is gone. With the new version left to restart, it would make a new helper itself.
+lose_the_helper_of_compose() {
+  local name="${PREFIX}compose"
+  wait_on_node "docker inspect --format '{{.State.Running}} {{.Config.Image}}' '${name}' 2>/dev/null | grep -q '^true .*:${BAD_VERSION#v}@' && docker pause '${HELPER}' >/dev/null 2>&1" \
+    || { echo "  the new container did not run"; return 1; }
+  wait_on_node "[ \"\$(docker inspect --format '{{.RestartCount}}' '${name}')\" -gt 0 ]" \
+    || { echo "  the new version did not end"; return 1; }
+  ndocker "${M1}" stop "${name}" >/dev/null || return 1
+  ndocker "${M1}" rm -f "${HELPER}" >/dev/null
+}
+
+# stuck: there is no result of this update, no helper, no TierPlan that runs, and the data is the new
+# version's.
+stuck() {
+  local running helpers now
+  running="$(ndocker "${M1}" ps -q --filter "volume=${VOLUME}" | grep -c . || true)"
+  helpers="$(ndocker "${M1}" ps -aq --filter label=tierplan.role=update-helper | grep -c . || true)"
+  now="$(database)" || return 1
+  ! has_result && [ "${running}" = 0 ] && [ "${helpers}" = 0 ] && [ "${now%% *}" = "${FAULT_SCHEMA}" ] && return 0
+  echo "  result: $(has_result && echo yes || echo no), ${running} containers run, ${helpers} helpers, database ${now}"
+  return 1
+}
+
+# last_says_not_done: Last update records the update as not done.
+last_says_not_done() {
+  api GET /api/settings/self-update
+  [ "${CODE}" = 200 ] && jq -e --arg u "${UPDATE_ID}" --arg t "${BAD_VERSION}" \
+    '.inProgress == null and .last.updateId == $u and .last.outcome == "failed" and .last.to == $t' "${WORK}/api.out" >/dev/null && {
+    echo "NOTE: ${SCENARIO}: Last update says $(answer '.last | {outcome, reason, by, step, dataRestored} | tojson')"
+    return 0
+  }
+  echo "  status ${CODE}, $(answer '{inProgress, last} | tojson' | cut -c1-400)"
+  return 1
+}
+
+# signs_in_again: the old server answers, and the admin signs in to it.
+signs_in_again() { server_up && sign_in; }
+
+# after_by_hand: what holds once the page's last block has run.
+after_by_hand() {
+  local _
+  for _ in $(seq 1 120); do
+    NAME="$(server_name)"
+    [ -z "${NAME}" ] || break
+    sleep 1
+  done
+  check "the old version runs and the admin signs in" signs_in_again
+  check "it is ${GOOD_VERSION}" is_version "${GOOD_VERSION}"
+  check "TierPlan holds no change" holds_no_more
+  check "there is one TierPlan and no helper" one_tierplan
+  check "the database has nothing of the failed version's migration" the_data_is_the_old_one
+  check "the stack of just before the update is there" has_stack just-before-hand
+  check "the witness environment is there and online" env_online
+  check "the stack from the start is there" has_stack kept-stack
+  check "the job from before is there" has_job
+  check "Last update records the update as not done" last_says_not_done
+  check "the snapshot is still in backups" the_snapshot_is_there "${GOOD_VERSION}"
+  ! has_file || check "the file has the same hash as before" file_unchanged "${SUM_BEFORE}"
+  check "a change is accepted" changes_work_again "${SHAPE}-hand"
+}
+
+# The way back of a swarm service, hand-made or of a stack: "Look on a swarm" and "Go back by hand on a
+# swarm" of docs/upgrade.md.
+part_back_by_hand_swarm() {
+  local look="${WORK}/look" back="${WORK}/back" data id snapshot image settings n action order b
+  guide_blocks '### Look on a swarm' "${look}"
+  guide_blocks '### Go back by hand on a swarm' "${back}"
+  check "the page's two parts have the blocks that are run here" test "$(guide_count "${look}") $(guide_count "${back}")" = "6 11"
+  releases "${OLD_VERSION}" "${GOOD_VERSION}" "${BAD_VERSION}" || return 1
+  check "a stack is made just before the start" make_stack just-before-hand
+  begin_stuck "${BAD_VERSION}" || { bad "the update could not be started"; return 1; }
+  check "the helper is lost after the new version failed, with no replica left" lose_the_helper_of_a_service || return 1
+  check "TierPlan cannot leave this by itself" stuck
+  id="${UPDATE_ID}"
+
+  guide_open
+  b="$(<"${look}/1")"
+  step "name the service" "${b//SERVICE=tierplan_tierplan/SERVICE=${SERVICE}}"
+  step "look at the tasks, the containers, the image and the mounts" "$(<"${look}/2")" "/data" || return 1
+  # "The second word of the line whose third word is /data."
+  data="$(awk '$3 == "/data" { print $2; exit }' <<<"${GUIDE_OUT}")"
+  b="$(<"${look}/3")"
+  step "put the data's source into the shell" "${b//PASTE-THE-SOURCE/${data}}"
+  step "read what the update wrote" "$(<"${look}/4")" '"updateId"' || return 1
+  snapshot="$(plan_of .snapshot)"
+  snapshot="${snapshot##*/}"
+  image="$(plan_of .server.service.image)"
+  [[ "${image}" == *@sha256:* ]] || image="$(plan_of .from.imageId)"
+  settings="$(plan_of '.server.service.updateSettings // empty | "\(.parallelism) \(.failureAction) \(.order)"')"
+  read -r n action order <<<"${settings}"
+  check "the listing names the update and the snapshot" test "${GUIDE_OUT}" != "${GUIDE_OUT//${id}/}" -a "${GUIDE_OUT}" != "${GUIDE_OUT//${snapshot}/}"
+  check "the listing says that there is no result" test "${GUIDE_OUT}" != "${GUIDE_OUT//no result/}"
+  b="$(<"${look}/5")"
+  step "put the ID into the shell" "${b//PASTE-THE-ID/${id}}"
+
+  step "1: stop and remove the helper" "$(<"${back}/1")"
+  step "2: take the replica away" "$(<"${back}/2")"
+  silent "3: nothing of the update runs" "$(<"${back}/3")" || { guide_close; return 1; }
+  step "4: the snapshot is in backups" "$(<"${back}/4")" "${snapshot}"
+  b="$(<"${back}/5")"
+  step "4: put the database back" "${b//SNAPSHOT/${snapshot}}" "the database is back" || { guide_close; return 1; }
+  step "5: set the update aside" "$(<"${back}/6")"
+  b="$(<"${back}/7")"
+  step "6: choose the old image" "${b//PASTE-THE-IMAGE/${image}}"
+  step "7: start it with one replica" "$(<"${back}/8")"
+  step "8: look that it runs" "$(<"${back}/10")" "Running"
+  if [ "${SHAPE}" = swarm_service ]; then
+    b="$(<"${back}/11")"
+    b="${b// N / ${n} }"
+    b="${b//ACTION/${action}}"
+    b="${b//ORDER/${order}}"
+    check "plan.json has the three update settings" test -n "${n}" -a -n "${action}" -a -n "${order}"
+    step "put the service's update settings back" "${b}"
+  fi
+  guide_close
+  if [ "${SHAPE}" = swarm_stack ]; then
+    check "a stack deploy of the corrected file runs" node_sh "docker stack deploy -c '${STACK_FILE_ON_NODE}' '${STACK}' >/dev/null 2>&1"
+    # The deploy resolves the file's floating tag: the same image, under another name.
+    check "TierPlan runs what the file names" runs_reference "${REPOSITORY}:${LINE_TAG}"
+  fi
+
+  after_by_hand
+  if [ "${SHAPE}" = swarm_service ]; then
+    check "the service's spec is the one from before" test "$(spec_of "${SERVICE}")" = "${SPEC_BEFORE}"
+  else
+    check "the settings are those from before" settings_as_before
+    check "the update settings are the stack file's again" test "$(spec_of "${SERVICE}" | jq -c .UpdateConfig)" = "$(jq -c .UpdateConfig <<<"${SPEC_BEFORE}")"
+  fi
+}
+
+# The way back of a compose project: "Look" and "Go back by hand" of docs/upgrade.md.
+part_back_by_hand_compose() {
+  local look="${WORK}/look" back="${WORK}/back" name="${PREFIX}compose" id snapshot policy was b
+  guide_blocks '### Look' "${look}"
+  guide_blocks '### Go back by hand' "${back}"
+  check "the page's two parts have the blocks that are run here" test "$(guide_count "${look}") $(guide_count "${back}")" = "4 8"
+  releases "${OLD_VERSION}" "${GOOD_VERSION}" "${BAD_VERSION}" || return 1
+  check "a stack is made just before the start" make_stack just-before-hand
+  begin_stuck "${BAD_VERSION}" || { bad "the update could not be started"; return 1; }
+  was="${OLD_CONTAINER}"
+  check "the helper is lost after the rename, when the new version has failed" lose_the_helper_of_compose || return 1
+  check "TierPlan cannot leave this by itself" stuck
+  id="${UPDATE_ID}"
+
+  guide_open
+  step "look at the containers" "$(<"${look}/1")" "${name}-${id}"
+  b="$(<"${look}/2")"
+  b="${b//NAME=tierplan/NAME=${name}}"
+  step "name the old container" "${b//PASTE-THE-ID/${id}}" "${name}-${id}" || { guide_close; return 1; }
+  step "read what the update wrote" "$(<"${look}/3")" '"updateId"' || { guide_close; return 1; }
+  snapshot="$(plan_of .snapshot)"
+  snapshot="${snapshot##*/}"
+  policy="$(plan_of .server.restartPolicy.name)"
+  check "the listing names the update and the snapshot" test "${GUIDE_OUT}" != "${GUIDE_OUT//${id}/}" -a "${GUIDE_OUT}" != "${GUIDE_OUT//${snapshot}/}"
+  check "the listing says that there is no result" test "${GUIDE_OUT}" != "${GUIDE_OUT//no result/}"
+  step "the image of the old TierPlan" "$(<"${look}/4")" "sha256:"
+
+  step "1: stop every TierPlan of the update" "$(<"${back}/1")"
+  silent "2: none of them runs" "$(<"${back}/2")" || { guide_close; return 1; }
+  step "3: the snapshot is in backups" "$(<"${back}/3")" "${snapshot}"
+  b="$(<"${back}/4")"
+  step "3: put the database back" "${b//SNAPSHOT/${snapshot}}" "the database is back" || { guide_close; return 1; }
+  step "4: keep the new version's log and remove its container" "$(<"${back}/5")"
+  step "5: give the old container its name back" "$(<"${back}/6")"
+  b="$(<"${back}/7")"
+  step "6: give it its restart policy back" "${b//POLICY/${policy}}"
+  step "7: set the update aside and start TierPlan" "$(<"${back}/8")"
+  guide_close
+
+  after_by_hand
+  check "it is the old container" test "$(inspect "${name}" | jq -r .Id)" = "${was}"
+  check "the settings are those from before" settings_as_before
+  check "docker compose lists it" node_sh "cd '${COMPOSE_DIR}' && docker compose ps --format '{{.Name}} {{.State}}' | grep -qx '${name} running'"
+  local before
+  before="$(server_id)"
+  check "docker compose up -d runs" node_sh "cd '${COMPOSE_DIR}' && docker compose up -d >/dev/null 2>&1"
+  check "it leaves TierPlan's container alone" test "$(server_id)" = "${before}"
+}
+
+part_back_by_hand() {
+  if [ "${SHAPE}" = compose ]; then
+    part_back_by_hand_compose
+  else
+    part_back_by_hand_swarm
+  fi
 }
 
 # ---- one shape ----
@@ -891,6 +1409,7 @@ part() {
   PART="$1"
   echo "--- ${SHAPE}: ${PART}"
   "$2" || rc=1
+  guide_close
   echo "NOTE: ${SCENARIO}: ${PART} took $((SECONDS - began)) s"
   if [ "${rc}" = 0 ] && [ "${SCENARIO_FAILURES}" = "${before}" ]; then
     echo "PASS shape ${SHAPE}: ${PART}"
@@ -932,8 +1451,10 @@ one_shape() {
   echo "=== ${SHAPE}"
   local began="${SECONDS}"
   if install_shape; then
-    if part updated part_updated; then
-      part "rolled back" part_rolled_back || true
+    if part updated part_updated \
+      && { ! has_file || part "file corrected" part_file_corrected; } \
+      && part "rolled back" part_rolled_back; then
+      [ "${SHAPE}" = docker_run ] || part "back by hand" part_back_by_hand || true
     fi
   else
     PART=install
