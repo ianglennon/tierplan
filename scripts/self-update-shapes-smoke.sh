@@ -1270,8 +1270,8 @@ part_back_by_hand_swarm() {
   b="$(<"${look}/1")"
   step "name the service" "${b//SERVICE=tierplan_tierplan/SERVICE=${SERVICE}}"
   step "look at the tasks, the containers, the image and the mounts" "$(<"${look}/2")" "/data" || return 1
-  # "The second word of the line whose third word is /data."
-  data="$(awk '$3 == "/data" { print $2; exit }' <<<"${GUIDE_OUT}")"
+  # The source stands on the line below the one of the target /data.
+  data="$(awk 'found { print; exit } / at \/data, from:$/ { found = 1 }' <<<"${GUIDE_OUT}")"
   b="$(<"${look}/3")"
   step "put the data's source into the shell" "${b//PASTE-THE-SOURCE/${data}}"
   step "read what the update wrote" "$(<"${look}/4")" '"updateId"' || return 1

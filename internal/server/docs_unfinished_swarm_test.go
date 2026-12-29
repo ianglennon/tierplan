@@ -62,9 +62,17 @@ func checkSwarmWayBack(doc string) []string {
 	}
 	// A mount below the data's is a part of the data: without it the listing shows an empty folder.
 	bad = append(bad, docLacks(docSwarmLookPart, docWords(look), []string{
-		"a line whose target lies below that target",
+		"a line whose target lies below the data's target",
 		"Add every such line to each `docker run` of these parts",
 		`-v "SOURCE":/data/backups`,
+	})...)
+	// A source may hold a space, so it has a line of its own and goes into the shell in quotes. A data directory below
+	// its mount is a subfolder of what the commands mount.
+	bad = append(bad, docLacks(docSwarmLookPart, docWords(look), []string{
+		"{{.Type}} at {{.Target}}, from:{{println}}{{.Source}}{{println}}",
+		`DATA="PASTE-THE-SOURCE"`,
+		"Where the data directory lies below that mount's target",
+		"but leave `-v \"$DATA\":/data` as it is",
 	})...)
 	bad = append(bad, docLacks(docSwarmHandPart, docWords(hand), []string{
 		docPutBack, docNoDatabase + "do not set the update aside",

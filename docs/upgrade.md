@@ -1288,28 +1288,34 @@ SERVICE=tierplan_tierplan
 docker service ps --no-trunc "$SERVICE"
 docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
 docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}} {{.Spec.TaskTemplate.ContainerSpec.Image}}' "$SERVICE"
-docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Type}} {{.Source}} {{.Target}}{{println}}{{end}}' "$SERVICE"
+docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Type}} at {{.Target}}, from:{{println}}{{.Source}}{{println}}{{end}}' "$SERVICE"
 ```
 
 The first shows the tasks and why one failed. The second shows the containers: TierPlan's are named
 after the service, and the helper `tierplan-update-helper-` and a long ID. The third shows how many
-replicas the service has and which image it names. The last shows where the data is: take the second
-word of the line whose third word is `/data`, or the folder in `TIERPLAN_DATA_DIR`. It is a volume's
-name or a folder of the node.
+replicas the service has and which image it names. The last shows the mounts: for each a line with its
+type and target, and on the next line its source, which is a volume's name or a folder of the node. The
+data's mount is the one whose target is `/data`, or the folder in `TIERPLAN_DATA_DIR`. Where no mount
+has that target, it is the one of the nearest folder above it.
 
-Put it into the shell. A volume name with a typing error makes a new, empty volume, so copy it.
+Put its source into the shell, between the quotes and as it stands: a folder's name may hold a space.
+A volume name with a typing error makes a new, empty volume, so copy it.
 
 ```sh
-DATA=PASTE-THE-SOURCE
+DATA="PASTE-THE-SOURCE"
 ```
 
 Some installs keep a part of the data on a mount of its own, such as a share at `/data/backups`: a
-line whose target lies below that target. Add every such line to each `docker run` of these parts,
+line whose target lies below the data's target. Add every such line to each `docker run` of these parts,
 after `-v "$DATA":/data`, at the same place below `/data`, as in `-v "SOURCE":/data/backups` with the
 line's source in place of `SOURCE`. Without it, these commands show an empty folder there.
 
 Then read what the update wrote into the data. A service's containers come and go with its tasks, so
-this reads through the volume itself. With `TIERPLAN_DATA_DIR` set, still mount it at `/data`.
+this reads through the volume itself. Mount it at `/data`, as the command does, also with
+`TIERPLAN_DATA_DIR` set. Where the data directory lies below that mount's target, as with
+`TIERPLAN_DATA_DIR=/data/tp` on a volume at `/data`, the data is in that subfolder: in every command
+of these parts write `/data/tp` wherever it names `/data` or something in it, but leave
+`-v "$DATA":/data` as it is.
 
 ```sh
 docker run --rm -v "$DATA":/data alpine sh -c \
