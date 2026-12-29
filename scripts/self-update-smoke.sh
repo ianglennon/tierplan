@@ -159,14 +159,18 @@ engine_reset() {
 # The server's own user namespace, on an engine that remaps them: there only the host's reaches the socket.
 userns() { [ "${ENGINE_KIND}" != 29-userns ] || echo --userns=host; }
 
+# The slow scenario's person has a short start period of their own: under the image's 35 minutes Docker never calls a
+# migrating server unhealthy, which is what that scenario is about.
+own_start_period() { [ "${SCENARIO}" != slow ] || echo --health-start-period=1s; }
+
 start_old_server() {
   edocker network create --subnet 172.30.0.0/24 "${FRONT}" >/dev/null || return 1
   edocker network create --subnet 172.31.0.0/24 "${BACK}" >/dev/null || return 1
   # docker run with two networks, in the three calls that every engine takes.
-  # shellcheck disable=SC2046 # userns is one flag or none
+  # shellcheck disable=SC2046 # userns and own_start_period are one flag or none
   edocker create --name "${NAME}" --restart on-failure:3 --memory 512m -p 7480:7480 -v "${VOLUME}:/data" \
     -v "${SOCKET}:${SOCKET}" --group-add "${GID}" $(userns) --label "${USER_LABEL}=${VALUE}" -e "SMOKE_VARIABLE=${VALUE}" \
-    --health-interval 7s --health-retries 4 \
+    --health-interval 7s --health-retries 4 $(own_start_period) \
     --network "${FRONT}" --ip "${FRONT_IP}" --network-alias tierplan-front --mac-address "${FRONT_MAC}" \
     "${ID[OLD_IMAGE]}" >/dev/null || return 1
   edocker network connect --alias tierplan-back "${BACK}" "${NAME}" || return 1
