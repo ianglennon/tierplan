@@ -255,6 +255,25 @@ func TestServiceSpecUpdateErrors(t *testing.T) {
 			t.Errorf("err = %v, want the engine away", err)
 		}
 	})
+	t.Run("an answer that does not come within the client's own limit", func(t *testing.T) {
+		held := make(chan struct{})
+		f := dockertest.NewFake(t, dockertest.FakeConfig{
+			WriteFault: func(string, string) dockertest.Fault { return dockertest.FaultBeforeHeld(func() { <-held }) },
+		})
+		t.Cleanup(func() { close(held) })
+		c := newClient(t, f)
+		if _, err := c.Probe(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		// wall-clock: the engine holds the answer until the test ends, so the limit passes however long it is
+		dockerx.LimitServiceSpecUpdate(c, time.Second)
+
+		err := c.ServiceSpecUpdate(context.Background(), "svc1", 12, canarySpec)
+
+		if !dockerx.IsUnreachable(err) || !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), envCanary) {
+			t.Errorf("err = %v, want the engine away", err)
+		}
+	})
 	t.Run("a limit that ran out", func(t *testing.T) {
 		c, writes := specEngine(t, http.StatusOK, "")
 		// wall-clock: the deadline passed decades ago, so the context has ended before the call and nothing waits

@@ -5,6 +5,7 @@ package dockerx
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,10 @@ func ofCluster(err error) error {
 // serviceSpecUpdateTimeout bounds one update of a service from its raw spec.
 const serviceSpecUpdateTimeout = 30 * time.Second
 
+// LimitServiceSpecUpdate gives ServiceSpecUpdate of c another limit than serviceSpecUpdateTimeout, from its next call
+// on. Tests use it, to reach the limit without waiting for it.
+func LimitServiceSpecUpdate(c *Client, d time.Duration) { c.specLimit.Store(int64(d)) }
+
 // ServiceSpecUpdate sends spec, byte for byte, as the new spec of the service id whose version is version. It is for a
 // spec that was read from the engine and patched as raw JSON: the client's own ServiceUpdate takes the typed spec, which
 // drops every field this client does not know. With a service that cannot exist it also asks whether this write would
@@ -94,7 +99,10 @@ func (c *Client) ServiceSpecUpdate(ctx context.Context, id string, version uint6
 	// negotiation is the client's, and the host is a name that is never looked up: the transport dials the engine.
 	target := "http://docker/v" + c.cur().ClientVersion() + "/services/" + url.PathEscape(id) + "/update?version=" + strconv.FormatUint(version, 10)
 
-	ctx, cancel := context.WithTimeout(ctx, serviceSpecUpdateTimeout)
+	// The caller's context is kept apart: that the limit here has run out is the engine giving no answer, not the end of
+	// the caller's wait.
+	caller := ctx
+	ctx, cancel := context.WithTimeout(ctx, cmp.Or(time.Duration(c.specLimit.Load()), serviceSpecUpdateTimeout))
 	defer cancel()
 	// G704: the host is a placeholder; the transport dials the engine whatever the URL says.
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(spec)) //nolint:gosec // G704, see above
@@ -109,7 +117,7 @@ func (c *Client) ServiceSpecUpdate(ctx context.Context, id string, version uint6
 	defer hc.CloseIdleConnections()
 	resp, err := hc.Do(req) //nolint:gosec // G704, see above
 	if err != nil {
-		if ctx.Err() == nil {
+		if caller.Err() == nil {
 			err = &answerError{text: err.Error(), is: []error{err, cerrdefs.ErrUnavailable}}
 		}
 		return fmt.Errorf("%s: %w", what, err)
