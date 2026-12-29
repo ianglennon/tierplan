@@ -878,6 +878,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		AppVersion: buildinfo.Get().Version,
 		DataDir:    info.Path,
 		SkipBackup: cfg.SkipPreMigrateBackup,
+		SourceURL:  buildinfo.Get().SourceURL,
 	})
 	if err != nil {
 		_ = st.Close()
