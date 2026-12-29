@@ -50,8 +50,8 @@ const file = (over: Partial<FileImage> = {}): FileImage => ({
 const stack = (over: Partial<FileImage> = {}) =>
   file({ kind: "stack", steps: [{ kind: "stack_deploy", command: DEPLOY }], ...over });
 
-// biome-ignore lint/suspicious/noTemplateCurlyInString: the sentence names a variable of a compose file
 const VARIABLE =
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: the sentence names a variable of a compose file
   "If the file takes the version from a variable, such as ${TIERPLAN_VERSION}, change the variable instead.";
 const OR_EXACT = "Or, to stay on exactly v0.5.1, use this line:";
 const CHANGE_ONLY = "Change only the image line of the tierplan service.";
