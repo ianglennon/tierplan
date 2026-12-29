@@ -167,7 +167,17 @@ On a manager the button in **Settings > About** updates TierPlan in one click, w
 
 ## What not to do
 
-- **Never drain, update or remove TierPlan's own node, or its own service, from TierPlan.** Doing so stops the thing that is asking. TierPlan is updated by the button in **Settings > About** or by hand, and the image updates on its other pages leave this service out by themselves. Change the node and the service with `docker node` and `docker stack deploy`, by hand.
+TierPlan refuses some of this by itself, on its pages and in its API:
+
+- **Its own stack.** TierPlan refuses to deploy, roll back, start, stop or remove the stack it runs in, from a page, the API, a webhook or a git repository. It does not update the images of that stack as a whole either, and the stack can't be adopted.
+- **Its own service.** TierPlan refuses every change of its own service: edit, scale, force update, roll back, removal and image update, one by one or in bulk. The image updates on its other pages leave this service out by themselves. The button in **Settings > About** is the one way TierPlan changes it.
+- **A rotation.** A rotation of a secret or a config leaves TierPlan's own service out. The other services move to the new one, and the old one stays, since TierPlan still uses it: point it at the new one by hand, in your stack file or with `docker service update`.
+
+Reading is never refused: the logs, the details, the stack's draft and its git settings stay open. The other services of your stack can still be scaled, force updated and rolled back. A stop, restart or removal of TierPlan's container is not refused either: it asks you to type the container's name. Where TierPlan does not know its own container, it refuses none of this.
+
+**The `docker` command on a node refuses none of this.** Keep to these there, and in TierPlan where it does not refuse by itself:
+
+- **Never drain, update or remove TierPlan's own node from TierPlan.** TierPlan does not refuse this, and it stops the thing that is asking. Change the node with `docker node`, and the service with `docker stack deploy`, by hand.
 - **Do not deploy the stack while an update runs.** A change of the service in the middle ends the update as failed, and TierPlan does not write over what you deployed. See [While the update runs](upgrade.md#while-the-update-runs).
 - **After a one-click update, correct the image line before the next deploy.** TierPlan never changes `tierplan.yml`. Where the file names an older version, a later `docker stack deploy` starts that version, which refuses a database that the newer one has migrated. See [When your file names an older version](upgrade.md#when-your-file-names-an-older-version).
 - **Do not run `docker service rollback` for TierPlan**, during an update or after one. Swarm knows nothing of the database, and a rollback can start the older version on the new database. See [What it does not do](upgrade.md#what-it-does-not-do).
