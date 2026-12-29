@@ -154,7 +154,7 @@ func TestShape(t *testing.T) {
 			want := tc.want
 			want.SocketPath = fake.SocketPath()
 			plain := got
-			plain.doc, plain.raw, plain.serviceID, plain.configFiles = nil, nil, "", ""
+			plain.doc, plain.raw, plain.serviceID, plain.taskID, plain.configFiles = nil, nil, "", "", ""
 			// TestCapability is about the verdict, TestNoCommand about the steps and the tests of FileImage about what
 			// the file named, which only these two shapes have.
 			plain.Capability, plain.NoCommand, plain.data = Capability{}, "", dataMount{}

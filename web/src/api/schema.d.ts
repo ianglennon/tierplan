@@ -15311,9 +15311,9 @@ export interface components {
             node: string;
             /** @description Where the Docker socket was looked for, for socket_missing */
             path: string;
-            /** @description Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command */
+            /** @description Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running, spec_not_running (the server's own task does not run what the service now names) or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command */
             reason: string;
-            /** @description The swarm service that swarm is still updating, for update_running */
+            /** @description The swarm service, for update_running and spec_not_running */
             service: string;
             /** @description passed, failed, or unknown when the check could not be made, which is never passed */
             state: string;

@@ -92,8 +92,8 @@ type Install struct {
 	Manual    *Manual
 	NoCommand NoCommand
 
-	// serviceID is the ID of the swarm service, to read it by.
-	serviceID string
+	// serviceID is the ID of the swarm service, to read it by, and taskID that of the task the server's container is.
+	serviceID, taskID string
 	// configFiles is what compose says it read the project from: paths on the host it was started on, comma-separated.
 	configFiles string
 	// doc is the container's inspect document, for what else is read from it. It holds the values of the environment
@@ -126,6 +126,7 @@ func (in Install) LogValue() slog.Value {
 const (
 	labelSwarmServiceName     = "com.docker.swarm.service.name"
 	labelSwarmServiceID       = "com.docker.swarm.service.id"
+	labelSwarmTaskID          = "com.docker.swarm.task.id"
 	labelComposeProject       = "com.docker.compose.project"
 	labelComposeService       = "com.docker.compose.service"
 	labelComposeNumber        = "com.docker.compose.container-number"
@@ -260,6 +261,7 @@ func shapeOf(doc container.InspectResponse) (Install, error) {
 	case labels[labelSwarmServiceName] != "" || labels[labelSwarmServiceID] != "":
 		in.Shape = SwarmService
 		in.Service, in.serviceID = labels[labelSwarmServiceName], labels[labelSwarmServiceID]
+		in.taskID = labels[labelSwarmTaskID]
 		if stack := labels[stacks.LabelSwarmNamespace]; stack != "" {
 			in.Shape, in.Stack = SwarmStack, stack
 		}

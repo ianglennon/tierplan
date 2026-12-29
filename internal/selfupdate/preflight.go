@@ -90,11 +90,13 @@ const (
 	CheckReleaseUnreadable CheckReason = "release_unreadable"
 	CheckNotPulled         CheckReason = "not_pulled"
 	// CheckNoQuorum is that the swarm has no leader, CheckNodeNotReady and CheckNodeNotActive that swarm would not place
-	// a new task on this node, and CheckUpdateRunning that it is still updating the service.
-	CheckNoQuorum      CheckReason = "no_quorum"
-	CheckNodeNotReady  CheckReason = "node_not_ready"
-	CheckNodeNotActive CheckReason = "node_not_active"
-	CheckUpdateRunning CheckReason = "update_running"
+	// a new task on this node, CheckUpdateRunning that it is still updating the service, and CheckSpecNotRunning that
+	// the server's task does not run what the service now names, so that going back would not start this server again.
+	CheckNoQuorum       CheckReason = "no_quorum"
+	CheckNodeNotReady   CheckReason = "node_not_ready"
+	CheckNodeNotActive  CheckReason = "node_not_active"
+	CheckUpdateRunning  CheckReason = "update_running"
+	CheckSpecNotRunning CheckReason = "spec_not_running"
 	// CheckEngineNoAnswer is that the engine did not answer as expected, and CheckUnreadable that something of the
 	// server's own could not be read. The log says more.
 	CheckEngineNoAnswer CheckReason = "engine_no_answer"
@@ -135,7 +137,7 @@ type Check struct {
 	// Node is the swarm node on which an image that is not pulled has to be pulled, or the one that would not take the
 	// new task of a swarm service. Command is the docker pull command, which there is for a verified release only.
 	Node, Command string
-	// Service is the swarm service that swarm is still updating.
+	// Service is the swarm service that swarm is still updating, or whose spec the server does not run.
 	Service string
 	// Busy is what is in progress.
 	Busy []Busy

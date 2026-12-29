@@ -542,7 +542,10 @@ func TestStartRefuses(t *testing.T) {
 func (s *scene) managerOfAService() *selfupdate.Service {
 	labels := map[string]string{
 		"com.docker.swarm.service.id": "svc1", "com.docker.swarm.service.name": "tierplan", "com.docker.swarm.node.id": "node-a",
+		"com.docker.swarm.task.id": "svc1-task-1",
 	}
+	// Swarm lists the task the server is, which runs the service's template.
+	s.engine.TasksFollowWrites = true
 	s.engine.SwarmState, s.engine.SwarmControl, s.engine.SwarmNodeID, s.engine.Hostname = "active", true, "node-a", "node-1"
 	s.engine.Containers[0].Inspect.Document.Config.Labels = labels
 	replicas := uint64(1)
@@ -639,6 +642,31 @@ func TestStartOnADemotedNode(t *testing.T) {
 		}
 		s.nothingChanged()
 	})
+}
+
+// A deploy that swarm paused leaves the service naming what the server does not run, and the way back of an update
+// starts what the service names. The start is refused, with everything held and nothing changed.
+func TestStartOnASpecThatDoesNotRun(t *testing.T) {
+	s := newScene(t)
+	install := s.managerOfAService()
+	s.git.onQuiet = func() {
+		s.fake.SetServiceTasks("tierplan",
+			dockertest.FakeServiceTask{ID: "svc1-task-1", Node: "node-a", State: "running", Old: true})
+	}
+	o := s.options()
+	o.Install = install
+
+	_, err := New(o).Start(context.Background(), s.request())
+
+	checks := refusedWith(t, err, CodeNotReady)
+	i := slices.IndexFunc(checks, func(c selfupdate.Check) bool { return c.ID == selfupdate.SwarmCheck })
+	want := selfupdate.Check{
+		ID: selfupdate.SwarmCheck, State: selfupdate.Failed, Reason: selfupdate.CheckSpecNotRunning, Service: "tierplan",
+	}
+	if i < 0 || !reflect.DeepEqual(checks[i], want) {
+		t.Errorf("checks = %+v, want %+v among them", checks, want)
+	}
+	s.nothingChanged()
 }
 
 func TestStartRestartTaken(t *testing.T) {

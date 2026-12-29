@@ -544,7 +544,9 @@ period there can end an update that needs longer.
 
 Keep `update_config.order: stop-first` in your stack file. With `start-first` and
 `failure_action: rollback`, a deploy that changes the image cannot take the data lock while the old
-task holds it, and swarm rolls it back.
+task holds it, and swarm rolls it back. With `start-first` and `failure_action: pause`, the default,
+swarm stops at the failure and leaves the service naming the version that never ran, and the button
+stays off with `spec_not_running` (see [the checks](#what-a-one-click-update-needs)).
 
 ### What it does not do
 
@@ -555,7 +557,8 @@ task holds it, and swarm rolls it back.
 - It does not touch the other services of your stack or project, and there is no schedule.
 - It leaves swarm's rollback unused, and so should you. Do not run `docker service rollback` for
   TierPlan, during an update or after one: swarm knows nothing of the database, and a rollback can
-  start the older version on the new database.
+  start the older version on the new database. The exception is a service whose last deploy failed
+  while TierPlan went on running (`spec_not_running`): there the rollback only takes that deploy back.
 - On Docker Engine 24 a MAC address chosen with `--mac-address` is not kept: the new container gets
   another one. Engine 25 to 29 keep it.
 - On an engine with `userns-remap`, TierPlan can use the Docker socket only when its container runs
@@ -608,7 +611,7 @@ Reading them changes nothing on the host
 | Check | It passes when | When it does not |
 | --- | --- | --- |
 | `socket` | TierPlan can write to the Docker socket, the engine answers, and every kind of call an update makes gets through | Give TierPlan's user the socket's group (`TIERPLAN_DOCKER_GID`), mount the socket or set `DOCKER_HOST`, or check that Docker runs. A socket proxy has to let through creating, starting, stopping, restarting, renaming, updating and removing containers, running a command in one, and connecting one to a network, and besides these tagging an image with compose, updating a service on a swarm, and there listing the service's tasks and containers too |
-| `swarm` | Only for a swarm service on a manager: the swarm has a leader, TierPlan's node is ready and active, so that swarm would start the new TierPlan on it, and swarm is not still updating the service. A paused earlier update does not stand in the way | With no leader (`no_quorum`), check that enough managers run and reach each other. With a node that is not ready (`node_not_ready`), look at it with `docker node ls` on a manager. With a paused or drained node (`node_not_active`), make it active with `docker node update --availability active NODE-HOSTNAME`. With an update of the service still running (`update_running`), wait for it to finish, and look with `docker service ps` if it does not |
+| `swarm` | Only for a swarm service on a manager: the swarm has a leader, TierPlan's node is ready and active, so that swarm would start the new TierPlan on it, swarm is not still updating the service, and TierPlan's own task runs what the service now says. A paused earlier update does not stand in the way by itself | With no leader (`no_quorum`), check that enough managers run and reach each other. With a node that is not ready (`node_not_ready`), look at it with `docker node ls` on a manager. With a paused or drained node (`node_not_active`), make it active with `docker node update --availability active NODE-HOSTNAME`. With an update of the service still running (`update_running`), wait for it to finish, and look with `docker service ps` if it does not. With a service that says something other than what runs (`spec_not_running`), as after a deploy that failed and that swarm paused, an update that failed would go back to what the service says: deploy the version and the settings that run now, or take back the last change with `docker service rollback NAME` on a manager, then choose **Check again** |
 | `space` | The volume of the data directory has enough room free | Free up space there, or make the volume larger |
 | `idle` | No job, change to a stack or environment, restore, scheduled backup, certificate order or agent update is in progress | Wait for it to finish. Starting or stopping a container is not counted |
 | `verified` | The offered release is verified | Choose **Check now** under **TierPlan updates**. With no release on offer it cannot be checked |

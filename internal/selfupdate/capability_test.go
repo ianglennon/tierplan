@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -63,6 +64,12 @@ func goodInstall(t *testing.T, name string) *install {
 			{ID: managerID, Hostname: "node-1", Role: "manager"},
 			{ID: workerID, Hostname: "node-2", Role: "worker"},
 		}
+		// The task of the server's own container, which runs the template the row of the service gives.
+		in.engine.Tasks = []swarm.Task{{
+			ID: doc.Config.Labels["com.docker.swarm.task.id"], ServiceID: id, NodeID: managerID, DesiredState: swarm.TaskStateRunning,
+			Spec:   swarm.TaskSpec{Placement: &swarm.Placement{Constraints: []string{"node.hostname == node-1"}}},
+			Status: swarm.TaskStatus{State: swarm.TaskStateRunning},
+		}}
 	}
 	return in
 }

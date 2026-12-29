@@ -75,6 +75,7 @@ const SWARM_REASONS: readonly string[] = [
   "node_not_ready",
   "node_not_active",
   "update_running",
+  "spec_not_running",
 ];
 
 const BUSY_KINDS: readonly string[] = [
@@ -144,6 +145,7 @@ function swarmCommand(check: Check): string {
     const node = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(check.node) ? check.node : "NODE-HOSTNAME";
     return `docker node update --availability active ${node}`;
   }
+  if (check.reason === "spec_not_running") return `docker service rollback ${check.service}`;
   return `docker service ps ${check.service}`;
 }
 

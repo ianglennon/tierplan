@@ -319,6 +319,14 @@ describe("update readiness: the swarm check", () => {
         "Wait for it to finish, then choose Check again. If it doesn't finish, run docker service ps infra_tierplan on a manager.",
       ],
     ],
+    [
+      "spec_not_running",
+      failed("spec_not_running", { service: "infra_tierplan" }),
+      "TierPlan's service is no longer set to what TierPlan runs.",
+      [
+        "An update that failed would go back to what the service says, not to this TierPlan. Deploy the version and settings that run now, or take back the last change with docker service rollback infra_tierplan on a manager, then choose Check again.",
+      ],
+    ],
     ["an unknown reason", failed("a_new_code"), "The swarm check failed.", [CHECK_LOG]],
     ["a reason named like a method", failed("toString"), "The swarm check failed.", [CHECK_LOG]],
     ["not checked", unknown("engine_no_answer"), "TierPlan couldn't check the swarm.", [CHECK_LOG]],
@@ -360,6 +368,7 @@ describe("update readiness: the swarm check", () => {
       "docker node update --availability active NODE-HOSTNAME",
     ],
     ["update_running", { service: "infra_tierplan" }, "docker service ps infra_tierplan"],
+    ["spec_not_running", { service: "infra_tierplan" }, "docker service rollback infra_tierplan"],
   ])("sets the command of %s as code", (reason, over, command) => {
     const [detail] = lineOf(swarm(failed(reason, over))).details;
     expect(detail?.mono).toEqual({ command });

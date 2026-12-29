@@ -36,6 +36,10 @@ func updating(state string) func(*install) {
 	return func(in *install) { in.engine.ServiceRows[0].UpdateState = state }
 }
 
+// movedOn writes another image into the service, as a deploy that swarm paused does: the server goes on running the
+// task of the template before it.
+func movedOn(in *install) { in.engine.ServiceRows[0].Image = "ghcr.io/ianglennon/tierplan:0.6.0" }
+
 // swarmCheckOf is the swarm check of an answer.
 func swarmCheckOf(t *testing.T, p Preflight) Check {
 	t.Helper()
@@ -57,6 +61,7 @@ func TestSwarmCheck(t *testing.T) {
 	notReady := failed(CheckNodeNotReady, "node-1", "")
 	notActive := failed(CheckNodeNotActive, "node-1", "")
 	running := failed(CheckUpdateRunning, "", stackService)
+	notWhatRuns := failed(CheckSpecNotRunning, "", stackService)
 
 	for _, tc := range []struct {
 		name, base string
@@ -85,11 +90,23 @@ func TestSwarmCheck(t *testing.T) {
 		{"not ready before not active", "swarm-stack.json", changed(updating("updating"), ownNode("down", "drain")), notReady},
 		{"not active before an update", "swarm-stack.json", changed(updating("updating"), ownNode("", "drain")), notActive},
 
+		// The way back starts what the service names, so that has to be what runs.
+		{"the service names what the server's task does not run", "swarm-stack.json", movedOn, notWhatRuns},
+		{"the same after a paused update", "swarm-stack.json", changed(movedOn, updating("paused")), notWhatRuns},
+		{"the same of a service made by hand", "swarm-service.json", movedOn, failed(CheckSpecNotRunning, "", handService)},
+		{"an update before the spec", "swarm-stack.json", changed(movedOn, updating("updating")), running},
+		// Swarm keeps a task through a change of the placement alone that its node still satisfies.
+		{"a change of the placement alone", "swarm-stack.json", func(in *install) {
+			in.engine.ServiceRows[0].Constraints = []string{"node.role == manager"}
+		}, passed},
+
 		{"the engine info cannot be read", "swarm-stack.json", func(in *install) { in.engine.FailInfo = true }, notChecked},
 		{"the node list cannot be read", "swarm-stack.json", failing("/nodes"), notChecked},
 		{"the node is not in the list", "swarm-stack.json",
 			func(in *install) { in.engine.NodeRows = in.engine.NodeRows[1:] }, notChecked},
 		{"the service cannot be read", "swarm-stack.json", failing("/services/"), notChecked},
+		{"the tasks cannot be read", "swarm-stack.json", failing("/tasks"), notChecked},
+		{"the server's task is not listed", "swarm-stack.json", func(in *install) { in.engine.Tasks = nil }, notChecked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := goodInstall(t, tc.base)

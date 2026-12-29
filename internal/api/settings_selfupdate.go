@@ -123,13 +123,13 @@ type ReadinessBusyBody struct {
 type ReadinessCheckBody struct {
 	ID      string              `json:"id" doc:"socket, swarm, space, idle, verified or pulled; swarm is a check of a swarm service only, and not of one on a worker"`
 	State   string              `json:"state" doc:"passed, failed, or unknown when the check could not be made, which is never passed"`
-	Reason  string              `json:"reason" doc:"Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command"`
+	Reason  string              `json:"reason" doc:"Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running, spec_not_running (the server's own task does not run what the service now names) or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command"`
 	Free    int64               `json:"free" doc:"Bytes that are free on the volume of the data directory, for not_enough_space"`
 	Needed  int64               `json:"needed" doc:"Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space"`
 	Dir     string              `json:"dir" doc:"The data directory, for not_enough_space"`
 	Path    string              `json:"path" doc:"Where the Docker socket was looked for, for socket_missing"`
 	Node    string              `json:"node" doc:"The swarm node on which the image has to be pulled, for not_pulled in a swarm, or on which swarm would place no new task, for node_not_ready and node_not_active"`
-	Service string              `json:"service" doc:"The swarm service that swarm is still updating, for update_running"`
+	Service string              `json:"service" doc:"The swarm service, for update_running and spec_not_running"`
 	Command string              `json:"command" doc:"The docker pull command of the verified release, for not_pulled"`
 	Busy    []ReadinessBusyBody `json:"busy" nullable:"false" doc:"What is in progress, for busy; empty otherwise"`
 }

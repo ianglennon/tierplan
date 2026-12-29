@@ -237,6 +237,17 @@ func TestProbeEachCall(t *testing.T) {
 	}
 }
 
+// withoutList are the checks of a swarm service whose list at path the socket does not give: the socket check says so, and
+// without the tasks the swarm check cannot say what the server's task runs.
+func withoutList(path string, socket Check) []Check {
+	checks := swarmChecksWith(socket)
+	if path == "/tasks" {
+		i := slices.IndexFunc(checks, func(c Check) bool { return c.ID == SwarmCheck })
+		checks[i] = Check{ID: SwarmCheck, State: NotChecked, Reason: CheckEngineNoAnswer}
+	}
+	return checks
+}
+
 // The two lists that the update of a swarm service goes by are asked for before the start: a proxy that lets every change
 // through and not one of them would let a good update end with no server. An engine that does not answer is not a proxy
 // that refuses, and no other install is asked.
@@ -265,7 +276,7 @@ func TestProbeReadsOfAService(t *testing.T) {
 		for _, base := range []string{"swarm-stack.json", "swarm-service.json"} {
 			t.Run(base+" refused "+path, func(t *testing.T) {
 				got, _, steps := run(t, base, path, deny)
-				wantChecks(t, got, swarmChecksWith(Check{ID: SocketCheck, State: Failed, Reason: CheckChangesRefused}))
+				wantChecks(t, got, withoutList(path, Check{ID: SocketCheck, State: Failed, Reason: CheckChangesRefused}))
 				if got.Ready() {
 					t.Error("Ready() = true")
 				}
@@ -275,7 +286,7 @@ func TestProbeReadsOfAService(t *testing.T) {
 			})
 			t.Run(base+" not answered "+path, func(t *testing.T) {
 				got, _, _ := run(t, base, path, fail)
-				wantChecks(t, got, swarmChecksWith(Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}))
+				wantChecks(t, got, withoutList(path, Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}))
 			})
 		}
 		for _, base := range []string{"docker-run.json", "compose.json", "swarm-worker.json"} {
