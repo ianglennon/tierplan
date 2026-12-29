@@ -59,6 +59,8 @@ type serviceScene struct {
 	made []string
 	// onStart, when set, is told of each start of a container of the service, when the fake is not locked.
 	onStart func()
+	// images says how swarm's containers of an image behave; a test may change it while nothing runs.
+	images map[string]dockertest.ServiceImage
 }
 
 // serviceSetup alters the scene before the engine starts.
@@ -150,6 +152,7 @@ func newServiceScene(t *testing.T, alter func(serviceSetup)) *serviceScene {
 			t.Error(err)
 		}
 	}
+	s.images = options.Images
 	s.withDatabase()
 	cfg.ServiceRows = []dockertest.FakeService{{ID: svcID, Name: svcName, Version: 5, Spec: spec}}
 	s.fake = dockertest.NewFake(t, cfg)

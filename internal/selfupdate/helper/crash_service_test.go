@@ -152,6 +152,21 @@ var (
 	}()
 )
 
+// The outages whose service has, before the update, the failed tasks of an earlier deploy of the same version: a helper
+// that is started again must still tell them from its own, by what it wrote down before its first write (B-CR-02).
+var (
+	afterFailedDeploy = serviceOutage{
+		name: "after a failed deploy of the version", outcome: selfupdatewire.OutcomeUpdated,
+		begin: func(c *serviceCrash) { c.failedDeployBefore() },
+	}
+	exitsAfterFailedDeploy = func() serviceOutage {
+		o := exitsAnd("the task exits after a failed deploy", selfupdatewire.OutcomeRolledBack, "",
+			func(c *serviceCrash) { c.failedDeployBefore() })
+		o.reasons = []selfupdatewire.Reason{selfupdatewire.ReasonExited, selfupdatewire.ReasonRestarted}
+		return o
+	}()
+)
+
 func allServiceOutages() []serviceOutage {
 	return append([]serviceOutage{serviceForward}, serviceBackOutages()...)
 }
@@ -493,7 +508,7 @@ func (c *serviceCrash) theirReplicas() uint64 {
 }
 
 func TestCrashServiceForward(t *testing.T) {
-	for _, o := range []serviceOutage{serviceForward, settingsRefused} {
+	for _, o := range []serviceOutage{serviceForward, settingsRefused, afterFailedDeploy, exitsAfterFailedDeploy} {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
 			dieEverywhere(t, o.fresh, nil)

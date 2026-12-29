@@ -30,6 +30,26 @@ import (
 // maxTaskError is how much of swarm's error about a task the result keeps, in bytes.
 const maxTaskError = 1024
 
+// tasksBeforeFile says what the service had before the helper's first write of it, at most maxTasksBefore bytes. It is a
+// file of the helper's own, no part of the frozen format.
+const (
+	tasksBeforeFile = "service-tasks-before"
+	maxTasksBefore  = 1 << 20
+)
+
+// tasksBefore is the content of tasksBeforeFile: the tasks of the service, and the version it was at.
+type tasksBefore struct {
+	UpdateID string   `json:"updateId"`
+	Version  uint64   `json:"version"`
+	Tasks    []string `json:"tasks"`
+
+	// ids are Tasks, to look one up.
+	ids map[string]bool
+}
+
+// errUnrecorded is that the tasks of the service could not be written down, without which nothing is switched.
+var errUnrecorded = errors.New("cannot write down the tasks the service has before the update")
+
 // serviceNow is a service as one read of the engine shows it.
 type serviceNow struct {
 	version uint64
@@ -95,13 +115,96 @@ func (r *run) once(ctx context.Context, read func(context.Context) error) error 
 	return r.wait(ctx, callTimeout, read)
 }
 
-// tasks are the service's tasks of this update, the newest first: those of the new image that swarm made since its last
-// task of another one. An earlier attempt at this version may have left tasks behind.
+// recorded is what was written down before the helper's first write of the service in this update, and nil when nothing
+// is.
+func (r *run) recorded() *tasksBefore {
+	if r.before != nil {
+		return r.before
+	}
+	raw, there, err := r.Folder.ReadOwn(tasksBeforeFile, maxTasksBefore)
+	var kept tasksBefore
+	if err == nil && there {
+		err = json.Unmarshal(raw, &kept)
+	}
+	switch {
+	case err != nil:
+		r.Log.Warn("cannot read which tasks the service had before the update", "error", err)
+		return nil
+	case !there || kept.UpdateID != r.plan.UpdateID:
+		return nil
+	}
+	kept.ids = make(map[string]bool, len(kept.Tasks))
+	for _, id := range kept.Tasks {
+		kept.ids[id] = true
+	}
+	r.before = &kept
+	return r.before
+}
+
+// recordTasks writes down the tasks the service has, at version, right before the helper's first write of it, so that a
+// task that an earlier deploy of the same image left behind is never taken for the new server's, nor one of the old
+// image for the server the way back starts. It is written once for an update: a helper that is taken up again keeps
+// what is there, since its own write may have made tasks since. No clock is compared: a task is told by its ID.
+func (r *run) recordTasks(ctx context.Context, version uint64) error {
+	if r.recorded() != nil {
+		return nil
+	}
+	var rows []dockerx.TaskRow
+	err := r.asked(ctx, func(ctx context.Context) (err error) {
+		rows, err = r.Engine.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{r.plan.Server.Service.ID}})
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("%w: read the tasks of the service: %w", errUnrecorded, err)
+	}
+	kept := tasksBefore{UpdateID: r.plan.UpdateID, Version: version, Tasks: make([]string, 0, len(rows))}
+	for _, t := range rows {
+		kept.Tasks = append(kept.Tasks, t.ID)
+	}
+	raw, err := json.Marshal(kept)
+	if err == nil && len(raw) > maxTasksBefore {
+		err = fmt.Errorf("swarm lists %d tasks, too many to keep", len(rows))
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %w", errUnrecorded, err)
+	}
+	// Nothing is written into the folder of an update that is not the helper's any more.
+	if err := r.look(ctx); err != nil {
+		return err
+	}
+	if err := r.Folder.WriteOwn(tasksBeforeFile, raw); err != nil {
+		return fmt.Errorf("%w: %w", errUnrecorded, err)
+	}
+	r.point("tasks recorded")
+	return nil
+}
+
+// takenBack says that the service, as it was read now and as it was before the update, has had the new image written and
+// taken from it again. Without a record the helper has written nothing: a write follows the record. A service at the
+// version of the record has had no write since, so what swarm keeps of the spec before is from an earlier deploy.
+func (r *run) takenBack(now serviceNow) bool {
+	kept := r.recorded()
+	return kept != nil && now.version != kept.Version && now.previous == r.plan.To.Image
+}
+
+// madeByUpdate are the rows of tasks that were not there before the update's first write. Where nothing is written down,
+// which only a lost file does, all of them are.
+func (r *run) madeByUpdate(rows []dockerx.TaskRow) []dockerx.TaskRow {
+	kept := r.recorded()
+	if kept == nil {
+		return rows
+	}
+	return slices.DeleteFunc(rows, func(t dockerx.TaskRow) bool { return kept.ids[t.ID] })
+}
+
+// tasks are the service's tasks of this update, the newest first: those of the new image that swarm made since the
+// helper's first write and since its last task of another image.
 func (r *run) tasks(ctx context.Context) ([]dockerx.TaskRow, error) {
 	rows, err := r.serviceTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
+	rows = r.madeByUpdate(rows)
 	if i := slices.IndexFunc(rows, func(t dockerx.TaskRow) bool { return t.Image != r.plan.To.Image }); i >= 0 {
 		rows = rows[:i]
 	}

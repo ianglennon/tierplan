@@ -473,7 +473,7 @@ func (r *run) oldTask(image string) func(context.Context) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		for _, t := range rows {
+		for _, t := range r.madeByUpdate(rows) {
 			if t.NodeID == r.plan.Server.Service.NodeID && t.Image == image && t.DesiredState == "running" && t.ContainerID != "" {
 				return t.ContainerID, nil
 			}

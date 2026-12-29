@@ -120,6 +120,8 @@ type run struct {
 	// on a new task, without that, and swarmUpdate the state of the service's update that was last logged.
 	serviceSpec swarm.ServiceSpec
 	taskError   string
+	// before is what the service had before the helper's first write of it, once that was read (recorded).
+	before *tasksBefore
 	// final says that a swarm service's update is final, so that the new image with the owner's update settings is a
 	// place of it.
 	final       bool

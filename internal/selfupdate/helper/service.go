@@ -178,13 +178,19 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 		switched := r.onlyAt(atAsItWas, func(spec json.RawMessage) (json.RawMessage, error) {
 			return svcspec.Forward(spec, r.plan.To.Image)
 		})
-		wrote := resumed
 		sent, err := r.writeSpec(ctx, atSwitched, func(now serviceNow) (json.RawMessage, error) {
-			if wrote && now.previous == r.plan.To.Image {
+			if r.takenBack(now) {
 				return nil, fmt.Errorf("%w: the new image was taken from it again", errForeign)
 			}
-			wrote = true
-			return switched(now)
+			want, err := switched(now)
+			if err != nil {
+				return nil, err
+			}
+			// Nothing is switched before the tasks of the time before are written down.
+			if err := r.recordTasks(ctx, now.version); err != nil {
+				return nil, err
+			}
+			return want, nil
 		})
 		if err != nil && (sent || resumed) && !errors.Is(err, errForeign) && !passes(ctx, err) {
 			// The write may have been taken all the same, and then the way back is what is left.
@@ -198,7 +204,11 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 			}
 		}
 		if err != nil {
-			return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonStateChanged, nil, !sent && !resumed, err)
+			reason := selfupdatewire.ReasonStateChanged
+			if errors.Is(err, errUnrecorded) {
+				reason = selfupdatewire.ReasonCreateFailed
+			}
+			return r.fail(ctx, selfupdatewire.StepStarted, reason, nil, !sent && !resumed, err)
 		}
 		if err := r.step(ctx, selfupdatewire.StepObserving); err != nil {
 			return err
