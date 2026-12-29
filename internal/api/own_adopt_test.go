@@ -14,8 +14,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/selfid"
-	"github.com/ianglennon/tierplan/proto/wire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 // The swarm stack or Compose project TierPlan runs in is not adopted on an environment of any kind (SELF-06, D-55). Adopted,

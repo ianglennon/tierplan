@@ -246,8 +246,8 @@ func getUnmanagedStack(ctx context.Context, d StacksDeps, in *UnmanagedStackPath
 	if err != nil {
 		return nil, err
 	}
-	u := f.found
 	reads := newStackReads(ctx, d, in.EnvID)
+	u := reads.markOwn(f.found)
 	body := UnmanagedStackBody{
 		Update: reads.stackUpdate(u.Name),
 		Name:   u.Name, Target: string(u.Target), State: string(u.State),

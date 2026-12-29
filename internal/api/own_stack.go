@@ -90,6 +90,34 @@ func (r *stackReads) own(target stacks.Target, name string) bool {
 	return err == nil && own
 }
 
+// markOwn gives a stack found on the engine the owner mark of TierPlan's own where the identity says that it is that one, so
+// that the lists and its page say that it is not adoptable on an environment of any kind. An agent's mark stays.
+func (r *stackReads) markOwn(u stackops.Discovered) stackops.Discovered {
+	if u.Owner == "" && r.own(u.Target, u.Name) {
+		u.Owner = stackops.OwnerTierPlan
+	}
+	return u
+}
+
+// adoptMarks are the marks an adoption of the stack name, and its check, are judged by: selfMarks, and on a swarm of any kind
+// the own namespace where the swarm answers that it holds the own service under it (D-55). An adopted own stack would be a
+// managed one that nothing can be done with, so the engine is asked, and a question it did not answer is that failure's
+// answer. A Compose project needs no question: it is known by the own container, which selfMarks holds everywhere.
+func (d StacksDeps) adoptMarks(ctx context.Context, envID, envKind string, target stacks.Target, name string) (stackops.SelfMarks, error) {
+	marks := d.selfMarks(envKind)
+	if target != stacks.TargetSwarm {
+		return marks, nil
+	}
+	own, err := d.Self.Identity().OwnsStack(ctx, engineStackReads{d}, envID, target, name)
+	if err != nil {
+		return marks, targetProblem(d, envID, err)
+	}
+	if own {
+		marks.Namespace = name
+	}
+	return marks, nil
+}
+
 // cachedStackReads answers selfid's questions from the caches the lists are made from, for the one environment of the reads.
 type cachedStackReads struct{ r *stackReads }
 

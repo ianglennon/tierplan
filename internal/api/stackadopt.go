@@ -147,6 +147,11 @@ func adoptStack(ctx context.Context, d StacksDeps, in *AdoptStackInput) (*StackD
 		return nil, stackInternal(d, "adopt: read the environment", env.ID, err)
 	}
 
+	self, err := d.adoptMarks(ctx, env.ID, row.Kind, target, in.Name)
+	if err != nil {
+		return nil, err
+	}
+
 	// The lock is held for the commit only: nothing is deployed, so there is no job to hand it to.
 	release, held, ok := d.Locks.TryAcquire(env.ID, stackops.Holder{
 		StackName: in.Name, Kind: adoptLockKind, By: p.Name, Started: time.Now().UTC(),
@@ -158,7 +163,7 @@ func adoptStack(ctx context.Context, d StacksDeps, in *AdoptStackInput) (*StackD
 
 	adopted, err := d.ops().AdoptWithOutcome(ctx, repo, stackops.AdoptInput{
 		EnvID: env.ID, Name: in.Name, Target: target, Fingerprint: in.Body.Fingerprint,
-		Caller: stackops.Caller{Principal: p, Actor: p.Name}, Managed: own, Self: d.selfMarks(row.Kind),
+		Caller: stackops.Caller{Principal: p, Actor: p.Name}, Managed: own, Self: self,
 		Source: in.Body.Source, Pasted: pasted,
 	})
 	switch {
@@ -339,8 +344,12 @@ func checkAdoption(ctx context.Context, d StacksDeps, lim *streamLimiter, in *Ad
 	if err != nil {
 		return nil, err
 	}
+	self, err := d.adoptMarks(ctx, env.ID, row.Kind, target, in.Name)
+	if err != nil {
+		return nil, err
+	}
 	res, err := d.ops().AdoptCheck(ctx, stackops.AdoptInput{
-		EnvID: env.ID, Name: in.Name, Target: target, Caller: stackops.Caller{Principal: p, Actor: p.Name}, Managed: own, Self: d.selfMarks(row.Kind),
+		EnvID: env.ID, Name: in.Name, Target: target, Caller: stackops.Caller{Principal: p, Actor: p.Name}, Managed: own, Self: self,
 		Source: body.Source, Pasted: pasted,
 	}, reveal)
 	if err != nil {
