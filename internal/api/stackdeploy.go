@@ -506,6 +506,10 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 	if err := d.ops().CheckTarget(ctx, env.ID, st); err != nil {
 		return nil, targetProblem(d, env.ID, err)
 	}
+	// Before the draft is judged and before anything is stored: a standalone stack is asked about here too.
+	if err := refuseOwnStack(ctx, d, env, st); err != nil {
+		return nil, err
+	}
 	draft, err := repo.Draft(ctx, st.ID)
 	if err != nil {
 		return nil, stackLookupProblem(d, env.ID, err)
@@ -898,6 +902,9 @@ func rollbackStack(ctx context.Context, d StacksDeps, in *StackRollbackInput) (*
 	if err := d.ops().CheckTarget(ctx, env.ID, st); err != nil {
 		return nil, targetProblem(d, env.ID, err)
 	}
+	if err := refuseOwnStack(ctx, d, env, st); err != nil {
+		return nil, err
+	}
 	standalone := st.Target == stacks.TargetStandalone
 	var req StackRollbackRequest
 	if in.Body != nil {
@@ -1230,6 +1237,13 @@ func runStackDeploy(ctx context.Context, d StacksDeps, l launch, r *jobs.Reporte
 // closes ready on every path, a panic included, and waits on nothing of the hub's before it does, so a hub
 // that is closing and waiting for its jobs is never waiting on itself.
 func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeployOutput, error) {
+	// The last stop (D-55). Every path asks before it stores anything, so this one refuses only for a path that forgot, or
+	// when the engine first said what the server's own container is after the path had asked. The revision made for the
+	// operation goes again, and the caller frees the lock as for any launch that is refused.
+	if err := refuseOwnStack(ctx, d, l.env, l.st); err != nil {
+		dropRevision(context.WithoutCancel(ctx), d, l.st.ID, l.rev)
+		return nil, err
+	}
 	repo := d.repo()
 	ready := make(chan struct{})
 	goOn := sync.OnceFunc(func() { close(ready) })

@@ -310,10 +310,10 @@ func updateOfContainer(j updates.ContainerJudgement, id string, known stackIDs) 
 	return nil
 }
 
-// refuseOwnStack marks the update object of a service of a stack that holds TierPlan, when TierPlan manages that stack: an
+// markOwnStack marks the update object of a service of a stack that holds TierPlan, when TierPlan manages that stack: an
 // update of one of its services is a deploy of the stack, which is refused as a whole (D-55). A service of a stack that was only
 // found on the engine is written alone, so it keeps its update.
-func refuseOwnStack(b *UpdateInfoBody, w updates.Workload, known stackIDs) {
+func markOwnStack(b *UpdateInfoBody, w updates.Workload, known stackIDs) {
 	if w.OwnStack && known.confirmedFor(w.Stack, w.Labels) != "" {
 		b.Refusal = updates.NotUpdatableOwn
 	}

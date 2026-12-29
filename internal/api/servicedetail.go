@@ -323,7 +323,7 @@ func getService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID, s
 		if verdicts, workloads, err := serviceUpdates(ctx, d, envID, st.Read.Services, []dockerx.ServiceRow{row}); err == nil {
 			if v, ok := verdicts[row.ID]; ok {
 				body.Update = updateInfoOf(v, workloads[row.ID])
-				refuseOwnStack(body.Update, workloads[row.ID], known)
+				markOwnStack(body.Update, workloads[row.ID], known)
 			}
 		}
 	}

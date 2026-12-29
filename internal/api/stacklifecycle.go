@@ -112,6 +112,9 @@ func lifecycleStack(ctx context.Context, d StacksDeps, in *StackLifecycleInput, 
 	if err := d.ops().CheckTarget(ctx, env.ID, st); err != nil {
 		return nil, targetProblem(d, env.ID, err)
 	}
+	if err := refuseOwnStack(ctx, d, env, st); err != nil {
+		return nil, err
+	}
 	node := ""
 	if st.Target == stacks.TargetStandalone {
 		if node, err = d.ops().StandaloneNode(ctx, env.ID); err != nil {

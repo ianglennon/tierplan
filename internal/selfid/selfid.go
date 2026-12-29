@@ -7,6 +7,7 @@ package selfid
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,8 +47,29 @@ type StackReads interface {
 	ProjectContainers(ctx context.Context, envID, project string) ([]string, error)
 }
 
-// OwnsStack is not built yet.
-func (i Identity) OwnsStack(context.Context, StackReads, string, stacks.Target, string) (bool, error) {
+// OwnsStack says whether the stack name of the environment envID is the one TierPlan runs in: a swarm stack when the name is
+// the own namespace and the environment's swarm holds the own service under that label, a Compose project when the name is the
+// own project and the environment has the own container. Both are asked, so a stack of the same name in another environment is
+// not TierPlan's. For any other name nothing is read. An error means that there was no answer: whoever is about to change the
+// stack must not take it for "not mine".
+func (i Identity) OwnsStack(ctx context.Context, reads StackReads, envID string, target stacks.Target, name string) (bool, error) {
+	if name == "" {
+		return false, nil
+	}
+	switch target {
+	case stacks.TargetSwarm:
+		if name != i.StackNamespace || i.ServiceID == "" {
+			return false, nil
+		}
+		stack, err := reads.ServiceStack(ctx, envID, i.ServiceID)
+		return err == nil && stack == name, err
+	case stacks.TargetStandalone:
+		if name != i.ComposeProject || len(i.ContainerID) < minContainerIDLen {
+			return false, nil
+		}
+		ids, err := reads.ProjectContainers(ctx, envID, name)
+		return err == nil && slices.ContainsFunc(ids, i.OwnsContainer), err
+	}
 	return false, nil
 }
 

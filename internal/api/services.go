@@ -520,7 +520,7 @@ func listServices(ctx context.Context, d ServicesDeps, envID string, in *Service
 		}
 		if v, ok := verdicts[row.ID]; ok {
 			item.Update = updateInfoOf(v, workloads[row.ID])
-			refuseOwnStack(item.Update, workloads[row.ID], known)
+			markOwnStack(item.Update, workloads[row.ID], known)
 		}
 		body.Items = append(body.Items, item)
 	}
