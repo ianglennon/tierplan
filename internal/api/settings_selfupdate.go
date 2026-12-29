@@ -215,11 +215,11 @@ func knownReason(r selfupdatewire.Reason) string {
 	return reasonUnknown
 }
 
-// The values of button.
+// The values of button. The enum of the answer also has unsupported_shape, which no server gives any more: it stays in
+// the type of the answer until the page no longer reads it (53-17).
 const (
-	buttonShow             = "show"
-	buttonUnsupportedShape = "unsupported_shape"
-	buttonHidden           = "hidden"
+	buttonShow   = "show"
+	buttonHidden = "hidden"
 )
 
 // selfUpdateState is what the state route tells: the update that runs, or else the button, and how the last one ended.
@@ -293,18 +293,10 @@ func lastDownload(ctx context.Context, d SettingsDeps) Nullable[SelfUpdateDownlo
 	return Some(SelfUpdateDownloadBody{JobID: last.JobID, Version: last.Version, State: last.State})
 }
 
-// updateButton judges the install. Only a plain container is updated in one click so far; the other shapes that could
-// be are told apart, so that the page can say so (D-09).
+// updateButton judges the install: there is a button where the capability's verdict is yes, whatever the shape (D-02).
 func updateButton(ctx context.Context, s *selfupdate.Service) string {
-	if s == nil {
+	if s == nil || s.Install(ctx).Capability.Verdict != selfupdate.Yes {
 		return buttonHidden
-	}
-	in := s.Install(ctx)
-	switch {
-	case in.Capability.Verdict != selfupdate.Yes:
-		return buttonHidden
-	case in.Shape != selfupdate.DockerRun:
-		return buttonUnsupportedShape
 	}
 	return buttonShow
 }

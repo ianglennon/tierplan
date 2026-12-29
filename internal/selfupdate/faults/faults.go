@@ -27,10 +27,6 @@ const (
 	Sick = false
 )
 
-// EveryShape is a server that updates itself in one click whatever way it was installed, when the install is capable of
-// it. A published build takes a plain container only, until plan 53-14 lifts that and removes this.
-const EveryShape = false
-
 // Migrations are the migrations a server applies: the ones it was built with.
 func Migrations(fsys fs.FS) (fs.FS, error) { return fsys, nil }
 

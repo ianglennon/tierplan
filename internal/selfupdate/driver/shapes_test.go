@@ -22,7 +22,6 @@ import (
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -45,16 +44,6 @@ type shapeInstall struct {
 func swarmService(labels map[string]string) func(*testing.T, *scene) *selfupdate.Service {
 	return func(_ *testing.T, s *scene) *selfupdate.Service {
 		s.managerOfAService()
-		replicas := uint64(1)
-		spec := swarm.ServiceSpec{
-			Annotations: swarm.Annotations{Name: "tierplan"},
-			TaskTemplate: swarm.TaskSpec{
-				ContainerSpec: &swarm.ContainerSpec{Image: oldImageName + "@" + oldDigest},
-				Placement:     &swarm.Placement{Constraints: []string{"node.id == node-a"}},
-			},
-			Mode: swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
-		}
-		s.engine.ServiceRows[0].Spec = &spec
 		for k, v := range labels {
 			s.engine.Containers[0].Inspect.Document.Config.Labels[k] = v
 		}

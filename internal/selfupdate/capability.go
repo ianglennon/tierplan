@@ -101,9 +101,9 @@ func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Instal
 // capabilityOf applies the rules of D-07 in the order of CapabilityCodes and gives every reason that applies (D-08).
 // What was not read makes the answer partial, and a partial answer is never yes.
 //
-// The verdict is about the install and says nothing about this moment, which the readiness checks do (D-06). It
-// describes what the design of the update can do: a compose project and a swarm service read as capable although their
-// update does not exist yet, so the update itself must refuse every shape that it does not handle (D-09).
+// The verdict is about the install and says nothing about this moment, which the readiness checks do (D-06). It is also
+// all that the update itself goes by: every install that reads as capable is offered the update in one click, so a shape
+// is judged capable only when its update and its way back have passed on a real engine (D-02).
 func capabilityOf(in Install, f capabilityFacts) Capability {
 	c := Capability{Reasons: []CapabilityReason{}}
 	switch in.Shape {

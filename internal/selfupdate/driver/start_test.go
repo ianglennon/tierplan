@@ -545,9 +545,18 @@ func (s *scene) managerOfAService() *selfupdate.Service {
 	}
 	s.engine.SwarmState, s.engine.SwarmControl, s.engine.SwarmNodeID, s.engine.Hostname = "active", true, "node-a", "node-1"
 	s.engine.Containers[0].Inspect.Document.Config.Labels = labels
-	s.engine.ServiceRows = []dockertest.FakeService{
-		{ID: "svc1", Name: "tierplan", Replicas: 1, Desired: 1, Constraints: []string{"node.id == node-a"}},
-	}
+	replicas := uint64(1)
+	s.engine.ServiceRows = []dockertest.FakeService{{
+		ID: "svc1", Name: "tierplan", Replicas: 1, Desired: 1, Constraints: []string{"node.id == node-a"},
+		Spec: &swarm.ServiceSpec{
+			Annotations: swarm.Annotations{Name: "tierplan"},
+			TaskTemplate: swarm.TaskSpec{
+				ContainerSpec: &swarm.ContainerSpec{Image: oldImageName + "@" + oldDigest},
+				Placement:     &swarm.Placement{Constraints: []string{"node.id == node-a"}},
+			},
+			Mode: swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
+		},
+	}}
 	s.engine.NodeRows = []dockertest.FakeNode{{ID: "node-a", Hostname: "node-1", Role: "manager"}}
 	s.engine.Volumes = []dockertest.FakeVolume{{Name: "tierplan-data", Driver: "local"}}
 	s.fake.Reconfigure(s.engine)
