@@ -437,6 +437,45 @@
           "region": "Log of {{to}}"
         }
       },
+      "fileImage": {
+        "description": "What it named when it was last applied. TierPlan never opens the file.",
+        "matches": "That matches the TierPlan that's running.",
+        "cannotCompare": "TierPlan can't tell how that compares with the version that's running.",
+        "checkAgain": "Choose Check again under Update readiness.",
+        "runs": "TierPlan now runs {{running}}.",
+        "newerDatabase": "An older TierPlan won't start on a database that a newer one has changed.",
+        "ifOlder": "If it's an older TierPlan, it won't start on a database that a newer one has changed.",
+        "fact": {
+          "image": "Image applied",
+          "running": "Running now",
+          "startedFrom": "Started from"
+        },
+        "noFile": "TierPlan can't name the file this was started from.",
+        "compose": {
+          "heading": "Your compose file",
+          "named": "When it was last applied, your compose file named {{image}}.",
+          "newer": "When it was last applied, your compose file named {{image}}, which is newer than the TierPlan that's running.",
+          "noImage": "TierPlan can't tell which version your compose file named.",
+          "notRead": "TierPlan couldn't read which image your compose file last named.",
+          "older": "When it was last applied, your compose file named TierPlan {{named}}.",
+          "olderRisk": "Compose can start {{named}} again, for example after any change to the service.",
+          "otherImage": "When it was last applied, your compose file named another image than the one TierPlan runs.",
+          "otherImageRisk": "Compose can start that image again."
+        },
+        "stack": {
+          "heading": "Your stack file",
+          "named": "When it was last applied, your stack file named {{image}}.",
+          "newer": "When it was last applied, your stack file named {{image}}, which is newer than the TierPlan that's running.",
+          "noImage": "TierPlan can't tell which version your stack file named.",
+          "notRead": "TierPlan couldn't read which image your stack file last named.",
+          "worker": "TierPlan runs on a swarm worker, so it can't read which image your stack file last named.",
+          "workerCheck": "Check its image line before your next deploy.",
+          "older": "When it was last applied, your stack file named TierPlan {{named}}.",
+          "olderRisk": "The next docker stack deploy of that file can start {{named}} again.",
+          "otherImage": "When it was last applied, your stack file named another image than the one TierPlan runs.",
+          "otherImageRisk": "The next docker stack deploy of that file can start that image again."
+        }
+      },
       "install": {
         "heading": "How TierPlan was installed",
         "description": "Read from TierPlan's own container. Nothing on the host is changed.",

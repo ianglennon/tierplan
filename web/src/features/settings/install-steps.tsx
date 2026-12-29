@@ -328,19 +328,8 @@ function useWarnings(info: InstallInfo, manual: Manual, steps: readonly Step[]) 
   });
 }
 
-// The box before steps that can stop the server or lose data. It is no alert, so that it is not
-// announced on load. Only docker run has a run step to finish before its stop step (D-44).
-function Warning({
-  info,
-  manual,
-  steps,
-}: {
-  info: InstallInfo;
-  manual: Manual;
-  steps: readonly Step[];
-}) {
-  const lines = useWarnings(info, manual, steps);
-  if (lines.length === 0) return null;
+// A box of sentences to read before going on. It is no alert, so that it is not announced on load.
+export function WarningBox({ lines }: { lines: readonly string[] }) {
   return (
     <div className="flex gap-2 rounded-md border p-4">
       <TriangleAlert
@@ -354,6 +343,22 @@ function Warning({
       </div>
     </div>
   );
+}
+
+// The box before steps that can stop the server or lose data. Only docker run has a run step to
+// finish before its stop step (D-44).
+function Warning({
+  info,
+  manual,
+  steps,
+}: {
+  info: InstallInfo;
+  manual: Manual;
+  steps: readonly Step[];
+}) {
+  const lines = useWarnings(info, manual, steps);
+  if (lines.length === 0) return null;
+  return <WarningBox lines={lines} />;
 }
 
 // Inline code of a sentence about going back. It is prose with no copy button, so that the commands

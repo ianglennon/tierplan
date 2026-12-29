@@ -242,7 +242,7 @@ describe("the file section: each state has its row of the states table", () => {
     expect(within_().getByText(DESCRIPTION)).toBeTruthy();
     expect(blocks()).toEqual([sentence]);
     const said = section().querySelectorAll("p")[1];
-    expect(said.classList.contains("text-muted-foreground")).toBe(muted);
+    expect(said?.classList.contains("text-muted-foreground")).toBe(muted);
     expect(section().querySelector("svg, h3, ol, dl, a, button")).toBeNull();
     expect(section().textContent).not.toContain("later_word");
   });

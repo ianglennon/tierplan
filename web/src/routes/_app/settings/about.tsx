@@ -17,10 +17,12 @@ import {
 } from "@/components/ui/table";
 import { fetchVersion } from "@/components/version-footer";
 import { LoadFailed, linkClass } from "@/features/settings/about-shared";
+import { FileVersion } from "@/features/settings/file-version";
 import { InstallShape } from "@/features/settings/install-shape";
 import { LastUpdate } from "@/features/settings/last-update";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import { UpdateReadiness } from "@/features/settings/update-readiness";
+import { useFileWarningsRefresh } from "@/features/settings/use-file-warnings-refresh";
 import { useSelfUpdateRefresh } from "@/features/settings/use-self-update-refresh";
 import { CREDITS, creditsDocsUrl, NVD_NOTICE } from "@/features/vulns/credits";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
@@ -259,14 +261,16 @@ function VulnerabilityData() {
 }
 
 // Settings > About (D-60, D-61, PLAT-05): the exact build, its licence, where the
-// source is, whether a newer TierPlan is on offer, how the last update ended (D-41),
-// how this TierPlan was installed and what would stop an update now (D-24), and every third-party notice. Anyone with
-// settings access can read it.
+// source is, whether a newer TierPlan is on offer, how the last update ended (D-41), what the
+// compose or stack file named (D-31), how this TierPlan was installed and what would stop an update
+// now (D-24), and every third-party notice. Anyone with settings access can read it.
 function AboutTab() {
   const t = useT();
   useDocumentTitle(t("settings.about.tabTitle"));
   // The two sections under TierPlan updates follow the release that it offers (D-49).
   useSelfUpdateRefresh();
+  // The bell's entry about the file follows what the section about it says.
+  useFileWarningsRefresh();
   const allowed = usePermission("settings.read");
   if (!allowed) return <NoPermission />;
   return (
@@ -274,6 +278,7 @@ function AboutTab() {
       <Build />
       <TierPlanUpdates />
       <LastUpdate />
+      <FileVersion />
       <InstallShape />
       <UpdateReadiness />
       <VulnerabilityData />
