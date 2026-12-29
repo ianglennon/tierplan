@@ -45,6 +45,7 @@ const file = (over: Partial<FileImage> = {}): FileImage => ({
     { kind: "compose_pull", command: PULL },
     { kind: "compose_up", command: UP },
   ],
+  withheld: "",
   ...over,
 });
 const stack = (over: Partial<FileImage> = {}) =>
@@ -178,6 +179,42 @@ describe("the steps that correct the file", () => {
     expect(root().textContent).not.toMatch(/Run these|Run the deploy/);
     expect(screen.getByRole("link", { name: LINK_NAME })).toBeTruthy();
   });
+
+  it.each([
+    [
+      "compose",
+      "data_lost",
+      file({ steps: [], withheld: "data_lost" }),
+      "TierPlan writes no command here, because a new container would not have the data. Don't apply the file as it is: see the upgrade guide first.",
+    ],
+    [
+      "stack",
+      "data_lost",
+      stack({ steps: [], withheld: "data_lost" }),
+      "TierPlan writes no command here, because a new task would not have the data. Don't deploy the file as it is: see the upgrade guide first.",
+    ],
+    [
+      "compose",
+      "data_unknown",
+      file({ steps: [], withheld: "data_unknown" }),
+      "TierPlan writes no command here, because it couldn't read the volume that holds the data. Before you apply the file, check that a new container would have the data: see the upgrade guide.",
+    ],
+    [
+      "stack",
+      "data_unknown",
+      stack({ steps: [], withheld: "data_unknown" }),
+      "TierPlan writes no command here, because it couldn't read the volume that holds the data. Before you deploy the file, check that a new task would have the data: see the upgrade guide.",
+    ],
+  ])(
+    "says why the %s commands are withheld (%s), and promises no restart",
+    async (_k, _why, body, said) => {
+      await draw(body);
+      expect(closing()).toEqual([said, GOES]);
+      expect(root().textContent).not.toMatch(/restarts|Use the ones in the upgrade guide/);
+      expect(codes()).toEqual([PROPOSED, EXACT]);
+      expect(screen.getByRole("link", { name: LINK_NAME })).toBeTruthy();
+    },
+  );
 
   it("draws a step it has no words for with its command under a general caption", async () => {
     await draw(

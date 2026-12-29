@@ -29,6 +29,7 @@ type FileImageBody struct {
 	Service      string              `json:"service" doc:"The service's name in the file"`
 	Paths        []string            `json:"paths" nullable:"false" doc:"The files the compose project was started from, on the host it was started on; empty when they are not certain or no command is given"`
 	Steps        []FileImageStepBody `json:"steps" nullable:"false" doc:"The commands that apply the corrected file, in the order in which they are run; empty unless the state is older or other_image, and when no command can be given"`
+	Withheld     string              `json:"withheld" doc:"Why a file in state older or other_image gets no command for the sake of the data: data_lost: a new container or task would not have the data, so the file must not be applied as it is; data_unknown: the volume that holds the data could not be read; empty otherwise, also where no command is given for another reason"`
 }
 
 // fileImageBody is the file fact as the install answer tells it, null for an install that has no file.
@@ -39,7 +40,7 @@ func fileImageBody(f *selfupdate.FileImage) Nullable[FileImageBody] {
 	b := FileImageBody{
 		Kind: string(f.Kind), State: string(f.State), Reason: string(f.Reason), Image: f.Image, Named: f.Named,
 		Running: f.Running, Minor: f.Minor, ProposedLine: f.ProposedLine, ExactLine: f.ExactLine, Service: f.Service,
-		Paths: append([]string{}, f.Paths...), Steps: []FileImageStepBody{},
+		Paths: append([]string{}, f.Paths...), Steps: []FileImageStepBody{}, Withheld: string(f.Withheld),
 	}
 	for _, s := range f.Steps {
 		b.Steps = append(b.Steps, FileImageStepBody{Kind: string(s.Kind), Command: s.Command})

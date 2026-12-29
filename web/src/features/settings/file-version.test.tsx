@@ -39,6 +39,7 @@ const file = (over: object = {}) => ({
   service: "tierplan",
   paths: [] as string[],
   steps: [] as { kind: string; command: string }[],
+  withheld: "",
   ...over,
 });
 const stack = (over: object = {}) => file({ kind: "stack", ...over });

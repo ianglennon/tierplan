@@ -9945,6 +9945,8 @@ export interface components {
             state: string;
             /** @description The commands that apply the corrected file, in the order in which they are run; empty unless the state is older or other_image, and when no command can be given */
             steps: components["schemas"]["FileImageStepBody"][];
+            /** @description Why a file in state older or other_image gets no command for the sake of the data: data_lost: a new container or task would not have the data, so the file must not be applied as it is; data_unknown: the volume that holds the data could not be read; empty otherwise, also where no command is given for another reason */
+            withheld: string;
         };
         FileImageStepBody: {
             /** @description A command for a POSIX shell, already quoted */

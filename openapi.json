@@ -5896,6 +5896,10 @@
               "$ref": "#/components/schemas/FileImageStepBody"
             },
             "type": "array"
+          },
+          "withheld": {
+            "description": "Why a file in state older or other_image gets no command for the sake of the data: data_lost: a new container or task would not have the data, so the file must not be applied as it is; data_unknown: the volume that holds the data could not be read; empty otherwise, also where no command is given for another reason",
+            "type": "string"
           }
         },
         "required": [
@@ -5910,7 +5914,8 @@
           "exactLine",
           "service",
           "paths",
-          "steps"
+          "steps",
+          "withheld"
         ],
         "type": "object"
       },

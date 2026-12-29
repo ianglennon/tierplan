@@ -499,6 +499,8 @@
         "link": "When your file names an older version",
         "compose": {
           "heading": "Your compose file",
+          "withheldDataLost": "TierPlan writes no command here, because a new container would not have the data. Don't apply the file as it is: see the upgrade guide first.",
+          "withheldDataUnknown": "TierPlan writes no command here, because it couldn't read the volume that holds the data. Before you apply the file, check that a new container would have the data: see the upgrade guide.",
           "intro": "Run these where you run Docker Compose for this project.",
           "imageCaption": "Set this image in your compose file",
           "exactToo": "With the exact line it restarts once too, on {{running}}.",
@@ -513,6 +515,8 @@
         },
         "stack": {
           "heading": "Your stack file",
+          "withheldDataLost": "TierPlan writes no command here, because a new task would not have the data. Don't deploy the file as it is: see the upgrade guide first.",
+          "withheldDataUnknown": "TierPlan writes no command here, because it couldn't read the volume that holds the data. Before you deploy the file, check that a new task would have the data: see the upgrade guide.",
           "intro": "Run the deploy on a manager.",
           "imageCaption": "Set this image in your stack file",
           "exactToo": "With the exact line it stays on {{running}}.",

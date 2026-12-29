@@ -178,7 +178,7 @@ func fileFact(t *testing.T, kind, state, image, named string, more map[string]an
 	t.Helper()
 	fact := map[string]any{
 		"kind": kind, "state": state, "reason": "", "image": image, "named": named, "running": "v0.5.1", "minor": "0.5",
-		"proposedLine": "", "exactLine": "", "service": "tierplan", "paths": []any{}, "steps": []any{},
+		"proposedLine": "", "exactLine": "", "service": "tierplan", "paths": []any{}, "steps": []any{}, "withheld": "",
 	}
 	maps.Copy(fact, more)
 	return fileJSON(t, fact)

@@ -663,6 +663,29 @@ Keep your own repository if you use a mirror. If the line has a digest after the
 reference: a new tag alone doesn't mend it, since Docker runs the digest and ignores the tag. If the
 file takes the version from a variable, such as `${TIERPLAN_VERSION}`, change the variable instead.
 
+Applying the file makes a new container, or on a swarm a new task. About writes no commands where a
+new container or task would not have the data, or where it could not read the volume that holds it.
+Look before you apply the file then, or `docker compose up` or `docker stack deploy` can start
+TierPlan on an empty data directory. On the node that runs TierPlan, with the name that `docker ps`
+shows in place of `CONTAINER`:
+
+```sh
+docker inspect --format '{{range .Mounts}}{{.Type}} {{.Name}} {{.Source}} -> {{.Destination}}{{println}}{{end}}' CONTAINER
+```
+
+Read the line of the data directory (`/data`, or the folder in `TIERPLAN_DATA_DIR`) or, without one,
+of the nearest folder above it. A new container or task has the data when that line is:
+
+- a `bind`;
+- a `volume` with a name of its own, where `docker volume inspect NAME` shows no `type` of `tmpfs` or
+  `ramfs` among its `Options`;
+- with compose only, an anonymous volume (its name is 64 hexadecimal digits), which compose gives to
+  the next container.
+
+With no such line, with a `tmpfs` line, or on a swarm with an anonymous volume, a new one would not
+have the data. Don't apply the file: [back the data up and restore it](#when-you-must-not-replace-the-container)
+into an install with a named volume, and correct the file of that install.
+
 Then apply the file. With compose, in the folder of your compose file and with the same `-p`, `-f` and
 `--env-file` options as always:
 

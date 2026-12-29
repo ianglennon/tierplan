@@ -81,12 +81,20 @@ func checkFileVersionGuide(doc string, about []string) []string {
 		"`docker run`", "made by hand", "on a swarm worker",
 		// The older server that was started from the file.
 		"`"+store.ErrDowngrade.Error()+"`",
+		// Where About withholds the commands, the section says when a file can be applied without losing the data.
+		"About writes no commands where a new container or task would not have the data",
+		"Don't apply the file",
+		"with compose only, an anonymous volume",
 	))
 
 	// A file is applied with compose or with a stack deploy, and never by changing the service: that would leave the
 	// file and its label as they are.
 	var kinds []selfupdate.StepKind
 	for _, command := range docCommands(sec) {
+		// The look at what holds the data changes nothing.
+		if strings.HasPrefix(command, "docker inspect ") {
+			continue
+		}
 		kind := docStepKind(command)
 		if kind == "" || kind == selfupdate.StepServiceUpdate || strings.Contains(command, "stop-first") {
 			bad = append(bad, fmt.Sprintf("section %q has a command that does not apply a file: %q", upgradeFileSection, command))
@@ -132,6 +140,7 @@ func TestDocsFileVersion(t *testing.T) {
 		"no command for a stack":    {"docker stack deploy -c STACK_FILE tierplan", "true"},
 		"the service changed":       {"docker stack deploy -c STACK_FILE tierplan", "docker service update --image x tierplan"},
 		"a new tag alone is enough": {"replace the whole reference", "change the tag"},
+		"no word about the data":    {"Don't apply the file", "Apply the file"},
 	} {
 		// The page wraps its lines, so the words are looked for across a line break too.
 		words := strings.Fields(c.old)

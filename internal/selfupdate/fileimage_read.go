@@ -53,7 +53,21 @@ type FileImage struct {
 	// Neither is nil.
 	Paths []string
 	Steps []Step
+	// Withheld says why a file to correct gets no command for the sake of the data, so that the page can say it.
+	Withheld FileWithheld
 }
+
+// FileWithheld is why no command applies a corrected file without a risk to the data. It is empty for a file that gets
+// its commands, needs none, or gets none for another reason.
+type FileWithheld string
+
+// The values, a closed list.
+const (
+	// WithheldDataLost is for an install whose data a new container or task would not have.
+	WithheldDataLost FileWithheld = "data_lost"
+	// WithheldDataUnknown is for data on a volume that could not be read.
+	WithheldDataUnknown FileWithheld = "data_unknown"
+)
 
 // fileImage is the file fact of in, nil for an install that has no file. service is the server's swarm service, nil
 // when it was not read. It asks the engine nothing and never looks at the release check (D-32).
@@ -115,6 +129,7 @@ func correct(f *FileImage, in Install, running Running) {
 
 	// Where a new container would not have the data, or may not, no command may recreate it (manualFor).
 	if losesData(in) || unknownVolume(in) {
+		f.Withheld = withheldFor(in)
 		return
 	}
 	var m Manual
@@ -139,6 +154,21 @@ func correct(f *FileImage, in Install, running Running) {
 			f.Paths = append(f.Paths, step.Files...)
 		}
 	}
+}
+
+// withheldFor words for the page the rules that give no command. --rm takes a container, not its volume, so alone it
+// says nothing of the data.
+func withheldFor(in Install) FileWithheld {
+	if unknownVolume(in) {
+		return WithheldDataUnknown
+	}
+	in.Capability.Reasons = slices.DeleteFunc(slices.Clone(in.Capability.Reasons), func(r CapabilityReason) bool {
+		return r.Code == CodeAutoRemove
+	})
+	if losesData(in) {
+		return WithheldDataLost
+	}
+	return ""
 }
 
 // repositoryOf is the repository of a reference that parseFileRef accepts, as it was written.

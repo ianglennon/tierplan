@@ -11,6 +11,12 @@ const KEY = "settings.about.fileImage";
 // The heading of the upgrade guide about such a file, on the main branch.
 const GUIDE = "docs/upgrade.md#when-your-file-names-an-older-version";
 
+// The sentence for why the server gives no command, where the data is the reason.
+const WITHHELD: Record<string, string> = {
+  data_lost: "withheldDataLost",
+  data_unknown: "withheldDataUnknown",
+};
+
 type FileImage = NonNullable<InstallInfo["fileImage"]>;
 type Step = FileImage["steps"][number];
 
@@ -43,7 +49,8 @@ function useStepWords() {
 
 // How to correct the file and apply it (D-31, D-54): the line to write, the commands, what that does
 // to TierPlan and where the guide says more. Every line and command is the server's, drawn as it
-// came: the page builds none and joins nothing to one.
+// came: the page builds none and joins nothing to one. Where the server withholds the commands for the
+// sake of the data, the page says so and promises no restart: applying the file could lose the data.
 export function FileVersionSteps({ file, kind }: { file: FileImage; kind: "compose" | "stack" }) {
   const t = useT();
   const words = useStepWords();
@@ -52,6 +59,8 @@ export function FileVersionSteps({ file, kind }: { file: FileImage; kind: "compo
   const exact = file.exactLine.includes("@") ? file.exactLine : "";
   const commands = file.steps.filter((step) => step.command !== "");
   const restarts = t(`${KEY}.restartsOnce`, { minor, running });
+  const withheld = WITHHELD[file.withheld];
+  const noCommands = withheld ? `${KEY}.${kind}.${withheld}` : `${KEY}.noCommands`;
   return (
     <div data-slot="file-steps" className="flex min-w-0 flex-col gap-4">
       <h3 className="font-semibold">{t(`${KEY}.stepsHeading`)}</h3>
@@ -78,10 +87,12 @@ export function FileVersionSteps({ file, kind }: { file: FileImage; kind: "compo
           <StepItem key={step.kind} command={step.command} words={words(step, i + 2)} />
         ))}
       </ol>
-      {commands.length === 0 ? <p>{t(`${KEY}.noCommands`)}</p> : null}
-      <p className="wrap-anywhere">
-        {exact ? `${restarts} ${t(`${KEY}.${kind}.exactToo`, { running })}` : restarts}
-      </p>
+      {commands.length === 0 ? <p>{t(noCommands)}</p> : null}
+      {withheld ? null : (
+        <p className="wrap-anywhere">
+          {exact ? `${restarts} ${t(`${KEY}.${kind}.exactToo`, { running })}` : restarts}
+        </p>
+      )}
       <p>{`${t(`${KEY}.warningGoes`)} ${t(`${KEY}.reload`)}`}</p>
       <DocsLink path={GUIDE} name={`${KEY}.link`} className={standalone} />
     </div>

@@ -367,3 +367,41 @@ func TestPreflightFileAfter(t *testing.T) {
 		})
 	}
 }
+
+// Where no command is given because of the data, the fact says which it is: a new container would not have it, or the volume
+// that holds it could not be read. The page words both, and a page that only saw an empty list could not.
+func TestFileImageWithheld(t *testing.T) {
+	older := stackNamed(fileRepo + ":0.4")
+	composeOlder := func(image string, changes ...func(*install)) []func(*install) {
+		return append([]func(*install){labelled(FileImageLabel, image), runs(pinnedImage)}, changes...)
+	}
+	for _, tc := range []struct {
+		name, fixture string
+		changes       []func(*install)
+		want          FileWithheld
+		commands      bool
+	}{
+		{"sound", "compose.json", composeOlder(fileRepo + ":0.4"), "", true},
+		{"no data mount", "compose.json", composeOlder(fileRepo+":0.4", withoutDataMount), WithheldDataLost, false},
+		{"data in memory", "compose.json", composeOlder(fileRepo+":0.4", onTmpfs), WithheldDataLost, false},
+		// Compose gives the next container the anonymous volume of the one before; swarm does not.
+		{"an anonymous volume of compose", "compose.json", composeOlder(fileRepo+":0.4", anonymousData), "", true},
+		{"an anonymous volume of a stack", "swarm-stack.json", []func(*install){older, runs(pinnedImage), anonymousData}, WithheldDataLost, false},
+		{"a volume that was not read", "compose.json", composeOlder(fileRepo+":0.4", volumesUnread), WithheldDataUnknown, false},
+		{"a name that cannot be written", "compose.json", composeOlder(fileRepo+":0.4", labelled("com.docker.compose.project", "-rf")), "", false},
+		{"a file that needs no change", "compose.json", composeOlder(fileRepo+":0.5", withoutDataMount), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fileImageOf(t, fileInstall(t, tc.fixture, tc.changes...))
+			if got == nil {
+				t.Fatal("there is no file fact")
+			}
+			if got.Withheld != tc.want || (len(got.Steps) > 0) != tc.commands {
+				t.Errorf("withheld %q, steps %#v, want %q and commands %v", got.Withheld, got.Steps, tc.want, tc.commands)
+			}
+		})
+	}
+}
+
+// volumesUnread is an engine that did not say what the volumes are.
+func volumesUnread(in *install) { in.engine.Volumes = nil }

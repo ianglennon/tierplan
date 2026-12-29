@@ -369,6 +369,7 @@ export function fileImage(
     service: kind === "compose" ? composeService(cast) : cast.service,
     paths: kind === "compose" && drifted ? [cast.path] : [],
     steps: drifted ? steps : [],
+    withheld: "",
     ...more,
   };
 }
