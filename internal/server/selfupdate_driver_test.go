@@ -205,8 +205,11 @@ func TestUpdateStartToHelper(t *testing.T) {
 		return func(doc *container.InspectResponse, cfg *dockertest.FakeConfig) {
 			doc.Config.Labels = map[string]string{
 				"com.docker.swarm.service.id": "svc1", "com.docker.swarm.service.name": "tierplan", "com.docker.swarm.node.id": "node-a",
+				"com.docker.swarm.task.id": "svc1-task-1",
 			}
 			maps.Copy(doc.Config.Labels, labels)
+			// Swarm lists the task the server is, which runs the service's template.
+			cfg.TasksFollowWrites = true
 			cfg.SwarmState, cfg.SwarmControl, cfg.SwarmNodeID = "active", true, "node-a"
 			replicas := uint64(1)
 			cfg.ServiceRows = []dockertest.FakeService{{
