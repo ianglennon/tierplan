@@ -2273,6 +2273,21 @@ second_shapes_smoke() { flock -n "${scratch}/shapes-lock" bash -c "$(declare -f 
 expect fail "self-update-shapes-smoke-second-run" second_shapes_smoke
 expect_out "self-update-shapes-smoke-second-run says so" "FAIL: another run of self-update-shapes-smoke or install-shape-smoke holds"
 expect pass "self-update-shapes-smoke-second-run asks docker nothing" test ! -s "${scratch}/shapes-calls"
+# Its look for a secret in the update folder passes only when it has read the folder and found nothing. eng_in runs
+# the command here, or, given ENG, does what ENG does in place of docker exec.
+exchange_value() {
+  VALUE=stub-value FOLDER="$1" ENG="${2:-}" bash -c '
+    eval "$(sed -n "/^no_value_in_the_exchange_folder() {/,/^}/p" scripts/self-update-shapes-smoke.sh)"
+    eng_in() { ${ENG} "$@"; }
+    no_value_in_the_exchange_folder'
+}
+mkdir -p "${scratch}/exchange"
+printf '{}\n' >"${scratch}/exchange/result.json"
+expect pass "self-update-shapes-smoke-exchange-without-the-value" exchange_value "${scratch}/exchange"
+expect fail "self-update-shapes-smoke-exchange-not-there" exchange_value "${scratch}/no-exchange"
+expect fail "self-update-shapes-smoke-exchange-not-reached" exchange_value "${scratch}/exchange" false
+printf 'A=stub-value\n' >"${scratch}/exchange/plan.json"
+expect fail "self-update-shapes-smoke-exchange-with-the-value" exchange_value "${scratch}/exchange"
 # It reaches the dev swarm only, as containers of this machine: no other host and no other address.
 dev_swarm_only() {
   ! grep -nwE 'ssh|scp|rsync' "$1" || return 1

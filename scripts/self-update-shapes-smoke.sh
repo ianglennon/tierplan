@@ -715,9 +715,10 @@ reference_as_before() {
   return 1
 }
 
+# It passes only when the folder was read and the value is in none of its files: grep's "no match" and no other status.
 no_value_in_the_exchange_folder() {
   # shellcheck disable=SC2016
-  ! printf '%s\n' "${VALUE}" | eng_in sh -c 'grep -rlF -f - "$1"' sh "${FOLDER}" | grep -q .
+  printf '%s\n' "${VALUE}" | eng_in sh -c '[ -f "$1/result.json" ] || exit 2; grep -rqF -f - "$1"; [ $? -eq 1 ]' sh "${FOLDER}"
 }
 
 # viewer_sees_nothing signs a user without any role in: the bell is refused to them, or has no entry
