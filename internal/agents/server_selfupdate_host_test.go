@@ -275,7 +275,7 @@ func (s *selfHost) pinned(tag string) string { return selfRepo + ":" + tag + "@"
 // guideBlock is the first yaml block of the document at path after the words after.
 func (s *selfHost) guideBlock(path, after string) string {
 	s.t.Helper()
-	guide, err := os.ReadFile(path)
+	guide, err := os.ReadFile(path) //nolint:gosec // G304: a document of this repository, named by the test
 	if err != nil {
 		s.t.Fatal(err)
 	}
