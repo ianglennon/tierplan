@@ -82,7 +82,7 @@ func registerImageUpdatePreview(r *httpx.Router, d UpdatesDeps) {
 			"A service of a stack TierPlan manages, and kind stack, are described as the update of the stack: the services it would change and, in leftOut, those it leaves out because they are skipped or ignored. " +
 			"offered is false, with a refusal, when the service cannot or need not be updated (the TierPlan agent, a job, nothing newer, a stack that must be adopted first (adopt_first), no check yet, a failed check, a pinned or local image) or when the environment is offline. " +
 			"For kind container the warnings are container_downtime (always: it is stopped and recreated), no_healthcheck and volumes, and a container of a Compose project TierPlan does not manage, a task container, and a container name that more than one node has, are refused with compose_unmanaged, task_container or ambiguous_name. Needs containers.read (Viewer) as well. " +
-			"The service TierPlan runs in, and a stack or Compose project it manages and runs in, are refused with own_service. " +
+			"The service TierPlan runs in, and a stack or Compose project it runs in, whether it manages it or only found it on the engine, are refused with own_service. " +
 			"lock names who holds the environment's operation lock, if anyone does. 404 not_found when the service is not there. Needs services.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermServicesRead, Scope: rbac.ScopeEnvironment},
@@ -122,7 +122,13 @@ func previewImageUpdate(ctx context.Context, d UpdatesDeps, p *rbac.Principal, e
 		_, err := managedStackByName(ctx, d.Stacks.repo(), envID, in.Name)
 		switch {
 		case errors.Is(err, stackops.ErrStackNotFound):
-			return UpdatePreviewBody{Items: []UpdatePreviewItem{}, Warnings: []UpdateWarningBody{}, LeftOut: []UpdateLeftOutBody{}, Refusal: problemAdoptFirst}, nil
+			// The run says own_service of a found stack that TierPlan runs in, not adopt_first, so the preview says the same.
+			refusal := problemAdoptFirst
+			var own *updates.NotUpdatableError
+			if _, perr := d.Applier.PlanStack(ctx, updates.StackRequest{EnvID: envID, Stack: in.Name}); errors.As(perr, &own) && own.Code == updates.NotUpdatableOwn {
+				refusal = own.Code
+			}
+			return UpdatePreviewBody{Items: []UpdatePreviewItem{}, Warnings: []UpdateWarningBody{}, LeftOut: []UpdateLeftOutBody{}, Refusal: refusal}, nil
 		case err != nil:
 			return UpdatePreviewBody{}, snapshotProblem(d.log(), envID, err)
 		}

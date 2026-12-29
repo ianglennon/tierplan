@@ -525,6 +525,7 @@ func (d StacksDeps) stackRowsOf(ctx context.Context, envID, envName string, self
 	for _, u := range found {
 		row := unmanagedRow(u, envID, envName)
 		row.item.Update = reads.stackUpdate(u.Name)
+		row.item.Own = reads.own(u.Target, u.Name)
 		out.rows = append(out.rows, row)
 	}
 	return out, nil

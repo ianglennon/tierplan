@@ -19,6 +19,9 @@ import (
 // the code an automatic deploy reads too. Reads, the draft and the git settings stay open: they change nothing that runs.
 const problemOwnStack = "own_stack"
 
+// ownStackNotice is what the description of a route that changes what a stack runs says of the refusal.
+const ownStackNotice = "The swarm stack or Compose project TierPlan itself runs in is 409 own_stack and nothing is stored: it is not changed from TierPlan, which is updated in Settings > About. "
+
 // The sentences of an own_stack refusal, by the kind of target the stack was made for.
 const (
 	ownStackMessage   = "This is the stack TierPlan itself runs in, so it isn't changed from here. To update TierPlan, open Settings > About. Nothing was changed."
@@ -77,4 +80,38 @@ func (r engineStackReads) ProjectContainers(ctx context.Context, envID, project 
 		return err
 	})
 	return ids, err
+}
+
+// own says whether the stack of that name is the one TierPlan runs in, for the flag of the lists and pages. It is judged from
+// what they read anyway, so none of them calls an engine for it; what changes a stack asks the engine itself (refuseOwnStack).
+// An environment that could not be read flags nothing.
+func (r *stackReads) own(target stacks.Target, name string) bool {
+	own, err := r.d.Self.Identity().OwnsStack(r.ctx, cachedStackReads{r}, r.envID, target, name)
+	return err == nil && own
+}
+
+// cachedStackReads answers selfid's questions from the caches the lists are made from, for the one environment of the reads.
+type cachedStackReads struct{ r *stackReads }
+
+// ServiceStack implements selfid.StackReads.
+func (c cachedStackReads) ServiceStack(_ context.Context, _, serviceID string) (string, error) {
+	h := c.r.heldOf(true)
+	for _, s := range h.held.Services {
+		if s.ID == serviceID {
+			return s.Stack, h.err
+		}
+	}
+	return "", h.err
+}
+
+// ProjectContainers implements selfid.StackReads.
+func (c cachedStackReads) ProjectContainers(_ context.Context, _, project string) ([]string, error) {
+	h := c.r.heldOf(false)
+	var ids []string
+	for _, row := range h.held.Containers {
+		if row.Labels[stacks.LabelComposeProject] == project {
+			ids = append(ids, row.ID)
+		}
+	}
+	return ids, h.err
 }

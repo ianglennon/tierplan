@@ -292,6 +292,8 @@ type StackItem struct {
 	// LastDeployedTrigger says the newest successful deploy was an automatic one.
 	LastDeployedTrigger string `json:"lastDeployedTrigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started the newest successful deploy when no person did, a poll check or a webhook. Then lastDeployedBy is the system actor and not a person"`
 	HasDraft            bool   `json:"hasDraft" doc:"True when the draft holds changes that have not been deployed"`
+	// Own marks the stack TierPlan runs in, which the pages offer no change of (D-55).
+	Own bool `json:"own,omitempty" doc:"Left out unless true: true for the swarm stack or Compose project TierPlan itself runs in. Its reads and draft stay open; a deploy, roll back, start, stop or removal is refused as own_stack and an image update as own_service"`
 	// ServicesRunning and ServicesTotal are the engine's own count of the stack's services, read from the
 	// cache the lists use. They are left out for a stack that was never deployed and for one the engine could not be read for.
 	ServicesRunning *int `json:"servicesRunning,omitempty" doc:"Services of the stack that run now; left out for a stack not deployed and when the engine could not be read"`
@@ -649,7 +651,7 @@ func stackItemWithServices(reads *stackReads, st stackops.Stack, latest stackops
 	state, running, total := stackops.DeriveState(in)
 	item := StackItem{
 		ID: st.ID, Name: st.Name, Target: string(st.Target), Source: string(st.Source.Kind), Managed: true,
-		State: string(state), HasDraft: hasDraft,
+		State: string(state), HasDraft: hasDraft, Own: reads.own(st.Target, st.Name),
 	}
 	if state != stackops.StateNotDeployed && state != stackops.StateUnknown && !in.Unknown {
 		item.ServicesRunning, item.ServicesTotal = &running, &total

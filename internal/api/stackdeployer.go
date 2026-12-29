@@ -209,6 +209,10 @@ func (s *StackDeployer) refusal(stackID string, err error) error {
 			return &DeployRefusal{Code: em.Type, Detail: concurrentAutomationDetail}
 		case problemTargetChanged, problemStackNotFound, problemServicesInvalid:
 			return &DeployRefusal{Code: em.Type, Detail: em.Detail}
+		case problemOwnStack:
+			// Without Retry: the stack TierPlan runs in is never deployed from TierPlan, so the commit is held back and the
+			// sync state says why (D-55).
+			return &DeployRefusal{Code: refusalOwnStack, Detail: em.Detail}
 		}
 	}
 	// Anything else is a failure of TierPlan or of the environment, which may pass: only the stack is logged.
@@ -282,6 +286,7 @@ const (
 	refusalOperationLocked = "operation_locked"
 	refusalJobsBusy        = "jobs_busy"
 	refusalInternal        = "internal"
+	refusalOwnStack        = "own_stack"
 )
 
 // plainProblem is err as the route answers it: a refusal that was given a code for an automated caller is
