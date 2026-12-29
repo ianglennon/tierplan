@@ -147,6 +147,8 @@ afterEach(() => {
   resetUpdatingForTests();
 });
 
+const WATCHED = { updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 };
+
 let watched: unknown;
 function Watcher() {
   watched = useWatchedUpdate();
@@ -569,7 +571,7 @@ describe("what follows the start", () => {
     const before = stateReads();
     await start();
     await closed();
-    expect(watched).toEqual({ updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 });
+    expect(watched).toEqual({ ...WATCHED, shape: "docker_run" });
     // The state is read again, so that the page follows.
     expect(stateReads()).toBe(before + 1);
   });
@@ -591,10 +593,36 @@ describe("what follows the start", () => {
     const before = stateReads();
     await start();
     await closed();
-    expect(watched).toEqual({ unknown: true, version: "v0.5.1" });
+    expect(watched).toEqual({ unknown: true, version: "v0.5.1", shape: "docker_run" });
     expect(document.body.textContent).not.toContain("Nothing was started");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(stateReads()).toBe(before + 1);
+  });
+
+  // The shape that goes with the confirmation is the one the waiting screen is given.
+  it.each(["compose", "swarm_stack", "swarm_service"])(
+    "hands the shape %s to the watch",
+    async (shape) => {
+      readinessAnswer = () => Response.json({ ...READY, shape });
+      await open();
+      await start();
+      await closed();
+      expect(watched).toEqual({ ...WATCHED, shape });
+    },
+  );
+
+  it("hands over the shape of the press, whatever is read while the start is out", async () => {
+    const out = held();
+    startAnswer = out.answer;
+    readinessAnswer = () => Response.json({ ...READY, shape: "swarm_stack" });
+    await open();
+    type(CANARY);
+    fireEvent.click(startButton());
+    await waitFor(() => expect(starts()).toBe(1));
+    readinessAnswer = () => Response.json({ ...READY, shape: "compose" });
+    await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
+    await out.release(STARTED());
+    expect(watched).toEqual({ ...WATCHED, shape: "swarm_stack" });
   });
 
   it("watches the update although the page was left while the request was out", async () => {
@@ -607,7 +635,7 @@ describe("what follows the start", () => {
     cleanup();
     await out.release(STARTED());
     render(<Watcher />);
-    expect(watched).toEqual({ updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 });
+    expect(watched).toEqual({ ...WATCHED, shape: "docker_run" });
   });
 });
 
