@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -132,7 +133,15 @@ func TestDocsFileVersion(t *testing.T) {
 		"the service changed":       {"docker stack deploy -c STACK_FILE tierplan", "docker service update --image x tierplan"},
 		"a new tag alone is enough": {"replace the whole reference", "change the tag"},
 	} {
-		if len(checkFileVersionGuide(strings.ReplaceAll(doc, c.old, c.new), about)) == 0 {
+		// The page wraps its lines, so the words are looked for across a line break too.
+		words := strings.Fields(c.old)
+		for i, w := range words {
+			words[i] = regexp.QuoteMeta(w)
+		}
+		changed := regexp.MustCompile(strings.Join(words, `\s+`)).ReplaceAllString(doc, c.new)
+		if changed == doc {
+			t.Errorf("known bad: %s: the page has no %q to change", name, c.old)
+		} else if len(checkFileVersionGuide(changed, about)) == 0 {
 			t.Errorf("known bad: %s was accepted", name)
 		}
 	}

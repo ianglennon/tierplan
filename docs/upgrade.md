@@ -620,6 +620,93 @@ size free when it [starts on an older database](#what-happens-on-start) and refu
 it, by which time the old one has stopped. `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP` does not change this
 check.
 
+## When your file names an older version
+
+A one-click update changes the container or the service, never your compose or stack file. So the file
+goes on naming the image it named before, and a later `docker compose up` or `docker stack deploy` from
+it can start that older TierPlan on a database that the newer one has changed. Correct the file after
+an update.
+
+About tells you when. Under **Your compose file** or **Your stack file** it shows what the file named
+when it was last applied. TierPlan never opens the file. It reads that from a label: a stack deploy puts
+one on the service, and a one-click update puts one on the new container of a compose project, saying
+what the old one was made from. So only applying the file changes what About says.
+
+### What About says
+
+| About says | What it means |
+| --- | --- |
+| That matches the TierPlan that's running. | Nothing to do. |
+| When it was last applied, your compose file named IMAGE, which is newer than the TierPlan that's running. | No warning. Applying that file upgrades TierPlan, so [back up first](#before-you-upgrade). |
+| When it was last applied, your compose file named TierPlan vX.Y.Z. | The file is older than what runs. Change it, as below. The bell carries a warning until then. |
+| When it was last applied, your compose file named another image than the one TierPlan runs. | The line names another digest than the one that runs, and no older version can be told. Change it as below, unless you want that image. |
+| TierPlan can't tell how that compares with the version that's running. | The file names `edge` or a tag of your own. Make sure that it isn't older than what runs. |
+| TierPlan can't tell which version your compose file named. | No image reference could be read. Check the image line. |
+| TierPlan couldn't read which image your compose file last named. | The engine did not answer. Choose **Check again** under Update readiness. |
+| TierPlan runs on a swarm worker, so it can't read which image your stack file last named. | Check the image line before your next deploy. |
+
+For a stack file the sentences say stack file.
+
+### Change the file and apply it
+
+Change only the image line of TierPlan's service, to the floating tag of the minor version that runs:
+
+```yaml
+image: ghcr.io/ianglennon/tierplan:0.5
+```
+
+or to the exact version that runs with its digest, `X.Y.Z@sha256:DIGEST`, which About shows filled in.
+Keep your own repository if you use a mirror. If the line has a digest after the tag, replace the whole
+reference: a new tag alone doesn't mend it, since Docker runs the digest and ignores the tag. If the
+file takes the version from a variable, such as `${TIERPLAN_VERSION}`, change the variable instead.
+
+Then apply the file. With compose, in the folder of your compose file and with the same `-p`, `-f` and
+`--env-file` options as always:
+
+```sh
+docker compose pull tierplan
+docker compose up -d --no-deps tierplan
+```
+
+This restarts TierPlan once, with either line.
+
+For a stack, on a manager, with the path of your stack file in place of `STACK_FILE`:
+
+```sh
+docker stack deploy -c STACK_FILE tierplan
+```
+
+With the `X.Y` line this restarts TierPlan once, on the version that runs or a newer patch release of
+that minor. With the exact line it stays as it is. The whole file is deployed, so set the environment
+variables it reads as you did before, keep the update order at `stop-first`, and check the placement
+constraint, as under [Upgrade a swarm stack](#upgrade-a-swarm-stack). Add `--with-registry-auth` if you
+deploy with it.
+
+The warning goes once the corrected file has been applied. Reload About to check.
+
+### A floating tag
+
+Where your compose file names the floating tag of the minor that runs (`0.5`), an update within that
+minor moves that tag on this host to the new image. So compose goes on matching, About says so, and the
+next `docker compose up -d` recreates TierPlan once, on the new version. If a socket proxy kept the tag
+from being moved, run `docker compose pull tierplan` before your next `up`. A stack needs no such move:
+the next `docker stack deploy` looks the tag up in the registry, and restarts TierPlan once, on the
+running version or a newer patch release. An update to a new minor (0.5 to 0.6) leaves the file's line
+old in both.
+
+### When there is no such warning
+
+A `docker run` install and a swarm service made by hand have no file, so there is nothing to warn of.
+Where a script of your own makes the container or the service, change the image there. A TierPlan on a
+swarm worker cannot read what your stack file named, and About says so.
+
+### An older TierPlan says that the database is newer
+
+An older TierPlan that was started from the file does not run on the newer database. Its log says
+`the database schema is newer than this TierPlan version`, and the database is left as it is. Correct
+the image line as above and apply it: the newer TierPlan starts again, with your data as it was. Don't
+restore a snapshot for this, which would lose what was saved since the update.
+
 ## What happens on start
 
 When the new TierPlan finds a database from an older release it:
