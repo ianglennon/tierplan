@@ -45,7 +45,8 @@ const (
 )
 
 // TestServerSelfUpdate, the four updates with the node and its images, took on the dev host without -race: 212 s on
-// Engine 29 and 240 s on Engine 24. With TestServerSelfUpdateCompose that is seven updates in 332 s and 377 s.
+// Engine 29 and 240 s on Engine 24. With TestServerSelfUpdateCompose that is seven updates in 332 s and 377 s. The three
+// cases of server_selfupdate_spec_swarm_test.go came after those times.
 func TestServerSelfUpdate(t *testing.T) {
 	requireSelfImages(t)
 	host := dockertest.StartSwarm(t, "", 1, 0).Managers[0]
@@ -58,6 +59,9 @@ func TestServerSelfUpdate(t *testing.T) {
 	t.Run("stack_failed_after_schema_change", func(t *testing.T) { s.on(t).stackFailedAfterSchemaChange() })
 	t.Run("service_updated", func(t *testing.T) { s.on(t).serviceUpdated() })
 	t.Run("engine_restart_while_watching", func(t *testing.T) { s.on(t).engineRestartWhileWatching() })
+	t.Run("service_that_runs_what_it_names", func(t *testing.T) { s.on(t).serviceThatRunsWhatItNames() })
+	t.Run("service_updated_after_failed_deploy", func(t *testing.T) { s.on(t).serviceUpdatedAfterFailedDeploy() })
+	t.Run("service_rolled_back_after_failed_deploy", func(t *testing.T) { s.on(t).serviceRolledBackAfterFailedDeploy() })
 }
 
 func (s *selfHost) stackUpdated() {
@@ -120,25 +124,7 @@ func (s *selfHost) stackFailedAfterSchemaChange() {
 // a secret, a config, labels, a health check and update settings that start the new task first.
 func (s *selfHost) serviceUpdated() {
 	t := s.t
-	s.wipeSwarm()
-	s.releases(selfOldTag, selfNewTag)
-	s.data, s.dump = selfHandData, swarmDump(selfHand)
-	s.sh("printf made-up-by-the-test | docker secret create hand-secret - >/dev/null && " +
-		"printf a-config | docker config create hand-config - >/dev/null")
-	s.sh("docker service create --detach --name " + selfHand + " --replicas 1 --constraint node.hostname==" + s.node.Hostname +
-		" --publish published=7480,target=7480,mode=host" +
-		" --mount type=volume,source=hand-data,target=/data" +
-		" --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock" +
-		" --mount type=bind,source=/selfupdatetest,target=/selfupdatetest,readonly" +
-		" --secret hand-secret --config source=hand-config,target=/hand-config" +
-		" --label com.example.owner=me --container-label com.example.mine=yes" +
-		" --env SELF_UPDATE_TEST_MARKER=" + selfMarker +
-		" --health-interval 20s --health-timeout 7s --health-retries 4 --health-start-period 35m" +
-		" --update-order start-first --update-parallelism 2 --update-failure-action continue --update-delay 3s" +
-		" --stop-grace-period 30s " + selfRepo + ":" + selfOldTag)
-	s.connect("docker service ps --no-trunc " + selfHand)
-	s.setUp("label=com.docker.swarm.service.name=" + selfHand)
-	s.makeEnvironment("agent", "this-swarm")
+	s.makeHandService(selfNewTag, "")
 
 	was := s.service(selfHand)
 	before := s.runningTask(selfHand)
@@ -171,6 +157,31 @@ func (s *selfHost) serviceUpdated() {
 	s.wantUpdatedService(selfHand, was, before)
 	s.hasEnvironment("this-swarm")
 	s.noMarker()
+}
+
+// makeHandService makes TierPlan's service anew as a person would with docker service create, with the release of tag on
+// offer, finishes the setup and adds an environment. flags are more of docker service create's.
+func (s *selfHost) makeHandService(tag, flags string) {
+	s.t.Helper()
+	s.wipeSwarm()
+	s.releases(selfOldTag, tag)
+	s.data, s.dump = selfHandData, swarmDump(selfHand)
+	s.sh("printf made-up-by-the-test | docker secret create hand-secret - >/dev/null && " +
+		"printf a-config | docker config create hand-config - >/dev/null")
+	s.sh("docker service create --detach " + flags + " --name " + selfHand + " --replicas 1 --constraint node.hostname==" + s.node.Hostname +
+		" --publish published=7480,target=7480,mode=host" +
+		" --mount type=volume,source=hand-data,target=/data" +
+		" --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock" +
+		" --mount type=bind,source=/selfupdatetest,target=/selfupdatetest,readonly" +
+		" --secret hand-secret --config source=hand-config,target=/hand-config" +
+		" --label com.example.owner=me --container-label com.example.mine=yes" +
+		" --env SELF_UPDATE_TEST_MARKER=" + selfMarker +
+		" --health-interval 20s --health-timeout 7s --health-retries 4 --health-start-period 35m" +
+		" --update-order start-first --update-parallelism 2 --update-failure-action continue --update-delay 3s" +
+		" --stop-grace-period 30s " + selfRepo + ":" + selfOldTag)
+	s.connect("docker service ps --no-trunc " + selfHand)
+	s.setUp("label=com.docker.swarm.service.name=" + selfHand)
+	s.makeEnvironment("agent", "this-swarm")
 }
 
 // The engine is stopped while the helper watches the new server, and started again. That ends the new server's task, so
@@ -253,13 +264,14 @@ func (s *selfHost) wipeSwarm() {
 }
 
 // deployStack deploys the stack anew with the old release, with the release of tag on offer, and finishes the setup.
-func (s *selfHost) deployStack(tag string) {
+// flags are more of docker stack deploy's.
+func (s *selfHost) deployStack(tag string, flags ...string) {
 	s.t.Helper()
 	s.wipeSwarm()
 	s.releases(selfOldTag, tag)
 	s.data, s.dump = selfData, swarmDump(selfService)
 	s.write(selfFile, s.stackFile())
-	s.sh("docker stack deploy -c " + selfFile + " " + selfStack)
+	s.sh("docker stack deploy " + strings.Join(flags, " ") + " -c " + selfFile + " " + selfStack)
 	s.connect("docker service ps --no-trunc " + selfService)
 	s.setUp("label=com.docker.swarm.service.name=" + selfService)
 }
