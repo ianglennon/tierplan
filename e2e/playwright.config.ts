@@ -40,7 +40,7 @@ const chromium = {
 // nothing on the server.
 // The self-update project follows that one: it needs the admin only and changes nothing on the
 // server, since every request of an update and every change its second page tries is answered by
-// the browser.
+// the browser. It takes every spec whose name begins with self-update.
 // The registries project needs only the admin: it stores one throwaway
 // credential and deletes it, so it sits anywhere after the setup.
 // The agent project adds a second environment and revokes it, so the specs before
@@ -123,7 +123,7 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   projects: order.map((name, i) => ({
     name,
-    testMatch: `${name}.spec.ts`,
+    testMatch: name === "self-update" ? "self-update*.spec.ts" : `${name}.spec.ts`,
     // The golden path keeps its trace even when it passes: the release check
     // looks at the waiting panel going live in it.
     use: name === "agent" ? { ...chromium, trace: "on" } : chromium,

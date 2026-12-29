@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-// The server self-update.spec.ts gives the browser in place of TierPlan's: the answers of an install
-// that can update itself, and one state that the spec moves on. No update is ever started on the
-// server under test. Every request that changes something is answered here or refused here, and one
+// The server the specs of the self-update project give the browser in place of TierPlan's: the answers
+// of an install that can update itself, in each of the shapes that can, and one state that a spec
+// moves on. No update is ever started on the server under test. Every request that changes something is answered here or refused here, and one
 // that is refused here fails the spec. The answers are typed by the types generated from
 // openapi.json, so that a change of the API that they do not follow fails the type check.
 
@@ -20,6 +20,21 @@ type Releases = Schemas["ReleaseStateBody"];
 type Job = Schemas["JobBody"];
 type Warning = Schemas["WarningBody"];
 type Last = Schemas["SelfUpdateLastBody"];
+type Install = Schemas["SelfInstallBody"];
+type FileImage = Schemas["FileImageBody"];
+type Log = Schemas["SelfUpdateLogBody"];
+
+// The installs that can be updated in one click.
+export type Shape = "docker_run" | "compose" | "swarm_stack" | "swarm_service";
+// What the readiness answer says the compose or stack file will name after the update.
+export type FileAfter = "older" | "stays" | "unknown" | "none";
+export type FileKind = "compose" | "stack";
+export type FileState = "matches" | "newer" | "older" | "other_image" | "unknown" | "unreadable";
+
+export const isSwarm = (shape: Shape) => shape === "swarm_stack" || shape === "swarm_service";
+
+// The shapes that come from a file, and which kind it is.
+const FILE_OF: Partial<Record<Shape, FileKind>> = { compose: "compose", swarm_stack: "stack" };
 
 // The names an update is told with. PLAIN is what the pictures show; LONG is what has to fit.
 export interface Cast {
@@ -28,6 +43,14 @@ export interface Cast {
   startedBy: string;
   // The data directory, in the space check.
   dir: string;
+  // The swarm node, the compose project or stack and the service of TierPlan.
+  node: string;
+  stack: string;
+  service: string;
+  // The compose file the project was started from.
+  path: string;
+  // The repository of the image that the file names, without a tag.
+  repository: string;
 }
 
 export const PLAIN: Cast = {
@@ -35,15 +58,29 @@ export const PLAIN: Cast = {
   to: "v0.5.1",
   startedBy: "maria.okafor",
   dir: "/data",
+  node: "swarm-manager-01",
+  stack: "tierplan",
+  service: "tierplan_tierplan",
+  path: "/srv/tierplan/compose.yaml",
+  repository: "ghcr.io/ianglennon/tierplan",
 };
 
-// A version with a long pre-release part, and a name and a path of 200 characters, none of them with
-// a place to break.
+// A word of this length, with no place to break it in.
+const unbroken = (word: string, length: number) =>
+  word.repeat(Math.ceil(length / word.length)).slice(0, length);
+
+// A version with a long pre-release part, a user name of 200 characters, and names and a path of 255,
+// none of them with a place to break. The image reference has 255 characters with its tag.
 export const LONG: Cast = {
   from: "v0.5.0",
   to: `v0.5.1-rc${"candidate".repeat(9)}`,
-  startedBy: "maximilianetheodora".repeat(11).slice(0, 200),
-  dir: `/srv/${"backups".repeat(28)}`.slice(0, 200),
+  startedBy: unbroken("maximilianetheodora", 200),
+  dir: `/srv/${unbroken("backups", 250)}`,
+  node: unbroken("swarmmanagernode", 255),
+  stack: unbroken("tierplanstack", 255),
+  service: unbroken("tierplanservice", 255),
+  path: `/srv/${unbroken("composefiles", 250)}`,
+  repository: unbroken("tierplanmirror", 251),
 };
 
 // A password of no account: it is typed, so it can be in a trace of a failed run.
@@ -62,6 +99,10 @@ const DOWNLOAD_ID = "01950000-0000-7000-8000-000000000003";
 const STARTED = new Date(Date.now() - 3 * 60_000).toISOString();
 const FINISHED = new Date(Date.now() - 60_000).toISOString();
 const BYTES = 56_000_000;
+// The copy of the database from before an update, and what swarm can say of a task that never ran:
+// both as long as they can be, without a place to break.
+export const SNAPSHOT = `${unbroken("beforetheupdate", 252)}.db`;
+export const TASK_ERROR = `starting container failed: ${unbroken("mountsourcepath", 997)}`;
 
 export type Ending = "updated" | "rolledBack" | "unchanged" | "failed";
 
@@ -130,13 +171,22 @@ export function check(id: string, state: Check["state"], more: Partial<Check> = 
   };
 }
 
-const CHECKS = ["socket", "space", "idle", "verified", "pulled"];
+// A swarm has one check more, after the one of the socket.
+const checkIds = (shape: Shape) => [
+  "socket",
+  ...(isSwarm(shape) ? ["swarm"] : []),
+  "space",
+  "idle",
+  "verified",
+  "pulled",
+];
 
 export function readiness(
   cast: Cast,
   failed: Check[] = [],
   more: Partial<Readiness> = {},
 ): Readiness {
+  const shape = (more.shape ?? "docker_run") as Shape;
   return {
     capability: "yes",
     target: {
@@ -146,9 +196,9 @@ export function readiness(
       rolledBack: null,
     },
     noTarget: "",
-    checks: CHECKS.map((id) => failed.find((c) => c.id === id) ?? check(id, "passed")),
+    checks: checkIds(shape).map((id) => failed.find((c) => c.id === id) ?? check(id, "passed")),
     confirmation: `${cast.to}@${DIGEST}`,
-    shape: "docker_run",
+    shape,
     fileAfter: { state: "none", tag: "" },
     ...more,
   };
@@ -161,9 +211,10 @@ const notPulled = (cast: Cast): Check =>
   });
 
 // What the server answers once it runs the release: nothing to check a version of.
-function upToDate(cast: Cast): Readiness {
+function upToDate(cast: Cast, shape: Shape): Readiness {
   const unchecked = (id: string) => check(id, "unknown", { reason: "no_release" });
   return readiness(cast, [unchecked("verified"), unchecked("pulled")], {
+    shape,
     target: null,
     noTarget: "up_to_date",
     confirmation: "",
@@ -189,7 +240,7 @@ function running(cast: Cast): State {
   };
 }
 
-function ended(cast: Cast, ending: Ending): State {
+function ended(cast: Cast, ending: Ending, more: Partial<Last>): State {
   return {
     // After a good update there is nothing on offer, and so no button.
     button: ending === "updated" ? "hidden" : "show",
@@ -205,6 +256,7 @@ function ended(cast: Cast, ending: Ending): State {
       snapshot: "",
       settingsNotRestored: false,
       ...ENDINGS[ending],
+      ...more,
     },
     download: null,
   };
@@ -267,22 +319,162 @@ function notes(cast: Cast): Schemas["ReleaseNotesListBody"] {
   };
 }
 
-const INSTALL: Schemas["SelfInstallBody"] = {
-  shape: "docker_run",
-  reason: "",
-  socketPath: "/var/run/docker.sock",
-  stack: "",
-  project: "",
-  service: "",
-  container: "tierplan",
-  node: { name: "", role: "" },
-  projectDir: "",
-  image: "ghcr.io/ianglennon/tierplan:0.5",
-  capability: { verdict: "yes", reasons: [], partial: false },
-  manual: null,
-  noCommand: "",
-  fileImage: null,
-};
+// The installed version, without its v, and its minor.
+const bare = (cast: Cast) => cast.from.slice(1);
+const minorOf = (version: string) => version.slice(1).split(".").slice(0, 2).join(".");
+
+// What the compose or stack file named when it was last applied, as the server compares it with what
+// runs. The lines and the commands are the server's, long as it writes them.
+export function fileImage(
+  cast: Cast,
+  kind: FileKind,
+  state: FileState,
+  more: Partial<FileImage> = {},
+): FileImage {
+  const repo = cast.repository;
+  const drifted = state === "older" || state === "other_image";
+  const references: Record<FileState, [image: string, named: string]> = {
+    matches: [`${repo}:${minorOf(cast.from)}`, minorOf(cast.from)],
+    newer: [`${repo}:0.6`, "0.6"],
+    older: [`${repo}:0.4`, "0.4"],
+    other_image: [`${repo}:${minorOf(cast.from)}@sha256:${"fedcba9876543210".repeat(4)}`, ""],
+    unknown: [`${repo}:edge`, ""],
+    unreadable: ["", ""],
+  };
+  const [image, named] = references[state];
+  const folder = cast.path.slice(0, cast.path.lastIndexOf("/"));
+  const compose =
+    `docker compose -p ${cast.stack} --project-directory '${folder}' ` +
+    `--env-file '${folder}/.env' -f '${cast.path}'`;
+  const steps =
+    kind === "compose"
+      ? [
+          { kind: "compose_pull", command: `${compose} pull ${cast.service}` },
+          { kind: "compose_up", command: `${compose} up -d --no-deps ${cast.service}` },
+        ]
+      : [{ kind: "stack_deploy", command: `docker stack deploy -c STACK_FILE ${cast.stack}` }];
+  return {
+    kind,
+    state,
+    reason: state === "unreadable" ? "not_read" : "",
+    image,
+    named,
+    running: cast.from,
+    minor: state === "unreadable" ? "" : minorOf(cast.from),
+    proposedLine: drifted ? `image: ${repo}:${minorOf(cast.from)}` : "",
+    exactLine: drifted ? `image: ${repo}:${bare(cast)}@${DIGEST}` : "",
+    service: cast.service,
+    paths: kind === "compose" && drifted ? [cast.path] : [],
+    steps: drifted ? steps : [],
+    ...more,
+  };
+}
+
+// The bell's entry about that file.
+export function fileWarning(kind: FileKind, state: "older" | "other_image"): Warning {
+  return {
+    id: "file_outdated",
+    file: { kind, state, named: state === "older" ? "0.4" : "" },
+  };
+}
+
+// How TierPlan was installed, capable of an update in one click and with a file that needs nothing.
+export function installOf(cast: Cast, shape: Shape): Install {
+  const base: Install = {
+    shape,
+    reason: "",
+    socketPath: "/var/run/docker.sock",
+    stack: "",
+    project: "",
+    service: "",
+    container: "tierplan",
+    node: null,
+    projectDir: "",
+    image: "ghcr.io/ianglennon/tierplan:0.5",
+    capability: { verdict: "yes", reasons: [], partial: false },
+    manual: null,
+    noCommand: "",
+    fileImage: null,
+  };
+  if (shape === "docker_run") return base;
+  const image = `${cast.repository}:0.5`;
+  if (shape === "compose") {
+    return {
+      ...base,
+      project: cast.stack,
+      service: cast.service,
+      container: `${cast.stack}-${cast.service}-1`,
+      projectDir: cast.path.slice(0, cast.path.lastIndexOf("/")),
+      image,
+    };
+  }
+  return {
+    ...base,
+    stack: shape === "swarm_stack" ? cast.stack : "",
+    service: cast.service,
+    container: `${cast.service}.1.0123456789abcdefghijklmno`,
+    node: { name: cast.node, role: "manager" },
+    image,
+  };
+}
+
+// What a swarm whose data is not on a node-local volume says of the install, with the steps by hand
+// that it keeps.
+export function notLocal(cast: Cast, shape: Shape): Install {
+  const step = (kind: string, command: string) => ({ kind, command, network: "", files: [] });
+  const image = `ghcr.io/ianglennon/tierplan:${cast.to}@${DIGEST}`;
+  return {
+    ...installOf(cast, shape),
+    capability: {
+      verdict: "no",
+      reasons: [{ code: "data_not_local", node: "", dir: cast.dir, path: "" }],
+      partial: false,
+    },
+    manual: {
+      version: cast.to,
+      skipped: false,
+      block: "update",
+      steps: [
+        step(
+          "backup",
+          "docker exec -i tierplan tierplan backup --out - > tierplan-backup.tierplan",
+        ),
+        shape === "swarm_stack"
+          ? step("stack_deploy", `docker stack deploy -c STACK_FILE ${cast.stack}`)
+          : step(
+              "service_update",
+              `docker service update --update-order stop-first --image ${image} ${cast.service}`,
+            ),
+      ],
+      oldName: "",
+      restartPolicy: "",
+      scaleDown: `docker service scale ${cast.service}=0`,
+      scaleUp: `docker service scale ${cast.service}=1`,
+      missingEnv: [],
+      missingOptions: [],
+      dataDir: cast.dir,
+      fileService: cast.service,
+    },
+  };
+}
+
+// What the file names now, when the readiness answer says this of it after the update.
+function filedFor(cast: Cast, kind: FileKind, after: FileAfter): FileImage {
+  const repo = cast.repository;
+  switch (after) {
+    case "older":
+      return fileImage(cast, kind, "matches", {
+        image: `${repo}:${bare(cast)}`,
+        named: bare(cast),
+      });
+    case "stays":
+      return fileImage(cast, kind, "matches");
+    case "unknown":
+      return fileImage(cast, kind, "unknown");
+    case "none":
+      return fileImage(cast, kind, "newer");
+  }
+}
 
 function downloadJob(cast: Cast, state: "running" | "done" | "cancelled"): Job {
   const item = state === "running" ? "running" : state;
@@ -333,6 +525,11 @@ export class UpdateServer {
   // What the request that starts an update gets.
   start: "accept" | "never" | "drop" = "accept";
   giveUpAfterSeconds = 600;
+  // How TierPlan was installed, and what the file will name after the update.
+  shape: Shape = "docker_run";
+  fileAfter: Readiness["fileAfter"] = { state: "none", tag: "" };
+  install: Install;
+  log: Log = { text: LOG, truncated: true, taskError: "" };
 
   // The requests that changed something and were answered here, as "METHOD /path".
   readonly changes: string[] = [];
@@ -346,6 +543,30 @@ export class UpdateServer {
     this.readiness = readiness(cast);
     this.releases = releases(cast.from, cast.to);
     this.job = downloadJob(cast, "running");
+    this.install = installOf(cast, "docker_run");
+  }
+
+  // A server as it is before any update, installed this way. What the readiness answer says of the
+  // file and what the file named when it was last applied are told together, as the server does.
+  as(shape: Shape, fileAfter: FileAfter = "none"): void {
+    this.held = false;
+    this.away = false;
+    this.version = this.cast.from;
+    this.state = idle();
+    this.warnings = [];
+    this.releases = releases(this.cast.from, this.cast.to);
+    this.shape = shape;
+    const named = fileAfter === "older" || fileAfter === "stays";
+    this.fileAfter = { state: fileAfter, tag: named ? minorOf(this.cast.to) : "" };
+    this.install = installOf(this.cast, shape);
+    const kind = FILE_OF[shape];
+    if (kind) this.install.fileImage = filedFor(this.cast, kind, fileAfter);
+    this.readiness = this.ready();
+  }
+
+  // The readiness answer of this install, with these checks not passed.
+  ready(failed: Check[] = [], more: Partial<Readiness> = {}): Readiness {
+    return readiness(this.cast, failed, { shape: this.shape, fileAfter: this.fileAfter, ...more });
   }
 
   // Only the API is answered here. The page and its files are the server's own, and go there without
@@ -386,14 +607,14 @@ export class UpdateServer {
   }
 
   // The update has ended.
-  end(ending: Ending): void {
+  end(ending: Ending, more: Partial<Last> = {}): void {
     this.away = false;
     this.held = false;
     this.version = ending === "updated" ? this.cast.to : this.cast.from;
-    this.state = ended(this.cast, ending);
+    this.state = ended(this.cast, ending, { service: isSwarm(this.shape), ...more });
     this.releases = releases(this.version, ending === "updated" ? null : this.cast.to);
     this.warnings = [outcomeWarning(this.cast, ending)];
-    this.readiness = ending === "updated" ? upToDate(this.cast) : readiness(this.cast);
+    this.readiness = ending === "updated" ? upToDate(this.cast, this.shape) : this.ready();
   }
 
   private async answer(route: Route, json: unknown, status = 200): Promise<void> {
@@ -441,13 +662,9 @@ export class UpdateServer {
       case "/api/settings/releases/notes":
         return this.answer(route, notes(this.cast));
       case "/api/settings/install":
-        return this.answer(route, INSTALL);
+        return this.answer(route, this.install);
       case "/api/settings/self-update/log":
-        return this.answer(route, {
-          text: LOG,
-          truncated: true,
-          taskError: "",
-        } satisfies Schemas["SelfUpdateLogBody"]);
+        return this.answer(route, this.log);
       case `/api/jobs/${DOWNLOAD_ID}`:
         return this.answer(route, this.job);
       case "/api/warnings":
