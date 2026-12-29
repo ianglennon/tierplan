@@ -259,6 +259,34 @@ func (r *run) writeSpec(ctx context.Context, to places, patch patchOf) (sent boo
 	return r.writeSpecUntil(ctx, to, func(_ serviceNow, at places) bool { return at.is(to) }, patch)
 }
 
+// writeBack is writeSpec for a write of the way back, without which the service is left half way: the first error does
+// not end it (A-WR-01). It is tried changeTries times in all, after a pause that grows. Swarm refusing it for a reason
+// that does not go away (refusedForGood) is then returned as it is, so that the update ends; any other error is
+// errTryLater, and the helper that is started again goes on. A repeat is safe: each try looks first.
+func (r *run) writeBack(ctx context.Context, to places, patch patchOf) error {
+	for tries, pause := 1, r.Timing.Poll; ; tries, pause = tries+1, 2*pause {
+		_, err := r.writeSpec(ctx, to, patch)
+		switch {
+		case err == nil || errors.Is(err, errForeign) || passes(ctx, err):
+			return err
+		case tries >= changeTries && refusedForGood(err):
+			return err
+		case tries >= changeTries:
+			return fmt.Errorf("%w: %w", errTryLater, err)
+		}
+		r.Log.Warn("a write of the way back did not work; trying again", "error", err)
+		if err := r.sleep(ctx, pause); err != nil {
+			return err
+		}
+	}
+}
+
+// refusedForGood says that swarm refused a write for what it is or who sends it, which trying on does not change: an
+// argument it calls wrong, a permission that is missing or a method that is not let through.
+func refusedForGood(err error) bool {
+	return cerrdefs.IsInvalidArgument(err) || cerrdefs.IsPermissionDenied(err) || dockerx.IsMethodNotAllowed(err)
+}
+
 // writeSpecUntil brings the service to the place to: it looks first, and until made says that the write is made it
 // patches the spec it has just read and sends that against the version it was read at. It is the one function of the
 // helper that writes a service (D-35). A spec that has moved on is looked at again and, at another spec than one of the update's, is

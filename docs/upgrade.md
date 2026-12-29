@@ -932,6 +932,8 @@ or of the host. Give it time:
 - going back to the old version can take 3 minutes more
 - when Docker itself was away meanwhile, the helper waits for it, and goes on within about 5 minutes
   after Docker is back
+- on a swarm, when the service cannot be changed or read on the way back, the helper ends with no
+  result, is started again and goes on, until it can
 
 On a swarm, after a restart of the node or of Docker, swarm may make no new task for the new version
 by itself. The helper then waits for as long as the new version may take before it goes back, so
@@ -1312,6 +1314,7 @@ the `updateId` in it is not your ID. First look for the helper. While it is list
 | `"outcome":"rolled_back"` | The data is back. If the old version runs, there is nothing to do. If the service has 0 replicas, go back by hand, without step 4 |
 | `"reason":"restore_failed"` | **Start no TierPlan.** Go back by hand, with step 4 |
 | `"reason":"old_unhealthy"` | The data is back and the service names the old image. Look why it does not start, with `docker service ps --no-trunc` and `docker service logs` |
+| `"reason":"create_failed"` and `"by":"helper"` | TierPlan couldn't change its service. With `"nothingChanged":true` it runs as before. With `"dataRestored":true` the data is back: if the service has 0 replicas, go back by hand, without step 4. With neither, the service stays with the new version on its data, and `snapshot` is in `backups/`: keep the new version if it works, or go back by hand, with step 4 |
 | `"reason":"state_changed"` and `"by":"helper"` | Somebody else changed the service, and TierPlan left it as they made it. With `"dataRestored":true` the data from before the update is back. Without it the data is as it was then, and `snapshot` is still in `backups/`. To return to the old version, go back by hand, with step 4 only if `dataRestored` is not `true` |
 | `"reason":"state_changed"` and `"by":"server"` | TierPlan ended the update itself: see below |
 | another reason with `"by":"server"` | Nothing was changed. TierPlan runs as before |

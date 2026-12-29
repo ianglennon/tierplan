@@ -69,8 +69,10 @@ func (r *run) serviceBack(ctx context.Context, f failure) error {
 	if err := r.note(ctx, selfupdatewire.StepNewRemoved, nil); err != nil {
 		return err
 	}
-	if _, err := r.writeSpec(ctx, atEmptied, r.scaleAway()); err != nil {
+	if err := r.writeBack(ctx, atEmptied, r.scaleAway()); err != nil {
 		switch {
+		case refusedForGood(err) && r.restoreState() != backup.MarkerRollingBack:
+			return r.serviceStays(ctx, f, err)
 		case !errors.Is(err, errForeign) || r.restoreState() != backup.MarkerRollingBack:
 			return r.dataStays(ctx, f, err)
 		case r.allMoved():
@@ -92,6 +94,16 @@ func (r *run) serviceBack(ctx context.Context, f failure) error {
 	defer func() { _ = release() }()
 	r.dataBack(release)
 	return r.serviceBringBack(ctx, f, res, written)
+}
+
+// serviceStays ends a way back whose first write swarm refuses for good: the service stays with the new version, and no
+// file of the data is touched.
+func (r *run) serviceStays(ctx context.Context, f failure, cause error) error {
+	r.Log.Error("swarm refuses to change the service, so it stays with the new version, and the data from before the "+
+		"update is not put back. The snapshot is in backups/ of the data directory",
+		"folder", selfupdatewire.BackupsDir+"/", "guide", guide)
+	return r.fail(ctx, selfupdatewire.StepNewRemoved, selfupdatewire.ReasonCreateFailed, f.exitCode, false,
+		errors.Join(cause, f.error()))
 }
 
 // allMoved says that no file is left to move: the snapshot is gone and there is a database, which is how PutBack reads
@@ -337,6 +349,10 @@ func (r *run) awaitIdle(ctx context.Context) error {
 		}
 		if !away {
 			if waited >= limit {
+				// What cannot be read for a reason that may pass says nothing of the server, and ends nothing (A-WR-01).
+				if err != nil && !refusedForGood(err) {
+					return fmt.Errorf("%w: %w", errTryLater, err)
+				}
 				return fmt.Errorf("a server of the service may still run after %s: %w", limit, cmp.Or(why, err))
 			}
 			waited += r.Timing.Poll
@@ -368,7 +384,7 @@ func (r *run) serviceBringBack(ctx context.Context, f failure, res selfupdatewir
 			}
 			return svcspec.Back(spec, image)
 		})
-		_, started = r.writeSpec(ctx, atBack|atRestored, func(now serviceNow) (json.RawMessage, error) {
+		started = r.writeBack(ctx, atBack|atRestored, func(now serviceNow) (json.RawMessage, error) {
 			// No replica, and right before that the old image with one: somebody has scaled the old server away again.
 			if now.previous == image && now.previousReplicas == 1 {
 				return nil, fmt.Errorf("%w: the old server was taken from it again", errForeign)
@@ -428,13 +444,19 @@ func (r *run) serviceBringBack(ctx context.Context, f failure, res selfupdatewir
 		return settled
 	}
 
-	if !good {
+	switch {
+	case started != nil:
+		// It was never started, so nothing is said of its health: the service could not be changed.
+		if err := r.secondResult(ctx, selfupdatewire.ReasonCreateFailed); err != nil {
+			return err
+		}
+	case !good:
 		r.Log.Error("the old server does not answer either; it is left as it is and nothing more is tried. "+
 			"The data from before the update is the live database", "version", r.plan.From.Version, "guide", guide)
 		if err := r.secondResult(ctx, selfupdatewire.ReasonOldUnhealthy); err != nil {
 			return err
 		}
-	} else {
+	default:
 		r.Log.Info("the update was rolled back: TierPlan "+r.plan.From.Version+" runs again, and the data is as it was before the update",
 			"version", r.plan.From.Version)
 	}

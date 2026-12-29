@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -148,7 +149,25 @@ var (
 				}
 			})
 		changed.unsettled = true
-		return []serviceOutage{refused, restore, unhealthy, both, changed}
+		// The scale to 0 and the write of the old image each fail once: the run that meets the failure makes the write again,
+		// and a helper that dies between goes on (A-WR-01).
+		flaky := exitsAnd("the writes of the way back fail once", selfupdatewire.OutcomeRolledBack, "", nil)
+		flaky.reasons = []selfupdatewire.Reason{selfupdatewire.ReasonExited, selfupdatewire.ReasonRestarted}
+		flaky.alter = func(set serviceSetup) {
+			newImageIs(dockertest.TaskExits)(set)
+			var writes atomic.Int32
+			set.cfg.WriteFault = func(_, path string) dockertest.Fault {
+				if !strings.HasSuffix(path, "/services/"+svcID+"/update") {
+					return dockertest.FaultNone
+				}
+				// The second write of the service is the scale to 0, and the one after its repeat that of the old image.
+				if n := writes.Add(1); n == scaleWrite || n == backWrite+1 {
+					return dockertest.FaultStatus(http.StatusInternalServerError)
+				}
+				return dockertest.FaultNone
+			}
+		}
+		return []serviceOutage{refused, restore, unhealthy, both, changed, flaky}
 	}()
 )
 
