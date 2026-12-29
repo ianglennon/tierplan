@@ -316,6 +316,15 @@ describe("the file section: older and another image", () => {
     expect(box.querySelector("p")?.parentElement?.className).toContain("wrap-anywhere");
   });
 
+  it("has the box, the facts and then the steps", async () => {
+    await shows(older({ paths: [] }));
+    const order = Array.from(
+      section().querySelectorAll("h2, svg.lucide-triangle-alert, dl, h3, ol, a"),
+      (el) => el.tagName.toLowerCase(),
+    );
+    expect(order).toEqual(["h2", "svg", "dl", "h3", "ol", "a"]);
+  });
+
   it("names the image, the version and each file it was started from", async () => {
     const other = "/srv/ops/compose.override.yaml";
     await shows(older({ paths: [COMPOSE_FILE, other] }));
@@ -492,6 +501,25 @@ describe("the file section on Settings > About", () => {
     await reread();
     expect(section()).toBeNull();
     expect(document.activeElement).toBe(elsewhere);
+  });
+
+  it("keeps the focus on a copy button through a read, and on the heading when it goes", async () => {
+    const steps = [{ kind: "compose_pull", command: "docker compose pull tierplan" }];
+    installAnswer = answers(older({ steps }));
+    await open("/settings/about");
+    const name = "Copy the pull command for the corrected file";
+    const button = await screen.findByRole("button", { name });
+    await act(() => settled(queryClient));
+    button.focus();
+    installAnswer = answers(
+      older({ steps: [{ kind: "compose_pull", command: "docker compose -p ops pull tierplan" }] }),
+    );
+    await reread();
+    expect(document.activeElement).toBe(button);
+    installAnswer = answers(file());
+    await reread();
+    expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(document.activeElement).toBe(heading());
   });
 
   it("reads the warnings again when what it says of the file changes", async () => {
