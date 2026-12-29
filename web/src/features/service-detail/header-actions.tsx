@@ -48,6 +48,7 @@ export function itemOf(d: ServiceDetail): ServiceItem {
     tierplanStackId: d.tierplanStackId,
     agent: d.agent,
     ingress: d.ingress,
+    own: d.own,
     updatedAt: d.updatedAt,
     ports: [],
     updateMessage: d.updateMessage,

@@ -228,6 +228,7 @@ export function ServiceEditorPage({
     tierplanStackId: "",
     agent: false,
     ingress: false,
+    own: false,
     masked: false,
     spec: defaultServiceSpec(),
   }));
