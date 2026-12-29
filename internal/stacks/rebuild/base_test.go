@@ -293,7 +293,7 @@ func TestStandaloneRebuildWithBaseHidesSecretsInsideLongerValues(t *testing.T) {
 		in := hostInputOf(t, h)
 		in.Base = &rebuild.Base{Project: load("s3cr3t").Project, SecretValues: map[string]string{"s3cr3t": "PW"}}
 		if marked {
-			in.Base.Marked, in.Base.Marks = load("a-mark").Project, map[string]rebuild.Mark{"a-mark": {Name: "PW", Value: "s3cr3t"}}
+			in.Base.Marked, in.Base.Marks = load("a-mark").Project, map[string]rebuild.Secret{"a-mark": {Name: "PW", Value: "s3cr3t"}}
 		}
 		res, err := rebuild.Standalone(in)
 		if err != nil {

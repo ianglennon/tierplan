@@ -270,7 +270,8 @@ func shortVolume(v *yaml.Node) (string, bool) {
 			return "", false
 		}
 	}
-	if target == "" || strings.ContainsAny(target+source, ": ") {
+	// A placeholder can stand for text with a colon in it, which only the long form holds.
+	if target == "" || strings.ContainsAny(target+source, ": ") || strings.Contains(target+source, placeholderPrefix) {
 		return "", false
 	}
 	switch {

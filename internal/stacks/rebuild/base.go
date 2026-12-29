@@ -4,6 +4,7 @@
 package rebuild
 
 import (
+	"crypto/rand"
 	"strconv"
 	"strings"
 
@@ -28,14 +29,17 @@ type Base struct {
 	// of each mark. They say where the file used a variable, alone or inside a longer value. Marked is nil when there is
 	// none.
 	Marked *types.Project
-	Marks  map[string]Mark
+	Marks  map[string]Secret
+	// Newer are the secret variables that got another value in a later deploy, which did not succeed. A service may run
+	// with such a value, and ${NAME} would not mean it: the file is refused then.
+	Newer []Secret
 	// ImageText is the image of each service as the revision's file wrote it, by the service's name in the file
 	// (nginx:${TAG} where Project holds nginx:1.27). A service with no entry has Project's text.
 	ImageText map[string]string
 }
 
-// Mark is the secret variable a mark of Base.Marked stands for.
-type Mark struct{ Name, Value string }
+// Secret is a secret variable and its value.
+type Secret struct{ Name, Value string }
 
 // ImageTextOf reads, from a compose file as written, the image of each service as the file wrote it. A service
 // whose image is not one plain word is left out, so a value that could not be put back in place without changing
@@ -98,11 +102,13 @@ func imageTexts(compose []byte) (plain map[string]string, set map[string]bool) {
 // substitutions are the values a rebuild writes into the file as they are, past the escaping every other value
 // gets: the rebuild puts a placeholder in the project, and Marshal swaps it for the text once the file is a tree.
 type substitutions struct {
-	text map[string]string
-	by   map[string]string
+	nonce string
+	text  map[string]string
+	by    map[string]string
 }
 
-// placeholderPrefix starts every placeholder. It holds only characters that need no quoting, and each placeholder
+// placeholderPrefix starts every placeholder, before a random part that no value of an engine can spell. It holds
+// only characters that need no quoting, and each placeholder
 // ends in an underscore, so no placeholder is the start of another.
 const placeholderPrefix = "TIERPLAN_SUBSTITUTION_"
 
@@ -111,9 +117,9 @@ func (s *substitutions) add(text string) string {
 		return p
 	}
 	if s.text == nil {
-		s.text, s.by = map[string]string{}, map[string]string{}
+		s.text, s.by, s.nonce = map[string]string{}, map[string]string{}, rand.Text()
 	}
-	p := placeholderPrefix + strconv.Itoa(len(s.text)) + "_"
+	p := placeholderPrefix + s.nonce + "_" + strconv.Itoa(len(s.text)) + "_"
 	s.text[p], s.by[text] = text, p
 	return p
 }
@@ -179,30 +185,6 @@ func (b *Base) secretName(v string) string {
 		return ""
 	}
 	return b.SecretValues[v]
-}
-
-// hideSecrets writes every environment value, entrypoint word and command word of svc that is the value of a
-// secret variable as a reference to the variable.
-func (b *Base) hideSecrets(svc *types.ServiceConfig, subs *substitutions) {
-	if b == nil || len(b.SecretValues) == 0 {
-		return
-	}
-	for k, v := range svc.Environment {
-		if v == nil {
-			continue
-		}
-		if name := b.secretName(*v); name != "" {
-			p := subs.add("${" + name + "}")
-			svc.Environment[k] = &p
-		}
-	}
-	for _, words := range []types.ShellCommand{svc.Command, svc.Entrypoint} {
-		for i, w := range words {
-			if name := b.secretName(w); name != "" {
-				words[i] = subs.add("${" + name + "}")
-			}
-		}
-	}
 }
 
 // keepImage gives the service its image as the base's file wrote it, when the image that runs is the one the

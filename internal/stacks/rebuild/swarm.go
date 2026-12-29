@@ -342,7 +342,6 @@ func (b *builder) service(svc SwarmService) (string, types.ServiceConfig, error)
 	out.Command = types.ShellCommand(slices.Clone(cs.Args))
 	out.Environment = environment(cs.Env)
 	b.in.Base.keepImage(short, &out, &b.subs)
-	b.in.Base.hideSecrets(&out, &b.subs)
 	out.Labels = userLabels(cs.Labels)
 
 	d, err := b.deploy(short, spec)
