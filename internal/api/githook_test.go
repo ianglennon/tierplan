@@ -5,10 +5,12 @@ package api_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -408,7 +410,8 @@ func TestWebhookUserAgentCutOnARuneBoundary(t *testing.T) {
 
 // A push to the repository of the stack TierPlan runs in deploys nothing (SELF-07, D-55), whether a poll finds it or a webhook
 // says so: the webhook is accepted as ever, the deploy is refused with own_stack, the stack's sync state says why, and the same
-// commit is not tried again.
+// commit is not tried again. The bell asks nobody for a fix or a review of it: no deploy of that stack is ever run from
+// TierPlan, and the stack's page says so.
 func TestOwnStackAutomationRefused(t *testing.T) {
 	t.Parallel()
 	for _, trigger := range []string{"poll", "webhook"} {
@@ -417,6 +420,8 @@ func TestOwnStackAutomationRefused(t *testing.T) {
 			own := selfid.Identity{ContainerID: ownContainerID, ServiceID: "svc-own", ServiceName: "web_tierplan", StackNamespace: "web"}
 			a := newAutoFixTuned(t, func(f *envFix) {
 				f.self = selfid.NewSource(testsupport.Context(t), func(context.Context) (selfid.Identity, error) { return own, nil }, f.clk.now)
+				// The bell asks the image updates, which hold the identity, whether a stack is the own one.
+				f.updateHeads = newScriptedHeads(map[string]headAnswer{})
 			})
 			// The swarm holds the server's own service in the stack web. Each question whether a deploy is of TierPlan's own
 			// stack asks for that service by its ID, which counts the tries.
@@ -483,6 +488,36 @@ func TestOwnStackAutomationRefused(t *testing.T) {
 			untouched("after the next poll")
 			if n := tried.Load(); n != 1 {
 				t.Errorf("tries after the next poll = %d, want still one: nothing was committed since", n)
+			}
+			told := func() []string {
+				t.Helper()
+				rec := a.f.credCall(t, a.admin, http.MethodGet, "/api/environments/warnings", "")
+				var body struct {
+					Items []autoBellItem `json:"items"`
+				}
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK {
+					t.Fatalf("warnings: %d %s %v", rec.Code, rec.Body, err)
+				}
+				var out []string
+				for _, it := range body.Items {
+					if it.StackID == a.stackID {
+						out = append(out, it.ID)
+					}
+				}
+				return out
+			}
+			if got := told(); len(got) != 0 {
+				t.Errorf("the bell tells %v of the held commit of TierPlan's own stack, want nothing", got)
+			}
+			// A repository that cannot be read is still something to put right.
+			if _, err := a.f.st.Write.Exec(`UPDATE stack_git_state SET reason_code = 'fetch_failed' WHERE stack_id = ?`, a.stackID); err != nil {
+				t.Fatal(err)
+			}
+			if got := told(); !slices.Equal(got, []string{"git_sync_error"}) {
+				t.Errorf("the bell tells %v of a repository that cannot be read, want its sync error", got)
+			}
+			if _, err := a.f.st.Write.Exec(`UPDATE stack_git_state SET reason_code = 'auto_deploy_blocked' WHERE stack_id = ?`, a.stackID); err != nil {
+				t.Fatal(err)
 			}
 
 			// What the automation is told: a code of its own, and that trying again changes nothing.

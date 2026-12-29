@@ -103,6 +103,26 @@ func (s *Service) markOwn(ws []Workload) []Workload {
 	return ws
 }
 
+// RunsInStack says whether the stack of that name in the environment is the one TierPlan runs in, from what the environment's
+// caches hold. Nothing is read for a name that is neither the own swarm stack nor the own Compose project.
+func (s *Service) RunsInStack(ctx context.Context, envID, stack string) (bool, error) {
+	if s.Self == nil || stack == "" {
+		return false, nil
+	}
+	if id := s.Self.Identity(); stack != id.StackNamespace && stack != id.ComposeProject {
+		return false, nil
+	}
+	swarm, err := s.isSwarm(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	ws, err := s.Workloads(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	return holdsOwn(ws, stack, swarm), nil
+}
+
 // MarkedServiceWorkloads is ServiceWorkloads with TierPlan's own service and stack marked. rows are all the services of the
 // environment: the stack of the own service is known only from the row of that service.
 func (s *Service) MarkedServiceWorkloads(rows []dockerx.ServiceRow) []Workload {
