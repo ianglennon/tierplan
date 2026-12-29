@@ -468,6 +468,23 @@ func checkReasonTables(doc string, codes, checks []string) []string {
 	return bad
 }
 
+// checkSaysWhatShapesAsk reports a one-click section that does not say what the checks ask more of a swarm and of
+// compose: how many there are, what a socket proxy has to let through, and which volumes are not the node's own.
+func checkSaysWhatShapesAsk(doc string, checks int) []string {
+	words := docWords(guideSection(doc, upgradeOneClickSection))
+	number := map[int][2]string{5: {"five", "sixth"}, 6: {"six", "seventh"}}[checks-1]
+	return docLacks(upgradeOneClickSection, words, []string{
+		"makes " + number[0] + " checks",
+		"it makes a " + number[1] + ", `swarm`",
+		"updating a service on a swarm",
+		"tagging an image with compose",
+		// The types of a local volume that every node can reach (internal/selfupdate/datamount.go).
+		"`nfs`, `nfs4`, `cifs`, `smb3`, `ceph`, `glusterfs` or `9p`",
+		"`addr=`",
+		"A bind mount counts as local",
+	})
+}
+
 // TestDocsUpgradeReasons: every reason against a one-click update and every readiness check has its row.
 func TestDocsUpgradeReasons(t *testing.T) {
 	t.Parallel()
@@ -487,6 +504,12 @@ func TestDocsUpgradeReasons(t *testing.T) {
 	}
 	if len(checkReasonTables(doc, codes, append(slices.Clone(checks), "weather"))) == 0 {
 		t.Error("known bad: a check without a row was accepted")
+	}
+	for _, p := range checkSaysWhatShapesAsk(doc, len(checks)) {
+		t.Error(p)
+	}
+	if len(checkSaysWhatShapesAsk(strings.ReplaceAll(doc, "`glusterfs`", ""), len(checks))) == 0 {
+		t.Error("known bad: a page that leaves a type of network volume out was accepted")
 	}
 }
 

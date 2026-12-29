@@ -4,6 +4,7 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -56,28 +57,115 @@ func docLacks(section, words string, sentences []string) []string {
 	return bad
 }
 
+// docDialogWarnings are the four texts of the update dialog about what not to do while an update runs, one for each
+// shape that can be updated, as the web interface has them (D-24). The guide gives each of them word for word.
+func docDialogWarnings(t *testing.T) []string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "i18n", "en", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var en struct {
+		Settings struct {
+			About struct {
+				Update struct {
+					Dialog struct {
+						OneWay struct {
+							Containers map[string]string `json:"containers"`
+						} `json:"oneWay"`
+					} `json:"dialog"`
+				} `json:"update"`
+			} `json:"about"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(b, &en); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, shape := range []string{"docker_run", "compose", "swarm_stack", "swarm_service"} {
+		text := en.Settings.About.Update.Dialog.OneWay.Containers[shape]
+		if text == "" {
+			t.Fatalf("the dialog has no text for %s", shape)
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+// docImageStartPeriod is how long the image gives a start before a failed health check counts, from the Dockerfile.
+func docImageStartPeriod(t *testing.T) time.Duration {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "Dockerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`--start-period=(\S+)`).FindSubmatch(b)
+	if found == nil {
+		t.Fatal("the Dockerfile names no start period")
+	}
+	period, err := time.ParseDuration(string(found[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return period
+}
+
 // docOneClickSentences are what a person has to be told before they update with one click.
-func docOneClickSentences() []string {
-	return []string{
-		"Today `docker run` is the only install the button works with.",
+func docOneClickSentences(t *testing.T) []string {
+	t.Helper()
+	return append(docDialogWarnings(t),
+		// Who has the button.
+		"A TierPlan that was started with `docker run`, that runs in a Docker Compose project, or that runs as a swarm "+
+			"service, from a stack or made by hand, can update itself.",
+		"A TierPlan on a swarm worker is updated by hand.",
+		// How it goes, the same for all and then for each.
 		fmt.Sprintf("has %s, plus 1 second for every %d MB of database, and at most %s, to become ready.",
 			guideWords(helper.ReadyLimit(0)), docReadyStep/1_000_000, guideWords(helper.ReadyLimit(1<<62))),
 		fmt.Sprintf("It is then watched for %s.", guideWords(helper.Soak)),
+		"keeps your compose labels",
+		"also moves that tag on this host to the new image",
+		"one update of its own service",
+		"with the image pinned by its digest, stop-first and one task at a time, whatever the service is set to",
+		"writes your update settings back",
+		// While it runs.
 		"That includes signing in, scripts, webhooks, connections of agents, and scheduled work",
-		"the step from 0.4.x to 0.5.0 is made by hand",
+		"TierPlan does not write over what you deployed",
+		"`docker compose up` can remove the old container, and then there is no way back by itself.",
 		// Each of these three is a case of its own in the test.
-		"It was not tried on arm64, with SELinux, with rootless Docker, on slow disks or on network disks such as NFS.",
-		"After that the data from before the update is the live database again",
 		"Do not remove or prune containers on this host until the update is done: the old TierPlan container is the way back.",
-	}
+		// What makes going back safe, and what goes with a rollback all the same (D-44).
+		"This is what makes going back safe: no change is accepted that could be lost.",
+		"does go with a rollback.",
+		"After that the data from before the update is the live database again",
+		"brings the service to 0 replicas, puts the database back, and starts it with the old image, also when the "+
+			"registry is away.",
+		// What it does not do.
+		"never opens or changes your compose or stack file",
+		"[When your file names an older version](#when-your-file-names-an-older-version)",
+		"does not touch the other services of your stack or project",
+		"Do not run `docker service rollback` for TierPlan",
+		// The health check (D-45).
+		fmt.Sprintf("The image allows %s for a start", guideWords(docImageStartPeriod(t))),
+		"`healthcheck:` of your own",
+		"Keep `update_config.order: stop-first`",
+		"`failure_action: rollback`",
+		// What was tried.
+		"the step from 0.4.x to 0.5.0 is made by hand",
+		"It was not tried on arm64, with SELinux, with rootless Docker, on slow disks or on network disks such as NFS.",
+	)
 }
 
-// docDeniedClaims are what the page said while TierPlan could not update itself.
-var docDeniedClaims = []string{"updates nothing by itself", "TierPlan does not download it", "It installs nothing: upgrading"}
+// docDeniedClaims are what the page said while TierPlan could not update itself, or could update a plain container
+// alone.
+var docDeniedClaims = []string{
+	"updates nothing by itself", "TierPlan does not download it", "It installs nothing: upgrading",
+	"TierPlan never upgrades itself", "the only install the button works with", "nothing is accepted that could be lost",
+	"It does not update compose projects or swarm services",
+}
 
-func checkOneClickGuide(doc string) []string {
+func checkOneClickGuide(doc string, sentences []string) []string {
 	words := docWords(guideSection(doc, upgradeOneClickSection))
-	bad := docLacks(upgradeOneClickSection, words, docOneClickSentences())
+	bad := docLacks(upgradeOneClickSection, words, sentences)
 	all := docWords(doc)
 	for _, claim := range docDeniedClaims {
 		if strings.Contains(all, claim) {
@@ -90,21 +178,22 @@ func checkOneClickGuide(doc string) []string {
 func TestDocsOneClickUpdate(t *testing.T) {
 	t.Parallel()
 	doc := docText(t, "upgrade.md")
-	for _, p := range checkOneClickGuide(doc) {
+	sentences := docOneClickSentences(t)
+	for _, p := range checkOneClickGuide(doc, sentences) {
 		t.Error(p)
 	}
 	if more := helper.ReadyLimit(docReadyStep) - helper.ReadyLimit(0); more != time.Second ||
 		helper.ReadyLimit(docReadyStep+1)-helper.ReadyLimit(0) != 2*time.Second {
 		t.Errorf("ReadyLimit does not give one second for every %d bytes", docReadyStep)
 	}
-	flat := docWords(doc)
-	for _, s := range docOneClickSentences() {
-		if len(checkOneClickGuide(strings.ReplaceAll(flat, s, ""))) == 0 {
+	words := docWords(guideSection(doc, upgradeOneClickSection))
+	for _, s := range sentences {
+		if len(docLacks(upgradeOneClickSection, strings.ReplaceAll(words, s, ""), sentences)) == 0 {
 			t.Errorf("the check does not notice that %q is gone", s)
 		}
 	}
 	for _, claim := range docDeniedClaims {
-		if len(checkOneClickGuide(doc+"\n"+claim+"\n")) == 0 {
+		if len(checkOneClickGuide(doc+"\n"+claim+"\n", sentences)) == 0 {
 			t.Errorf("the check does not notice the claim %q", claim)
 		}
 	}
