@@ -65,8 +65,8 @@ restart policy, placement rules, networks, mounts, and links to the secrets and 
 **Tasks**, **Placement**, **Logs**, **Stats** and **Inspect** (the engine's JSON). Anyone who can see
 the environment (`services.read`) can open all of them.
 
-The values of environment variables, and of the command, arguments, health check test and log-driver
-options, are hidden for everyone who does not hold the **Reveal secrets** extra permission, on the
+The values of environment variables, of the command, arguments, health check test and log-driver
+options, and of the volume driver options of the mounts (which can hold a share's password), are hidden for everyone who does not hold the **Reveal secrets** extra permission, on the
 Overview, in the Inspect JSON, in the editor and in every difference TierPlan shows. They appear as
 `••••` in the form and as `<hidden>` in the Spec tab. Labels are shown as they are, so do not put a
 secret in a label.
@@ -188,6 +188,8 @@ every service change before any of this is looked at.
   spec. Type over it to replace it, or remove the entry to delete it. `<hidden>` cannot itself be a
   value, and a hidden value that points at nothing is refused by name. The same goes for the review:
   a replaced hidden value reads "Hidden value replaced" and prints neither the old nor the new value.
+  A hidden volume driver option is kept only while its mount has the destination and the volume driver it has on
+  the service now. After changing either, type the option values again.
 - **Secrets.** Adding a secret the service does not already use, or rolling back to a version that
   uses one, needs the reveal secrets permission (an Admin has it; an Operator only when granted).
   Without it the secret picker offers only the secrets the service uses, and TierPlan refuses the

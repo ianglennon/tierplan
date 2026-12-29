@@ -484,8 +484,8 @@ revision, and the draft and the version a roll back offers stay as they were.
 Select a revision to open its card. It has four tabs:
 
 - **Changes** (the first): per service, what rolling back to this revision would change against **what runs now**,
-  field by field. The values of environment variables, commands, health check commands and log options are
-  withheld from anyone without `secrets.reveal` (the path that changed is still listed). A setting that differs
+  field by field. The values of environment variables, commands, health check commands, log options and volume
+  driver options are withheld from anyone without `secrets.reveal` (the path that changed is still listed). A setting that differs
   because the stack [drifted](#drift) carries a *Drifted* mark.
 - **YAML diff**: the rendered YAML of this revision against the deployed revision.
 - **Rendered**: the revision's rendered compose file as it was stored, read only, with Copy and Download.
@@ -563,8 +563,10 @@ update and roll it back with TierPlan. Adopting changes nothing until you deploy
 
 - **Generated compose** is a preview of the compose file [adoption](#adopting-a-stack) would use, rebuilt from the
   running services. Nothing is saved. It needs only `stacks.read`, and **for anyone without `secrets.reveal` every
-  environment value, command, entrypoint, health check command and log option is `<hidden>`**, as are those fields
-  in the adopt check. The names of the secrets and configs it references are shown and their values are never read.
+  environment value, command, entrypoint, health check command, log option and volume driver option is
+  `<hidden>`**, as are those fields in the adopt check. A copy of the file with a `<hidden>` volume driver option
+  is refused by the check until the real value is typed, so that no volume is made with it. **The check does not
+  refuse `<hidden>` anywhere else**: replace every one before you deploy a copy. The names of the secrets and configs it references are shown and their values are never read.
 - **Resources** shows what the stack's services use, and which networks and volumes would be owned by the stack
   after adopting (those carrying its label) and which stay external.
 - **Logs** is the merged log of the stack, with the same streams, limits and audit as a managed stack's.
@@ -630,9 +632,10 @@ Before anything is stored, the page runs a review of the definition against what
   path), the page lists them (*Deploying this stack needs Admin*). Adopting is fine; the policy is judged when you
   deploy, as for any stack.
 - **Portainer** and **orphan ID** advice, when they apply (see [Unmanaged stacks](#unmanaged-stacks)).
-- **Environment values are copied in as literals.** The definition holds each service's environment values as they
-  are, **passwords included**, in the stored draft and in revision #1. TierPlan does not guess which ones are secret.
-  After adopting, move secret values to **Variables** as secret variables and refer to them as `${NAME}`. Until you
+- **Environment values and volume driver options are copied in as literals.** The definition holds each service's
+  environment values, and each owned volume's driver options, as they are, **passwords included**, in the stored
+  draft and in revision #1. TierPlan does not guess which ones are secret. After adopting, move secret values to
+  **Variables** as secret variables and refer to them as `${NAME}`. Until you
   do, anyone who holds `stacks.read` on the environment can read them in the draft and in History's *Rendered* and
   *YAML diff* views of revision #1. [threat-model.md](threat-model.md) records this as an accepted residual risk.
 
@@ -772,7 +775,8 @@ back.
   in the Details card (*3 differences*, a link).
 - The **drift page** (not a tab; open it from the alert or the Details card) has a summary of how many services or containers changed,
   went missing or are extra, and for each a *Deployed* against *Running now* table. Values of environment
-  variables, commands, health check commands and log options are withheld from anyone without `secrets.reveal`.
+  variables, commands, health check commands, log options and volume driver options are withheld from anyone without
+  `secrets.reveal`.
   **Check again** reads the engine at once.
 
 ### When TierPlan checks
