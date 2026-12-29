@@ -977,7 +977,7 @@ Phase 53 gives the button of Phase 52 to a Compose project and to a swarm stack 
 **What the files hold.**
 
 - **Of the service.** The plan holds its ID and name, its node, its image reference, its number of replicas, the three update settings, the source of the data mount and a fingerprint, and nothing else of the spec. The fingerprint is a hash of the spec without the image, the update settings and the replicas. Before it is made, the values of environment variables, labels and driver options are taken out, and of the command, the arguments and the health check test only the number of words is left. So the plan and the journal hold no value of a variable, a secret, an option or a label (`TestStartRecordsTheFingerprint`, `TestFingerprintLeavesValuesOut`, `TestFingerprintSees`). Risk 125.
-- **Swarm's error about a failed task** goes into the result with control characters removed and with the values of the spec and recognised secrets masked, at most 1 KiB. Only instance admins are shown it, with the kept log, and each read is audited (`TestServiceTaskFails`, `TestUpdateLogTaskError`).
+- **Swarm's error about a failed task** goes into the result with control characters removed and with the values of the spec, the options of its volume drivers among them, and recognised secrets masked, at most 1 KiB. Only instance admins are shown it, with the kept log, and each read is audited (`TestServiceTaskFails`, `TestServiceTaskErrorOfAFailedMount`, `TestUpdateLogTaskError`).
 
 **The data and the way back.**
 

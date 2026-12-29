@@ -386,7 +386,7 @@ const minScrub = 4
 
 // ScrubServiceText returns text with every secret-bearing value of spec replaced by Placeholder:
 // the values of its environment, each element of its Command and Args, the command of its health
-// check and the values of its log options. Docker echoes parts of a spec in some of its error
+// check, the values of its log options and those of its mounts' volume drivers. Docker echoes parts of a spec in some of its error
 // messages, and a caller who may not reveal secrets must not read them there (Pitfall 7). A value
 // shorter than four characters is left alone, since it cannot be told from the prose around it.
 func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
@@ -411,6 +411,22 @@ func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
 		if hc := cs.Healthcheck; hc != nil && len(hc.Test) > 1 {
 			for _, v := range hc.Test[1:] {
 				add(v)
+			}
+		}
+		// A volume driver's options can carry a password, as the "o" of a CIFS share does, where it is one of a list:
+		// the whole value, each part of the list and what a part names are each replaced.
+		for _, m := range cs.Mounts {
+			if m.VolumeOptions == nil || m.VolumeOptions.DriverConfig == nil {
+				continue
+			}
+			for _, v := range m.VolumeOptions.DriverConfig.Options {
+				add(v)
+				for part := range strings.SplitSeq(v, ",") {
+					add(part)
+					if _, named, has := strings.Cut(part, "="); has {
+						add(named)
+					}
+				}
 			}
 		}
 	}

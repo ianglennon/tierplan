@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
@@ -144,6 +145,34 @@ func TestServiceTaskFails(t *testing.T) {
 				t.Errorf("task error of %d bytes", len(res.TaskError))
 			}
 		})
+	}
+}
+
+// Swarm's word on a mount that failed can hold the options of the volume's driver, among them the password of a CIFS
+// share: none of them is kept.
+func TestServiceTaskErrorOfAFailedMount(t *testing.T) {
+	const options = "addr=10.0.0.1,username=cifs-user-41,password=cifs-pass-9d1"
+	s := newServiceScene(t, func(set serviceSetup) {
+		set.spec.TaskTemplate.ContainerSpec.Mounts = append(set.spec.TaskTemplate.ContainerSpec.Mounts, mount.Mount{
+			Type: mount.TypeVolume, Source: "tp_share", Target: "/share",
+			VolumeOptions: &mount.VolumeOptions{DriverConfig: &mount.Driver{Name: "local", Options: map[string]string{"o": options}}},
+		})
+		set.options.Images[newPinned] = dockertest.ServiceImage{Outcome: dockertest.TaskRejected,
+			Err: "failed to mount local volume, data: " + options + ": permission denied; the password was cifs-pass-9d1"}
+	})
+
+	if err := s.run(t.Context()); err == nil {
+		t.Fatalf("the update passed\n%s", s.logs)
+	}
+
+	res := s.ended(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonStartFailed)
+	if !strings.Contains(res.TaskError, "permission denied") {
+		t.Errorf("task error %q, want swarm's words kept", res.TaskError)
+	}
+	for _, value := range []string{"cifs-pass-9d1", "cifs-user-41"} {
+		if strings.Contains(res.TaskError, value) || strings.Contains(s.logs.String(), value) {
+			t.Errorf("a value of the mount's driver options is kept: %q\n%s", res.TaskError, s.logs)
+		}
 	}
 }
 

@@ -26,8 +26,9 @@ var (
 	// quotedColon matches "name": "value" and name: 'value', a quoted value after a colon; a JSON log
 	// line is written this way.
 	quotedColon = regexp.MustCompile(`"?([A-Za-z_][A-Za-z0-9_.-]*)"?\s*:\s*("[^"]*"|'[^']*')`)
-	// bareColon matches name: value with a space after the colon. A clock time (12:30:45) has none.
-	bareColon = regexp.MustCompile(`(?i)\b([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+((?:(?:bearer|basic|token|digest)\s+)?[^\s"',;]+)`)
+	// bareColon matches name: value with a space after the colon. A clock time (12:30:45) has none. The "other=" before
+	// the name, if there is one, is matched too: the name is then a value.
+	bareColon = regexp.MustCompile(`(?i)((?:\b[A-Za-z_][A-Za-z0-9_.-]*=)?)\b([A-Za-z_][A-Za-z0-9_.-]*)\s*:\s+((?:(?:bearer|basic|token|digest)\s+)?[^\s"',;]+)`)
 	// namedValue matches a name=value pair: a name of letters, digits, dots, dashes and underscores,
 	// an equals sign, and a value that is a quoted text or a run without spaces.
 	namedValue = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.-]*)=("[^"]*"|'[^']*'|[^\s"']+)`)
@@ -39,7 +40,8 @@ var (
 // the longest first; the user-info of a URL (//user:password@host); the credential of an
 // Authorization header or a Bearer or Basic token; every token shape (tpu_ or tps_ and sixteen or more base62 characters, wherever it sits); and the value of each name=value or name: value
 // pair whose name looks like a secret (password, token, key and the other words secretName knows),
-// so "password=hunter2" becomes "password=<hidden>" and "PORT=8080" is left alone. Last, bytes that
+// so "password=hunter2" becomes "password=<hidden>" and "PORT=8080" is left alone. A pair is also found inside a list
+// written as one run, as "o=addr=h,password=x", and its value ends before a ": " that goes on with the message. Last, bytes that
 // are not UTF-8 are dropped and the line is cut at jobs.MaxDetailRunes characters. The second result
 // reports whether anything was replaced as a secret.
 //
@@ -65,20 +67,56 @@ func MaskLogLine(line string, secrets []string) (string, bool) {
 	})
 	out = bareColon.ReplaceAllStringFunc(out, func(m string) string {
 		sub := bareColon.FindStringSubmatch(m)
-		if !secretName(sub[1]) || strings.Contains(sub[2], Placeholder) {
+		// The value of a secret pair, as in "password=x: denied", is no name: the pair is hidden below, and the word
+		// after the colon is not its value.
+		valueOfSecret := sub[1] != "" && secretName(strings.TrimSuffix(sub[1], "="))
+		if valueOfSecret || !secretName(sub[2]) || strings.Contains(sub[3], Placeholder) {
 			return m
 		}
-		return m[:len(m)-len(sub[2])] + Placeholder
+		return m[:len(m)-len(sub[3])] + Placeholder
 	})
-	out = namedValue.ReplaceAllStringFunc(out, func(m string) string {
-		name, _, _ := strings.Cut(m, "=")
-		if !secretName(name) || strings.HasSuffix(m, "="+Placeholder) {
-			return m
-		}
-		return name + "=" + Placeholder
-	})
+	out = namedValue.ReplaceAllStringFunc(out, maskPair)
 	masked := out != base
 	return jobs.Clean(out, nil), masked
+}
+
+// maskPair is one match of namedValue with what is secret in it hidden. A value without quotes is one run, so a list of
+// options, as a mount's, is one match: the first pair in it whose name looks like a secret is hidden with all that
+// follows it, since a password can hold a comma.
+func maskPair(m string) string {
+	if strings.HasSuffix(m, "="+Placeholder) {
+		return m
+	}
+	// A colon at the end of the run ends the value and is no part of it.
+	run := strings.TrimSuffix(m, ":")
+	// tail is what stays behind a pair inside the run: the quote that closes the run's value, and the colon.
+	tail := m[len(run):]
+	if last := run[len(run)-1]; last == '"' || last == '\'' {
+		tail = string(last) + tail
+	}
+	for i := 1; i+1 < len(run); i++ {
+		if run[i] != '=' {
+			continue
+		}
+		start := i
+		for start > 0 && nameByte(run[start-1]) {
+			start--
+		}
+		switch {
+		case !secretName(run[start:i]):
+		case run[i+1] == '"' || run[i+1] == '\'':
+			// The quotes of a value of its own go with it.
+			return run[:i+1] + Placeholder + m[len(run):]
+		default:
+			return run[:i+1] + Placeholder + tail
+		}
+	}
+	return m
+}
+
+// nameByte says whether c can be part of the name of a pair, as namedValue has it.
+func nameByte(c byte) bool {
+	return c == '_' || c == '.' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 }
 
 // StripControls removes bytes that are not UTF-8, terminal escape sequences and every control

@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/redact"
@@ -515,5 +516,27 @@ func TestScrubServiceTextReplacesEverySecretBearingValueOfTheSpec(t *testing.T) 
 	// Values too short to be told from prose are not scrubbed, so an ordinary word survives.
 	if got := redact.ScrubServiceText("a bad value: ab", spec); got != "a bad value: ab" {
 		t.Errorf("a two-character value was scrubbed: %q", got)
+	}
+}
+
+// The options of a mount's volume driver carry passwords, as those of a CIFS share do, and swarm's errors can quote
+// them: each value is replaced, also one inside a list of options.
+func TestScrubServiceTextReplacesMountDriverOptions(t *testing.T) {
+	spec := specWith(func(cs *swarm.ContainerSpec, _ *swarm.TaskSpec) {
+		cs.Mounts = []mount.Mount{
+			{Type: mount.TypeVolume, Source: "v", Target: "/v", VolumeOptions: &mount.VolumeOptions{DriverConfig: &mount.Driver{
+				Name: "local", Options: map[string]string{"type": "cifs", "o": "addr=10.0.0.1,username=share-user,password=share-pass"},
+			}}},
+			{Type: mount.TypeBind, Source: "/a", Target: "/a"},
+		}
+	})
+	got := redact.ScrubServiceText("mount failed, data: addr=10.0.0.1,username=share-user,password=share-pass; bad share-pass", spec)
+	for _, value := range []string{"share-pass", "share-user", "10.0.0.1"} {
+		if strings.Contains(got, value) {
+			t.Errorf("scrubbed text %q still holds %q", got, value)
+		}
+	}
+	if !strings.Contains(got, "mount failed") {
+		t.Errorf("scrubbed text = %q, want the message kept around the placeholders", got)
 	}
 }
