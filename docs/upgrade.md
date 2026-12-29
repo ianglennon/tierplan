@@ -897,6 +897,27 @@ with Docker alone. Your stacks, containers and proxies keep running meanwhile.
 
 Don't remove or prune containers on this host, and don't remove any volume.
 
+Which parts are for you:
+
+- **`docker run`:** [Wait first](#wait-first), then [Look](#look) and the parts that its table names.
+- **Compose:** the same. With compose, the names in those parts are your container's, such as
+  `tierplan-tierplan-1`. Do not run `docker compose up` before the end. If a `docker compose up`
+  has removed the old container already, go to
+  [If the old container is gone](#if-the-old-container-is-gone).
+- **A swarm stack or service:** [Wait first](#wait-first), then [Look on a swarm](#look-on-a-swarm)
+  and the parts that its table names. Work on a manager, and on TierPlan's node, where its containers
+  and its data are.
+
+### When TierPlan refuses to start
+
+A TierPlan that finds the database only partly put back does not start, rather than make a new, empty
+one. Its log says `TierPlan does not start: an update was putting the database from before it back and did not finish`,
+and names the helper and the files. While the helper runs, give it time: it finishes the move. If the
+helper is gone, go back by hand, with the step that puts the database back: step 3 of
+[Go back by hand](#go-back-by-hand), or step 4 of
+[Go back by hand on a swarm](#go-back-by-hand-on-a-swarm). The step after it sets the update aside,
+which ends the refusal.
+
 ### Wait first
 
 A second container, the helper, does the update. It goes on by itself, also after a restart of Docker
@@ -909,14 +930,18 @@ or of the host. Give it time:
 - when Docker itself was away meanwhile, the helper waits for it, and goes on within about 5 minutes
   after Docker is back
 
+On a swarm, after a restart of the node or of Docker, swarm may make no new task for the new version
+by itself. The helper then waits for as long as the new version may take before it goes back, so
+allow for that time once more.
+
 For a database under 1 GB, wait 15 minutes. While TierPlan answers in the browser, leave the
 containers as they are. It looks after the helper itself. When the helper gives no sign and cannot be
 started again for 10 minutes, TierPlan
 [ends the update itself](#tierplan-ended-the-update-itself).
 
-If changes stay paused for longer, look at TierPlan's log with `docker logs`. When it says `a file of the
-update cannot be read`, the data volume is damaged and neither of the two goes on:
-[go back by hand](#go-back-by-hand).
+If changes stay paused for longer, look at TierPlan's log with `docker logs`, or `docker service logs`
+on a swarm. When it says `a file of the update cannot be read`, the data volume is damaged and neither
+of the two goes on: go back by hand.
 
 ### Look
 
@@ -996,7 +1021,7 @@ makes a new helper if there is none. The helper then finishes the update: it goe
 version, or carries on with the new one.
 
 Use this only when the listing of `/data` above shows `tierplan.db`. Without it, a TierPlan that
-starts makes a new, empty database: [go back by hand](#go-back-by-hand) instead.
+starts refuses to, or makes a new, empty database: [go back by hand](#go-back-by-hand) instead.
 
 1. Remove the helper. It is safe: what it has done is written in the data volume. `No such container`
    means that it is gone already.
@@ -1057,8 +1082,10 @@ order. The database is touched only after nothing of TierPlan runs any more.
 
    If it prints a name, stop that container and run this again. Don't go on while it prints anything.
 
-3. Put the database back, **only** when `result.json` said `"reason":"restore_failed"` or there was no
-   result. In every other case leave the database as it is, and go on with step 4.
+3. Put the database back, **only** when `result.json` said `"reason":"restore_failed"`, when there was
+   no result, or when TierPlan refused to start
+   [with the database partly put back](#when-tierplan-refuses-to-start). In every other case leave the
+   database as it is, and go on with step 4.
 
    The file to take is the one `snapshot` names in `plan.json`, and no other. List the folder again:
 
@@ -1165,7 +1192,9 @@ docker rm "$NAME"
 `No such file` from the command with `mv` only says that the update had been set aside already.
 
 Then start the old version with the `docker run` command of
-[Upgrade with docker run](#upgrade-with-docker-run), with the image tag of the old version.
+[Upgrade with docker run](#upgrade-with-docker-run), with the image tag of the old version. With
+compose, put the old image in your compose file, by its exact version (`X.Y.Z`), and run steps 3 and
+4 of [Upgrade with compose](#upgrade-with-compose).
 
 ### TierPlan ended the update itself
 
@@ -1213,6 +1242,209 @@ Going back from the new version is possible with the snapshot only, and **everyt
 since the update is lost**. An update by hand to a newer version is usually better. If you go back all
 the same, do it before you remove the old container: follow [Go back by hand](#go-back-by-hand), and
 do its step 3 although `result.json` says `"by":"server"`.
+
+### Look on a swarm
+
+Open one shell on TierPlan's node, which has to be a manager, and run every command of these parts in
+it. Put your service's name into it: a stack named `tierplan` has the service `tierplan_tierplan`, and
+`docker service ls` lists them all.
+
+```sh
+SERVICE=tierplan_tierplan
+```
+
+```sh
+docker service ps --no-trunc "$SERVICE"
+docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+docker service inspect --format '{{.Spec.Mode.Replicated.Replicas}} {{.Spec.TaskTemplate.ContainerSpec.Image}}' "$SERVICE"
+docker service inspect --format '{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Type}} {{.Source}} {{.Target}}{{println}}{{end}}' "$SERVICE"
+```
+
+The first shows the tasks and why one failed. The second shows the containers: TierPlan's are named
+after the service, and the helper `tierplan-update-helper-` and a long ID. The third shows how many
+replicas the service has and which image it names. The last shows where the data is: take the second
+word of the line whose third word is `/data`, or the folder in `TIERPLAN_DATA_DIR`. It is a volume's
+name or a folder of the node.
+
+Put it into the shell. A volume name with a typing error makes a new, empty volume, so copy it.
+
+```sh
+DATA=PASTE-THE-SOURCE
+```
+
+Then read what the update wrote into the data. A service's containers come and go with its tasks, so
+this reads through the volume itself. With `TIERPLAN_DATA_DIR` set, still mount it at `/data`.
+
+```sh
+docker run --rm -v "$DATA":/data alpine sh -c \
+  'cd /data && ls -l . backups; echo; tr "," "\n" < selfupdate/plan.json; echo; if [ -f selfupdate/result.json ]; then tr "," "\n" < selfupdate/result.json; else echo "no result"; fi'
+```
+
+`alpine` is a small image that Docker pulls if the node lacks it. On an engine with `userns-remap`,
+add `--userns=host` to every `docker run` of these parts. Without a `plan.json` but with a
+`plan.json.unreadable`, read what you can from that one.
+
+Write these down from `plan.json`:
+
+- `updateId`: the ID.
+- `snapshot`: the file in `backups/` that holds the database from before the update.
+- `image` under `service`: the image the service named before the update.
+- `imageId` and `version` under `from`: the old TierPlan.
+- `updateSettings` under `service`, if it is there: your update settings.
+
+```sh
+ID=PASTE-THE-ID
+```
+
+`result.json` says how the update ended. It has not ended when there is `no result`, and also when
+the `updateId` in it is not your ID. First look for the helper. While it is listed as `Up`,
+[wait](#wait-first) and leave everything as it is. If it is listed but not running, start it with
+`docker start "tierplan-update-helper-$ID"` and wait. With no helper, choose:
+
+| What stands there | What to do |
+| --- | --- |
+| no result, and a task of TierPlan is running, and `tierplan.db` is there | Wait. TierPlan makes a new helper, which finishes the update |
+| no result, and the service has 0 replicas or no task stays running | **TierPlan cannot leave this by itself**: [go back by hand](#go-back-by-hand-on-a-swarm), with step 4. If the node was drained, [see below](#if-the-node-was-drained) first |
+| `"outcome":"updated"` | The update worked. Keep the new version |
+| `"outcome":"rolled_back"` | The data is back. If the old version runs, there is nothing to do. If the service has 0 replicas, go back by hand, without step 4 |
+| `"reason":"restore_failed"` | **Start no TierPlan.** Go back by hand, with step 4 |
+| `"reason":"old_unhealthy"` | The data is back and the service names the old image. Look why it does not start, with `docker service ps --no-trunc` and `docker service logs` |
+| `"reason":"state_changed"` and `"by":"helper"` | Somebody else changed the service, and TierPlan left it as they made it. With `"dataRestored":true` the data from before the update is back. Without it the data is as it was then, and `snapshot` is still in `backups/`. To return to the old version, go back by hand, with step 4 only if `dataRestored` is not `true` |
+| `"reason":"state_changed"` and `"by":"server"` | TierPlan ended the update itself: see below |
+| another reason with `"by":"server"` | Nothing was changed. TierPlan runs as before |
+| anything else | If you can sign in, there is nothing to do. Otherwise go back by hand, without step 4 |
+
+Going back from a version that has been in use loses what was changed since the update.
+
+When TierPlan ended the update itself, it could not start the helper again for 10 minutes. The version
+that runs works with the live database, so keep it: nothing was stopped, removed or put back. Its log
+says what is left:
+
+```sh
+docker service logs "$SERVICE" 2>&1 | grep "the update helper is lost"
+```
+
+The service may still have the update settings that the update used: stop-first, parallelism 1, pause
+on failure. Set yours back, as under [Go back by hand on a swarm](#go-back-by-hand-on-a-swarm), and
+remove the helper if it is listed, with `docker rm -f "tierplan-update-helper-$ID"`.
+
+### Go back by hand on a swarm
+
+This puts the old TierPlan back into the service. `SERVICE`, `ID` and `DATA` are set as under
+[Look on a swarm](#look-on-a-swarm). Follow every step in this order. The database is touched only
+after nothing of TierPlan runs any more. Do not use `docker service rollback`: it knows nothing of the
+database, and it can start the newer version on it.
+
+1. Stop the helper and remove it. `No such container` only says that it is not there.
+
+   ```sh
+   docker stop "tierplan-update-helper-$ID"
+   docker rm -f "tierplan-update-helper-$ID"
+   ```
+
+2. Take the service's replica away. The command waits until swarm has done it.
+
+   ```sh
+   docker service scale "$SERVICE=0"
+   ```
+
+3. Make sure that nothing of the update runs. This must print nothing:
+
+   ```sh
+   docker ps --format '{{.Names}}' --filter "label=com.docker.swarm.service.name=$SERVICE"
+   docker ps --format '{{.Names}}' --filter "name=tierplan-update-helper-$ID"
+   ```
+
+   If it prints a name, wait a moment and run it again. If the helper is listed again, a TierPlan that
+   started meanwhile has made a new one: remove it as in step 1. Don't go on while it prints anything.
+
+4. Put the database back, **only** when the table said so, or when TierPlan refused to start. In every
+   other case leave the database as it is, and go on with step 5. List the folder:
+
+   ```sh
+   docker run --rm -v "$DATA":/data alpine ls -l /data /data/backups
+   ```
+
+   If the file that `snapshot` names is not in `backups/`, it has been put back already: go on with
+   step 5. If it is there, put its name in place of `SNAPSHOT` and run this. It copies, so the file
+   stays in `backups/`, and it needs free space for one more database.
+
+   ```sh
+   docker run --rm -v "$DATA":/data alpine sh -c \
+     'cp -p /data/backups/SNAPSHOT /data/tierplan.db.new && rm -f /data/tierplan.db-wal /data/tierplan.db-shm && mv /data/tierplan.db.new /data/tierplan.db && echo "the database is back"'
+   ```
+
+   Go on only when it printed `the database is back`.
+
+5. Set the update aside. `No such file` only says that it had been set aside already.
+
+   ```sh
+   docker run --rm -v "$DATA":/data alpine mv /data/selfupdate/plan.json /data/selfupdate/plan.json.ended
+   ```
+
+6. Choose the old image. Take `image` under `service` if it ends in `@sha256:` and a long number.
+   Otherwise take `imageId` under `from`, which starts with `sha256:`. Put it into the shell:
+
+   ```sh
+   IMAGE=PASTE-THE-IMAGE
+   ```
+
+7. Start it, with one replica:
+
+   ```sh
+   docker service update --no-resolve-image --update-order stop-first --update-failure-action pause \
+     --image "$IMAGE" --replicas 1 "$SERVICE"
+   ```
+
+   If the command says `No such image` and that the update is paused, the node no longer has that image.
+   Use the old release from the registry instead, with `from`'s `version` without the `v` in place of
+   `X.Y.Z`:
+
+   ```sh
+   docker service update --update-order stop-first --update-failure-action pause \
+     --image ghcr.io/ianglennon/tierplan:X.Y.Z --replicas 1 "$SERVICE"
+   ```
+
+8. Look that it runs:
+
+   ```sh
+   docker service ps --no-trunc "$SERVICE"
+   docker service logs --tail 100 "$SERVICE"
+   ```
+
+9. Sign in and check the version at the foot of the page. **Settings > About**, under **Last update**,
+   records the update as not done.
+
+If its log says that `the database schema is newer than this TierPlan version`, the data of the new
+version is still in place: take the replica away again, as in step 2, do step 4 and start it as in
+step 7.
+
+Then put your settings back:
+
+- **A stack:** the next `docker stack deploy` applies your stack file, settings and all. Check its image
+  line first, as under [When your file names an older version](#when-your-file-names-an-older-version),
+  or the deploy starts whatever the line names.
+- **A service made by hand:** set your update settings again, with the three values of `updateSettings`
+  in `plan.json` in place of `N`, `ACTION` and `ORDER`. Without `updateSettings` there is nothing to do.
+
+  ```sh
+  docker service update --update-parallelism N --update-failure-action ACTION --update-order ORDER "$SERVICE"
+  ```
+
+What swarm said of the task that failed stays in `docker service ps --no-trunc` while swarm's task
+history limit allows it.
+
+### If the node was drained
+
+A drained or paused node gets no new task, and TierPlan is not moved to another one, since its data is
+on this node. Make the node active again, with its name from `docker node ls` in place of
+`NODE-HOSTNAME`:
+
+```sh
+docker node update --availability active NODE-HOSTNAME
+```
+
+The service then starts TierPlan there again, unless it has 0 replicas. Then go back by hand.
 
 ## Version checks
 
