@@ -570,8 +570,12 @@ stays off with `spec_not_running` (see [the checks](#what-a-one-click-update-nee
   pages, and can't publish itself through its ingress.
 
 The button was tried on linux/amd64: for `docker run` on Docker Engine 24 to 29, and for compose, a
-swarm stack and a swarm service on Engines 24 and 29, on a swarm of one node. It was not tried on
-arm64, with SELinux, with rootless Docker, on slow disks or on network disks such as NFS.
+swarm stack and a swarm service on Engines 24 and 29, on a swarm of one node. On Engine 29 all four
+were also updated and rolled back on a swarm of three managers and a worker that ran on one machine,
+with TierPlan on a manager, and the way back by hand of this guide was run there for compose, a stack
+and a service. It was not tried on arm64, with SELinux, with rootless Docker, on slow disks or on
+network disks such as NFS. Neither a swarm on several machines nor a node that loses its power in the
+middle of the update of a service was tried.
 
 A reboot in the middle of an update of a `docker run` install was tried too: a machine with Debian 13
 and Docker Engine 29 lost its power at eight points of an update. Each time TierPlan was back about a
