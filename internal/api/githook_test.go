@@ -4,16 +4,24 @@
 package api_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/ianglennon/tierplan/internal/api"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/gitsync"
+	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/selfid"
+	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 func gitsyncTokenHash(token string) string { return gitsync.TokenHash(token) }
@@ -395,5 +403,99 @@ func TestWebhookUserAgentCutOnARuneBoundary(t *testing.T) {
 	}
 	if ua != strings.Repeat("a", 199) || !utf8.ValidString(ua) {
 		t.Errorf("user agent = %q (%d bytes), want 199 letters and no split character", ua, len(ua))
+	}
+}
+
+// A push to the repository of the stack TierPlan runs in deploys nothing (SELF-07, D-55), whether a poll finds it or a webhook
+// says so: the webhook is accepted as ever, the deploy is refused with own_stack, the stack's sync state says why, and the same
+// commit is not tried again.
+func TestOwnStackAutomationRefused(t *testing.T) {
+	t.Parallel()
+	for _, trigger := range []string{"poll", "webhook"} {
+		t.Run(trigger, func(t *testing.T) {
+			t.Parallel()
+			own := selfid.Identity{ContainerID: ownContainerID, ServiceID: "svc-own", ServiceName: "web_tierplan", StackNamespace: "web"}
+			a := newAutoFixTuned(t, func(f *envFix) {
+				f.self = selfid.NewSource(testsupport.Context(t), func(context.Context) (selfid.Identity, error) { return own, nil }, f.clk.now)
+			})
+			// The swarm holds the server's own service in the stack web. Each question whether a deploy is of TierPlan's own
+			// stack asks for that service by its ID, which counts the tries.
+			var tried atomic.Int64
+			cfg := swarmManagerEngine(selfService("svc-own", "web_tierplan", map[string]string{"com.docker.stack.namespace": "web"}))
+			cfg.TasksFollowWrites = true
+			cfg.FailRead = func(p string) string {
+				if p == "/services/svc-own" {
+					tried.Add(1)
+				}
+				return ""
+			}
+			a.f.fake.Reconfigure(cfg)
+			operator := a.f.asRoleOn(t, "u-operator", a.env, "operator")
+			a.turnOn(t, operator)
+			hook := &hookFix{gitStackFix: a.gitStackFix, stackID: a.stackID}
+			var wh webhookAnswer
+			if trigger == "webhook" {
+				a.f.inst.Apply(a.f.inst.Name(), "https://example.com")
+				wh = hook.makeWebhook(t, "github", "")
+			}
+			head := a.commitCompose(t, "services:\n  web:\n    image: nginx:1.28\n    env_file: web.env\n", "bump nginx")
+
+			if trigger == "webhook" {
+				body := `{"ref":"refs/heads/main","after":"` + head + `"}`
+				if rec := hook.deliver(t, wh.token(), body, githubSig(wh.Secret, body)); rec.Code != http.StatusAccepted || rec.Body.Len() != 0 {
+					t.Fatalf("delivery: %d %s, want 202 with no body", rec.Code, rec.Body)
+				}
+				for more := true; more; {
+					more = testsupport.Await(t, "the check the delivery started ended", a.triggered)
+				}
+			} else {
+				a.poll(t)
+			}
+
+			untouched := func(when string) {
+				t.Helper()
+				got := a.readGit(t, a.admin, a.stackID)
+				if got.Status != "error" || got.ReasonCode != "auto_deploy_blocked" || got.ReasonDetail != ownStackSentence || got.DeployedSha == head {
+					t.Errorf("%s: git = %+v, want error auto_deploy_blocked with the sentence and nothing deployed", when, got)
+				}
+				if revs := a.f.revisions(t, a.stackID); len(revs) != 1 {
+					t.Errorf("%s: revisions = %+v, want the first alone", when, revs)
+				}
+				var deploys int
+				if err := a.f.st.Read.QueryRow(`SELECT COUNT(*) FROM stack_deploys`).Scan(&deploys); err != nil || deploys != 0 {
+					t.Errorf("%s: deploys = %d %v, want none", when, deploys, err)
+				}
+				if n := len(a.f.jobHub.List(func(jobs.Job) bool { return true })); n != 0 {
+					t.Errorf("%s: jobs = %d, want none", when, n)
+				}
+				if h, held := a.f.stackLocks.Held(a.env); held {
+					t.Errorf("%s: the lock is held by %+v", when, h)
+				}
+				if w := a.f.fake.Writes(); len(w) != 0 {
+					t.Errorf("%s: writes = %v, want none", when, w)
+				}
+			}
+			untouched("after the " + trigger)
+			if n := tried.Load(); n != 1 {
+				t.Errorf("tries = %d, want the one", n)
+			}
+			a.poll(t)
+			untouched("after the next poll")
+			if n := tried.Load(); n != 1 {
+				t.Errorf("tries after the next poll = %d, want still one: nothing was committed since", n)
+			}
+
+			// What the automation is told: a code of its own, and that trying again changes nothing.
+			var version int64
+			if err := a.f.st.Read.QueryRow(`SELECT version FROM stack_snapshots WHERE stack_id = ? AND kind = 'draft'`, a.stackID).Scan(&version); err != nil {
+				t.Fatal(err)
+			}
+			p := rbac.OnBehalf("system:gitsync", a.userID(t, "u-operator"))
+			_, err := deployerOf(a.f).DeployDraft(testsupport.Context(t), p, a.env, a.stackID, version, "poll")
+			var ref *api.DeployRefusal
+			if !errors.As(err, &ref) || ref.Code != "own_stack" || ref.Retry || ref.Detail != ownStackSentence {
+				t.Errorf("DeployDraft = %v, want the refusal own_stack without retry", err)
+			}
+		})
 	}
 }

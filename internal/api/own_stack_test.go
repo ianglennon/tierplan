@@ -7,9 +7,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -362,4 +364,189 @@ func TestOwnStackReadsAllowed(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An image update of the own stack is refused before a revision is made, as own_service (53-04), and not by the last stop of
+// a stack's job. A stack that was only found on the engine says so too, in the preview and in the run alike.
+func TestOwnStackUpdateRefused(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a stack TierPlan manages", func(t *testing.T) {
+		t.Parallel()
+		s := newShop(t, "web", "api")
+		s.move(t, "web", 'b')
+		s.move(t, "api", 'b')
+		// Both the update service and the stack routes have the identity, so either could refuse.
+		s.f.runsAs(t, selfid.Identity{ServiceID: s.f.serviceID(t, s.e, "shop_web"), ServiceName: "shop_web", StackNamespace: "shop"})
+
+		rec := s.operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "shop", nil))
+
+		ownRefusal(t, "update of the own stack", rec.Code, rec.Body.Bytes())
+		s.noNewRevision(t, 1)
+		if ups := s.f.fake.ServiceUpdates(); len(ups) != 0 {
+			t.Errorf("service updates = %+v, want none", ups)
+		}
+		s.f.previewRefuses(t, s.e, "stack", "shop")
+	})
+
+	t.Run("a stack found on the engine", func(t *testing.T) {
+		t.Parallel()
+		heads := newScriptedHeads(map[string]headAnswer{"team/tp_web": {digest: updDigest('b')}, "team/other_web": {digest: updDigest('b')}})
+		stackOf := func(name, stack string) dockertest.FakeService {
+			s := plainService(name, 'a')
+			s.Labels = map[string]string{"com.docker.stack.namespace": stack}
+			s.Spec.Labels = s.Labels
+			return s
+		}
+		f, e := updateEnvOf(t, heads, nil, stackOf("tp_web", "tp"), stackOf("other_web", "other"))
+		operator := f.caller(t, e, "operator-1", "operator")
+		if rec := f.checkNow(t, e); rec.code != http.StatusOK {
+			t.Fatalf("check now: %d %s", rec.code, rec.body)
+		}
+		f.runsAs(t, selfid.Identity{ServiceID: "svc-tp_web", ServiceName: "tp_web", StackNamespace: "tp"})
+		operator = f.caller(t, e, "operator-2", "operator")
+
+		rec := operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "tp", nil))
+		ownRefusal(t, "update of the own, unmanaged stack", rec.Code, rec.Body.Bytes())
+		f.previewRefuses(t, e, "stack", "tp")
+
+		// Another stack that TierPlan does not manage is adopted first, as before.
+		rec = operator.do(http.MethodPost, "updates/run", stackRunBody("stack", "other", nil))
+		if rec.Code != http.StatusConflict || problemOf(t, rec).Type != "adopt_first" {
+			t.Errorf("update of another stack = %d %s, want 409 adopt_first", rec.Code, rec.Body)
+		}
+		pre := answerOf[stackPreviewAnswer](t, operator.do(http.MethodGet, "updates/preview?kind=stack&name=other", ""))
+		if pre.Offered || pre.Refusal != "adopt_first" {
+			t.Errorf("preview of another stack = %+v, want adopt_first", pre)
+		}
+		if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
+			t.Errorf("service updates = %+v, want none", ups)
+		}
+	})
+}
+
+// ownFlagItem is a stack of a list or a page as far as the flag test reads it.
+type ownFlagItem struct {
+	Name      string `json:"name"`
+	Own       bool   `json:"own"`
+	Unmanaged *struct {
+		Owner string `json:"owner"`
+	} `json:"unmanaged"`
+}
+
+// ownFlags are the own flags of a list, by stack name, and the owner mark of each unmanaged one.
+func ownFlags(t *testing.T, what string, rec *envRec) (own map[string]bool, owner map[string]string) {
+	t.Helper()
+	if rec.code != http.StatusOK {
+		t.Fatalf("%s = %d %s", what, rec.code, rec.body)
+	}
+	own, owner = map[string]bool{}, map[string]string{}
+	// The environment's list has its stacks under items, the fleet's in a group for each environment.
+	list := decode[struct {
+		Items  []ownFlagItem `json:"items"`
+		Groups []struct {
+			Stacks []ownFlagItem `json:"stacks"`
+		} `json:"groups"`
+	}](t, rec)
+	items := list.Items
+	for _, g := range list.Groups {
+		items = append(items, g.Stacks...)
+	}
+	for _, it := range items {
+		own[it.Name] = it.Own
+		if it.Unmanaged != nil {
+			owner[it.Name] = it.Unmanaged.Owner
+		}
+	}
+	return own, owner
+}
+
+// ownFlagsAre asserts the list of the environment and the fleet's list.
+func (f *envFix) ownFlagsAre(t *testing.T, e envBody, want map[string]bool) (owner map[string]string) {
+	t.Helper()
+	for what, path := range map[string]string{"list": "/api/env/" + e.ID + "/stacks", "fleet list": "/api/stacks"} {
+		own, marks := ownFlags(t, what, f.req(t, http.MethodGet, path, ""))
+		if !maps.Equal(own, want) {
+			t.Errorf("%s: own = %v, want %v", what, own, want)
+		}
+		owner = marks
+	}
+	return owner
+}
+
+func TestOwnStackFlag(t *testing.T) {
+	t.Parallel()
+	for target, fix := range ownStackTargets {
+		t.Run("a managed stack "+target, func(t *testing.T) {
+			t.Parallel()
+			o := fix(t)
+			other := newStack(t, o.admin, "other")
+			// How often the own service is asked for by its ID, which the lists never do: they answer from what they read anyway.
+			var asked atomic.Int64
+			if target == "swarm" {
+				cfg := swarmManagerEngine()
+				cfg.TasksFollowWrites = true
+				cfg.FailRead = func(p string) string {
+					if p == "/services/"+o.id.ServiceID {
+						asked.Add(1)
+					}
+					return ""
+				}
+				o.f.fake.Reconfigure(cfg)
+			}
+			o.f.runsAs(t, o.id)
+
+			o.f.ownFlagsAre(t, o.e, map[string]bool{ownStackName: true, "other": false})
+			for id, want := range map[string]bool{o.st.ID: true, other.ID: false} {
+				rec := o.f.get(t, o.e, "stacks/"+id)
+				if got := decode[ownFlagItem](t, rec); rec.code != http.StatusOK || got.Own != want {
+					t.Errorf("detail of %q = %d own %v, want %v", got.Name, rec.code, got.Own, want)
+				}
+			}
+			if n := asked.Load(); n != 0 {
+				t.Errorf("the lists and pages asked the engine for the own service %d times, want none", n)
+			}
+
+			// The same names on an environment that does not hold the server are not its stack.
+			elsewhere := o.id
+			if elsewhere.ServiceID != "" {
+				elsewhere.ServiceID = "svc-of-another-swarm"
+			}
+			elsewhere.ContainerID = strings.Repeat("cd", 32)
+			o.f.runsAs(t, elsewhere)
+			o.f.ownFlagsAre(t, o.e, map[string]bool{ownStackName: false, "other": false})
+		})
+	}
+
+	// A stack found on the engine keeps the owner mark it had, which the server's own Docker host gives its own.
+	t.Run("an unmanaged stack swarm", func(t *testing.T) {
+		t.Parallel()
+		in := func(stack string) map[string]string { return map[string]string{"com.docker.stack.namespace": stack} }
+		f, e := stackEnv(t, nil, selfService("svc-own", "tp_tierplan", in("tp")), selfService("svc-other", "legacy_web", in("legacy")))
+		f.runsAs(t, selfid.Identity{ContainerID: ownContainerID, ServiceID: "svc-own", ServiceName: "tp_tierplan", StackNamespace: "tp"})
+
+		owner := f.ownFlagsAre(t, e, map[string]bool{"tp": true, "legacy": false})
+
+		if owner["tp"] != "tierplan" || owner["legacy"] != "" {
+			t.Errorf("owner marks = %v, want tierplan for tp alone", owner)
+		}
+	})
+
+	t.Run("an unmanaged stack standalone", func(t *testing.T) {
+		t.Parallel()
+		f, e, _ := standaloneEnv(t, nil)
+		cfg := ownComposeEngine("tp", "")
+		cfg.Containers = append(cfg.Containers, dockertest.FakeContainer{
+			ID: "c-legacy", Names: []string{"/legacy-web-1"}, Image: "nginx", State: "running",
+			Labels: map[string]string{"com.docker.compose.project": "legacy", "com.docker.compose.service": "web"},
+		})
+		f.fake.Reconfigure(cfg)
+		f.runsAs(t, selfid.Identity{ContainerID: ownContainerID, ComposeProject: "tp", ComposeService: "web"})
+
+		owner := f.ownFlagsAre(t, e, map[string]bool{"tp": true, "legacy": false})
+
+		if owner["tp"] != "tierplan" || owner["legacy"] != "" {
+			t.Errorf("owner marks = %v, want tierplan for tp alone", owner)
+		}
+	})
 }
