@@ -351,3 +351,72 @@ func TestFileImageBody(t *testing.T) {
 		})
 	})
 }
+
+// The readiness answer says how the install was made and what its file will name after the update, so that the dialog
+// can say it before the start (D-33).
+func TestReadinessFileAfter(t *testing.T) {
+	t.Parallel()
+	compose := func(image string) func(*testing.T) *fileInstall {
+		return func(t *testing.T) *fileInstall { return recordedInstall(t, "compose.json").runs(image) }
+	}
+	as := func(name string) func(*testing.T) *fileInstall {
+		return func(t *testing.T) *fileInstall { return recordedInstall(t, name) }
+	}
+	const target = "v0.6.0"
+
+	for _, tc := range []struct {
+		name    string
+		install func(*testing.T) *fileInstall
+		// target is the version there is to move to, empty for none.
+		target, shape, state, tag string
+	}{
+		{"compose older", compose(fileTestRepo + ":0.4"), target, "compose", "older", "0.6"},
+		{"compose stays", compose(fileTestRepo + ":0.5"), "v0.5.2", "compose", "stays", "0.5"},
+		{"compose names the target", compose(fileTestRepo + ":0.6.0"), target, "compose", "none", ""},
+		{"compose unknown", compose(fileTestRepo + ":latest"), target, "compose", "unknown", ""},
+		{"compose without a target", compose(fileTestRepo + ":0.4"), "", "compose", "none", ""},
+		{"a stack", func(t *testing.T) *fileInstall {
+			return recordedInstall(t, "swarm-stack.json").stackNamed(fileTestRepo + ":0.4")
+		}, target, "swarm_stack", "older", "0.6"},
+		{"a stack on a worker", func(t *testing.T) *fileInstall {
+			in := recordedInstall(t, "swarm-stack.json")
+			in.engine.Hostname, in.engine.SwarmControl, in.engine.ServiceRows, in.engine.NodeRows = "node-2", false, nil, nil
+			return in
+		}, target, "swarm_stack", "unknown", ""},
+		{"a service made by hand", as("swarm-service.json"), target, "swarm_service", "none", ""},
+		{"docker run", as("docker-run.json"), target, "docker_run", "none", ""},
+		{"unmanaged", func(t *testing.T) *fileInstall {
+			in := recordedInstall(t, "compose.json")
+			in.selfID = ""
+			return in
+		}, target, "unmanaged", "none", ""},
+		{"unreadable", func(t *testing.T) *fileInstall {
+			in := recordedInstall(t, "compose.json")
+			in.engine.FailRead = func(path string) string {
+				if strings.HasPrefix(path, "/containers/") {
+					return "the daemon is unwell"
+				}
+				return ""
+			}
+			return in
+		}, target, "unreadable", "none", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			in := tc.install(t)
+			in.target = release.Target{None: release.NoTargetUpToDate}
+			if tc.target != "" {
+				in.target = release.Target{Version: tc.target}
+			}
+			f, cookie, _ := in.serve(t)
+
+			got, _ := fileAnswerOf(t, f, cookie, "/api/settings/update-readiness")
+
+			want := map[string]any{"state": tc.state, "tag": tc.tag}
+			if got["shape"] != tc.shape || !reflect.DeepEqual(got["fileAfter"], want) {
+				t.Errorf("shape %v, fileAfter %s, want %s and %s", got["shape"], fileJSON(t, got["fileAfter"]), tc.shape,
+					fileJSON(t, want))
+			}
+		})
+	}
+}
