@@ -79,16 +79,11 @@ type capabilityFacts struct {
 	nodes   []dockerx.NodeRow
 }
 
-// capability reads what the rules need of an install with a known shape, and applies them. Only a manager is asked for
-// the service and the nodes: a worker cannot read them (D-50).
-func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Install) Capability {
-	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data, otherUser: s.o.OtherUser}
+// capability reads what the rules need of an install with a known shape, and applies them to it and to its swarm
+// service, which is nil when it was not read. Only a manager is asked for the nodes: a worker cannot read them (D-50).
+func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Install, service *dockerx.ServiceDetail) Capability {
+	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data, otherUser: s.o.OtherUser, service: service}
 	if in.Node != nil && in.Node.Role == RoleManager {
-		if service, _, err := cli.ServiceInspect(ctx, in.serviceID); err != nil {
-			s.warn("the swarm service could not be read", err, "step", "read the service")
-		} else {
-			f.service = &service
-		}
 		nodes, err := cli.SwarmNodes(ctx)
 		if err != nil {
 			s.warn("the swarm nodes could not be read", err, "step", "list the nodes")

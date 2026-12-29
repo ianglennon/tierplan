@@ -198,8 +198,25 @@ func (s *Service) read(ctx context.Context) Install {
 	}
 	in.data = data
 	in.data.Inside = match.inside
-	in.Capability = s.capability(ctx, cli, in)
+	service := s.ownService(ctx, cli, in)
+	in.Capability = s.capability(ctx, cli, in, service)
+	in.FileImage = s.fileImage(in, service)
 	return in
+}
+
+// ownService is the server's swarm service, which what the install can do and what its stack file named are both read
+// from. It is nil outside a swarm, and when it cannot be read: only a manager is asked, since a worker cannot read it
+// (D-50).
+func (s *Service) ownService(ctx context.Context, cli *dockerx.Client, in Install) *dockerx.ServiceDetail {
+	if in.Node == nil || in.Node.Role != RoleManager {
+		return nil
+	}
+	service, _, err := cli.ServiceInspect(ctx, in.serviceID)
+	if err != nil {
+		s.warn("the swarm service could not be read", err, "step", "read the service")
+		return nil
+	}
+	return &service
 }
 
 // inspectFailed is the answer for an inspect of the own container that the engine did not answer with a document.

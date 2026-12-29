@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"golang.org/x/mod/semver"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
@@ -171,6 +173,19 @@ type Afterwards struct {
 	Tag string
 }
 
+// afterwards is what the file of file will name once the server runs version. An install without a file has nothing to
+// say, and a file that could not be read is one of which it is not known.
+func afterwards(file *FileImage, version string) Afterwards {
+	if file == nil {
+		return Afterwards{State: AfterNone}
+	}
+	out := Afterwards{State: FileAfter(file.Image, version)}
+	if out.State == AfterOlder || out.State == AfterStays {
+		out.Tag = strings.TrimPrefix(semver.MajorMinor(version), "v")
+	}
+	return out
+}
+
 // Ready reports whether an update could start. It is the one place that decides (D-16): every check of the shape is
 // there and passed, there is a release to move to and the install is known to be capable.
 func (p Preflight) Ready() bool {
@@ -200,7 +215,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
 	in := s.identify(engineCtx)
-	p := Preflight{Capability: in.Capability, Shape: in.Shape}
+	p := Preflight{Capability: in.Capability, Shape: in.Shape, FileAfter: Afterwards{State: AfterNone}}
 
 	// The client makes no request until it is used.
 	cli, err := dockerx.New(engine.LocalSocketTransport{Path: s.o.SocketPath})
@@ -234,6 +249,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 		if !target.Verified {
 			verified.State, verified.Reason = Failed, CheckNotVerified
 		}
+		p.FileAfter = afterwards(in.FileImage, target.Version)
 		pulled = s.checkPulled(engineCtx, cli, target, in.Node, socket.Reason == CheckSocketMissing)
 	}
 
