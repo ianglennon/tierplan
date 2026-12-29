@@ -77,6 +77,16 @@ func checkSwarmWayBack(doc string) []string {
 	bad = append(bad, docLacks(docSwarmHandPart, docWords(hand), []string{
 		docPutBack, docNoDatabase + "do not set the update aside",
 	})...)
+	// A helper that never gets through needs a person, who needs to know when to stop waiting, what the helper's log
+	// says of the data, and what to do then.
+	wait := docPart(sec, "Wait first")
+	bad = append(bad, docLacks("Wait first", docWords(wait), []string{
+		"Each time it ends so, its log says where things stand",
+		"Stop waiting when",
+		"`the data from before the update is put back`",
+		"steps 1 and 5 of [Go back by hand on a swarm]",
+		"leave out step 4 only if the log says that the data is put back",
+	})...)
 	bad = append(bad, docInOrder(docSwarmHandPart, strings.Join(docCommands(hand), "\n"), docSwarmSteps())...)
 	// The listing is what says that the copy may be made.
 	bad = append(bad, docInOrder(docSwarmHandPart, docWords(hand), []string{"This must print nothing", "cp -p /data/"})...)

@@ -58,12 +58,12 @@ func (f failure) error() error {
 	return fmt.Errorf("the update failed at %s (%s): %w", f.step, f.reason, f.cause)
 }
 
-// errTryLater is that a step of the way back of a service did not work for a reason that may pass: the run ends with no
-// result, and the helper that is started again goes on.
-var errTryLater = errors.New("the way back cannot go on yet")
+// errTryLater is that a step of the update of a service did not work for a reason that may pass: the run ends with
+// nothing more decided, and the helper that is started again goes on.
+var errTryLater = errors.New("the update cannot go on yet")
 
 // passes says that cause is no failure of the update: a server has ended it, the helper is told to stop, the engine is
-// away, or a step of the way back is to be tried again later.
+// away, or a step is to be tried again later.
 func passes(ctx context.Context, cause error) bool {
 	return errors.Is(cause, errEnded) || errors.Is(cause, errEngineAway) || errors.Is(cause, errTryLater) ||
 		(ctx.Err() != nil && errors.Is(cause, ctx.Err()))

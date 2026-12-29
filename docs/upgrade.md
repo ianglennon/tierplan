@@ -965,13 +965,35 @@ by itself. The helper then waits for as long as the new version may take before 
 allow for that time once more.
 
 For a database under 1 GB, wait 15 minutes. While TierPlan answers in the browser, leave the
-containers as they are. It looks after the helper itself. When the helper gives no sign and cannot be
+containers as they are, unless the next paragraph applies. It looks after the helper itself. When the helper gives no sign and cannot be
 started again for 10 minutes, TierPlan
 [ends the update itself](#tierplan-ended-the-update-itself).
 
 If changes stay paused for longer, look at TierPlan's log with `docker logs`, or `docker service logs`
 on a swarm. When it says `a file of the update cannot be read`, the data volume is damaged and neither
 of the two goes on: go back by hand.
+
+On a swarm the helper can go on ending and being started again and never get through: a manager keeps
+answering with an error, the node is no longer a manager, or a file that the helper wrote can't be
+read. Each time it ends so, its log says where things stand: the step, whether the data from before the
+update is put back, where the snapshot is, what swarm last said of the service and, once the data is
+back and the old TierPlan is not started, the command that starts it. Read it on TierPlan's node, with
+the helper's name in place of `HELPER-NAME`:
+
+```sh
+docker ps -a --format '{{.Names}}' --filter "name=tierplan-update-helper-"
+docker logs --tail 20 HELPER-NAME
+```
+
+Stop waiting when this has gone on for longer than the times above, the helper ends with the same
+error each time, and you can't put the cause right. Then:
+
+- If the log says `the data from before the update is put back` and the old TierPlan runs: do
+  steps 1 and 5 of [Go back by hand on a swarm](#go-back-by-hand-on-a-swarm), which remove the helper
+  and set the update aside, and put your settings back as the end of that part says. Nothing else is
+  needed.
+- In every other case: [go back by hand on a swarm](#go-back-by-hand-on-a-swarm), whatever
+  `result.json` says, and leave out step 4 only if the log says that the data is put back.
 
 ### Look
 
@@ -1403,8 +1425,8 @@ database, and it can start the newer version on it.
    If it prints a name, wait a moment and run it again. If the helper is listed again, a TierPlan that
    started meanwhile has made a new one: remove it as in step 1. Don't go on while it prints anything.
 
-4. Put the database back, **only** when the table said so, or when TierPlan refused to start. In every
-   other case leave the database as it is, and go on with step 5. The file to take is the one
+4. Put the database back, **only** when the table or [Wait first](#wait-first) said so, or when
+   TierPlan refused to start. In every other case leave the database as it is, and go on with step 5. The file to take is the one
    `snapshot` names in `plan.json`. List the folder:
 
    ```sh

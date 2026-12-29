@@ -25,10 +25,12 @@ import (
 
 	"github.com/moby/moby/api/types/swarm"
 
+	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/datadir"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -199,10 +201,66 @@ func Run(ctx context.Context, o Options) (err error) {
 		r.Log.Info("a server ended this update; the helper removes itself and changes nothing more")
 		return r.removeSelf(ctx)
 	}
-	if errors.Is(err, errEngineAway) {
-		r.Log.Warn("the engine is away: the helper ends, and goes on when it is started again", "step", r.standsAt(), "error", err)
+	if errors.Is(err, errEngineAway) || errors.Is(err, errTryLater) {
+		r.givenUp(err)
 	}
 	return err
+}
+
+// givenUp logs a run that ends with nothing more decided, to be taken up by the helper that is started again. One that
+// never gets through has to be finished by a person, so for a service the log says each time where things stand
+// (A2-IN-02).
+func (r *run) givenUp(err error) {
+	said := "the update cannot go on yet: the helper ends, and goes on when it is started again"
+	if errors.Is(err, errEngineAway) {
+		said = "the engine is away: the helper ends, and goes on when it is started again"
+	}
+	about := []any{"step", r.standsAt()}
+	if r.plan.Server.Service != nil {
+		about = append(about, r.serviceStandsSo()...)
+	}
+	r.Log.Warn(said, append(about, "error", err, "guide", guide)...)
+}
+
+// serviceStandsSo is where the update of a service stands, as far as this run knows, in a log's pairs: the data, the
+// snapshot, the service as it was last read, and, once the data is back, the command that starts the old server.
+func (r *run) serviceStandsSo() []any {
+	state := r.restoreState()
+	back := state == backup.MarkerRolledBack || state == backup.MarkerRollingBack && r.allMoved()
+	data := "the data from before the update is not put back"
+	switch {
+	case back:
+		data = "the data from before the update is put back and is the live database"
+	case state == backup.MarkerRollingBack:
+		data = "the data from before the update is half put back"
+	}
+	about := []any{"data", data}
+	if r.plan.Snapshot != "" {
+		snapshot := selfupdatewire.BackupsDir + "/" + filepath.Base(r.plan.Snapshot)
+		switch {
+		case r.snapshotThere():
+		case state != "":
+			snapshot += " has been moved into the database's place"
+		default:
+			snapshot += " is not there"
+		}
+		about = append(about, "snapshot", snapshot)
+	}
+	svc := r.plan.Server.Service
+	old, oldErr := svcspec.RollbackImage(svc.Image, r.plan.From.ImageID)
+	runs := false
+	if c := r.serviceSpec.TaskTemplate.ContainerSpec; c != nil {
+		replicas := uint64(1)
+		if m := r.serviceSpec.Mode.Replicated; m != nil && m.Replicas != nil {
+			replicas = *m.Replicas
+		}
+		about = append(about, "service", fmt.Sprintf("%s, last read with %d replicas of %s", svc.Name, replicas, c.Image))
+		runs = c.Image == old && replicas > 0
+	}
+	if back && !runs && oldErr == nil {
+		about = append(about, "command", "docker service update --replicas 1 --image "+old+" "+svc.Name)
+	}
+	return about
 }
 
 // bootID names the run of the host's kernel, which is another one after every reboot. It is empty when the kernel does
