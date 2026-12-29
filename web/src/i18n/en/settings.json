@@ -243,11 +243,31 @@
           "wrongHeading": "If it goes wrong",
           "wrong": {
             "back": "If {{version}} doesn't start and pass its checks, TierPlan goes back to {{from}}, with your data as it was just before the update.",
-            "refused": "Nothing is accepted while changes are paused, so nothing is accepted and then lost. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time."
+            "refused": "No change is accepted meanwhile, so going back loses none. It can lose the record of something you only viewed meanwhile, such as the audit entry of an opened log. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time."
+          },
+          "fileAfter": {
+            "compose": {
+              "heading": "Afterwards: your compose file",
+              "older": "Your file, as last applied, will then name an older TierPlan, and compose could start that again. After the update, change the tag on its image line to {{tag}}, remove any digest after it, and apply it. About shows the line and the commands.",
+              "stays": "Your file named {{tag}} when it was last applied, so it stays right. The next docker compose up -d restarts TierPlan once more, on {{version}}.",
+              "unknown": "TierPlan can't tell which version your file named. If it's an older one, change it after the update."
+            },
+            "swarm_stack": {
+              "heading": "Afterwards: your stack file",
+              "older": "Your file, as last applied, will then name an older TierPlan, and your next stack deploy could start it. After the update, change the tag on its image line to {{tag}}, remove any digest after it, and deploy. About shows the line and the command.",
+              "stays": "Your file named {{tag}} when it was last applied, so it stays right. The next docker stack deploy restarts TierPlan once, on {{version}} or a newer patch release.",
+              "unknown": "TierPlan can't tell which version your file named. If it's an older one, change it after the update."
+            }
           },
           "oneWay": {
             "final": "Once {{version}} has passed its checks, there's no one-click way back.",
-            "containers": "Don't remove or prune containers on this host until the update is done. The old TierPlan container is the way back."
+            "containers": {
+              "docker_run": "Don't remove or prune containers on this host until the update is done. The old TierPlan container is the way back.",
+              "compose": "Don't run docker compose for this project until the update is done. docker compose up can delete the old TierPlan container, and then there's no way back. Don't remove or prune containers either.",
+              "swarm_stack": "Until the update is done, don't deploy this stack, change TierPlan's service or prune this node. If something else changes the service, TierPlan stops the update and doesn't go back by itself.",
+              "swarm_service": "Until the update is done, don't change TierPlan's service or prune this node. If something else changes the service, TierPlan stops the update and doesn't go back by itself.",
+              "unknown": "Don't remove or prune anything on this host until the update is done."
+            }
           },
           "checksHeading": "Before it starts",
           "allPassed": "All checks passed.",

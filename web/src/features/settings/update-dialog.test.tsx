@@ -634,7 +634,7 @@ describe("the install the dialog is about", () => {
     await open();
     readinessAnswer = answer({ ...READY, shape: "compose", fileAfter: older });
     await reread();
-    expect(fileHeading()).not.toBeNull();
+    await within(dialog()).findByRole("heading", { name: "Afterwards: your compose file" });
     readinessAnswer = answer({}, 500);
     await reread();
     await within(dialog()).findByText("Couldn't check whether TierPlan is ready.");

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CircleCheck, TriangleAlert } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import { type ReactNode, type RefObject, useEffect, useId, useRef, useState } from "react";
 
 import {
@@ -26,6 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { CHECK_IDS, readinessStatus } from "@/features/settings/readiness-status";
 import { ReleaseNotes } from "@/features/settings/release-notes";
+import { UpdateConsequences, Warning } from "@/features/settings/update-consequences";
 import {
   DownloadButton,
   UpdateDownload,
@@ -118,19 +119,6 @@ const WITH_CHECKS: ReadonlySet<Stage> = new Set([
   "password",
 ]);
 
-// The warning box of the manual steps. It is part of the text, not an alert.
-function Warning({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex gap-2 rounded-md border p-4">
-      <TriangleAlert
-        aria-hidden="true"
-        className="mt-0.5 size-4 shrink-0 text-status-warning-text"
-      />
-      <div className="flex min-w-0 flex-col gap-1 font-semibold wrap-anywhere">{children}</div>
-    </div>
-  );
-}
-
 function Fact({ name, mono, children }: { name: string; mono?: boolean; children: ReactNode }) {
   const t = useT();
   return (
@@ -139,42 +127,6 @@ function Fact({ name, mono, children }: { name: string; mono?: boolean; children
       <dd className={mono ? "min-w-0 font-mono text-xs break-all" : "min-w-0 wrap-anywhere"}>
         {children}
       </dd>
-    </>
-  );
-}
-
-function Part({ name, children }: { name: string; children: ReactNode }) {
-  const t = useT();
-  return (
-    <div className="flex flex-col gap-1">
-      <h3 className="font-semibold">{t(`${KEY}.${name}`)}</h3>
-      {children}
-    </div>
-  );
-}
-
-// What the update does and what is lost if it goes wrong, in the words of the version and of the one
-// that runs.
-function Consequences({ version, from }: { version: string; from: string }) {
-  const t = useT();
-  const values = { version, from };
-  return (
-    <>
-      <Part name="happensHeading">
-        <ul className="list-disc pl-5">
-          {["restarts", "keepsRunning", "sessions", "paused"].map((name) => (
-            <li key={name}>{t(`${KEY}.happens.${name}`, values)}</li>
-          ))}
-        </ul>
-      </Part>
-      <Part name="wrongHeading">
-        <p>{t(`${KEY}.wrong.back`, values)}</p>
-        <p>{t(`${KEY}.wrong.refused`)}</p>
-      </Part>
-      <Warning>
-        <p>{t(`${KEY}.oneWay.final`, values)}</p>
-        <p>{t(`${KEY}.oneWay.containers`)}</p>
-      </Warning>
     </>
   );
 }
@@ -476,7 +428,12 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
               separator={false}
               regionClassName="max-h-48"
             />
-            <Consequences version={version} from={from} />
+            <UpdateConsequences
+              version={version}
+              from={from}
+              shape={answer?.shape}
+              fileAfter={answer?.fileAfter}
+            />
             {WITH_CHECKS.has(stage) ? (
               <Checks
                 readiness={checked}
