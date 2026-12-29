@@ -639,7 +639,7 @@ what the old one was made from. So only applying the file changes what About say
 | That matches the TierPlan that's running. | Nothing to do. |
 | When it was last applied, your compose file named IMAGE, which is newer than the TierPlan that's running. | No warning. Applying that file upgrades TierPlan, so [back up first](#before-you-upgrade). |
 | When it was last applied, your compose file named TierPlan vX.Y.Z. | The file is older than what runs. Change it, as below. The bell carries a warning until then. |
-| When it was last applied, your compose file named another image than the one TierPlan runs. | The line names another digest than the one that runs, and no older version can be told. Change it as below, unless you want that image. |
+| When it was last applied, your compose file named another image than the one TierPlan runs. | The line names another digest than the one that runs, and no older version can be told. Change it as below, unless you want that image. The bell warns of this too. |
 | TierPlan can't tell how that compares with the version that's running. | The file names `edge` or a tag of your own. Make sure that it isn't older than what runs. |
 | TierPlan can't tell which version your compose file named. | No image reference could be read. Check the image line. |
 | TierPlan couldn't read which image your compose file last named. | The engine did not answer. Choose **Check again** under Update readiness. |
