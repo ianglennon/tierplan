@@ -279,6 +279,7 @@ const INSTALL: Schemas["SelfInstallBody"] = {
   capability: { verdict: "yes", reasons: [], partial: false },
   manual: null,
   noCommand: "",
+  fileImage: null,
 };
 
 function downloadJob(cast: Cast, state: "running" | "done" | "cancelled"): Job {

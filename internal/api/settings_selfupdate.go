@@ -87,6 +87,8 @@ type SelfInstallBody struct {
 	Capability InstallCapabilityBody         `json:"capability" doc:"Whether this install can be updated in one click; it is about the install, not about this moment"`
 	Manual     Nullable[ManualBody]          `json:"manual" doc:"How to update this install by hand; null while there is no release to name"`
 	NoCommand  string                        `json:"noCommand" doc:"Why manual is null: up_to_date, none_offered, check_off, not_release, other_source, never_checked, never_succeeded or release_unreadable; empty when manual is there"`
+	// FileImage does not depend on the release on offer or on the release check (D-32).
+	FileImage Nullable[FileImageBody] `json:"fileImage" doc:"What the compose or stack file named when it was last applied; TierPlan never opens the file. Null for an install that has no file, and while an update of TierPlan is unfinished"`
 }
 
 // SelfInstallOutput wraps SelfInstallBody for huma.
@@ -312,6 +314,9 @@ func runningUpdate(d SettingsDeps) (*SelfUpdateRunningBody, error) {
 	if !begun {
 		var there bool
 		var err error
+		if d.UpdateFiles == nil {
+			return nil, nil
+		}
 		if plan, there, err = d.UpdateFiles.ReadPlan(); err != nil || !there {
 			return nil, err
 		}
@@ -386,6 +391,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Summary:     "Get how this TierPlan was installed",
 		Description: "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, " +
 			"whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. " +
+			"For a compose project and a swarm stack it also says, from labels alone, what image the file named when it was last applied, with the line and the commands that make it name the version that runs; nothing of that while an update is unfinished. " +
 			"A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
@@ -410,6 +416,10 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		}
 		if in.Manual != nil {
 			b.Manual = Some(manualBody(*in.Manual))
+		}
+		// An update is looked for after the labels are read, so that one that began meanwhile is seen.
+		if in.FileImage != nil && !updateUnfinished(d) {
+			b.FileImage = fileImageBody(in.FileImage)
 		}
 		return &SelfInstallOutput{CacheControl: "no-store", Body: b}, nil
 	})

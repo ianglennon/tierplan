@@ -6323,7 +6323,7 @@ export interface paths {
         };
         /**
          * Get how this TierPlan was installed
-         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * @description The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. For a compose project and a swarm stack it also says, from labels alone, what image the file named when it was last applied, with the line and the commands that make it name the version that runs; nothing of that while an update is unfinished. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
          */
         get: operations["getInstall"];
         put?: never;
@@ -9913,6 +9913,38 @@ export interface components {
             envId: string;
             /** @description Its name */
             envName: string;
+        };
+        FileImageBody: {
+            /** @description The image line that stays on the version that runs, with its digest when that is known; empty as proposedLine */
+            exactLine: string;
+            /** @description The image reference the file named when it was last applied. It is text that comes from a label, so it is to be shown as text. Only a text that parses as an image reference is given; empty otherwise */
+            image: string;
+            /** @description compose or stack */
+            kind: string;
+            /** @description The minor of the version that runs, X.Y without a v; empty when the state is unreadable */
+            minor: string;
+            /** @description The version the tag of the reference names, X.Y or X.Y.Z without a v; empty when it names none or only the digest differs */
+            named: string;
+            /** @description The files the compose project was started from, on the host it was started on; empty when they are not certain or no command is given */
+            paths: string[];
+            /** @description The image line to write in the file, with the running minor as its tag; empty unless the state is older or other_image */
+            proposedLine: string;
+            /** @description Why the state is unreadable: worker or not_read; empty otherwise */
+            reason: string;
+            /** @description The version that runs, with its v */
+            running: string;
+            /** @description The service's name in the file */
+            service: string;
+            /** @description How the image the file named when it was last applied compares with the version that runs: older, other_image, matches, newer, unknown or unreadable. The server compares them; a page must not compare versions itself */
+            state: string;
+            /** @description The commands that apply the corrected file, in the order in which they are run; empty unless the state is older or other_image, and when no command can be given */
+            steps: components["schemas"]["FileImageStepBody"][];
+        };
+        FileImageStepBody: {
+            /** @description A command for a POSIX shell, already quoted */
+            command: string;
+            /** @description compose_pull, compose_up or stack_deploy */
+            kind: string;
         };
         FleetBulkItem: {
             /** @description The environment's ID */
@@ -16168,6 +16200,8 @@ export interface components {
             capability: components["schemas"]["InstallCapabilityBody"];
             /** @description The name of the server's container, without a leading slash */
             container: string;
+            /** @description What the compose or stack file named when it was last applied; TierPlan never opens the file. Null for an install that has no file, and while an update of TierPlan is unfinished */
+            fileImage: components["schemas"]["FileImageBody"] | null;
             /** @description The image reference the container was started from, as it was asked for */
             image: string;
             /** @description How to update this install by hand; null while there is no release to name */

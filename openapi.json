@@ -5822,6 +5822,98 @@
         ],
         "type": "object"
       },
+      "FileImageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "exactLine": {
+            "description": "The image line that stays on the version that runs, with its digest when that is known; empty as proposedLine",
+            "type": "string"
+          },
+          "image": {
+            "description": "The image reference the file named when it was last applied. It is text that comes from a label, so it is to be shown as text. Only a text that parses as an image reference is given; empty otherwise",
+            "type": "string"
+          },
+          "kind": {
+            "description": "compose or stack",
+            "type": "string"
+          },
+          "minor": {
+            "description": "The minor of the version that runs, X.Y without a v; empty when the state is unreadable",
+            "type": "string"
+          },
+          "named": {
+            "description": "The version the tag of the reference names, X.Y or X.Y.Z without a v; empty when it names none or only the digest differs",
+            "type": "string"
+          },
+          "paths": {
+            "description": "The files the compose project was started from, on the host it was started on; empty when they are not certain or no command is given",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "proposedLine": {
+            "description": "The image line to write in the file, with the running minor as its tag; empty unless the state is older or other_image",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the state is unreadable: worker or not_read; empty otherwise",
+            "type": "string"
+          },
+          "running": {
+            "description": "The version that runs, with its v",
+            "type": "string"
+          },
+          "service": {
+            "description": "The service's name in the file",
+            "type": "string"
+          },
+          "state": {
+            "description": "How the image the file named when it was last applied compares with the version that runs: older, other_image, matches, newer, unknown or unreadable. The server compares them; a page must not compare versions itself",
+            "type": "string"
+          },
+          "steps": {
+            "description": "The commands that apply the corrected file, in the order in which they are run; empty unless the state is older or other_image, and when no command can be given",
+            "items": {
+              "$ref": "#/components/schemas/FileImageStepBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "state",
+          "reason",
+          "image",
+          "named",
+          "running",
+          "minor",
+          "proposedLine",
+          "exactLine",
+          "service",
+          "paths",
+          "steps"
+        ],
+        "type": "object"
+      },
+      "FileImageStepBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "A command for a POSIX shell, already quoted",
+            "type": "string"
+          },
+          "kind": {
+            "description": "compose_pull, compose_up or stack_deploy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "command"
+        ],
+        "type": "object"
+      },
       "FleetBulkItem": {
         "additionalProperties": false,
         "properties": {
@@ -21130,6 +21222,17 @@
             "description": "The name of the server's container, without a leading slash",
             "type": "string"
           },
+          "fileImage": {
+            "description": "What the compose or stack file named when it was last applied; TierPlan never opens the file. Null for an install that has no file, and while an update of TierPlan is unfinished",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FileImageBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "image": {
             "description": "The image reference the container was started from, as it was asked for",
             "type": "string"
@@ -21202,7 +21305,8 @@
           "image",
           "capability",
           "manual",
-          "noCommand"
+          "noCommand",
+          "fileImage"
         ],
         "type": "object"
       },
@@ -63167,7 +63271,7 @@
     },
     "/api/settings/install": {
       "get": {
-        "description": "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "description": "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. For a compose project and a swarm stack it also says, from labels alone, what image the file named when it was last applied, with the line and the commands that make it name the version that runs; nothing of that while an update is unfinished. A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
         "operationId": "getInstall",
         "responses": {
           "200": {
