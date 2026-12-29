@@ -259,7 +259,9 @@ function RowActions({
           />
           <DropdownMenuSeparator />
           <RemoveServiceMenuItem
+            envId={envId}
             stack={service.stack}
+            tierplanStackId={service.tierplanStackId}
             needs={manage}
             onSelect={() => {
               chose.current = true;

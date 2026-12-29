@@ -700,6 +700,26 @@ describe("Edit… in the header", () => {
     expect(router.state.location.pathname).toBe(PAGE);
   });
 
+  it("sends a neighbour in the stack TierPlan runs in to the person's own file", async () => {
+    const serve = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (req: Request) =>
+        new URL(req.url).pathname === `/api/env/${SERVICE_ENV}/stacks/s1`
+          ? Response.json({ id: "s1", name: "shop", target: "swarm", own: true })
+          : serve(req),
+      ),
+    );
+    answerWith(serviceDetail({ stack: "shop", tierplanStackId: "s1" }));
+    renderAt();
+    const words =
+      "TierPlan runs in stack shop. Change this service in your own file and deploy that yourself.";
+    await waitFor(() => expect(screen.getAllByText(words).length).toBeGreaterThan(0));
+    const edit = screen.getByRole("button", { name: "Edit…" });
+    expect(edit.getAttribute("aria-disabled")).toBe("true");
+    expect(screen.queryByText(/Change it through the stack/)).toBeNull();
+  });
+
   it("is shown for a global service and a job too", async () => {
     for (const mode of ["global", "replicated-job"] as const) {
       answerWith(serviceDetail({ mode }));

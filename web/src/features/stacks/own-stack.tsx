@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Lock } from "lucide-react";
 
-import type { StackDetail } from "@/api/stacks";
+import { type StackDetail, stackQuery } from "@/api/stacks";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { linkClass } from "@/features/settings/about-shared";
 import type { Needs } from "@/hooks/use-needs";
@@ -29,6 +30,17 @@ export function ownStackNeeds(
 ): Needs | undefined {
   if (!stack?.own) return undefined;
   return { allowed: false, reason: t("ownSelf.stack.reason", ownStackWords(stack)) };
+}
+
+// useInOwnStack says whether a service's stack is the one TierPlan runs in, so the service's pages send a change to the
+// person's own file and not to the stack (D-55). Only the stack's page says so: a stack TierPlan doesn't manage has no ID and
+// is not read, and the answer is false until the read is there.
+export function useInOwnStack(envId: string, tierplanStackId: string | undefined): boolean {
+  const read = useQuery({
+    ...stackQuery(envId, tierplanStackId ?? ""),
+    enabled: Boolean(tierplanStackId),
+  });
+  return read.data?.own === true;
 }
 
 // OwnStackNotice says on the page of the stack TierPlan runs in why nothing is changed there, and links to where TierPlan

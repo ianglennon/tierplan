@@ -229,12 +229,18 @@ describe("RemoveServiceDialog", () => {
   });
 });
 
-function MenuHarness({ stack }: { stack: string }) {
+function MenuHarness({ stack, tierplanStackId }: { stack: string; tierplanStackId?: string }) {
   const needs: Needs = useNeeds("services.manage", ENV);
   return (
     <DropdownMenu open>
       <DropdownMenuContent>
-        <RemoveServiceMenuItem stack={stack} needs={needs} onSelect={onSelect} />
+        <RemoveServiceMenuItem
+          envId={ENV}
+          stack={stack}
+          tierplanStackId={tierplanStackId}
+          needs={needs}
+          onSelect={onSelect}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -249,13 +255,16 @@ function reasonOf(item: HTMLElement): string {
 const onSelect = vi.fn();
 let menuClient: QueryClient;
 
-function mountMenu(stack: string, role: "operator" | "admin") {
+function mountMenu(stack: string, role: "operator" | "admin", tierplanStackId?: string) {
   onSelect.mockReset();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
       if (path === "/api/me") return Response.json(makeMe({ envs: { [ENV]: role } }));
+      if (path === `/api/env/${ENV}/stacks/stk-own`) {
+        return Response.json({ id: "stk-own", name: stack, target: "swarm", own: true });
+      }
       return Response.json({}, { status: 404 });
     }),
   );
@@ -264,7 +273,7 @@ function mountMenu(stack: string, role: "operator" | "admin") {
   render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <MenuHarness stack={stack} />
+        <MenuHarness stack={stack} tierplanStackId={tierplanStackId} />
         <Toaster />
       </TooltipProvider>
     </QueryClientProvider>,
@@ -280,6 +289,18 @@ async function itemOnceSignedIn(): Promise<HTMLElement> {
 }
 
 describe("RemoveServiceMenuItem", () => {
+  it("sends a neighbour in the stack TierPlan runs in to the person's own file", async () => {
+    mountMenu("shop", "admin", "stk-own");
+    await waitFor(() =>
+      expect(reasonOf(screen.getByRole("menuitem", { name: "Remove…" }))).toBe(
+        "TierPlan runs in stack shop. Change this service in your own file and deploy that yourself.",
+      ),
+    );
+    expect(screen.getByRole("menuitem", { name: "Remove…" }).getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+  });
+
   it("is Remove… in destructive text and opens the dialog for an Admin on a service of its own", async () => {
     mountMenu("", "admin");
     await waitFor(() =>

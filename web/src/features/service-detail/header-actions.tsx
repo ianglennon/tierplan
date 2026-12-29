@@ -28,6 +28,7 @@ import {
 import { RollbackDialog } from "@/features/services/rollback-dialog";
 import { RollbackMenuItem } from "@/features/services/rollback-menu-item";
 import { ScaleDialog } from "@/features/services/scale-dialog";
+import { useInOwnStack } from "@/features/stacks/own-stack";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
 import { useUpdateGate } from "@/features/updates/update-gate";
 import { useNeeds } from "@/hooks/use-needs";
@@ -104,9 +105,10 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
   const updateReason = owned?.reason ?? gate.reason;
   const host = useRef<HTMLDivElement>(null);
   const editBlocked = !needs.allowed || detail.stack !== "";
+  const ownStack = useInOwnStack(envId, detail.tierplanStackId);
+  const stackReason = ownStack ? "ownSelf.stack.neighbourReason" : "services.remove.stackOwned";
   const editReason =
-    needs.reason ??
-    (detail.stack ? t("services.remove.stackOwned", { stack: detail.stack }) : undefined);
+    needs.reason ?? (detail.stack ? t(stackReason, { stack: detail.stack }) : undefined);
 
   async function copyId() {
     if (await copyText(detail.id, host.current)) {
@@ -201,7 +203,9 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <RemoveServiceMenuItem
+            envId={envId}
             stack={detail.stack}
+            tierplanStackId={detail.tierplanStackId}
             needs={manage}
             onSelect={() => setRemoving(true)}
           />

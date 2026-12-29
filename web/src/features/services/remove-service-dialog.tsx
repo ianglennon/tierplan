@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { useEnvName } from "@/features/resources/use-env-name";
+import { useInOwnStack } from "@/features/stacks/own-stack";
 import type { Needs } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastInfo, toastSuccess } from "@/lib/toast";
@@ -190,8 +191,11 @@ export function RemoveServiceDialog({
 }
 
 interface RemoveServiceMenuItemProps {
+  envId: string;
   // The stack the service belongs to, empty for a service of its own.
   stack: string;
+  // The TierPlan stack it is, when the server says TierPlan manages it.
+  tierplanStackId?: string;
   // Whether the signed-in user may remove services on the environment, and if not why not.
   needs: Needs;
   onSelect: () => void;
@@ -199,11 +203,19 @@ interface RemoveServiceMenuItemProps {
 
 // RemoveServiceMenuItem is "Remove…" in destructive text, the last entry of a service's menu. It
 // is unavailable, with the reason as a tooltip, for a caller below Admin ("Needs Admin") and for a
-// service a stack owns, which is changed through the stack (D-05, D-19). The server refuses both
-// either way.
-export function RemoveServiceMenuItem({ stack, needs, onSelect }: RemoveServiceMenuItemProps) {
+// service a stack owns, which is changed through the stack (D-05, D-19), or in the person's own file
+// where TierPlan runs in that stack (D-55). The server refuses both either way.
+export function RemoveServiceMenuItem({
+  envId,
+  stack,
+  tierplanStackId,
+  needs,
+  onSelect,
+}: RemoveServiceMenuItemProps) {
   const t = useT();
-  const reason = needs.reason ?? (stack ? t("services.remove.stackOwned", { stack }) : undefined);
+  const own = useInOwnStack(envId, tierplanStackId);
+  const stackReason = own ? "ownSelf.stack.neighbourReason" : "services.remove.stackOwned";
+  const reason = needs.reason ?? (stack ? t(stackReason, { stack }) : undefined);
   const blocked = !needs.allowed || stack !== "";
   return (
     <NeedsTooltip reason={blocked ? reason : undefined}>

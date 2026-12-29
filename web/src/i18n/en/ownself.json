@@ -27,7 +27,9 @@
       "refused_standalone": "TierPlan runs in this project, so it isn't changed from here. Nothing was changed.",
       "git": "TierPlan runs in this stack, so automatic deploys and webhooks don't run for it.",
       "git_standalone": "TierPlan runs in this project, so automatic deploys and webhooks don't run for it.",
-      "neighbour": "TierPlan runs in this stack, so it isn't deployed from here. You can still scale, force update and roll back here, until your own file sets those again."
+      "neighbour": "TierPlan runs in this stack, so it isn't deployed from here. You can still scale, force update and roll back here, until your own file sets those again.",
+      "neighbourChange": "TierPlan runs in this stack, so it isn't deployed from here. Change this service in your own file and deploy that yourself.",
+      "neighbourReason": "TierPlan runs in stack {{stack}}. Change this service in your own file and deploy that yourself."
     },
     "update": {
       "title": "TierPlan isn't updated from here"
