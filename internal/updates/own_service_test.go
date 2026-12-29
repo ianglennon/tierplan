@@ -375,18 +375,29 @@ func TestOwnServiceRecoveryLeavesIt(t *testing.T) {
 	t.Parallel()
 	own := selfid.Identity{ServiceID: "svc-web", ServiceName: "web"}
 
-	// left asserts that the run ended rollback_failed with own_service named, and that the engine was not written.
+	// left asserts that the run ended failed with own_service named, that nothing says a rollback was tried, and that the engine
+	// was not written.
 	left := func(t *testing.T, r *applyRig, run updates.Run) {
 		t.Helper()
 		got := r.runOf(t, run.ID)
-		if got.State != updates.RunRollbackFailed || got.Reason != updates.NotUpdatableOwn || got.FinishedAt.IsZero() {
-			t.Errorf("run = %s %q, want rollback_failed with own_service", got.State, got.Reason)
+		if got.State != updates.RunFailed || got.Reason != updates.NotUpdatableOwn || got.FinishedAt.IsZero() {
+			t.Errorf("run = %s %q, want failed with own_service", got.State, got.Reason)
 		}
 		if w := r.fake.Writes(); len(w) != 0 {
 			t.Errorf("the engine was written: %v, want the own service left as it is", w)
 		}
-		if rows := r.audits(t, "image.update_rolled_back"); len(rows) != 1 || rows[0]["_result"] != "failure" || rows[0]["_reason"] != updates.NotUpdatableOwn {
-			t.Errorf("rollback audit rows = %+v, want one failure naming own_service", rows)
+		if rows := r.audits(t, "image.update_failed"); len(rows) != 1 || rows[0]["_result"] != "failure" || rows[0]["_reason"] != updates.NotUpdatableOwn {
+			t.Errorf("update audit rows = %+v, want one failure naming own_service", rows)
+		}
+		if rows := r.audits(t, "image.update_rolled_back"); len(rows) != 0 {
+			t.Errorf("rollback audit rows = %+v, want none: no rollback was tried", rows)
+		}
+		var remembered int
+		if err := r.st.Read.QueryRow(`SELECT COUNT(*) FROM image_update_failures`).Scan(&remembered); err != nil {
+			t.Fatal(err)
+		}
+		if remembered != 0 {
+			t.Errorf("remembered failures = %d, want none: the version did not fail", remembered)
 		}
 		if _, held := r.locks.Held(r.envID); held {
 			t.Errorf("the lock is held after recovery")

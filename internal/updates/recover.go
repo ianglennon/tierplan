@@ -312,10 +312,11 @@ func (r *Recovery) auditStack(ctx context.Context, req Request, run Run, st RunS
 }
 
 // leaveOwn ends an interrupted update of what TierPlan runs in without a write (D-55). A build without the refusal could start
-// one, and putting it back now would replace the server from inside.
+// one, and putting it back now would replace the server from inside. The run ends failed: no rollback was tried, so none is on
+// record as failed, and the version it moved to, which is often the one that writes this, is not remembered as a bad one.
 func (r *Recovery) leaveOwn(ctx context.Context, run Run) {
 	r.log().Warn("an interrupted image update of what TierPlan runs in is left as it is", "environment", run.EnvID, "workload", run.Workload, "run", run.ID)
-	r.finish(ctx, run, RunRollbackFailed, NotUpdatableOwn, ReasonServerRestarted)
+	r.finish(ctx, run, RunFailed, NotUpdatableOwn, ReasonServerRestarted)
 }
 
 // begin takes the environment's lock for the rollback of a run and starts the job that does it. It answers triedLocked when the
