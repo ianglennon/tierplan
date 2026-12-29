@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/shells"
@@ -191,6 +192,8 @@ type authFixture struct {
 	// updateApplier, when set, changes the applier of image updates the routes are built with (plan 12-15): a test
 	// sets its clock, its convergence timeout or the stacks it reads as managed.
 	updateApplier func(*updates.Applier)
+	// self is what the server knows of its own container (D-55); nil knows nothing, so nothing is refused as its own.
+	self *selfid.Source
 	// stackEnvs, when set, wraps the environment lookup of the stack and update routes, so a test can hold one.
 	stackEnvs func(httpx.EnvResolver) httpx.EnvResolver
 	// fleetRunTimeout is how long a fleet update run may take, zero for the default.
@@ -726,7 +729,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterServices(r, api.ServicesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Resolver: registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			AddressSpaces: addressSpaces, Audit: f.aud, Checker: checker, Store: f.st, AllocationWait: atOnceWait(), Updates: updateSvc,
-			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Inflight: f.inflight, Log: log,
+			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Inflight: f.inflight, Self: f.self, Log: log,
 		})
 		// Schedules are read in UTC so that a test's expected time does not depend on the zone of the machine.
 		var applier *updates.Applier

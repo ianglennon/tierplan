@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/swarmops"
@@ -99,6 +100,9 @@ type ServicesDeps struct {
 	// Updates judges the image of each service from the checks it stored. Nil means update checks are not
 	// wired and no service carries an update object.
 	Updates *updates.Service
+	// Self is what the server runs in: the routes refuse every change to its own service (D-55). Nil knows nothing, so
+	// nothing is refused.
+	Self *selfid.Source
 	// Scan is the scan-before-switch gate (phase 35). A service create or edit that switches the image to a new digest, in an
 	// environment it checks, runs as a job that asks it before anything is written. Nil means no gate: every write answers
 	// synchronously, as before.
