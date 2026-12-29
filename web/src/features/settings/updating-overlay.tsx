@@ -117,7 +117,7 @@ function useWords(watch: Watch): Words {
   const { end } = watch;
   if (end?.kind === "outcome") {
     const { last } = end;
-    const reason = t(reasonKey(last.reason));
+    const reason = t(reasonKey(last.reason, last.service));
     const kind = outcomeKind(last);
     const data = dataKey(last);
     const said = data ? [t(data)] : [];

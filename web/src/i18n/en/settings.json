@@ -344,6 +344,13 @@
           "state_changed": "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed the containers.",
           "other": "TierPlan has no description for what went wrong. The server log has more."
         },
+        "reasonService": {
+          "stop_failed": "Swarm couldn't stop the running TierPlan.",
+          "create_failed": "TierPlan couldn't change its swarm service.",
+          "start_failed": "Swarm couldn't start a task with the new version.",
+          "config_differs": "The new TierPlan didn't run on this node with the same data directory, so it wasn't kept.",
+          "state_changed": "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed TierPlan's service, such as a stack deploy."
+        },
         "refusal": {
           "password_empty": "Enter your password.",
           "password_wrong": "That password isn't right.",
@@ -420,6 +427,12 @@
         "started": "Started",
         "finished": "Finished",
         "exitCode": "Exit code",
+        "snapshot": "The copy of the database from before the update is {{path}}, in TierPlan's data directory. Read the upgrade guide before you use it.",
+        "settingsLeft": {
+          "kept": "TierPlan couldn't put your service's update settings back. The service may still have the ones the update used: stop-first, parallelism 1, pause on failure.",
+          "stack": "Don't run docker service rollback on it: it can start the other version. Set your settings again on a manager, with docker service update or your next stack deploy (check its image line first).",
+          "service": "Don't run docker service rollback on it: it can start the other version. Set your settings again on a manager, with docker service update."
+        },
         "log": {
           "heading": "Log of the version that failed",
           "note": "Kept until the next update starts. TierPlan hides the secrets it recognises, but read the lines before you share them.",
@@ -430,6 +443,7 @@
           "retry": "Try again",
           "truncated": "Only the last part of the log is shown.",
           "none": "No log lines were kept.",
+          "taskError": "Swarm's error",
           "adminsOnly": "Only instance admins can see the log.",
           "copy": "Copy log",
           "copied": "Copied",

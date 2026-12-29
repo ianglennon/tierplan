@@ -33,10 +33,11 @@ function linesOf(text: string): string[] {
   return lines.map((line) => stripAnsi(line).replace(CONTROL, ""));
 }
 
-// The lines, and the button that copies all of them. The text is a failed container's, which nobody
-// checked: it is drawn as text nodes and nothing else (T-52-87). The server keeps at most 200 lines,
-// so all of them are drawn.
-function Lines({ lines, to }: { lines: string[]; to: string }) {
+// Swarm's error about the task, the lines, and the button that copies all of them. Both texts are of
+// a failed version, which nobody checked: they are drawn as text nodes and nothing else (T-52-87,
+// T-53-61). The error is not formatted as the lines are. The server keeps at most 200 lines, so all
+// of them are drawn.
+function Lines({ error, lines, to }: { error: string; lines: string[]; to: string }) {
   const t = useT();
   const block = useRef<HTMLDivElement>(null);
   const region = useRef<HTMLElement>(null);
@@ -46,7 +47,8 @@ function Lines({ lines, to }: { lines: string[]; to: string }) {
 
   async function copy() {
     clearTimeout(timer.current);
-    if (await copyText(lines.map((line) => `${line}\n`).join(""), block.current)) {
+    const copiedText = (error ? [error, ...lines] : lines).map((line) => `${line}\n`).join("");
+    if (await copyText(copiedText, block.current)) {
       setCopied(true);
       timer.current = setTimeout(() => setCopied(false), COPIED_MS);
       return;
@@ -86,19 +88,29 @@ function Lines({ lines, to }: { lines: string[]; to: string }) {
         tabIndex={0}
         className="max-h-96 min-w-0 overflow-y-auto rounded-md border bg-muted p-2 font-mono text-xs leading-relaxed focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
       >
+        {error ? (
+          <div className="mb-2">
+            <p className="font-sans font-semibold">{t(`${KEY}.taskError`)}</p>
+            <p className="font-mono text-xs whitespace-pre-wrap wrap-anywhere">{error}</p>
+          </div>
+        ) : null}
         {lines.map((line, index) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: a line has no identity but its place
           <div key={index} className="min-h-[1lh] whitespace-pre-wrap wrap-anywhere">
             {line}
           </div>
         ))}
+        {lines.length === 0 ? (
+          <p className="font-sans text-muted-foreground">{t(`${KEY}.none`)}</p>
+        ) : null}
       </section>
     </div>
   );
 }
 
 // The log of the version that failed (D-41), for instance admins only. Nothing is asked for until a
-// person opens it, and it is asked for once.
+// person opens it, and it is asked for once. Of a swarm service there may be swarm's error, the log
+// or both.
 export function LastUpdateLog({
   updateId,
   to,
@@ -117,8 +129,10 @@ export function LastUpdateLog({
   const [asked, setAsked] = useState(false);
   const log = useQuery({ ...updateLogQuery(updateId), enabled: asked && mayRead && hasLog });
   const lines = log.data ? linesOf(log.data.text) : [];
+  const error = log.data?.taskError ?? "";
   // None saved, empty, or gone since the page was read.
-  const none = !hasLog || log.data === null || (log.data !== undefined && lines.length === 0);
+  const nothing = log.data !== undefined && lines.length === 0 && !error;
+  const none = !hasLog || log.data === null || nothing;
 
   let body = null;
   if (log.data) {
@@ -127,7 +141,7 @@ export function LastUpdateLog({
         {log.data.truncated ? (
           <p className="text-muted-foreground">{t(`${KEY}.truncated`)}</p>
         ) : null}
-        <Lines lines={lines} to={to} />
+        <Lines error={error} lines={lines} to={to} />
       </>
     );
   } else if (log.isError || log.errorUpdateCount > 0) {

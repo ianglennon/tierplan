@@ -4,11 +4,13 @@
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 
-import { type SelfUpdateInfo, selfUpdateQuery } from "@/api/selfupdate";
+import { installQuery, type SelfUpdateInfo, selfUpdateQuery } from "@/api/selfupdate";
 import { RelativeTime } from "@/components/relative-time";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OUTCOME_LOOKS } from "@/components/update-outcome-item";
+import { rich } from "@/features/https/sentence";
 import { LoadFailed, linkClass, UNFINISHED_GUIDE } from "@/features/settings/about-shared";
+import { WarningBox } from "@/features/settings/install-steps";
 import { LastUpdateLog } from "@/features/settings/last-update-log";
 import { dataKey, outcomeKey, outcomeKind, reasonKey } from "@/features/settings/update-words";
 import { useArrival } from "@/features/settings/use-arrival";
@@ -52,8 +54,33 @@ function Which({ update }: { update: Running | Last }) {
   );
 }
 
+// Where the database from before the update is, for a failed update that left the data changed or
+// unsure (D-07). The server names a file only then.
+function Snapshot({ last }: { last: Last }) {
+  const t = useT();
+  if (last.outcome !== "failed" || last.nothingChanged || last.dataRestored || !last.snapshot) {
+    return null;
+  }
+  return (
+    <p className="wrap-anywhere">
+      {rich(t, `${KEY}.snapshot`, { path: `backups/${last.snapshot}` })}
+    </p>
+  );
+}
+
+// The service still has, or may have, the update settings of the update (D-08). Somebody else can
+// have changed it since, so it is not said for certain. The sentence about a stack is for an install
+// that is known to be one; until then it is a service's. The install is read as About reads it, and
+// not once more because this box came.
+function SettingsLeft() {
+  const t = useT();
+  const { data } = useQuery({ ...installQuery, refetchOnMount: false, retryOnMount: false });
+  const form = data?.shape === "swarm_stack" ? "stack" : "service";
+  return <WarningBox lines={[t(`${KEY}.settingsLeft.kept`), t(`${KEY}.settingsLeft.${form}`)]} />;
+}
+
 // How the last update ended: the outcome, the facts, the reason in plain words, what became of the
-// data and the log of the version that failed (D-41). Only the server's two statements say anything
+// data, what is left to do about it and the log of the version that failed (D-41). Only the server's two statements say anything
 // of the data (D-72).
 function Ended({ last }: { last: Last }) {
   const t = useT();
@@ -75,8 +102,10 @@ function Ended({ last }: { last: Last }) {
           <Fact name="exitCode">{last.exitCode}</Fact>
         )}
       </Facts>
-      {kind === "updated" ? null : <p>{t(reasonKey(last.reason))}</p>}
+      {kind === "updated" ? null : <p>{t(reasonKey(last.reason, last.service))}</p>}
       {data === null ? null : <p>{t(data)}</p>}
+      <Snapshot last={last} />
+      {last.settingsNotRestored ? <SettingsLeft /> : null}
       {kind === "failed" ? (
         <a
           href={UNFINISHED_GUIDE}

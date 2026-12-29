@@ -108,6 +108,9 @@ export function stageOf({ readiness, failed, held, state, starting, refused }: S
   return clear ? "password" : "blocked";
 }
 
+// The two shapes in which TierPlan is a swarm service.
+const SWARM_SHAPES: ReadonlySet<string> = new Set(["swarm_stack", "swarm_service"]);
+
 // The stages in which the checks are drawn. In the others there is nothing to check for.
 const WITH_CHECKS: ReadonlySet<Stage> = new Set([
   "loading",
@@ -408,7 +411,9 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
                   {t(`${KEY}.rolledBack`, {
                     version,
                     date: formatAbsolute(rolledBack.at),
-                    reason: t(reasonKey(rolledBack.reason)),
+                    // The record of that rollback does not say what was updated: it was this
+                    // install, so the words follow its shape.
+                    reason: t(reasonKey(rolledBack.reason, SWARM_SHAPES.has(answer?.shape ?? ""))),
                   })}
                 </p>
               </Warning>
