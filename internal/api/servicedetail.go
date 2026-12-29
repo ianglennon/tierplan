@@ -162,7 +162,7 @@ type ServiceDetailOutput struct {
 // ServiceInspectBody is the raw inspect document of one service.
 type ServiceInspectBody struct {
 	Masked   bool           `json:"masked" doc:"True when a value was replaced by the placeholder <hidden> because the caller may not reveal secrets on this environment"`
-	Document map[string]any `json:"document" doc:"The manager's inspect document of the service, with the values of the environment variables, the command line, the health check command and the log driver's options replaced by <hidden>, in Spec and in PreviousSpec, unless the caller holds secrets.reveal"`
+	Document map[string]any `json:"document" doc:"The manager's inspect document of the service, with the values of the environment variables, the command line, the health check command, the log driver's options and the volume driver options of the mounts replaced by <hidden>, in Spec and in PreviousSpec, unless the caller holds secrets.reveal"`
 }
 
 // ServiceInspectOutput wraps ServiceInspectBody for huma.
@@ -199,7 +199,7 @@ func registerServiceDetail(r *httpx.Router, d ServicesDeps) {
 		OperationID: "inspectService", Method: http.MethodGet, Path: "/api/env/{envId}/services/{serviceId}/inspect",
 		Summary: "One swarm service's raw inspect document",
 		Description: "The manager's inspect document of the service, for the Inspect tab. " +
-			"The environment variables' values, the command line (Command and Args), the command of the health check and the log driver's option values, in Spec and in PreviousSpec, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
+			"The environment variables' values, the command line (Command and Args), the command of the health check, the log driver's option values and the volume driver option values of the mounts, in Spec and in PreviousSpec, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
 			"The same problems as the service detail route (404 service_not_found, 409 not_a_swarm, 503 no_manager_connected). " +
 			"Needs services.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
@@ -220,7 +220,7 @@ func registerServiceDetail(r *httpx.Router, d ServicesDeps) {
 		OperationID: "getServiceSpec", Method: http.MethodGet, Path: "/api/env/{envId}/services/{serviceId}/spec",
 		Summary: "One swarm service's spec and its previous spec",
 		Description: "The spec the manager holds for the service and the spec before its last update, with the version a write must send back. " +
-			"The values of the environment variables, the command line (Command and Args), the command of the health check and the log driver's option values, in both specs, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
+			"The values of the environment variables, the command line (Command and Args), the command of the health check, the log driver's option values and the volume driver option values of the mounts, in both specs, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
 			"previousSpec is absent when the service was never updated. " +
 			"The same problems as the service detail route (404 service_not_found, 409 not_a_swarm, 503 no_manager_connected). " +
 			"Needs services.read (Viewer) on the environment.",

@@ -299,7 +299,7 @@ type ContainerDetailOutput struct {
 // ContainerInspectBody is the raw inspect document of one container.
 type ContainerInspectBody struct {
 	Masked  bool           `json:"masked" doc:"True when a value was replaced by the placeholder <hidden> because the caller may not reveal secrets on this environment"`
-	Inspect map[string]any `json:"inspect" doc:"The engine's inspect document, with the environment variables' values, the log driver's option values and the command line replaced by <hidden> unless the caller holds secrets.reveal"`
+	Inspect map[string]any `json:"inspect" doc:"The engine's inspect document, with the environment variables' values, the log driver's option values, the command line and the volume driver option values of HostConfig.Mounts replaced by <hidden> unless the caller holds secrets.reveal"`
 }
 
 // ContainerInspectOutput wraps ContainerInspectBody for huma.
@@ -369,7 +369,7 @@ func RegisterContainers(r *httpx.Router, d ContainersDeps) {
 		Summary: "One container's raw inspect document",
 		Description: "The engine's inspect document of the container as it is, for the Inspect tab. " +
 			"The container lives on one node, named by nodeId, with the same rules and problems as the container detail route (422 node_required, 404 container_not_found, 503 node_unavailable). " +
-			"The environment variables' values, the log driver's option values and the command line (Config.Cmd, Config.Entrypoint, Path, Args and the command of Config.Healthcheck.Test) can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
+			"The environment variables' values, the log driver's option values, the volume driver option values of HostConfig.Mounts and the command line (Config.Cmd, Config.Entrypoint, Path, Args and the command of Config.Healthcheck.Test) can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
 			"Needs containers.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermContainersRead, Scope: rbac.ScopeEnvironment},

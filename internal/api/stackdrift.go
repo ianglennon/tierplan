@@ -44,7 +44,7 @@ type StackDriftServiceBody struct {
 	Name          string               `json:"name" doc:"The swarm service name"`
 	Short         string               `json:"short" doc:"The service's name in the compose file"`
 	Change        string               `json:"change" enum:"changed,missing,extra" doc:"changed: the service runs with other settings than the revision deployed. missing: the revision has the service and the swarm does not. extra: the swarm has a service under the stack's ownership that the revision does not have"`
-	Current       map[string]any       `json:"current" nullable:"true" doc:"What the revision deployed, masked: a value derived from a secret of the stack is <hidden>, and for a caller without secrets.reveal so is every environment value, command, argument, health check command and log option. Null for an extra service"`
+	Current       map[string]any       `json:"current" nullable:"true" doc:"What the revision deployed, masked: a value derived from a secret of the stack is <hidden>, and for a caller without secrets.reveal so is every environment value, command, argument, health check command, log option and volume driver option. Null for an extra service"`
 	Next          map[string]any       `json:"next" nullable:"true" doc:"What runs now, masked the same way. Null for a missing service"`
 	HiddenChanges []string             `json:"hiddenChanges" doc:"Paths of settings whose value changed to or from one that is hidden. The values are never sent"`
 	Settings      int                  `json:"settings" doc:"How many settings differ between current and next, hidden ones included"`
@@ -109,7 +109,7 @@ func registerStackDrift(r *httpx.Router, d StacksDeps, lim *streamLimiter) {
 		Description: "Drift is any difference between the stack's deployed revision (the newest one that deployed, converted with the images it stored) and what the swarm runs: replicas, image, environment, ports, labels, mounts, placement, and services added or missing under the stack's ownership. " +
 			"What the swarm adds by itself is not drift (the spec version, the update status, the counter that forces new tasks, TierPlan's own tierplan.* labels). A stopped stack is state stopped, and a stack with no revision that deployed is not_deployed. " +
 			"The newest check is answered unless fresh is true or there is none; callers that ask for a fresh check of one stack at the same moment share one read. Nothing is changed on any engine. " +
-			"The answer holds the live settings of running services, so for a caller without secrets.reveal on the environment every environment value, command, argument, health check command and log option is <hidden>, " +
+			"The answer holds the live settings of running services, so for a caller without secrets.reveal on the environment every environment value, command, argument, health check command, log option and volume driver option is <hidden>, " +
 			"and a setting that differs only in such a value is listed by its path in hiddenChanges, with no value. " +
 			"One user may have two reads running; a third is 429 check_busy. A stack ID of another environment is 404 stack_not_found. Needs stacks.read (Viewer).",
 		Tags: []string{"stacks"},
