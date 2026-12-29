@@ -467,14 +467,54 @@ func (s *selfHost) wantRolledBackService(name string, was selfServiceDoc, before
 // wantDatabaseAfterStop takes the server's replica away and fails unless its database has the schema given.
 func (s *selfHost) wantDatabaseAfterStop(service, schema string) {
 	s.t.Helper()
+	version := "docker service inspect -f '{{.Version.Index}} {{json .Spec.Mode}}' " + service
+	before := strings.TrimSpace(s.sh("date -u +%T && " + version))
 	s.sh("docker service scale --detach " + service + "=0")
+	after := strings.TrimSpace(s.sh(version))
+	// Once, on Engine 29, the task stayed running for three minutes after this scale, and nothing told whether somebody
+	// had written the service again or swarm had not acted on the write. A timeout ends the test from inside Poll, so
+	// what tells the two apart is said on the way out.
+	stopped := false
+	defer func() {
+		if !stopped {
+			s.t.Logf("%s before the scale (time, version, mode): %q; right after it: %q", service, before, after)
+			s.sayWhatSwarmHas(service)
+		}
+	}()
 	testsupport.Poll(s.t, 3*time.Minute, "the server to have stopped", func() (bool, string) {
 		out := strings.TrimSpace(s.sh("docker ps -q --filter label=com.docker.swarm.service.name=" + service))
 		return out == "", out
 	})
+	stopped = true
 	if got := s.database(); got != schema {
 		s.t.Errorf("the database has %s, want %s as before the update", got, schema)
 	}
+}
+
+// swarmLine picks the lines of an engine's log that are of swarm.
+var swarmLine = regexp.MustCompile(`module=|node\.session|node\.id=|service\.id=|task\.id=|orchestrator|reconcil|raft`)
+
+// sayWhatSwarmHas logs what swarm holds of the service and what the node's engine said of swarm: replicas back at 1
+// under a later version mean that somebody wrote the service; no replica beside a running task means that swarm has not
+// acted. It fails nothing of its own.
+func (s *selfHost) sayWhatSwarmHas(service string) {
+	ctx := execCtx(s.t, 2*time.Minute)
+	for _, line := range []string{
+		"docker service inspect -f 'version {{.Version.Index}} updated {{.UpdatedAt}} mode {{json .Spec.Mode}} " +
+			"previous mode {{if .PreviousSpec}}{{json .PreviousSpec.Mode}}{{end}} update status {{json .UpdateStatus}}' " + service,
+		"docker service ps --no-trunc " + service,
+		"docker events --since 10m --until \"$(date +%s)\" --filter type=service",
+	} {
+		out, err := s.node.Sh(ctx, line)
+		s.t.Logf("$ %s\n%s(error: %v)", line, out, err)
+	}
+	var lines []string
+	for _, line := range strings.Split(s.node.Logs(ctx), "\n") {
+		if swarmLine.MatchString(line) && !strings.Contains(strings.ToLower(line), "token") {
+			lines = append(lines, line)
+		}
+	}
+	s.t.Logf("the last lines of swarm in the engine's log:\n%s", strings.Join(lines[max(0, len(lines)-200):], "\n"))
 }
 
 // wantPlan reads what the update left in its folder: the plan names the service with the owner's update settings, and the
