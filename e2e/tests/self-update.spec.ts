@@ -248,11 +248,6 @@ test("the button, its lines and the dialog in each stage fit a 375px screen", as
   await open(page, "/settings/about");
   await expectScreen("the button", seen([section], [button(section, `Update to ${LONG.to}`)]));
 
-  server.state = idle("unsupported_shape");
-  await open(page, "/settings/about");
-  await expect(section).toContainText("TierPlan can't yet update this kind of install");
-  await expectScreen("the line of an install not yet supported", seen([section]));
-
   server.hold();
   await open(page, "/settings/about");
   await expect(section).toContainText(`An update to ${LONG.to} is in progress.`);
@@ -400,7 +395,6 @@ test("the button, its lines and the dialog in each stage fit a 375px screen", as
 
   expect(looked).toEqual([
     "the button",
-    "the line of an install not yet supported",
     "an update in progress",
     "stage 1, loading",
     "stage 2, readiness not read",

@@ -15,7 +15,7 @@ import "@/i18n";
 import { makeMe } from "@/test-me";
 import { settled } from "@/test-settle";
 
-// The button that updates TierPlan and the line in its place (SELF-03, SELF-09; D-01, D-04, D-09;
+// The button that updates TierPlan and the line under it (SELF-03, SELF-09; D-01, D-04, D-09;
 // the two tables of the UI spec's screen 1).
 
 const ADMIN = makeMe({ instanceAdmin: true });

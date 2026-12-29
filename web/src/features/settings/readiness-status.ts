@@ -15,8 +15,8 @@ import { formatBytes } from "@/lib/format";
 // version and the capability yes.
 // Whatever is missing or not understood is not ready.
 //
-// What the state of an update says of the button changes two sentences (52-UI-SPEC, "Changes to the
-// sections of Phases 50 and 51"; D-73). Until it is read, neither names a button or a shape.
+// What the state of an update says of the button changes one sentence (52-UI-SPEC, "Changes to the
+// sections of Phases 50 and 51"; D-73). Until it is read, that sentence names no button.
 
 const KEY = "settings.about.readiness";
 
@@ -25,7 +25,6 @@ export type ReadinessRow =
   | "notReady" // row 4
   | "notCapable" // row 5
   | "capabilityUnknown" // row 6
-  | "unsupportedShape" // row 7, of an install that this version does not update in one click
   | "ready"; // row 7
 
 export interface Line {
@@ -389,8 +388,5 @@ export function readinessStatus(
     };
   }
   const muted = answer.target?.skipped ? line("note.skipped") : null;
-  if (button === "unsupported_shape") {
-    return { row: "unsupportedShape", summary: line("summary.unsupportedShape"), muted, checks };
-  }
   return { row: "ready", summary: line("summary.ready", { version }), muted, checks };
 }

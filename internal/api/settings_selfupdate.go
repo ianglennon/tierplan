@@ -191,7 +191,7 @@ type SelfUpdateDownloadBody struct {
 
 // SelfUpdateBody is the state of updates of TierPlan itself.
 type SelfUpdateBody struct {
-	Button     string                          `json:"button" enum:"show,unsupported_shape,hidden" doc:"Whether there is a button that starts an update: show; unsupported_shape for an install that could be updated but not yet in one click; hidden when the install cannot be updated, when that is not known, and while an update runs"`
+	Button     string                          `json:"button" enum:"show,hidden" doc:"Whether there is a button that starts an update: show; hidden when the install cannot be updated, when that is not known, and while an update runs"`
 	InProgress Nullable[SelfUpdateRunningBody] `json:"inProgress" doc:"The update that has begun and has not ended; null when none runs"`
 	Last       Nullable[SelfUpdateLastBody]    `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
 	// Download is what a page that is loaded again finds the download by.
@@ -220,8 +220,7 @@ func knownReason(r selfupdatewire.Reason) string {
 	return reasonUnknown
 }
 
-// The values of button. The enum of the answer also has unsupported_shape, which no server gives any more: it stays in
-// the type of the answer until the page no longer reads it (53-17).
+// The values of button.
 const (
 	buttonShow   = "show"
 	buttonHidden = "hidden"

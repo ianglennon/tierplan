@@ -224,9 +224,7 @@
       "update": {
         "button": {
           "label": "Update to {{version}}",
-          "inProgress": "An update to {{version}} is in progress.",
-          "unsupportedShape": "TierPlan can't yet update this kind of install in one click. Update it by hand, with the steps under {{link}}.",
-          "installLink": "How TierPlan was installed"
+          "inProgress": "An update to {{version}} is in progress."
         },
         "dialog": {
           "title": "Update TierPlan to {{version}}",
@@ -289,7 +287,7 @@
             "no_space": "The host doesn't have enough free space for the image.",
             "engine_unreachable": "Docker didn't answer.",
             "interrupted": "TierPlan restarted during the download.",
-            "shape_unsupported": "TierPlan can't update this kind of install in one click.",
+            "shape_unsupported": "This install can't be updated in one click.",
             "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Try again.",
             "update_running": "An update is running.",
             "unavailable": "This server can't update itself.",
@@ -335,7 +333,7 @@
           "not_ready": "TierPlan isn't ready to update. Nothing was started.",
           "busy": "Some work didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
           "not_verified": "TierPlan couldn't verify the signature of {{version}}, so it won't install it. Nothing was started.",
-          "shape_unsupported": "TierPlan can't update this kind of install in one click. Nothing was started.",
+          "shape_unsupported": "This install can't be updated in one click. Nothing was started. How TierPlan was installed says why.",
           "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Nothing was started. Try again.",
           "image_settings_unreadable": "TierPlan couldn't read the settings of the image it runs from, so it can't copy your container safely. Nothing was started. Update by hand with the steps in About.",
           "data_volume_unsupported": "The volume that holds TierPlan's data doesn't support something a one-click update needs. Nothing was started. Update by hand with the steps in About.",
@@ -458,7 +456,6 @@
         "capability": {
           "heading": "One-click update",
           "yes": "This install supports one-click updates.",
-          "unsupportedShape": "This install can be updated in one click, but not yet by this version of TierPlan.",
           "no": "This install doesn't support one-click updates.",
           "unknown": "TierPlan can't tell whether this install supports one-click updates.",
           "notRead": "Part of the install couldn't be read.",
@@ -681,7 +678,6 @@
           "both": "Not ready. {{failed}} failed, {{unknown}} couldn't be checked.",
           "notCapable": "Every check passed, but this install doesn't support one-click updates.",
           "capabilityUnknown": "Every check passed, but TierPlan can't tell whether this install supports one-click updates.",
-          "unsupportedShape": "Every check passed, but TierPlan can't yet update this kind of install in one click.",
           "ready": "Ready to update to {{version}}."
         },
         "note": {
