@@ -237,6 +237,57 @@ func TestProbeEachCall(t *testing.T) {
 	}
 }
 
+// The two lists that the update of a swarm service goes by are asked for before the start: a proxy that lets every change
+// through and not one of them would let a good update end with no server. An engine that does not answer is not a proxy
+// that refuses, and no other install is asked.
+func TestProbeReadsOfAService(t *testing.T) {
+	reads := []string{"/tasks", "/containers/json"}
+	run := func(t *testing.T, base, path string, set func(*dockertest.FakeConfig, func(string) bool)) (Preflight, []string, []string) {
+		t.Helper()
+		in := recordedRun(t, base)
+		in.engine.WriteFault = func(string, string) dockertest.Fault { return dockertest.FaultStatus(http.StatusNotFound) }
+		set(&in.engine, func(p string) bool { return p == path })
+		fake := engineWith(t, in.doc, in.engine)
+		logs := &bytes.Buffer{}
+		got := allGood().service(in, fake, slog.New(slog.NewJSONHandler(logs, nil))).Preflight(testsupport.Context(t))
+		return got, fake.RequestLines(), socketWarnings(t, logs)
+	}
+	deny := func(cfg *dockertest.FakeConfig, is func(string) bool) { cfg.DenyRead = is }
+	fail := func(cfg *dockertest.FakeConfig, is func(string) bool) {
+		cfg.FailRead = func(p string) string {
+			if is(p) {
+				return "the engine is unwell"
+			}
+			return ""
+		}
+	}
+	for _, path := range reads {
+		for _, base := range []string{"swarm-stack.json", "swarm-service.json"} {
+			t.Run(base+" refused "+path, func(t *testing.T) {
+				got, _, steps := run(t, base, path, deny)
+				wantChecks(t, got, swarmChecksWith(Check{ID: SocketCheck, State: Failed, Reason: CheckChangesRefused}))
+				if got.Ready() {
+					t.Error("Ready() = true")
+				}
+				if len(steps) != 1 || !strings.HasSuffix(steps[0], " GET "+path) {
+					t.Errorf("the warnings are of %q, want one that names GET %s", steps, path)
+				}
+			})
+			t.Run(base+" not answered "+path, func(t *testing.T) {
+				got, _, _ := run(t, base, path, fail)
+				wantChecks(t, got, swarmChecksWith(Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}))
+			})
+		}
+		for _, base := range []string{"docker-run.json", "compose.json", "swarm-worker.json"} {
+			t.Run(base+" is not asked "+path, func(t *testing.T) {
+				if _, sent, _ := run(t, base, path, deny); slices.Contains(sent, "GET "+path) {
+					t.Errorf("GET %s was sent: %q", path, sent)
+				}
+			})
+		}
+	}
+}
+
 // Only 400 and 404 say that a call is let through. A success names a change of something that cannot exist, so it is
 // not believed, and it, 500, a lost answer and the end of the time give "could not be checked". A refusal of a later
 // call still counts.

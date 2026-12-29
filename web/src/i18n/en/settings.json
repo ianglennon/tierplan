@@ -806,13 +806,13 @@
             "passed": "TierPlan can write to the Docker socket.",
             "failed": {
               "socket_denied": "TierPlan isn't allowed to write to the Docker socket.",
-              "changes_refused": "The Docker socket refuses changes.",
+              "changes_refused": "The Docker socket refuses calls that an update needs.",
               "socket_missing": "There's no Docker socket at {{path}}.",
               "other": "The Docker socket check failed."
             },
             "fix": {
               "socket_denied": "Give TierPlan's user the socket's group, for example with TIERPLAN_DOCKER_GID, and restart TierPlan.",
-              "changes_refused": "A socket proxy is blocking write requests. Allow them in the proxy, or mount the engine's own socket.",
+              "changes_refused": "A socket proxy is blocking requests. TierPlan's log names the one it blocked. Allow it in the proxy, or mount the engine's own socket.",
               "socket_missing": "Mount the Docker socket, or set DOCKER_HOST to where it is."
             },
             "unknown": "TierPlan couldn't check the Docker socket.",

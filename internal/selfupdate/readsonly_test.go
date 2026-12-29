@@ -47,6 +47,10 @@ func allowedReads(in *install, asked []question) map[string]string {
 	}
 	if id := in.doc.Config.Labels["com.docker.swarm.service.id"]; id != "" {
 		list["the swarm service"] = "GET /services/" + id
+		// The lists that the update of a service goes by. A worker, which is asked nothing about a service, has none.
+		if slices.Contains(asked, serviceQuestion) {
+			list["the service's tasks"], list["the service's containers"] = "GET /tasks", "GET /containers/json"
+		}
 	}
 	return list
 }
@@ -162,7 +166,7 @@ func TestReadsOnly(t *testing.T) {
 			t.Errorf("no install needed %q: take it off the list", what)
 		}
 	}
-	for _, what := range []string{"the data volume", "the swarm service", "the file in the data directory"} {
+	for _, what := range []string{"the data volume", "the swarm service", "the service's tasks", "the service's containers", "the file in the data directory"} {
 		if !needed[what] {
 			t.Errorf("no install has %q", what)
 		}

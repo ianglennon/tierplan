@@ -99,6 +99,26 @@ func helperCalls(shape Shape, worker bool) []helperCall {
 	return calls
 }
 
+// helperReads is one call per list that the update of a swarm service goes by and that nothing else asks for before the
+// start: the service's tasks, which say what became of the new server, and its containers on this node. Without either
+// the helper cannot tell that no server runs any more, so it could neither end a good update nor put the data back. They
+// are the helper's own calls, of TierPlan's own service, and let through only when they are answered.
+func helperReads(in Install) []helperCall {
+	if in.serviceID == "" || onWorker(in.Capability) {
+		return nil
+	}
+	return []helperCall{
+		{"GET /tasks", func(ctx context.Context, cli *dockerx.Client) error {
+			_, err := cli.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{in.serviceID}})
+			return err
+		}},
+		{"GET /containers/json", func(ctx context.Context, cli *dockerx.Client) error {
+			_, err := cli.ContainersWithLabel(ctx, labelSwarmServiceID, in.serviceID)
+			return err
+		}},
+	}
+}
+
 // askCreate asks whether a create is let through.
 func askCreate(ctx context.Context, cli *dockerx.Client) error {
 	_, _, err := cli.ContainerCreate(ctx, probeName, &container.Config{Image: probeImage}, nil, nil)

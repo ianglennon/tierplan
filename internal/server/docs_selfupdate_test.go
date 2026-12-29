@@ -476,7 +476,7 @@ func checkSaysWhatShapesAsk(doc string, checks int) []string {
 	return docLacks(upgradeOneClickSection, words, []string{
 		"makes " + number[0] + " checks",
 		"it makes a " + number[1] + ", `swarm`",
-		"updating a service on a swarm",
+		"updating a service on a swarm", "listing the service's tasks and containers",
 		"tagging an image with compose",
 		// The types of a local volume that every node can reach (internal/selfupdate/datamount.go).
 		"`nfs`, `nfs4`, `cifs`, `smb3`, `ceph`, `glusterfs` or `9p`",

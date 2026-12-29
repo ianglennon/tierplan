@@ -256,3 +256,46 @@ func TestProxyThatRefusesACallOfOneShape(t *testing.T) {
 		}
 	}
 }
+
+// The lists that the update of a swarm service goes by, asked of a real manager for a service that is there: the engine
+// answers both, and a proxy that refuses one of them, which many do with the tasks, fails the check.
+func TestProxyThatRefusesAListOfAService(t *testing.T) {
+	node := dockertest.StartHost(t, "")
+	nodeSh(t, node, "docker swarm init --advertise-addr eth0 && mkdir -p /tmp/empty && "+
+		"tar -C /tmp/empty -cf - . | docker import - own:1 && "+
+		"docker service create --detach --no-resolve-image --replicas 0 --name own own:1")
+	id, err := node.Sh(testsupport.Context(t), "docker service inspect --format '{{.ID}}' own")
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := Install{Shape: SwarmService, serviceID: strings.TrimSpace(id)}
+	for _, tc := range []struct {
+		refused string
+		want    State
+	}{{"", Passed}, {"/tasks", Failed}, {"/containers/json", Failed}} {
+		t.Run("refused "+tc.refused, func(t *testing.T) {
+			socket := refusingProxy(t, node.Host(), func(method, path string) int {
+				if method == http.MethodGet && path == tc.refused {
+					return http.StatusForbidden
+				}
+				return 0
+			})
+			proxied, err := dockerx.New(engine.LocalSocketTransport{Path: socket})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = proxied.Close() })
+			if _, err := proxied.SelfHost(testsupport.Context(t)); err != nil {
+				t.Fatal(err)
+			}
+			logs := &bytes.Buffer{}
+			s := New(Options{SocketPath: socket, Log: slog.New(slog.NewJSONHandler(logs, nil)), Timeout: time.Minute})
+			if got := s.checkSocket(testsupport.Context(t), proxied, install); got.State != tc.want {
+				t.Errorf("the socket check = %+v, want %s; logged %s", got, tc.want, logs)
+			}
+			if steps := socketWarnings(t, logs); tc.want == Failed && (len(steps) != 1 || !strings.HasSuffix(steps[0], " GET "+tc.refused)) {
+				t.Errorf("the warnings are of %q, want one that names GET %s", steps, tc.refused)
+			}
+		})
+	}
+}

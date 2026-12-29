@@ -306,11 +306,14 @@ func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client, in Insta
 	// The worst answer counts. A refusal ends the questions at once. An answer that says neither is kept, and warned of
 	// once, while the others are still asked, since one of them may be refused.
 	unknown := false
-	for _, call := range helperCalls(in.Shape, onWorker(in.Capability)) {
+	changes := helperCalls(in.Shape, onWorker(in.Capability))
+	for i, call := range append(changes, helperReads(in)...) {
 		err := call.ask(ctx, cli)
-		step := "probe the socket with " + call.name
+		step, read := "probe the socket with "+call.name, i >= len(changes)
 		switch {
-		case dockerx.IsNotFound(err) || cerrdefs.IsInvalidArgument(err):
+		case read && err == nil:
+			continue
+		case !read && (dockerx.IsNotFound(err) || cerrdefs.IsInvalidArgument(err)):
 			// The engine read the request and found nothing to do it with: it is let through.
 			continue
 		case cerrdefs.IsPermissionDenied(err) || dockerx.IsMethodNotAllowed(err):

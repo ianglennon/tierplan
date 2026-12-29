@@ -477,9 +477,9 @@ describe("update readiness: the five checks in words", () => {
       "failed",
       "changes_refused",
       {},
-      "The Docker socket refuses changes.",
+      "The Docker socket refuses calls that an update needs.",
       [
-        "A socket proxy is blocking write requests. Allow them in the proxy, or mount the engine's own socket.",
+        "A socket proxy is blocking requests. TierPlan's log names the one it blocked. Allow it in the proxy, or mount the engine's own socket.",
       ],
     ],
     [

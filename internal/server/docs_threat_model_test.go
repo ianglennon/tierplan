@@ -85,7 +85,7 @@ var tmPinnedHeadings = map[int]string{
 	127: "**A `docker compose up` during the watch can take away the way back (accepted; D-52).**",
 	128: "**A TierPlan that hangs at its start is replaced by swarm only after 35 minutes (accepted; D-45).**",
 	129: "**A manager of the swarm can always change TierPlan's service with Docker (accepted; D-55).**",
-	130: "**A socket proxy that refuses the list of a service's tasks is found only while the update runs (not fixed).**",
+	130: "**A socket proxy that begins to refuse a list while a swarm update runs leaves it to be finished by hand (accepted).**",
 	131: "**The kept log of a failed version can hold what the server printed of a mounted secret (accepted; T-53-33).**",
 }
 
