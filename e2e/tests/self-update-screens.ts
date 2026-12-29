@@ -124,7 +124,7 @@ export interface Seen {
 }
 
 // A test's screens, in the order they were looked at, and the one way to look at one.
-export function screens(server: UpdateServer) {
+export function screens(server: Pick<UpdateServer, "unexpected">) {
   const looked: string[] = [];
   async function expectScreen(name: string, seen: Seen): Promise<void> {
     const { page, tracker, on, buttons = [], covering, code = false } = seen;
