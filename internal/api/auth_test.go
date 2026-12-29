@@ -750,8 +750,8 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		}
 		api.RegisterRestartLoop(r, api.RestartLoopDeps{Store: f.st, Clusters: f.clusters, Aggregator: f.agg, Audit: f.aud, Log: log})
 		rotateResolver := registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now))
-		api.RegisterSecrets(r, api.SecretsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
-		api.RegisterConfigs(r, api.ConfigsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
+		api.RegisterSecrets(r, api.SecretsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Self: f.self, Log: log})
+		api.RegisterConfigs(r, api.ConfigsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Self: f.self, Log: log})
 		api.RegisterNodes(r, api.NodesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, Agents: agentSvc, Live: f.liveAgents,
 			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Inflight: f.inflight, Log: log,

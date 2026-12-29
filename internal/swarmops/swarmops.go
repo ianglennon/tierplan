@@ -148,6 +148,9 @@ type Deps struct {
 	// StackOwner says which stack owns a service from its labels. Nil reads the label
 	// docker stack deploy writes.
 	StackOwner func(labels map[string]string) (stack string, owned bool)
+	// OwnService says whether TierPlan runs in the service of that ID, which no edit and no rotation changes (D-55). Nil knows
+	// of no such service.
+	OwnService func(id string) bool
 	// Record takes the audit row of each object an apply makes and each it removes again. Nil
 	// records nothing.
 	Record Recorder

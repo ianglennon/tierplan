@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -98,6 +99,19 @@ func wantNoServiceWrite(t *testing.T, what string, f *envFix) {
 	if ups := f.fake.ServiceUpdates(); len(ups) != 0 {
 		t.Errorf("%s: service updates = %+v, want none", what, ups)
 	}
+}
+
+// ownEdit sends the spec of svc with three replicas to the editor's review or apply route; extra is more of the body.
+func (f *envFix) ownEdit(t *testing.T, e envBody, id, route string, svc dockertest.FakeService, extra string) *envRec {
+	t.Helper()
+	spec := *svc.Spec
+	replicas := uint64(3)
+	spec.Mode = swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f.req(t, http.MethodPost, "/api/env/"+e.ID+"/services/"+id+"/"+route, `{"version":9,"spec":`+string(raw)+extra+`}`)
 }
 
 // ownScale scales one service to count and answers its result.
@@ -219,6 +233,54 @@ func TestOwnServiceWritesRefused(t *testing.T) {
 		})
 	})
 
+	// The editor: a review answers no spec to apply, and an apply makes no object for a change it then refuses.
+	for placement, labels := range map[string]map[string]string{"alone": nil, "in a stack": ownStackLabels} {
+		t.Run("review "+placement, func(t *testing.T) {
+			t.Parallel()
+			svc := selfService("svc-own", "tierplan", labels)
+			f, e := actionsEnv(t, nil, svc)
+			f.runsAs(t, own)
+
+			wantOwnRefused(t, "review", f.ownEdit(t, e, "svc-own", "review", svc, ""))
+			wantOwnRefused(t, "review by name", f.ownEdit(t, e, "tierplan", "review", svc, ""))
+			wantNoServiceWrite(t, "review", f)
+		})
+		t.Run("apply "+placement, func(t *testing.T) {
+			t.Parallel()
+			svc := selfService("svc-own", "tierplan", labels)
+			f, e := actionsEnv(t, nil, svc)
+			f.runsAs(t, own)
+
+			wantOwnRefused(t, "apply", f.ownEdit(t, e, "svc-own", "apply", svc, ""))
+			wantOwnRefused(t, "apply with a new secret", f.ownEdit(t, e, "svc-own", "apply", svc,
+				`,"objects":[{"kind":"secret","name":"extra","data":"`+b64("value")+`"}]`))
+			wantNoServiceWrite(t, "apply", f)
+			if made := f.fake.SecretCreates(); len(made) != 0 {
+				t.Errorf("secret creates = %+v, want none", made)
+			}
+			rows := f.serviceAudits(t)
+			if len(rows) != 2 || rows[0].Action != audit.ActionServiceUpdated || rows[0].Result != string(audit.ResultFailure) || rows[0].Reason != "own_service" || rows[0].TargetID != "svc-own" {
+				t.Errorf("audit rows = %+v, want two service.updated failures own_service", rows)
+			}
+		})
+	}
+	t.Run("edit of another service with the same labels", func(t *testing.T) {
+		t.Parallel()
+		svc := selfService("svc-twin", "tierplan", nil)
+		f, e := actionsEnv(t, nil, svc)
+		f.runsAs(t, own)
+
+		if rec := f.ownEdit(t, e, "svc-twin", "review", svc, ""); rec.code != http.StatusOK {
+			t.Errorf("review of another service = %d %s, want 200", rec.code, rec.body)
+		}
+		if rec := f.ownEdit(t, e, "svc-twin", "apply", svc, ""); rec.code != http.StatusAccepted {
+			t.Errorf("apply to another service = %d %s, want 202", rec.code, rec.body)
+		}
+		if ups := f.fake.ServiceUpdates(); len(ups) != 1 || ups[0].ServiceID != "svc-twin" {
+			t.Errorf("service updates = %+v, want one of svc-twin", ups)
+		}
+	})
+
 	// Where the server's own container is not known, nothing is refused.
 	t.Run("unknown identity", func(t *testing.T) {
 		t.Parallel()
@@ -295,5 +357,96 @@ func TestOwnServiceReadsAllowed(t *testing.T) {
 	stats := openSSE(t, f.authFixture, "/api/env/"+e.ID+"/services/svc-web/stats/stream", f.cookie, "")
 	if stats.status0() != http.StatusOK {
 		t.Errorf("stats stream = %d %s, want 200", stats.status0(), stats.bodyString())
+	}
+}
+
+// ownRotateUser and ownRotateService are a user of a rotated object in the preview and in the answer, as far as these tests read
+// them.
+type ownRotateUser struct {
+	ServiceID string         `json:"serviceId"`
+	Stack     string         `json:"stack"`
+	Skipped   bool           `json:"skipped"`
+	Code      string         `json:"code"`
+	Current   map[string]any `json:"current"`
+	Next      map[string]any `json:"next"`
+}
+
+type ownRotateService struct {
+	ServiceID string `json:"serviceId"`
+	Stack     string `json:"stack"`
+	State     string `json:"state"`
+	Code      string `json:"code"`
+}
+
+// A rotation of a secret or a config leaves the service TierPlan runs in on the old object, as it leaves a stack's.
+func TestRotateSkipsTheOwnService(t *testing.T) {
+	t.Parallel()
+	for _, obj := range []struct{ kind, id string }{{"secrets", "sec-db"}, {"configs", "cfg-app"}} {
+		// svc-worker is a service made by hand; svc-shop is a stack's, and is skipped either way.
+		for placement, c := range map[string]struct {
+			own     string
+			skipped int
+			moved   []string
+		}{
+			"made by hand": {own: "svc-worker", skipped: 2, moved: []string{"svc-api"}},
+			"in a stack":   {own: "svc-shop", skipped: 1, moved: []string{"svc-api", "svc-worker"}},
+		} {
+			t.Run(obj.kind+" "+placement, func(t *testing.T) {
+				t.Parallel()
+				f, e := rotateEnv(t, rotateServices()...)
+				f.runsAs(t, selfid.Identity{ServiceID: c.own})
+
+				rec := f.rotateCall(t, e, obj.kind, obj.id, "rotate/preview", `{}`)
+				if rec.code != http.StatusOK {
+					t.Fatalf("preview = %d %s", rec.code, rec.body)
+				}
+				preview := decode[struct {
+					Users   []ownRotateUser `json:"users"`
+					Skipped int             `json:"skipped"`
+				}](t, rec)
+				if preview.Skipped != c.skipped || len(preview.Users) != 3 {
+					t.Errorf("preview = %+v, want 3 users and %d skipped", preview, c.skipped)
+				}
+				for _, u := range preview.Users {
+					if u.ServiceID != c.own {
+						if u.Code != "" {
+							t.Errorf("preview user %+v, want no code", u)
+						}
+						continue
+					}
+					if !u.Skipped || u.Code != "own_service" || u.Stack != "" || u.Current != nil || u.Next != nil {
+						t.Errorf("preview of the own service = %+v, want skipped with own_service and no stack or spec", u)
+					}
+				}
+
+				rec = f.rotateCall(t, e, obj.kind, obj.id, "rotate", rotateBody("another value", `,"removeOld":true`))
+				if rec.code != http.StatusOK {
+					t.Fatalf("rotate = %d %s", rec.code, rec.body)
+				}
+				done := decode[struct {
+					Services   []ownRotateService `json:"services"`
+					Skipped    int                `json:"skipped"`
+					Updated    int                `json:"updated"`
+					OldRemoved bool               `json:"oldRemoved"`
+					RemoveCode string             `json:"removeCode"`
+				}](t, rec)
+				if done.Skipped != c.skipped || done.Updated != len(c.moved) || done.OldRemoved || done.RemoveCode != "object_in_use" {
+					t.Errorf("rotate = %+v, want %d updated, %d skipped and the old object in use", done, len(c.moved), c.skipped)
+				}
+				for _, s := range done.Services {
+					if s.ServiceID == c.own && (s.State != "skipped" || s.Code != "own_service" || s.Stack != "") {
+						t.Errorf("own service = %+v, want skipped with own_service", s)
+					}
+				}
+				var moved []string
+				for _, u := range f.fake.ServiceUpdates() {
+					moved = append(moved, u.ServiceID)
+				}
+				slices.Sort(moved)
+				if !slices.Equal(moved, c.moved) {
+					t.Errorf("updated services = %v, want %v", moved, c.moved)
+				}
+			})
+		}
 	}
 }

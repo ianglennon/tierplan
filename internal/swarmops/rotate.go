@@ -53,6 +53,9 @@ func (e *RotateStopError) Error() string {
 func (e *RotateStopError) Unwrap() error        { return e.Err }
 func (e *RotateStopError) Is(target error) bool { return target == ErrRotateStopped }
 
+// CodeOwnService is why a rotate leaves out the service TierPlan runs in (D-55).
+const CodeOwnService = "own_service"
+
 // RotatePreviewInput is an object to preview the rotate of. NewName is the name to use; empty means the
 // next version of the old one's name.
 type RotatePreviewInput struct {
@@ -71,6 +74,8 @@ type RotatePreviewUser struct {
 	// Stack is the stack that owns the service, empty for a standalone one; Skipped is true when it has one.
 	Stack   string
 	Skipped bool
+	// Code says why a skipped service that no stack owns was left out (CodeOwnService); empty otherwise.
+	Code string
 	// File, UID, GID and Mode are how the service mounts the object.
 	File, UID, GID string
 	Mode           uint32
