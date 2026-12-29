@@ -1,0 +1,12 @@
+{
+  "ownSelf": {
+    "aboutLink": "Open About",
+    "service": {
+      "reason": "TierPlan runs in this service. Update it in Settings > About.",
+      "alertTitle": "TierPlan runs in this service",
+      "body": "It isn't changed from here. To update TierPlan, open Settings > About. You can still read its logs and inspect it.",
+      "refused": "TierPlan runs in this service, so it isn't changed from here. Nothing was changed.",
+      "bulkNote": "TierPlan runs in this service"
+    }
+  }
+}

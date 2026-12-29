@@ -25,7 +25,7 @@ const REFUSED =
 const MARK = "TierPlan (this instance)";
 
 type ServiceItem = components["schemas"]["ServiceItem"];
-type Role = "viewer" | "operator" | "env_admin";
+type Role = "viewer" | "operator" | "admin";
 
 const svc = (extra: Partial<ServiceItem> = {}): ServiceItem => ({
   id: "id-web",
@@ -100,7 +100,7 @@ const scaled = (serviceId: string, result: "done" | "skipped", replicas: number)
 
 beforeEach(() => {
   items = [svc(), own()];
-  role = "env_admin";
+  role = "admin";
   sent = [];
   write = () => Response.json({}, { status: 404 });
   client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 1 } } });
@@ -178,7 +178,7 @@ describe("the services list: the own service is marked", () => {
 });
 
 describe("the services list: the own service is not changed from here", () => {
-  it.each(["env_admin", "operator", "viewer"] as const)(
+  it.each(["admin", "operator", "viewer"] as const)(
     "offers no write item to %s, with the one reason",
     async (as) => {
       role = as;

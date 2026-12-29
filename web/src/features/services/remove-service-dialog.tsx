@@ -89,6 +89,8 @@ export function RemoveServiceDialog({
         return t("actions.refusal.host_read_only");
       case "ingress_owned":
         return t("ingress.owned.refused");
+      case "own_service":
+        return t("ownSelf.service.refused");
       case "agent_host_policy":
         return t("services.problems.agent_host_policy");
       case "agent_policy_denied":

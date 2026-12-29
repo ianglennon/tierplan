@@ -75,6 +75,8 @@ export function refusalOf(t: Translate, err: unknown, ctx: RefusalContext): Refu
       return say(t("actions.refusal.host_read_only"));
     case "ingress_owned":
       return say(t("ingress.owned.refused"));
+    case "own_service":
+      return say(t("ownSelf.service.refused"));
     case "agent_host_policy":
       return say(t("services.problems.agent_host_policy"));
     case "force_update_failed":
