@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ianglennon/tierplan/internal/stacks"
 )
 
 // Identity is what TierPlan knows of its own container. A field it does not know is empty, and the zero Identity owns nothing.
@@ -33,6 +35,20 @@ func (i Identity) OwnsService(id string) bool { return id != "" && id == i.Servi
 // OwnsContainer says whether id is the container TierPlan runs in.
 func (i Identity) OwnsContainer(id string) bool {
 	return len(i.ContainerID) >= minContainerIDLen && strings.HasPrefix(id, i.ContainerID)
+}
+
+// StackReads are the two questions about an environment that say whether it holds what TierPlan runs in.
+type StackReads interface {
+	// ServiceStack is the swarm stack of the service serviceID of the environment's swarm, empty when the swarm has no
+	// service of that ID or the service is in no stack.
+	ServiceStack(ctx context.Context, envID, serviceID string) (string, error)
+	// ProjectContainers are the IDs of the containers of the Compose project on the environment's host.
+	ProjectContainers(ctx context.Context, envID, project string) ([]string, error)
+}
+
+// OwnsStack is not built yet.
+func (i Identity) OwnsStack(context.Context, StackReads, string, stacks.Target, string) (bool, error) {
+	return false, nil
 }
 
 // RetryAfter is how long a Source waits after a read that failed before a question reads again.

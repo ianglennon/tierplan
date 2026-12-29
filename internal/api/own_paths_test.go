@@ -137,6 +137,101 @@ var ownNarrowSites = []string{
 	"internal/selfupdate/probes.go:askServiceUpdate",
 }
 
+// The question of a stack is refuseOwnStack. Every function that starts a stack's job (launchStackDeploy) or hands a stack to
+// one of the two engine deploys says here where it is asked (D-55): a new one fails TestOwnServicePathsAreListed until it has a
+// row. launchStackDeploy asks once more itself, as the last stop for a job that did not.
+
+// ownStackStarts are the calls that start a stack operation or deploy a stack.
+var ownStackStarts = []string{"DeployStandalone", "DeploySwarm", "launchStackDeploy"}
+
+// ownStackCall is one row: the function that starts, the function that asks, which is site or one every way to site goes
+// through, and the call it asks with.
+type ownStackCall struct {
+	site, ask, question string
+	reason              string
+}
+
+var ownStackCalls = []ownStackCall{
+	{
+		site: "internal/api/stackdeploy.go:deployDraft", ask: "internal/api/stackdeploy.go:deployDraft", question: "refuseOwnStack",
+		reason: "the deploy route, git auto deploy and webhook: asked as soon as the stack is read, before anything is stored",
+	},
+	{
+		site: "internal/api/stackdeploy.go:deployStandaloneStack", ask: "internal/api/stackdeploy.go:deployDraft", question: "refuseOwnStack",
+		reason: "reached only from deployDraft, which has asked",
+	},
+	{
+		site: "internal/api/stackdeploy.go:rollbackStack", ask: "internal/api/stackdeploy.go:rollbackStack", question: "refuseOwnStack",
+		reason: "the roll back route, a restore of drift included",
+	},
+	{
+		site: "internal/api/stacklifecycle.go:lifecycleStack", ask: "internal/api/stacklifecycle.go:lifecycleStack", question: "refuseOwnStack",
+		reason: "the stop and start routes",
+	},
+	{
+		site: "internal/api/stackremove.go:removeStack", ask: "internal/api/stackremove.go:removeStack", question: "refuseOwnStack",
+		reason: "the remove route",
+	},
+	{
+		site: "internal/api/updates_stack.go:updateStackImages", ask: "internal/api/updates_stack.go:judgeStackUpdate", question: "PlanStack",
+		reason: "an image update of the stack: PlanStack refuses it as NotUpdatableOwn (53-04), before a revision is made",
+	},
+	{
+		site: "internal/api/updates_stack.go:stackUpdate.revise", ask: "internal/api/updates_stack.go:judgeStackUpdate", question: "PlanStack",
+		reason: "the deploy of an image update, by hand or in bulk: what revise deploys was planned by PlanStack (53-04)",
+	},
+	{
+		site: "internal/api/updates_stack.go:rollbackFailedUpdate", ask: "internal/updates/recover.go:Recovery.recoverStack", question: "ownStack",
+		reason: "puts back a failed update: reached from revise, whose update was planned, and from recovery, which asks (53-04)",
+	},
+}
+
+// ownStackPathsAreListed checks the table above against the walk.
+func ownStackPathsAreListed(t *testing.T, funcs map[string]*gateFunc) {
+	t.Helper()
+	const lastStop = "internal/api/stackdeploy.go:launchStackDeploy"
+	if fn, there := funcs[lastStop]; !there || !fn.calls["refuseOwnStack"] {
+		t.Errorf("%s no longer asks refuseOwnStack: a path that forgets the question is not refused any more", lastStop)
+	}
+	listed := map[string]bool{}
+	for _, row := range ownStackCalls {
+		if listed[row.site] {
+			t.Errorf("%s has two rows", row.site)
+		}
+		listed[row.site] = true
+		if row.reason == "" {
+			t.Errorf("%s has no reason", row.site)
+		}
+		switch asker, there := funcs[row.ask]; {
+		case !there:
+			t.Errorf("%s: the function that asks, %q, is not found", row.site, row.ask)
+		case !asker.calls[row.question]:
+			t.Errorf("%s: %s no longer calls %s, so nothing keeps it from TierPlan's own stack", row.site, row.ask, row.question)
+		}
+	}
+	found := map[string]bool{}
+	for site, fn := range funcs {
+		var hit []string
+		for _, name := range ownStackStarts {
+			if fn.calls[name] {
+				hit = append(hit, name)
+			}
+		}
+		if len(hit) == 0 {
+			continue
+		}
+		found[site] = true
+		if !listed[site] {
+			t.Errorf("%s calls %s and has no row in ownStackCalls of own_paths_test.go: keep it from the stack TierPlan runs in, and say how in a row", site, strings.Join(hit, ", "))
+		}
+	}
+	for site := range listed {
+		if !found[site] {
+			t.Errorf("%s has a row in ownStackCalls, but no function of that name starts a stack operation any more: remove the row", site)
+		}
+	}
+}
+
 // ownWritesOf are the service writes a function of the walk makes.
 func ownWritesOf(fn *gateFunc) []string {
 	var hit []string
@@ -153,6 +248,7 @@ func ownWritesOf(fn *gateFunc) []string {
 func TestOwnServicePathsAreListed(t *testing.T) {
 	t.Parallel()
 	funcs := walkInternal(t)
+	ownStackPathsAreListed(t, funcs)
 
 	listed := map[string]ownPath{}
 	var narrow []string
@@ -221,7 +317,7 @@ func TestOwnServiceIdentityIsHandedOver(t *testing.T) {
 		t.Fatalf("list internal/server: %v", err)
 	}
 	// The dependencies of the routes and of the updates that ask about the own service.
-	want := []string{"api.ConfigsDeps", "api.SecretsDeps", "api.ServicesDeps", "updates.Service"}
+	want := []string{"api.ConfigsDeps", "api.SecretsDeps", "api.ServicesDeps", "api.StacksDeps", "updates.Service"}
 	handed := map[string]bool{}
 	fset := token.NewFileSet()
 	for _, p := range files {

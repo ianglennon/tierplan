@@ -648,6 +648,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			Checker: &updates.Checker{Heads: f.updateHeads, Store: store, Runs: runs, Now: f.clk.now, Log: log}, Now: f.clk.now,
 			ImageTexts: &updates.ImageTextCache{Inspect: updates.InspectImageTexts(f.agg), Now: f.clk.now},
 			Ignores:    &updates.IgnoreStore{Q: f.st.Q, W: f.st.Write},
+			Self:       f.self,
 		}
 		if f.updateInspect != nil {
 			updateSvc.ImageTexts.Inspect = f.updateInspect
@@ -816,6 +817,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		stackDeps.Scan = f.scanGate
 		stackDeps.Starts = starts
 		stackDeps.ScanReview = f.scanReview
+		// As the server does: the stack routes are handed the identity, and the lists take the container and the namespace
+		// from the same read.
+		if f.self != nil {
+			id := f.self.Identity()
+			stackDeps.Self, stackDeps.SelfContainerID, stackDeps.SelfNamespace = f.self, id.ContainerID, id.StackNamespace
+		}
 		if f.stackBeforeLock != nil {
 			stackDeps.Locks = beforeLock{Locks: f.stackLocks, before: f.stackBeforeLock}
 		}

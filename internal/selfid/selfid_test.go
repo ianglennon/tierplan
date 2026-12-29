@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/selfid"
+	"github.com/ianglennon/tierplan/internal/stacks"
 )
 
 const ownContainer = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -120,4 +121,88 @@ func TestIdentityReadsAgain(t *testing.T) {
 			t.Errorf("reads = %d, want the one at start", reads)
 		}
 	})
+}
+
+// scriptedStacks answers the two questions of an environment from what the test says it holds, and counts them.
+type scriptedStacks struct {
+	// services is the stack of each swarm service, projects the containers of each Compose project, both by environment.
+	services map[string]map[string]string
+	projects map[string]map[string][]string
+	err      error
+	asked    int
+}
+
+func (s *scriptedStacks) ServiceStack(_ context.Context, envID, serviceID string) (string, error) {
+	s.asked++
+	return s.services[envID][serviceID], s.err
+}
+
+func (s *scriptedStacks) ProjectContainers(_ context.Context, envID, project string) ([]string, error) {
+	s.asked++
+	return s.projects[envID][project], s.err
+}
+
+// TestOwnStack: a swarm stack is TierPlan's when its name is the own namespace and the environment's swarm holds the own
+// service under that label; a Compose project when its name is the own project and the environment has the own container.
+// A stack of the same name elsewhere is not, and for any other name nothing is read (D-55).
+func TestOwnStack(t *testing.T) {
+	t.Parallel()
+	const other = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+	swarm := selfid.Identity{ContainerID: ownContainer, ServiceID: "svc1", ServiceName: "tp_tierplan", StackNamespace: "tp"}
+	compose := selfid.Identity{ContainerID: ownContainer[:12], ComposeProject: "tp", ComposeService: "tierplan"}
+	holds := func() *scriptedStacks {
+		return &scriptedStacks{
+			services: map[string]map[string]string{"home": {"svc1": "tp"}, "moved": {"svc1": "else"}, "twin": {"svc2": "tp"}},
+			projects: map[string]map[string][]string{"home": {"tp": {other, ownContainer}}, "twin": {"tp": {other}}},
+		}
+	}
+
+	for name, tc := range map[string]struct {
+		id     selfid.Identity
+		env    string
+		target stacks.Target
+		stack  string
+		want   bool
+		asked  int
+	}{
+		"the own swarm stack":                        {swarm, "home", stacks.TargetSwarm, "tp", true, 1},
+		"a swarm with no such service":               {swarm, "twin", stacks.TargetSwarm, "tp", false, 1},
+		"the own service in another stack":           {swarm, "moved", stacks.TargetSwarm, "tp", false, 1},
+		"another swarm stack":                        {swarm, "home", stacks.TargetSwarm, "shop", false, 0},
+		"a swarm stack that differs in case":         {swarm, "home", stacks.TargetSwarm, "TP", false, 0},
+		"a standalone stack of the swarm's name":     {swarm, "home", stacks.TargetStandalone, "tp", false, 0},
+		"the own compose project":                    {compose, "home", stacks.TargetStandalone, "tp", true, 1},
+		"a project without the own container":        {compose, "twin", stacks.TargetStandalone, "tp", false, 1},
+		"an environment with nothing of that name":   {compose, "away", stacks.TargetStandalone, "tp", false, 1},
+		"another compose project":                    {compose, "home", stacks.TargetStandalone, "shop", false, 0},
+		"a swarm stack of the project's name":        {compose, "home", stacks.TargetSwarm, "tp", false, 0},
+		"an empty identity":                          {selfid.Identity{}, "home", stacks.TargetSwarm, "tp", false, 0},
+		"an empty identity and no name":              {selfid.Identity{}, "home", stacks.TargetStandalone, "", false, 0},
+		"a namespace and no service":                 {selfid.Identity{StackNamespace: "tp"}, "home", stacks.TargetSwarm, "tp", false, 0},
+		"a project and too little of a container ID": {selfid.Identity{ContainerID: ownContainer[:11], ComposeProject: "tp"}, "home", stacks.TargetStandalone, "tp", false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			reads := holds()
+			got, err := tc.id.OwnsStack(t.Context(), reads, tc.env, tc.target, tc.stack)
+			if err != nil || got != tc.want {
+				t.Errorf("OwnsStack(%s, %s, %q) = %v, %v, want %v", tc.env, tc.target, tc.stack, got, err, tc.want)
+			}
+			if reads.asked != tc.asked {
+				t.Errorf("asked the environment %d times, want %d", reads.asked, tc.asked)
+			}
+		})
+	}
+
+	// A question that gets no answer says so: the caller must not take it for "not mine".
+	for _, tc := range []struct {
+		id     selfid.Identity
+		target stacks.Target
+	}{{swarm, stacks.TargetSwarm}, {compose, stacks.TargetStandalone}} {
+		reads := holds()
+		reads.err = errors.New("no answer")
+		if got, err := tc.id.OwnsStack(t.Context(), reads, "home", tc.target, "tp"); got || !errors.Is(err, reads.err) {
+			t.Errorf("OwnsStack(%s) of a read that fails = %v, %v, want its error", tc.target, got, err)
+		}
+	}
 }

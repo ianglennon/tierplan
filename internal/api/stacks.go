@@ -27,6 +27,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -201,6 +202,9 @@ type StacksDeps struct {
 	// SelfContainerID is the ID of the container TierPlan runs in and SelfNamespace the swarm namespace of
 	// that container; either is empty when TierPlan cannot tell. The lists flag the stack that holds them (D-49).
 	SelfContainerID, SelfNamespace string
+	// Self is what TierPlan knows of its own container. The stack or Compose project that holds it is not deployed,
+	// rolled back, started, stopped or removed (D-55). Nil means nothing is known, so nothing is refused.
+	Self *selfid.Source
 	// SelfRoute reads the facts of TierPlan's own route (the ingress deployer), which the environment's route list derives the
 	// system row's network and backend conditions from. Nil leaves them unknown.
 	SelfRoute SelfRouteReader
