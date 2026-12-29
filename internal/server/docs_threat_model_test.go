@@ -40,7 +40,7 @@ const (
 	tmOverviewSection = "API tokens and service accounts at a glance"
 
 	// tmLastRisk is the highest number the page must reach. A later phase adds its own and the test follows.
-	tmLastRisk = 131
+	tmLastRisk = 132
 )
 
 // tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45 and 48 to 53 wrote (D-33). Text under a heading
@@ -87,6 +87,7 @@ var tmPinnedHeadings = map[int]string{
 	129: "**A manager of the swarm can always change TierPlan's service with Docker (accepted; D-55).**",
 	130: "**A socket proxy that begins to refuse a list while a swarm update runs leaves it to be finished by hand (accepted).**",
 	131: "**The kept log of a failed version can hold what the server printed of a mounted secret (accepted; T-53-33).**",
+	132: "**A rotation of a secret or a config leaves TierPlan's own service on the old one (accepted; D-55).**",
 }
 
 // tmCorrected are the corrections that Phase 44 made necessary, kept under their old numbers (D-33): since
@@ -190,8 +191,8 @@ func hasItem(items []tmRisk, n int, letter string) bool {
 }
 
 // TestDocsThreatModelRisks: the numbered items of "Residual risks" are one sequence from 1 with no gap and no
-// repeat (68a after 68 the one exception), risks 92 to 131 keep the headings written here, and the last number is
-// 131 or more. Each way of breaking it is tried on a copy of the page and must be seen.
+// repeat (68a after 68 the one exception), risks 92 to 132 keep the headings written here, and the last number is
+// 132 or more. Each way of breaking it is tried on a copy of the page and must be seen.
 func TestDocsThreatModelRisks(t *testing.T) {
 	t.Parallel()
 	doc := docText(t, threatModelDoc)
@@ -715,4 +716,29 @@ func TestDocsThreatModelNamedTests(t *testing.T) {
 			t.Fatal("a test that does not exist was accepted")
 		}
 	})
+}
+
+// TestDocsThreatModelOwnRefusals: the Phase 53 section says what the general ways refuse of TierPlan's own service, stack
+// and project, which path is not one of them, and names the tests that show it (D-35, D-55).
+func TestDocsThreatModelOwnRefusals(t *testing.T) {
+	t.Parallel()
+	const p53 = "What Phase 53 adds: one-click updates for compose and swarm"
+	rows := []guidePhrase{
+		{p53, "**TierPlan's own service, stack and project.**"},
+		{p53, "No refusal has an exception for anything"},
+		{p53, "the narrow path"},
+		{tmRisksSection, "A rotation skips TierPlan's own service and says so"},
+	}
+	for _, name := range []string{
+		"TestOwnServicePathsAreListed", "TestOwnServiceIdentityIsHandedOver", "TestOwnServiceWritesRefused",
+		"TestOwnServiceReadsAllowed", "TestOwnStackRefused", "TestOwnStackReadsAllowed", "TestOwnStackAutomationRefused",
+		"TestOwnStackNotAdoptableOnAnyEnvironment", "TestRotateSkipsTheOwnService",
+	} {
+		rows = append(rows, guidePhrase{p53, "`" + name + "`"})
+	}
+	doc := docText(t, threatModelDoc)
+	for _, p := range checkGuidePhrases(doc, rows) {
+		t.Error(p)
+	}
+	guidePhrasesBite(t, doc, rows)
 }

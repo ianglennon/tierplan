@@ -334,3 +334,26 @@ func TestDocsInstallInSwarmOwnService(t *testing.T) {
 		t.Error("known bad: a guide that does not say that image updates leave the service out was accepted")
 	}
 }
+
+// ownRefusalRows are what "What not to do" has to say of TierPlan's own stack and service (D-55): what is refused, that
+// reading is not, that Docker itself refuses nothing, and what a rotation leaves to be done by hand.
+var ownRefusalRows = []guidePhrase{
+	{"What not to do", "TierPlan refuses to deploy, roll back, start, stop or remove the stack it runs in"},
+	{"What not to do", "from a page, the API, a webhook or a git repository"},
+	{"What not to do", "TierPlan refuses every change of its own service"},
+	{"What not to do", "Reading is never refused"},
+	{"What not to do", "The `docker` command on a node refuses none of this"},
+	{"What not to do", "A rotation of a secret or a config leaves TierPlan's own service out"},
+	{"What not to do", "point it at the new one by hand"},
+}
+
+// TestDocsInstallInSwarmOwnRefusals: the guide says that TierPlan refuses to deploy, start, stop or remove its own stack
+// and to change its own service, and that Docker does not.
+func TestDocsInstallInSwarmOwnRefusals(t *testing.T) {
+	t.Parallel()
+	doc := swarmGuideText(t)
+	for _, p := range checkGuidePhrases(doc, ownRefusalRows) {
+		t.Error(p)
+	}
+	guidePhrasesBite(t, doc, ownRefusalRows)
+}
