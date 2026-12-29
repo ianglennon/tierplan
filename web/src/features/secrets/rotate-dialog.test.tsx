@@ -527,6 +527,204 @@ describe("RotateDialog run", () => {
   });
 });
 
+// The service TierPlan runs in is left out too (D-55). It names no stack, so it has words of its own:
+// its owner points it at the new object, or the old one is removed in the belief that nothing uses it.
+describe("RotateDialog and TierPlan's own service", () => {
+  const OWN = "tierplan_server";
+  const words = (kind: "secret" | "config") =>
+    `TierPlan runs in this service. Point it at the new ${kind} yourself, in your own file or command, then the old one can be removed.`;
+
+  const ownUser = () => ({
+    serviceId: "svc-own",
+    service: OWN,
+    stack: "",
+    skipped: true,
+    code: "own_service" as const,
+    file: "db_password",
+    uid: "0",
+    gid: "0",
+    mode: "0444",
+  });
+  const ownResult = {
+    serviceId: "svc-own",
+    service: OWN,
+    stack: "",
+    state: "skipped" as const,
+    code: "own_service" as const,
+    image: "",
+    digest: "",
+  };
+
+  // The preview's users by name: the own service among others.
+  function usersOf(name: string, names: ("api" | "own" | "shop_web" | "worker")[]) {
+    const all = previewOf(name).users ?? [];
+    const users = names.map((n) => (n === "own" ? ownUser() : all.find((u) => u.service === n)));
+    const skipped = users.filter((u) => u?.skipped).length;
+    return { users: users as NonNullable<Preview["users"]>, skipped };
+  }
+  function preview(...names: Parameters<typeof usersOf>[1]) {
+    answerPreview = (body) => {
+      const name = body.newName || "db_password_v2";
+      return Response.json(previewOf(name, usersOf(name, names)));
+    };
+  }
+  const resultOf = (service: "api" | "shop_web") =>
+    (rotated().services ?? []).find((s) => s.service === service) as NonNullable<
+      Rotated["services"]
+    >[number];
+
+  const rowOf = async (object: string, service: string) => {
+    const table = await screen.findByRole("table", { name: `Services that use ${object}` });
+    const row = within(table)
+      .getAllByRole("row")
+      .find((r) => r.querySelector("td")?.textContent === service);
+    return row as HTMLElement;
+  };
+  const stepOf = (label: string) =>
+    within(screen.getByRole("list", { name: "Steps of the new version" }))
+      .getByText(label)
+      .closest("li") as HTMLElement;
+
+  async function run() {
+    mount();
+    await toReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Create new version" }));
+  }
+
+  it("lists it as skipped with its own words, and counts it", async () => {
+    preview("api", "shop_web", "own");
+    mount();
+    await toReview();
+    const row = await rowOf("db_password", OWN);
+    expect(within(row).getByText(words("secret"))).toBeTruthy();
+    expect(row.querySelectorAll("td")[1]?.textContent).toBe("—");
+    expect(within(row).queryByRole("button")).toBeNull();
+    const stackRow = await rowOf("db_password", "shop_web");
+    expect(within(stackRow).getByText("Skipped. Managed by stack shop.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "TierPlan leaves 2 services as they are. db_password stays until they use the new version.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/belongs? to (a )?stacks?/)).toBeNull();
+  });
+
+  it("counts it alone and says nothing of a stack", async () => {
+    preview("api", "own");
+    mount();
+    await toReview();
+    expect(
+      await screen.findByText(
+        "TierPlan leaves 1 service as it is. db_password stays until it uses the new version.",
+      ),
+    ).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/stack [a-z.]|to stacks|to a stack/);
+  });
+
+  it("says config where a config is rotated", async () => {
+    const base = fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (req: Request) =>
+        new URL(req.url).pathname === `/api/env/${ENV}/configs/cid-app/rotate/preview`
+          ? Response.json(
+              previewOf("app.conf_v2", {
+                kind: "config",
+                id: "cid-app",
+                name: "app.conf",
+                ...usersOf("app.conf_v2", ["own"]),
+              }),
+            )
+          : base(req),
+      ),
+    );
+    mount({ kind: "config" });
+    await screen.findByDisplayValue("app.conf_v2");
+    fireEvent.change(await screen.findByLabelText("Content"), { target: { value: "level=debug" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review services" }));
+    const row = await rowOf("app.conf", OWN);
+    expect(within(row).getByText(words("config"))).toBeTruthy();
+  });
+
+  it("says in the result that it was skipped, and why the old one stays", async () => {
+    preview("api", "own");
+    answerRotate = () =>
+      Response.json(rotated({ services: [resultOf("api"), ownResult], updated: 1 }));
+    await run();
+    expect(
+      await screen.findByText("Rotated db_password to db_password_v2. Updated 1 service."),
+    ).toBeTruthy();
+    const step = stepOf(`Update ${OWN}`);
+    expect(step.textContent).toContain("Skipped");
+    expect(step.textContent).toContain(words("secret"));
+    expect(
+      screen.getByText("db_password stays until TierPlan's own service uses db_password_v2."),
+    ).toBeTruthy();
+    expect(screen.queryByText(/your stacks/)).toBeNull();
+  });
+
+  it("names the stacks' services and its own where both keep the old one", async () => {
+    preview("api", "shop_web", "own");
+    answerRotate = () =>
+      Response.json(
+        rotated({
+          services: [resultOf("api"), resultOf("shop_web"), ownResult],
+          updated: 1,
+          skipped: 2,
+        }),
+      );
+    await run();
+    expect(
+      await screen.findByText(
+        "db_password stays until the services of your stacks and TierPlan's own service use db_password_v2.",
+      ),
+    ).toBeTruthy();
+    // A service of a stack reads as before: no step of its own.
+    expect(screen.queryByText("Update shop_web")).toBeNull();
+  });
+
+  it("doesn't say that nothing used the secret where only TierPlan did", async () => {
+    preview("own");
+    answerRotate = () => Response.json(rotated({ services: [ownResult], updated: 0 }));
+    await run();
+    expect(await screen.findByText("Created db_password_v2. No service was changed.")).toBeTruthy();
+    expect(screen.queryByText(/Nothing used/)).toBeNull();
+    expect(stepOf(`Update ${OWN}`).textContent).toContain(words("secret"));
+  });
+
+  // The server skips the service before it writes; a refusal of the write itself is worded all the same.
+  it("words a run that was stopped by the refusal of the own service", async () => {
+    answerRotate = () =>
+      problem(409, "own_service", [
+        { location: "created", message: "db_password_v2" },
+        { location: "failedAt", message: "worker" },
+      ]);
+    await run();
+    expect(await screen.findByText("TierPlan runs in worker, so it wasn't changed.")).toBeTruthy();
+  });
+
+  it("still says it was skipped when the run stopped part-way", async () => {
+    preview("api", "own", "worker");
+    answerRotate = () =>
+      problem(409, "service_changed", [
+        { location: "reason", message: "d" },
+        { location: "created", message: "db_password_v2" },
+        { location: "updated", message: "api" },
+        { location: "skipped", message: OWN },
+        { location: "failedAt", message: "worker" },
+      ]);
+    await run();
+    expect(
+      await screen.findByText(
+        "Updated 1 of 2 services. db_password stays until the rest use db_password_v2.",
+      ),
+    ).toBeTruthy();
+    const step = stepOf(`Update ${OWN}`);
+    expect(step.textContent).toContain("Skipped");
+    expect(step.textContent).toContain(words("secret"));
+  });
+});
+
 describe("RotateDialog closing", () => {
   it("asks its owner to close on Cancel, and keeps nothing of the value for the next time", async () => {
     mount();
