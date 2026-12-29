@@ -310,3 +310,19 @@ func TestServiceReadNoLeader(t *testing.T) {
 		})
 	}
 }
+
+// A manager refuses the list of the tasks of a service it has removed, as it refuses the service itself.
+func TestTasksOfARemovedService(t *testing.T) {
+	f := dockertest.NewFake(t, dockertest.FakeConfig{
+		SwarmState: "active", SwarmControl: true, ServiceRows: []dockertest.FakeService{{ID: "svc1", Name: "web"}},
+	})
+	c := newClient(t, f)
+	ctx := context.Background()
+	if err := c.ServiceRemove(ctx, "svc1"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{"svc1"}})
+	if !dockerx.IsNotFound(err) {
+		t.Errorf("Tasks of a removed service: %v, want not found", err)
+	}
+}

@@ -293,6 +293,8 @@ type FakeConfig struct {
 	ServiceVIPNetworks map[string][]string
 	// taskStates are the states SetTaskState gave those tasks, by service name.
 	taskStates map[string]fakeTaskState
+	// removedServices are the IDs and names of the services removed through the daemon (withoutServices).
+	removedServices map[string]bool
 	// followed is what the reads show of the services RunServiceContainers follows, by service ID.
 	followed map[string]fakeServiceView
 	// OnWrite, when set, is called with each write as Writes lists it ("METHOD path?query") the
@@ -1273,6 +1275,11 @@ func (f *Fake) serveCluster(w http.ResponseWriter, r *http.Request, p string, cf
 	case "/services":
 		writeJSON(w, http.StatusOK, filterServicesByLabel(cfg.serviceList(r.URL.Query().Get("status") == "true"), r.URL.Query().Get("filters")))
 	case "/tasks":
+		// A real manager refuses a list that names a service it has removed (measured, Engines 24 and 29).
+		if ref, gone := cfg.removedService(r.URL.Query().Get("filters")); gone {
+			writeJSON(w, http.StatusNotFound, map[string]string{"message": "service " + ref + " not found"})
+			return
+		}
 		writeJSON(w, http.StatusOK, cfg.taskList(r.URL.Query().Get("filters")))
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "page not found"})

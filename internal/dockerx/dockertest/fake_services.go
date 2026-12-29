@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -413,13 +414,31 @@ func (c FakeConfig) withoutServices(gone map[string]bool) FakeConfig {
 		return c
 	}
 	kept := make([]FakeService, 0, len(c.ServiceRows))
+	c.removedServices = map[string]bool{}
 	for _, fs := range c.ServiceRows {
 		if !gone[fs.ID] {
 			kept = append(kept, fs)
+			continue
 		}
+		c.removedServices[fs.ID], c.removedServices[fs.Name] = true, true
 	}
 	c.ServiceRows = kept
 	return c
+}
+
+// removedService is a service that the filters of a task list name and that was removed through the daemon, with no
+// service of that ID or name since.
+func (c FakeConfig) removedService(rawFilters string) (string, bool) {
+	var f map[string]map[string]bool
+	if len(c.removedServices) == 0 || json.Unmarshal([]byte(rawFilters), &f) != nil {
+		return "", false
+	}
+	for _, ref := range slices.Sorted(maps.Keys(f["service"])) {
+		if _, there := c.resolveService(ref); !there && c.removedServices[ref] {
+			return ref, true
+		}
+	}
+	return "", false
 }
 
 // serveServiceRemove answers DELETE /services/{id}, by ID or by name. A service the swarm

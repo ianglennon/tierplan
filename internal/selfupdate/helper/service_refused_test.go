@@ -159,3 +159,23 @@ func TestServiceWayBackReadGoesOnFailing(t *testing.T) {
 	broken.Store(false)
 	s.rolledBack(s.runOn(""))
 }
+
+// A service that is removed while the data is half put back leaves no server that could run: the move is finished. A
+// manager refuses the list of the tasks of a removed service, which is no task of it (A-WR-02).
+func TestServiceRemovedWithTheDataHalfPutBack(t *testing.T) {
+	s := newServiceScene(t, exits)
+	s.cut("", func(step string) bool { return strings.HasPrefix(step, "files ") })
+	if err := s.client.ServiceRemove(testsupport.Context(t), svcID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.runOn(""); err == nil {
+		t.Fatalf("the update worked\n%s", s.logs)
+	}
+
+	res := s.ended(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStateChanged)
+	rows, version := s.database()
+	if !res.DataRestored || version != 1 || len(rows) != 1 {
+		t.Errorf("result %+v, the database has schema %d and %q\n%s", res, version, rows, s.logs)
+	}
+}

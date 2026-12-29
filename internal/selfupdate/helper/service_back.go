@@ -264,6 +264,11 @@ func (r *run) scaleAway() patchOf {
 func (r *run) serviceTasks(ctx context.Context) (rows []dockerx.TaskRow, err error) {
 	err = r.once(ctx, func(ctx context.Context) (err error) {
 		rows, err = r.Engine.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{r.plan.Server.Service.ID}})
+		// A removed service has no task, and swarm refuses the list that names it (A-WR-02). The read of the service is
+		// what says that it is gone.
+		if dockerx.IsNotFound(err) {
+			rows, err = nil, nil
+		}
 		return err
 	})
 	if err != nil {
