@@ -124,6 +124,9 @@ function refuse(t: Translate, e: ServiceActionError, ctx: EditRefusalContext): E
           ? t("specEditor.refusal.create_failed", { message: e.detail })
           : t("services.refusal.generic"),
       );
+    case "own_service":
+      // Before the stack's: the server answers this for TierPlan's service in a stack too (D-55).
+      return say(t("ownSelf.service.refused"));
     case "stack_owned":
     case "name_immutable":
     case "mode_immutable":

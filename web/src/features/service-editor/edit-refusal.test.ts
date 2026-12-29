@@ -90,8 +90,7 @@ describe("editRefusalOf the own service", () => {
       ctx,
     );
     expect(r).toMatchObject({
-      message:
-        "TierPlan runs in this service, so it isn't changed from here. Nothing was changed.",
+      message: "TierPlan runs in this service, so it isn't changed from here. Nothing was changed.",
       reload: false,
       made: 0,
       denied: false,

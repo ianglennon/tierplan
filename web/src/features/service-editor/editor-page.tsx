@@ -47,6 +47,7 @@ import { defaultServiceSpec } from "@/features/service-editor/create-defaults";
 import { editRefusalOf } from "@/features/service-editor/edit-refusal";
 import { EditorFooter } from "@/features/service-editor/editor-footer";
 import { IngressOwnedState } from "@/features/service-editor/ingress-owned-state";
+import { OwnServiceState } from "@/features/service-editor/own-service-state";
 import { ReviewStep } from "@/features/service-editor/review-step";
 import { ServiceForm } from "@/features/service-editor/service-form";
 import { getPath } from "@/features/service-editor/spec-patch";
@@ -57,6 +58,7 @@ import {
   objectsForApply,
   type StagedKind,
 } from "@/features/service-editor/staged";
+import { ownNeeds } from "@/features/services/own-service";
 import { SpecEditor } from "@/features/spec-editor/spec-editor";
 import type { SpecValue } from "@/features/spec-editor/spec-format";
 import { useDocumentTitle } from "@/hooks/use-me";
@@ -576,14 +578,16 @@ export function ServiceEditorPage({
     );
   }
 
-  // TierPlan's ingress proxy is TierPlan's own: no form, whatever stack label it carries (D-29).
-  if (data.ingress) {
+  // The service TierPlan runs in and TierPlan's ingress proxy take no change from here: no form,
+  // whatever stack label they carry (D-55, D-29).
+  if (ownNeeds(t, data)) {
+    const State = data.own ? OwnServiceState : IngressOwnedState;
     return (
       <div className="flex flex-col gap-6">
         <header>
           <Breadcrumb envId={envId} serviceId={serviceId} name={data.name} />
         </header>
-        <IngressOwnedState envId={envId} serviceId={serviceId} />
+        <State envId={envId} serviceId={serviceId} />
       </div>
     );
   }
