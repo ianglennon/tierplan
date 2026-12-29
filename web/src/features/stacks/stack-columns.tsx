@@ -363,7 +363,7 @@ export function stackColumns(
             {s.own ? <SelfContainerBadge kind="server" /> : null}
             <DriftBadge drift={s.drift} />
             <BehindBadge git={s.git} />
-            <SyncErrorBadge git={s.git} />
+            <SyncErrorBadge git={s.git} stack={s} />
           </span>
         ),
     },

@@ -149,7 +149,7 @@ export function GitStrip({ stack }: GitStripProps) {
         >
           {/* The one region a screen reader announces: "Checking…" and then the answer. */}
           <div role="status">
-            <SyncStatus git={git} checking={checking} />
+            <SyncStatus git={git} checking={checking} stack={stack} />
           </div>
         </Item>
         <Item label={t("stackGit.strip.checked")}>

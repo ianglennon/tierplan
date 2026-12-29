@@ -25,6 +25,7 @@ import { historyRepoOf, RevisionCommit } from "@/features/stack-history/revision
 import { RevisionLink } from "@/features/stack-history/revision-kind-cell";
 import { failureReason } from "@/features/stack-history/revision-result-cell";
 import { RevisionTabs } from "@/features/stack-history/revision-tabs";
+import { ownStackNeeds } from "@/features/stacks/own-stack";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
@@ -86,7 +87,7 @@ export function RevisionGone({
 // and who made it and when, then what stands out about it: it failed, it is still deploying, or it is the
 // deployed one. The header holds the Roll back action of a revision that finished well and is not the one that
 // runs: it opens the review, which is where the roll back is confirmed (D-02). The tabs below show what the
-// revision was.
+// revision was. On the stack TierPlan runs in, the roll back is off for everyone, with why (D-55).
 export function RevisionDetail({
   envId,
   stackId,
@@ -97,6 +98,8 @@ export function RevisionDetail({
 }: RevisionDetailProps) {
   const t = useT();
   const needs = useNeeds("stacks.deploy", envId);
+  const own = ownStackNeeds(t, stack);
+  const rollable = own ?? needs;
   // The same read the tabs make (one request, shared by the query key): when the server says retention
   // deleted this revision since the list was read, the whole card says so.
   const revision = useQuery(revisionQuery(envId, stackId, item.seq));
@@ -140,7 +143,7 @@ export function RevisionDetail({
           </div>
           {canRollBack ? (
             <div className="flex flex-col items-start gap-1 md:items-end">
-              {needs.allowed ? (
+              {rollable.allowed ? (
                 <Button asChild className="max-md:h-11">
                   <Link
                     to="/env/$envId/stacks/$stackId/review"
@@ -152,17 +155,17 @@ export function RevisionDetail({
                   </Link>
                 </Button>
               ) : (
-                <NeedsTooltip reason={needs.reason}>
+                <NeedsTooltip reason={rollable.reason}>
                   <Button type="button" className="max-md:h-11">
                     <Undo2 aria-hidden="true" />
                     {t("stackRollback.action", { seq: item.seq })}
                   </Button>
                 </NeedsTooltip>
               )}
-              {needs.allowed && stack?.draftSavedAt ? (
+              {rollable.allowed && stack?.draftSavedAt ? (
                 <p className="text-xs text-muted-foreground">{t("stackRollback.draftNote")}</p>
               ) : null}
-              {stack?.git?.autoDeploy ? (
+              {!own && stack?.git?.autoDeploy ? (
                 <p className="text-xs text-muted-foreground">
                   {t("stackHistory.detail.rollbackPauses")}
                 </p>

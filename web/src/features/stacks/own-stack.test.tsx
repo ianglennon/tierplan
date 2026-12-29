@@ -467,8 +467,10 @@ describe("the history and drift of TierPlan's own stack", () => {
       role = who;
       mount(<HistoryPage envId={ENV} stackId="s1" rev={1} />);
 
-      const button = await screen.findByRole("button", { name: "Roll back to revision #1" });
-      await waitFor(() => expectOff(button));
+      // Asked for again each time: the control is drawn anew once the stack's page says whose it is.
+      const name = "Roll back to revision #1";
+      await screen.findByRole("button", { name });
+      await waitFor(() => expectOff(screen.getByRole("button", { name })));
       await openMenu("Actions for revision #1");
       expectOff(await screen.findByRole("menuitem", { name: "Roll back to revision #1…" }));
       expect(screen.queryByRole("link", { name: /Roll back to revision/ })).toBeNull();
@@ -477,14 +479,14 @@ describe("the history and drift of TierPlan's own stack", () => {
 
   it("keeps Redeploy to restore off", async () => {
     mount(<RestoreAction envId={ENV} stackId="s1" drifted variant="default" />);
-    const button = await screen.findByRole("button", { name: "Redeploy to restore" });
-    await waitFor(() => expectOff(button));
+    const name = "Redeploy to restore";
+    await waitFor(() => expectOff(screen.getByRole("button", { name })));
   });
 
   it("keeps the roll back after a failed deploy off", async () => {
     mount(<RollbackAction envId={ENV} stackId="s1" retry={false} revision={1} />);
-    const button = await screen.findByRole("button", { name: "Roll back to previous version" });
-    await waitFor(() => expectOff(button));
+    const name = "Roll back to previous version";
+    await waitFor(() => expectOff(screen.getByRole("button", { name })));
     expect(posts).toEqual([]);
   });
 

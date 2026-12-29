@@ -5,6 +5,7 @@ import { Link } from "@tanstack/react-router";
 import { Ellipsis } from "lucide-react";
 
 import type { StackRevision } from "@/api/stack-history";
+import { NeedsTooltip } from "@/components/needs-tooltip";
 import { RelativeTime } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,8 @@ interface RevisionTableProps {
   fresh: ReadonlySet<number>;
   // The repository a git stack follows. Its presence adds the Commit column; so does any revision that has a commit.
   repo?: HistoryRepo;
+  // Why no revision of this stack is rolled back to from here, whatever the caller's role.
+  blocked?: string;
 }
 
 // The body shows 8 rows of 36px and scrolls inside, with the header row above them (UI-SPEC "Spacing
@@ -51,20 +54,24 @@ const BODY_MAX = "max-h-[324px]";
 
 // RowActions is the row's menu: Open revision, and for an Operator Roll back to revision #n… on a revision that
 // finished well and is not the deployed one. A failed or in-progress revision cannot be rolled back to (D-06) and
-// the deployed one has nothing to roll back (D-51), so they offer Open revision only.
+// the deployed one has nothing to roll back (D-51), so they offer Open revision only. A stack that takes no roll
+// back from here (blocked) shows the item off, with why.
 function RowActions({
   envId,
   stackId,
   item,
+  blocked,
 }: {
   envId: string;
   stackId: string;
   item: StackRevision;
+  blocked?: string;
 }) {
   const t = useT();
   const needs = useNeeds("stacks.deploy", envId);
   const seq = item.seq;
-  const canRollBack = needs.allowed && item.outcome === "good" && !item.deployed;
+  const canRollBack =
+    Boolean(blocked || needs.allowed) && item.outcome === "good" && !item.deployed;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -89,7 +96,13 @@ function RowActions({
             {t("stackHistory.table.open", { seq })}
           </Link>
         </DropdownMenuItem>
-        {canRollBack ? (
+        {canRollBack && blocked ? (
+          <NeedsTooltip reason={blocked}>
+            <DropdownMenuItem className="max-md:min-h-11">
+              {t("stackRollback.rowAction", { seq })}
+            </DropdownMenuItem>
+          </NeedsTooltip>
+        ) : canRollBack ? (
           <DropdownMenuItem asChild className="max-md:min-h-11">
             <Link
               to="/env/$envId/stacks/$stackId/review"
@@ -154,6 +167,7 @@ export function RevisionTable({
   selected,
   fresh,
   repo,
+  blocked,
 }: RevisionTableProps) {
   const t = useT();
   const commits = repo !== undefined || items.some((i) => !!i.commit);
@@ -217,7 +231,7 @@ export function RevisionTable({
                 <ImageChangeSummary item={item} />
               </TableCell>
               <TableCell className="text-end">
-                <RowActions envId={envId} stackId={stackId} item={item} />
+                <RowActions envId={envId} stackId={stackId} item={item} blocked={blocked} />
               </TableCell>
             </TableRow>
           ))}

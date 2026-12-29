@@ -40,6 +40,7 @@ import { ReviewSummary } from "@/features/stack-review/review-summary";
 import { ServiceDiffList } from "@/features/stack-review/service-diff-list";
 import { WarningsList } from "@/features/stack-review/warnings-list";
 import { YamlDiff } from "@/features/stack-review/yaml-diff";
+import { type OwnStackFacts, ownStackNeeds, ownStackWords } from "@/features/stacks/own-stack";
 import { pullReason } from "@/features/stacks/stack-actions";
 import { thresholdText } from "@/features/vulns/vuln-badge";
 import { type OverrideKey, VulnOverrideDialog } from "@/features/vulns/vuln-override-dialog";
@@ -66,8 +67,15 @@ interface ReviewPageProps {
 // deployRefusal words a deploy the server refused. The server decides every refusal; this only
 // says what it means in the page's words (T-06-60). A draft or digests that moved since the
 // review are the same advice: look again.
-function deployRefusal(t: Translate, err: DeployRequestError, envName: string): string {
+function deployRefusal(
+  t: Translate,
+  err: DeployRequestError,
+  envName: string,
+  stack: OwnStackFacts | undefined,
+): string {
   switch (err.type) {
+    case "own_stack":
+      return t("ownSelf.stack.refused", ownStackWords(stack));
     case "operation_locked":
       return t("stackConverge.lock.refused", { env: envName });
     case "draft_changed":
@@ -97,7 +105,12 @@ function deployRefusal(t: Translate, err: DeployRequestError, envName: string): 
 
 // rollbackRefusal words a roll back the server refused: the answers only a roll back gives, then the ones it
 // shares with a deploy.
-function rollbackRefusal(t: Translate, err: DeployRequestError, envName: string): string {
+function rollbackRefusal(
+  t: Translate,
+  err: DeployRequestError,
+  envName: string,
+  stack: OwnStackFacts | undefined,
+): string {
   switch (err.type) {
     case "deployed_changed":
       return t("stackRollback.review.errors.deployedChanged");
@@ -114,7 +127,7 @@ function rollbackRefusal(t: Translate, err: DeployRequestError, envName: string)
       return t("stackRollback.review.errors.invalid");
   }
   if (err.status === 0) return t("stackRollback.review.errors.lost");
-  const shared = deployRefusal(t, err, envName);
+  const shared = deployRefusal(t, err, envName, stack);
   return shared === t("stackReview.deployErrors.generic")
     ? t("stackRollback.review.errors.generic")
     : shared;
@@ -122,7 +135,12 @@ function rollbackRefusal(t: Translate, err: DeployRequestError, envName: string)
 
 // restoreRefusal words a restore the server refused: the answers only a restore gives, then the ones it shares with
 // a deploy.
-function restoreRefusal(t: Translate, err: DeployRequestError, envName: string): string {
+function restoreRefusal(
+  t: Translate,
+  err: DeployRequestError,
+  envName: string,
+  stack: OwnStackFacts | undefined,
+): string {
   switch (err.type) {
     case "deployed_changed":
       return t("stackRestore.review.errors.deployedChanged");
@@ -137,7 +155,7 @@ function restoreRefusal(t: Translate, err: DeployRequestError, envName: string):
       return t("stackRestore.review.errors.invalid");
   }
   if (err.status === 0) return t("stackRestore.review.errors.lost");
-  const shared = deployRefusal(t, err, envName);
+  const shared = deployRefusal(t, err, envName, stack);
   return shared === t("stackReview.deployErrors.generic")
     ? t("stackRestore.review.errors.generic")
     : shared;
@@ -359,7 +377,7 @@ export function ReviewPage({
       {
         onSuccess: (answer) => onDeployed(answer.jobId),
         onError: (err) => {
-          setDeployError(rollbackRefusal(t, err, envName));
+          setDeployError(rollbackRefusal(t, err, envName, stack.data));
           setRefusalReason(refusalDetail(err));
           setStale(err.type === "deployed_changed");
         },
@@ -379,7 +397,7 @@ export function ReviewPage({
       {
         onSuccess: (answer) => onDeployed(answer.jobId),
         onError: (err) => {
-          setDeployError(restoreRefusal(t, err, envName));
+          setDeployError(restoreRefusal(t, err, envName, stack.data));
           setRefusalReason(refusalDetail(err));
           setStale(err.type === "deployed_changed");
         },
@@ -420,7 +438,7 @@ export function ReviewPage({
     deploy$.mutate(body, {
       onSuccess: (answer) => onDeployed(answer.jobId),
       onError: (err) => {
-        setDeployError(deployRefusal(t, err, envName));
+        setDeployError(deployRefusal(t, err, envName, stack.data));
         setRefusalReason(refusalDetail(err));
       },
     });
@@ -429,7 +447,12 @@ export function ReviewPage({
   // The lock shows in the stack's own answer and in the review's problems; either holds Deploy back.
   const locked =
     Boolean(stack.data?.lock) || (data?.problems ?? []).some((p) => p.code === OPERATION_LOCKED);
-  const reason = data ? deployReason(t, data, acknowledged, locked, envName, restore) : undefined;
+  // The stack TierPlan runs in is compared like any other and never deployed from here (D-55): that stands before
+  // every other reason, since nothing on this page can lift it.
+  const own = ownStackNeeds(t, stack.data);
+  const reason =
+    own?.reason ??
+    (data ? deployReason(t, data, acknowledged, locked, envName, restore) : undefined);
   const blocked = !data || reason !== undefined;
   const starting = restore
     ? restore$.isPending || restore$.isSuccess
@@ -452,9 +475,10 @@ export function ReviewPage({
     mayOverride &&
     overrideKeys.length > 0 &&
     !blocked;
-  // How the summary Alert ends: what this person can do about it.
-  const overrideSentence =
-    gate?.overrideAllowed !== true
+  // How the summary Alert ends: what this person can do about it. On the own stack nobody can deploy anyway.
+  const overrideSentence = own
+    ? ""
+    : gate?.overrideAllowed !== true
       ? t("vulnsGate.review.overridesOff", { environment: envName })
       : !mayOverride
         ? t("vulnsGate.review.askPermission", { permission: t("grants.extra.vulnsOverride.label") })

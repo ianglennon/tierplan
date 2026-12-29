@@ -14,6 +14,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { AutoDeployConfirmDialog } from "@/features/stack-git/auto-deploy-confirm-dialog";
 import { shortSha } from "@/features/stack-git/sha-link";
+import { ownStackNeeds } from "@/features/stacks/own-stack";
 import { usePullAndReview } from "@/features/stacks/stack-actions";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -38,11 +39,14 @@ export function AutoDeployPausedAlert({ stack }: AutoDeployPausedAlertProps) {
 // RolledBackAlert is the alert of a pause after a roll back. The stack waits for review: the repository head is
 // pending, "Review update" pulls it and opens the review, and "Turn on auto-deploy…" opens the same confirm as the
 // switch on the Git tab, so a person decides to let the repository deploy again. The buttons need the permission to
-// deploy; a user whose permissions are not known yet sees none.
+// deploy; a user whose permissions are not known yet sees none. On the stack TierPlan runs in, turning auto-deploy on
+// is off for everyone, with why (D-55).
 function RolledBackAlert({ stack }: AutoDeployPausedAlertProps) {
   const t = useT();
   const git = stack.git;
   const needs = useNeeds("stacks.deploy", stack.envId);
+  const own = ownStackNeeds(t, stack);
+  const turnOn = own ?? needs;
   const review = usePullAndReview(stack);
   const environments = useQuery(environmentsQuery);
   const [confirming, setConfirming] = useState(false);
@@ -52,7 +56,7 @@ function RolledBackAlert({ stack }: AutoDeployPausedAlertProps) {
   const behind = git.status === "behind" && git.headSha !== "";
   const environment =
     environments.data?.items?.find((e) => e.id === stack.envId)?.name ?? stack.envId;
-  const known = needs.allowed || needs.reason;
+  const known = turnOn.allowed || turnOn.reason;
   return (
     <>
       <Alert role="status" aria-live="polite" data-slot="auto-deploy-rollback-alert">
@@ -86,13 +90,13 @@ function RolledBackAlert({ stack }: AutoDeployPausedAlertProps) {
                   </Button>
                 </NeedsTooltip>
               ) : null}
-              <NeedsTooltip reason={needs.allowed ? undefined : needs.reason}>
+              <NeedsTooltip reason={turnOn.allowed ? undefined : turnOn.reason}>
                 <Button
                   type="button"
                   variant="outline"
                   className="max-md:h-11"
-                  aria-disabled={!needs.allowed}
-                  onClick={needs.allowed ? () => setConfirming(true) : undefined}
+                  aria-disabled={!turnOn.allowed}
+                  onClick={turnOn.allowed ? () => setConfirming(true) : undefined}
                 >
                   {t("stackGit.autoDeploy.rollbackAlert.turnOn")}
                 </Button>
