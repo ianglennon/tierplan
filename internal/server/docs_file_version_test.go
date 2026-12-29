@@ -85,6 +85,9 @@ func checkFileVersionGuide(doc string, about []string) []string {
 		"About writes no commands where a new container or task would not have the data",
 		"Don't apply the file",
 		"with compose only, an anonymous volume",
+		// The commands name a stack and a service that a reader's own may not be called.
+		"your stack's name in place of `tierplan` (`docker stack ls` lists them)",
+		"your service's name in place of `tierplan`",
 	))
 
 	// A file is applied with compose or with a stack deploy, and never by changing the service: that would leave the

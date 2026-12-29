@@ -686,8 +686,8 @@ With no such line, with a `tmpfs` line, or on a swarm with an anonymous volume, 
 have the data. Don't apply the file: [back the data up and restore it](#when-you-must-not-replace-the-container)
 into an install with a named volume, and correct the file of that install.
 
-Then apply the file. With compose, in the folder of your compose file and with the same `-p`, `-f` and
-`--env-file` options as always:
+Then apply the file. With compose, in the folder of your compose file, with the same `-p`, `-f` and
+`--env-file` options as always and with your service's name in place of `tierplan` if it has another:
 
 ```sh
 docker compose pull tierplan
@@ -696,7 +696,9 @@ docker compose up -d --no-deps tierplan
 
 This restarts TierPlan once, with either line.
 
-For a stack, on a manager, with the path of your stack file in place of `STACK_FILE`:
+For a stack, on a manager, with the path of your stack file in place of `STACK_FILE` and your stack's
+name in place of `tierplan` (`docker stack ls` lists them). Under another name the command can make a
+second stack with a second TierPlan.
 
 ```sh
 docker stack deploy -c STACK_FILE tierplan
