@@ -496,11 +496,18 @@ func (r *run) leftToUser(ctx context.Context, res selfupdatewire.Result, reason 
 // while there is none.
 func (r *run) oldTask(image string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
+		// The old server runs by now; only the judgement of it waits for a record that cannot be read.
+		if err := r.needRecord(ctx); err != nil {
+			return "", err
+		}
 		rows, err := r.serviceTasks(ctx)
 		if err != nil {
 			return "", err
 		}
-		for _, t := range r.madeByUpdate(rows) {
+		if rows, err = r.madeByUpdate(ctx, rows); err != nil {
+			return "", err
+		}
+		for _, t := range rows {
 			if t.NodeID == r.plan.Server.Service.NodeID && t.Image == image && t.DesiredState == "running" && t.ContainerID != "" {
 				return t.ContainerID, nil
 			}

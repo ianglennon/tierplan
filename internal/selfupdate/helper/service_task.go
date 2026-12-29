@@ -50,6 +50,10 @@ type tasksBefore struct {
 // errUnrecorded is that the tasks of the service could not be written down, without which nothing is switched.
 var errUnrecorded = errors.New("cannot write down the tasks the service has before the update")
 
+// errRecordUnread is that what was written down is there and cannot be read. It is never taken for nothing written down
+// (A2-IN-01).
+var errRecordUnread = errors.New("cannot read which tasks the service had before the update")
+
 // serviceNow is a service as one read of the engine shows it.
 type serviceNow struct {
 	version uint64
@@ -116,11 +120,41 @@ func (r *run) once(ctx context.Context, read func(context.Context) error) error 
 }
 
 // recorded is what was written down before the helper's first write of the service in this update, and nil when nothing
-// is.
-func (r *run) recorded() *tasksBefore {
-	if r.before != nil {
-		return r.before
+// is. It is read once in a run. One that is there and cannot be read is tried changeTries times in all, after a pause
+// that grows, and is then errRecordUnread; the other error is the end of ctx.
+func (r *run) recorded(ctx context.Context) (*tasksBefore, error) {
+	for tries, pause := 1, r.Timing.Poll; !r.beforeRead; tries, pause = tries+1, 2*pause {
+		kept, err := r.readRecord()
+		switch {
+		case err == nil:
+			r.before, r.beforeRead = kept, true
+			continue
+		case tries >= changeTries:
+			return nil, fmt.Errorf("%w: %w", errRecordUnread, err)
+		}
+		r.Log.Warn("cannot read which tasks the service had before the update; trying again", "error", err)
+		if r.sinceBeat() >= r.Timing.BeatEvery {
+			r.sign()
+		}
+		if err := r.sleep(ctx, pause); err != nil {
+			return nil, err
+		}
 	}
+	return r.before, nil
+}
+
+// needRecord is recorded for a part of the run that cannot go on without knowing: errTryLater, so that the run ends
+// with no result and the helper that is started again reads again.
+func (r *run) needRecord(ctx context.Context) error {
+	_, err := r.recorded(ctx)
+	if errors.Is(err, errRecordUnread) {
+		return fmt.Errorf("%w: %w", errTryLater, err)
+	}
+	return err
+}
+
+// readRecord is one read of the record, nil when there is none of this update.
+func (r *run) readRecord() (*tasksBefore, error) {
 	raw, there, err := r.Folder.ReadOwn(tasksBeforeFile, maxTasksBefore)
 	var kept tasksBefore
 	if err == nil && there {
@@ -128,17 +162,19 @@ func (r *run) recorded() *tasksBefore {
 	}
 	switch {
 	case err != nil:
-		r.Log.Warn("cannot read which tasks the service had before the update", "error", err)
-		return nil
+		return nil, err
 	case !there || kept.UpdateID != r.plan.UpdateID:
-		return nil
+		return nil, nil
 	}
-	kept.ids = make(map[string]bool, len(kept.Tasks))
-	for _, id := range kept.Tasks {
-		kept.ids[id] = true
+	kept.index()
+	return &kept, nil
+}
+
+func (k *tasksBefore) index() {
+	k.ids = make(map[string]bool, len(k.Tasks))
+	for _, id := range k.Tasks {
+		k.ids[id] = true
 	}
-	r.before = &kept
-	return r.before
 }
 
 // recordTasks writes down the tasks the service has, at version, right before the helper's first write of it, so that a
@@ -146,7 +182,10 @@ func (r *run) recorded() *tasksBefore {
 // image for the server the way back starts. It is written once for an update: a helper that is taken up again keeps
 // what is there, since its own write may have made tasks since. No clock is compared: a task is told by its ID.
 func (r *run) recordTasks(ctx context.Context, version uint64) error {
-	if r.recorded() != nil {
+	switch kept, err := r.recorded(ctx); {
+	case err != nil:
+		return fmt.Errorf("%w: %w", errUnrecorded, err)
+	case kept != nil:
 		return nil
 	}
 	var rows []dockerx.TaskRow
@@ -157,7 +196,7 @@ func (r *run) recordTasks(ctx context.Context, version uint64) error {
 	if err != nil {
 		return fmt.Errorf("%w: read the tasks of the service: %w", errUnrecorded, err)
 	}
-	kept := tasksBefore{UpdateID: r.plan.UpdateID, Version: version, Tasks: make([]string, 0, len(rows))}
+	kept := &tasksBefore{UpdateID: r.plan.UpdateID, Version: version, Tasks: make([]string, 0, len(rows))}
 	for _, t := range rows {
 		kept.Tasks = append(kept.Tasks, t.ID)
 	}
@@ -175,26 +214,29 @@ func (r *run) recordTasks(ctx context.Context, version uint64) error {
 	if err := r.Folder.WriteOwn(tasksBeforeFile, raw); err != nil {
 		return fmt.Errorf("%w: %w", errUnrecorded, err)
 	}
+	kept.index()
+	r.before = kept
 	r.point("tasks recorded")
 	return nil
 }
 
 // takenBack says that the service, as it was read now and as it was before the update, has had the new image written and
 // taken from it again. Without a record the helper has written nothing: a write follows the record. A service at the
-// version of the record has had no write since, so what swarm keeps of the spec before is from an earlier deploy.
+// version of the record has had no write since, so what swarm keeps of the spec before is from an earlier deploy. The
+// record has been read before the switch is thought of (updateService).
 func (r *run) takenBack(now serviceNow) bool {
-	kept := r.recorded()
+	kept := r.before
 	return kept != nil && now.version != kept.Version && now.previous == r.plan.To.Image
 }
 
 // madeByUpdate are the rows of tasks that were not there before the update's first write. Where nothing is written down,
-// which only a lost file does, all of them are.
-func (r *run) madeByUpdate(rows []dockerx.TaskRow) []dockerx.TaskRow {
-	kept := r.recorded()
-	if kept == nil {
-		return rows
+// which only a lost file does, all of them are. A record that cannot be read is an error, never "all of them".
+func (r *run) madeByUpdate(ctx context.Context, rows []dockerx.TaskRow) ([]dockerx.TaskRow, error) {
+	kept, err := r.recorded(ctx)
+	if err != nil || kept == nil {
+		return rows, err
 	}
-	return slices.DeleteFunc(rows, func(t dockerx.TaskRow) bool { return kept.ids[t.ID] })
+	return slices.DeleteFunc(rows, func(t dockerx.TaskRow) bool { return kept.ids[t.ID] }), nil
 }
 
 // tasks are the service's tasks of this update, the newest first: those of the new image that swarm made since the
@@ -204,7 +246,9 @@ func (r *run) tasks(ctx context.Context) ([]dockerx.TaskRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows = r.madeByUpdate(rows)
+	if rows, err = r.madeByUpdate(ctx, rows); err != nil {
+		return nil, err
+	}
 	if i := slices.IndexFunc(rows, func(t dockerx.TaskRow) bool { return t.Image != r.plan.To.Image }); i >= 0 {
 		rows = rows[:i]
 	}

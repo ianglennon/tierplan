@@ -173,6 +173,17 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 		if err := r.step(ctx, selfupdatewire.StepStarted); err != nil {
 			return err
 		}
+		// What is written down says whether the switch may be made, so it is read first (A2-IN-01).
+		switch _, err := r.recorded(ctx); {
+		case err == nil:
+		case passes(ctx, err):
+			return err
+		case resumed:
+			// The write may have been made and taken back since: nothing is guessed.
+			return fmt.Errorf("%w: %w", errTryLater, err)
+		default:
+			return r.fail(ctx, selfupdatewire.StepStarted, selfupdatewire.ReasonCreateFailed, nil, true, err)
+		}
 		// A service that is as it was and had the new image right before that has had the switch taken back again, by a
 		// deploy of the old file or a rollback by hand: it is not made a second time.
 		switched := r.onlyAt(atAsItWas, func(spec json.RawMessage) (json.RawMessage, error) {
@@ -233,6 +244,11 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 // watchTask finds the new server's task and watches its container, with a Verdict when it is not good. A watch that was
 // taken up again too often is one of a server that has restarted (D-29). The error is one that passes, or errForeign.
 func (r *run) watchTask(ctx context.Context) (*Verdict, error) {
+	// The tasks of this update are told from older ones by what is written down: without it nothing is judged. It is
+	// read before the watch is counted, so that waiting for it is not taken for restarts of the new server.
+	if err := r.needRecord(ctx); err != nil {
+		return nil, err
+	}
 	if r.again {
 		if v := r.countResume(); v != nil {
 			return v, nil
