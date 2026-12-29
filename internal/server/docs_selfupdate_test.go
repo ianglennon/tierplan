@@ -918,3 +918,59 @@ func TestDocsThreatModelOwnContainer(t *testing.T) {
 		t.Error("known bad: a page that does not name the volume's folder was accepted")
 	}
 }
+
+// checkSaysEveryShapeUpdates reports a README that does not give the one-click update to each of the four installs that
+// have it, or still gives it to docker run alone (D-41).
+func checkSaysEveryShapeUpdates(readme string) []string {
+	section := docWords(guideSection(readme, "Data and backups"))
+	var bad []string
+	for _, want := range []string{
+		"update itself with one click", "`docker run`", "Docker Compose project", "swarm stack or service on a manager",
+		"A TierPlan on a swarm worker",
+	} {
+		if !strings.Contains(section, want) {
+			bad = append(bad, "the README does not say "+want)
+		}
+	}
+	if strings.Contains(section, "Compose and swarm installs, and every install before 0.5.0") {
+		bad = append(bad, "the README still says that compose and swarm installs are upgraded by hand")
+	}
+	return bad
+}
+
+// checkAsksForBothTrials reports a release checklist that does not ask for one update by the button on a container and
+// one on a swarm, with the warning about the stack file after it.
+func checkAsksForBothTrials(checklist string) []string {
+	words := docWords(checklist)
+	var bad []string
+	for _, want := range []string{
+		"one update by the button on `docker run` and one on a one-node swarm",
+		"(install-in-swarm.md#the-stack-file)",
+		"the stack file names an older version",
+		"Swarm shows no update status",
+	} {
+		if !strings.Contains(words, want) {
+			bad = append(bad, "the release checklist does not say "+want)
+		}
+	}
+	return bad
+}
+
+// TestDocsOneClickForEveryShape: the README and the release checklist speak of the button for more than docker run.
+func TestDocsOneClickForEveryShape(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, checklist := string(raw), docText(t, "release-checklist.md")
+	for _, p := range append(checkSaysEveryShapeUpdates(readme), checkAsksForBothTrials(checklist)...) {
+		t.Error(p)
+	}
+	if len(checkSaysEveryShapeUpdates(strings.ReplaceAll(readme, "swarm stack or service", "stack"))) == 0 {
+		t.Error("known bad: a README without the swarm installs was accepted")
+	}
+	if len(checkAsksForBothTrials(strings.ReplaceAll(checklist, "one on a one-node swarm", "no other"))) == 0 {
+		t.Error("known bad: a checklist with one trial was accepted")
+	}
+}

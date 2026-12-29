@@ -261,3 +261,76 @@ func TestDocsInstallInSwarmSectionsAndLinks(t *testing.T) {
 		t.Error("docs/agent.md does not link install-in-swarm.md")
 	}
 }
+
+// checkOwnService reports what the guide does not say of TierPlan's own service, and what it still denies: TierPlan
+// updates that service by the button in Settings > About and in no other way, and a few things done by hand beside the
+// button lose the way back or start an older version (Phase 53, D-35, D-41, D-55).
+func checkOwnService(doc string) []string {
+	rows := []guidePhrase{
+		{"Before you start", "You deploy the stack by hand"},
+		{"Before you start", "it updates only its own service"},
+		{"Before you start", "**Settings > About**"},
+		{"Before you start", "(upgrade.md#one-click-updates-and-readiness)"},
+		{"Deploy", "On a manager you can also use the button"},
+		{"What each node role gives", "On a manager the button in **Settings > About** updates TierPlan"},
+		{"What each node role gives", "On a worker it does not"},
+		{"What not to do", "**Settings > About**"},
+		{"What not to do", "leave this service out by themselves"},
+		{"What not to do", "while an update runs"},
+		{"What not to do", "(upgrade.md#while-the-update-runs)"},
+		{"What not to do", "correct the image line before the next deploy"},
+		{"What not to do", "(upgrade.md#when-your-file-names-an-older-version)"},
+		{"What not to do", "`docker service rollback`"},
+		{"What not to do", "(upgrade.md#what-it-does-not-do)"},
+		{"What not to do", "`update_config.order: start-first`"},
+		{"What not to do", "(upgrade.md#the-health-check-and-your-file)"},
+		{"What not to do", "network volume"},
+		{"What not to do", "(upgrade.md#what-a-one-click-update-needs)"},
+	}
+	// The sections are wrapped by hand or not: a phrase counts however its lines break.
+	words := doc
+	for _, h := range []string{"Before you start", "Deploy", "What each node role gives", "What not to do"} {
+		if sec := guideSection(doc, h); sec != "" {
+			words = strings.Replace(words, sec, "## "+h+"\n"+docWords(strings.TrimPrefix(sec, "## "+h)), 1)
+		}
+	}
+	bad := checkGuidePhrases(words, rows)
+	for _, denial := range []string{
+		"does not update itself with one click in a swarm",
+		"never deploys, drains or updates its own node or its own service",
+	} {
+		if strings.Contains(docWords(doc), denial) {
+			bad = append(bad, "the guide still says: "+denial)
+		}
+	}
+	return bad
+}
+
+// TestDocsInstallInSwarmOwnService: the guide says what TierPlan does to its own service and what not to do beside it,
+// and denies the button nowhere.
+func TestDocsInstallInSwarmOwnService(t *testing.T) {
+	t.Parallel()
+	doc := swarmGuideText(t)
+	for _, p := range checkOwnService(doc) {
+		t.Error(p)
+	}
+	for name, c := range map[string]struct{ with, want string }{
+		"the old sentence of the node roles": {
+			"TierPlan does not update itself with one click in a swarm: you upgrade it by hand.",
+			"does not update itself with one click in a swarm",
+		},
+		"the old sentence of before you start": {
+			"TierPlan never deploys, drains or updates its own node or its own service.",
+			"never deploys, drains or updates",
+		},
+	} {
+		got := strings.Join(checkOwnService(doc+"\n"+c.with+"\n"), "; ")
+		if !strings.Contains(got, c.want) {
+			t.Errorf("known bad: %s was accepted (%q)", name, got)
+		}
+	}
+	without := strings.ReplaceAll(doc, "leave this service out", "include this service")
+	if len(checkOwnService(without)) == 0 {
+		t.Error("known bad: a guide that does not say that image updates leave the service out was accepted")
+	}
+}
