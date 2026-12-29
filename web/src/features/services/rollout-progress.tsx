@@ -10,7 +10,7 @@ import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
-import { useNeeds } from "@/hooks/use-needs";
+import { type Needs, useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
 // How long "Update complete" stays before the region collapses (UI-SPEC "Rollout region"). It is
@@ -28,6 +28,8 @@ interface RolloutProgressProps {
   onRollback: () => void;
   // Open the force update dialog in retry mode.
   onRetry: () => void;
+  // Set for a service that takes no change at all: why, in place of what the caller's role says.
+  blocked?: Needs | undefined;
 }
 
 // RolloutProgress is the inline region for an update or a rollback: while the swarm replaces
@@ -44,9 +46,11 @@ export function RolloutProgress({
   name,
   onRollback,
   onRetry,
+  blocked,
 }: RolloutProgressProps) {
   const t = useT();
-  const needs = useNeeds("services.control", envId);
+  const controlNeeds = useNeeds("services.control", envId);
+  const needs = blocked ?? controlNeeds;
   const pending = useIsMutating({ mutationKey: serviceActionKey(envId) }) > 0;
   const { data } = useQuery(serviceRolloutQuery(envId, serviceId));
   const seen = useRef<{ state: string; startedAt: string | undefined } | undefined>(undefined);

@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/table";
 import { SettingsCard } from "@/features/environments/settings-card";
 import { canScale, itemOf } from "@/features/service-detail/header-actions";
+import { ownNeeds } from "@/features/services/own-service";
 import { ScaleDialog } from "@/features/services/scale-dialog";
 import { StackLink } from "@/features/stacks/stack-link";
 import { useNeeds } from "@/hooks/use-needs";
@@ -95,7 +96,8 @@ function CardTable<T>({
 // some. It is information, not an error: scaling to 0 is a normal thing to do.
 function ScaledToZero({ envId, detail }: { envId: string; detail: ServiceDetail }) {
   const t = useT();
-  const needs = useNeeds("services.control", envId);
+  const controlNeeds = useNeeds("services.control", envId);
+  const needs = ownNeeds(t, detail) ?? controlNeeds;
   const [open, setOpen] = useState(false);
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-card px-4 py-3 text-sm">
