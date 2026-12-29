@@ -7,6 +7,7 @@ import { type RefObject, useEffect, useMemo, useRef } from "react";
 
 import { type InstallInfo, installQuery } from "@/api/selfupdate";
 import { rich } from "@/features/https/sentence";
+import { FileVersionSteps } from "@/features/settings/file-version-steps";
 import { WarningBox } from "@/features/settings/install-steps";
 import { useArrival } from "@/features/settings/use-arrival";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
@@ -92,7 +93,7 @@ function Facts({ file, kind }: { file: FileImage; kind: Kind }) {
   );
 }
 
-// Why the file is a danger, and the facts of it.
+// Why the file is a danger, the facts of it and how to correct it.
 function Drifted({ file, kind, state }: { file: FileImage; kind: Kind; state: Drift }) {
   const t = useT();
   const own = `${KEY}.${kind}`;
@@ -109,6 +110,7 @@ function Drifted({ file, kind, state }: { file: FileImage; kind: Kind; state: Dr
     <>
       <WarningBox lines={lines} />
       <Facts file={file} kind={kind} />
+      <FileVersionSteps file={file} kind={kind} />
     </>
   );
 }

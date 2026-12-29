@@ -65,6 +65,8 @@ const MINOR =
 const GOES =
   "This warning goes once the corrected file has been applied. Reload this page to check.";
 const LINK = "When your file names an older version (opens in a new tab)";
+// The name's space before the words that only a screen reader gets is dropped by jsdom's naming.
+const LINK_NAME = /^When your file names an older version ?\(opens in a new tab\)$/;
 const GUIDE =
   "https://github.com/ianglennon/tierplan/blob/main/docs/upgrade.md#when-your-file-names-an-older-version";
 const CODE = "[code]";
@@ -174,7 +176,7 @@ describe("the steps that correct the file", () => {
     expect(codes()).toEqual([PROPOSED, EXACT]);
     expect(closing()[0]).toBe(NO_COMMANDS);
     expect(root().textContent).not.toMatch(/Run these|Run the deploy/);
-    expect(screen.getByRole("link", { name: LINK })).toBeTruthy();
+    expect(screen.getByRole("link", { name: LINK_NAME })).toBeTruthy();
   });
 
   it("draws a step it has no words for with its command under a general caption", async () => {
@@ -194,7 +196,8 @@ describe("the steps that correct the file", () => {
 
   it("links the heading of the upgrade guide, in a new tab, which the name says", async () => {
     await draw(file());
-    const link = screen.getByRole("link", { name: LINK });
+    const link = screen.getByRole("link", { name: LINK_NAME });
+    expect(link.textContent).toBe(LINK);
     expect(link.getAttribute("href")).toBe(GUIDE);
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");

@@ -451,8 +451,43 @@
           "startedFrom": "Started from"
         },
         "noFile": "TierPlan can't name the file this was started from.",
+        "stepsHeading": "Change the file, then apply it",
+        "changeOnly": "Change only the image line of the {{service}} service.",
+        "variable": "If the file takes the version from a variable, such as ${TIERPLAN_VERSION}, change the variable instead.",
+        "orExact": "Or, to stay on exactly {{running}}, use this line:",
+        "step": {
+          "compose_pull": {
+            "caption": "Pull the image",
+            "label": "the pull command for the corrected file"
+          },
+          "compose_up": {
+            "caption": "Apply the file",
+            "restarts": "TierPlan restarts, so this page is unavailable for a short time.",
+            "label": "the up command for the corrected file"
+          },
+          "stack_deploy": {
+            "caption": "Deploy the stack",
+            "replace": "Replace STACK_FILE with the path of your stack file.",
+            "stopFirst": "Keep the update order at stop-first, so two TierPlans never share the database.",
+            "label": "the deploy command for the corrected file"
+          },
+          "other": {
+            "caption": "Run this command",
+            "label": "the command of step {{number}} for the corrected file"
+          }
+        },
+        "proposedLabel": "the corrected image line",
+        "exactLabel": "the exact image line",
+        "noCommands": "TierPlan can't write the commands for this install. Use the ones in the upgrade guide.",
+        "restartsOnce": "With the {{minor}} line, this restarts TierPlan once, on {{running}} or a newer {{minor}} patch release.",
+        "warningGoes": "This warning goes once the corrected file has been applied.",
+        "reload": "Reload this page to check.",
+        "link": "When your file names an older version",
         "compose": {
           "heading": "Your compose file",
+          "intro": "Run these where you run Docker Compose for this project.",
+          "imageCaption": "Set this image in your compose file",
+          "exactToo": "With the exact line it restarts once too, on {{running}}.",
           "named": "When it was last applied, your compose file named {{image}}.",
           "newer": "When it was last applied, your compose file named {{image}}, which is newer than the TierPlan that's running.",
           "noImage": "TierPlan can't tell which version your compose file named.",
@@ -464,6 +499,9 @@
         },
         "stack": {
           "heading": "Your stack file",
+          "intro": "Run the deploy on a manager.",
+          "imageCaption": "Set this image in your stack file",
+          "exactToo": "With the exact line it stays on {{running}}.",
           "named": "When it was last applied, your stack file named {{image}}.",
           "newer": "When it was last applied, your stack file named {{image}}, which is newer than the TierPlan that's running.",
           "noImage": "TierPlan can't tell which version your stack file named.",
