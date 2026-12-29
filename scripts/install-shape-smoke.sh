@@ -473,9 +473,13 @@ check_steps() {
   fi
 }
 
-# check_readiness NAME SOCKET NODE: SOCKET is yes where the server has one, no where it has none.
+# check_readiness NAME SOCKET NODE [SWARM]: SOCKET is yes where the server has one, no where it has none.
+# SWARM is yes for a service or a stack on a manager, whose readiness has the swarm check as well.
 check_readiness() {
-  local socket pulled
+  local socket pulled swarm='[]'
+  if [ "${4:-}" = yes ]; then
+    swarm='[{"id":"swarm","state":"passed","reason":"","path":"","node":"","command":""}]'
+  fi
   if [ "$2" = yes ]; then
     socket='{"id":"socket","state":"passed","reason":"","path":"","node":"","command":""}'
     pulled="$(jq -cn --arg node "$3" --arg command "docker pull ${REF}" \
@@ -487,11 +491,12 @@ check_readiness() {
   fi
   same "$1: readiness" \
     "$(jq -c '{target: .target.version, checks: [.checks[] | select(.id != "idle") | {id, state, reason, path, node, command}]}' "${WORK}/readiness.json")" \
-    "$(jq -cn --arg target "${VERSION}" --argjson socket "${socket}" --argjson pulled "${pulled}" \
-      '{target: $target, checks: [$socket,
+    "$(jq -cn --arg target "${VERSION}" --argjson socket "${socket}" --argjson swarm "${swarm}" \
+      --argjson pulled "${pulled}" \
+      '{target: $target, checks: ([$socket] + $swarm + [
         {id: "space", state: "passed", reason: "", path: "", node: "", command: ""},
         {id: "verified", state: "passed", reason: "", path: "", node: "", command: ""},
-        $pulled]}')"
+        $pulled])}')"
   same "$1: readiness has the capability of the install" "$(jq -c .capability "${WORK}/readiness.json")" \
     "$(field .capability.verdict)"
 }
@@ -783,7 +788,7 @@ install_service() {
   check_names "${name}" "" "" "${PREFIX}svc" "${PREFIX}svc.1.ID" "${M1}:manager" "" "${BASE_TAG}"
   check_capability "${name}" yes
   check_steps "${name}" update backup service_update logs
-  check_readiness "${name}" yes "${M1}"
+  check_readiness "${name}" yes "${M1}" yes
   check_reading "${name}"
   steps_service
 }
@@ -824,7 +829,7 @@ EOF
   check_names "${name}" "${stack}" "" "${stack}_tierplan" "${stack}_tierplan.1.ID" "${M1}:manager" "" "${BASE_TAG}"
   check_capability "${name}" yes
   check_steps "${name}" update backup edit_image stack_deploy logs
-  check_readiness "${name}" yes "${M1}"
+  check_readiness "${name}" yes "${M1}" yes
   check_reading "${name}"
 }
 
