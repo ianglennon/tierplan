@@ -85,6 +85,8 @@ type Install struct {
 	Image string
 	// Capability says whether this install can be updated in one click, or why not.
 	Capability Capability
+	// FileImage is what the compose or stack file named when it was last applied, nil for an install that has none.
+	FileImage *FileImage
 	// Manual is how to update this install by hand. While no release can be named it is nil and NoCommand says why:
 	// one of the two is set, never both (D-10).
 	Manual    *Manual

@@ -157,8 +157,18 @@ type Preflight struct {
 	// there is none, and is empty when it could not be read.
 	Target   *OfferedRelease
 	NoTarget release.NoTarget
+	// FileAfter is what the compose or stack file will name once the server runs Target (D-33).
+	FileAfter Afterwards
 	// Checks has every check of the install's shape, in the order of CheckIDs, passes included (D-16).
 	Checks []Check
+}
+
+// Afterwards is what a compose or stack file will name once the server runs another version.
+type Afterwards struct {
+	State FileAfterState
+	// Tag is the X.Y of that version without a v, which the file names or has to be changed to. It is empty for
+	// AfterUnknown and AfterNone.
+	Tag string
 }
 
 // Ready reports whether an update could start. It is the one place that decides (D-16): every check of the shape is
