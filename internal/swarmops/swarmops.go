@@ -265,6 +265,10 @@ func prepare(ctx context.Context, deps Deps, c common) (*prepared, error) {
 	if detail.Ingress {
 		return p, ErrIngressOwned
 	}
+	// Before the stack's answer: this one says where TierPlan is changed.
+	if deps.ownService(detail.ID) {
+		return p, ErrOwnService
+	}
 	owner := deps.StackOwner
 	if owner == nil {
 		owner = func(labels map[string]string) (string, bool) {

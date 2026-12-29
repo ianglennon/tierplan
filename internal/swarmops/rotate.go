@@ -71,7 +71,8 @@ type RotatePreviewInput struct {
 // service, its spec as it is and as it would be, both masked for a caller who may not reveal secrets.
 type RotatePreviewUser struct {
 	ServiceID, Name string
-	// Stack is the stack that owns the service, empty for a standalone one; Skipped is true when it has one.
+	// Stack is the stack that owns a skipped service, empty for a standalone one and for the one TierPlan runs in; Skipped is
+	// true for a service a rotate leaves alone.
 	Stack   string
 	Skipped bool
 	// Code says why a skipped service that no stack owns was left out (CodeOwnService); empty otherwise.
@@ -93,7 +94,8 @@ type RotatePreviewResult struct {
 	// Templating is a config's templating driver (golang, or empty for none); Labels are the old object's.
 	Templating string
 	Labels     map[string]string
-	// Users are the services that use the object, in name order; Skipped counts those a stack owns.
+	// Users are the services that use the object, in name order; Skipped counts those a stack owns and the one TierPlan
+	// runs in.
 	Users   []RotatePreviewUser
 	Skipped int
 }
@@ -119,7 +121,8 @@ type RotateService struct {
 	ServiceID, Name string
 	// Stack is the stack that owns a skipped service.
 	Stack string
-	// State is one of the Rotate* states; Code says why a failed service failed.
+	// State is one of the Rotate* states; Code says why a failed service failed, and is CodeOwnService for the skipped
+	// service TierPlan runs in.
 	State, Code string
 	// Image and Digest are what the update was sent with; Version is the service's version it was sent at;
 	// Findings counts the host-escalation settings of its spec. They are zero for a service that was not updated.
@@ -137,7 +140,7 @@ type RotateResult struct {
 	Created        bool
 	// Services are the users of the old object in name order, each as far as the run got.
 	Services []RotateService
-	// Updated and Skipped count the services moved and those a stack owns.
+	// Updated and Skipped count the services moved and those left alone: a stack's and the one TierPlan runs in.
 	Updated, Skipped int
 	// FailedAt is the service the run stopped at, empty for a run that did not stop.
 	FailedAt string
@@ -231,6 +234,9 @@ func usersOf(ctx context.Context, cli *dockerx.Client, kind, id string) ([]docke
 	return out, nil
 }
 
+// ownService says whether TierPlan runs in the service of that ID. id is the one the manager answered.
+func (d Deps) ownService(id string) bool { return d.OwnService != nil && d.OwnService(id) }
+
 func (d Deps) stackOf(labels map[string]string) (string, bool) {
 	if d.StackOwner != nil {
 		return d.StackOwner(labels)
@@ -242,7 +248,7 @@ func (d Deps) stackOf(labels map[string]string) (string, bool) {
 // RotatePreview says what a rotate of the object would do, without changing anything: the name the new
 // object would have, whether the swarm has that name, and for each service that uses the object where it
 // is mounted and, for a standalone one, its spec as it is and as it would be (masked unless the caller
-// may reveal). Services a stack owns are listed and flagged skipped. An object the manager does not know
+// may reveal). Services a stack owns and the one TierPlan runs in are listed and flagged skipped. An object the manager does not know
 // is dockerx.ErrObjectNotFound.
 func RotatePreview(ctx context.Context, deps Deps, in RotatePreviewInput) (RotatePreviewResult, error) {
 	old, err := readOld(ctx, in.Client, in.Kind, in.OldID)
@@ -279,8 +285,12 @@ func RotatePreview(ctx context.Context, deps Deps, in RotatePreviewInput) (Rotat
 		if err != nil {
 			return RotatePreviewResult{}, err
 		}
-		if stack, owned := deps.stackOf(detail.Labels); owned {
+		if deps.ownService(detail.ID) {
+			u.Code, u.Skipped = CodeOwnService, true
+		} else if stack, owned := deps.stackOf(detail.Labels); owned {
 			u.Stack, u.Skipped = stack, true
+		}
+		if u.Skipped {
 			res.Skipped++
 			res.Users = append(res.Users, u)
 			continue
@@ -313,7 +323,8 @@ type rotation struct {
 // use it (dockerx.ErrObjectNotFound when it is not there); creates the new object, once, with the old one's
 // labels, the value it was given and a config's templating, and a failure to create it
 // (*ObjectCreateError, dockerx.ErrNameTaken for a name the swarm has) changes nothing else; then takes the
-// users in name order, one at a time, and for each reads the service fresh, skips one a stack owns, points
+// users in name order, one at a time, and for each reads the service fresh, skips one a stack owns and the one TierPlan
+// runs in, points
 // its references to the old object at the new one (same file, owner, group and mode) and sends the update
 // through the same steps an edit takes: the host-escalation policy on the whole spec for the caller, the
 // registry credential, the version just read, never retried. The first failure stops the run with a
@@ -352,7 +363,10 @@ func Rotate(ctx context.Context, deps Deps, in RotateInput) (RotateResult, error
 		if err != nil {
 			return res, err
 		}
-		if stack, owned := deps.stackOf(detail.Labels); owned {
+		if deps.ownService(detail.ID) {
+			svc.State, svc.Code = RotateSkipped, CodeOwnService
+			res.Skipped++
+		} else if stack, owned := deps.stackOf(detail.Labels); owned {
 			svc.State, svc.Stack = RotateSkipped, stack
 			res.Skipped++
 		}
@@ -402,6 +416,12 @@ func (r *rotation) service(ctx context.Context, i int) error {
 		return fail(err)
 	}
 	svc.Name = detail.Name
+	// Asked again: the server may have learned which service it is in since the run began.
+	if r.deps.ownService(detail.ID) {
+		svc.State, svc.Code = RotateSkipped, CodeOwnService
+		r.res.Skipped++
+		return nil
+	}
 	if stack, owned := r.deps.stackOf(detail.Labels); owned {
 		svc.State, svc.Stack = RotateSkipped, stack
 		r.res.Skipped++

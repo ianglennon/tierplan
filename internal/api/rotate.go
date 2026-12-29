@@ -37,7 +37,8 @@ type RotateUserBody struct {
 	ServiceID string         `json:"serviceId" doc:"The service ID"`
 	Service   string         `json:"service" doc:"The service name"`
 	Stack     string         `json:"stack" doc:"The stack that owns the service; empty for a standalone service"`
-	Skipped   bool           `json:"skipped" doc:"True for a service a stack owns: a rotate does not change it, because the stack's next deploy would put the old object back"`
+	Skipped   bool           `json:"skipped" doc:"True for a service a rotate does not change: one a stack owns, because the stack's next deploy would put the old object back, or the one TierPlan itself runs in (code own_service)"`
+	Code      string         `json:"code,omitempty" enum:"own_service" doc:"Why a skipped service that names no stack is left out. own_service: TierPlan itself runs in it, so it is moved by hand or not at all; stack is empty"`
 	File      string         `json:"file" doc:"The file name or path the object appears as in the container; kept by the rotate"`
 	UID       string         `json:"uid" doc:"The owner of the file; kept"`
 	GID       string         `json:"gid" doc:"The group of the file; kept"`
@@ -56,7 +57,7 @@ type RotatePreviewBody struct {
 	Templating string            `json:"templating" enum:"none,golang," doc:"A config's templating (none or golang); empty for a secret"`
 	Labels     map[string]string `json:"labels" doc:"The labels the new version would be given: the old object's"`
 	Users      []RotateUserBody  `json:"users" doc:"The services whose spec references the object, in name order"`
-	Skipped    int               `json:"skipped" doc:"How many of them a stack owns"`
+	Skipped    int               `json:"skipped" doc:"How many of them the rotate leaves alone: a stack's and the one TierPlan runs in"`
 }
 
 // RotatePreviewOutput wraps RotatePreviewBody for huma.
@@ -117,7 +118,8 @@ type RotateServiceBody struct {
 	ServiceID string `json:"serviceId" doc:"The service ID"`
 	Service   string `json:"service" doc:"The service name"`
 	Stack     string `json:"stack" doc:"The stack that owns a skipped service"`
-	State     string `json:"state" enum:"updated,skipped,unchanged" doc:"updated (now uses the new object; its rollout continues in the swarm), skipped (a stack owns it) or unchanged (it no longer used the old object when it was read)"`
+	State     string `json:"state" enum:"updated,skipped,unchanged" doc:"updated (now uses the new object; its rollout continues in the swarm), skipped (a stack owns it, or TierPlan runs in it: see code) or unchanged (it no longer used the old object when it was read)"`
+	Code      string `json:"code,omitempty" enum:"own_service" doc:"Why a skipped service that names no stack was left out. own_service: TierPlan itself runs in it; stack is empty"`
 	Image     string `json:"image" doc:"The image the service was updated with; empty when it was not updated"`
 	Digest    string `json:"digest" doc:"Its digest; empty when it names none"`
 }
@@ -129,9 +131,9 @@ type RotateBody struct {
 	OldName    string              `json:"oldName" doc:"The name of the object it replaces"`
 	Services   []RotateServiceBody `json:"services" doc:"The services that used the old object, in the order they were taken"`
 	Updated    int                 `json:"updated" doc:"How many services now use the new object"`
-	Skipped    int                 `json:"skipped" doc:"How many services a stack owns, which were left alone"`
+	Skipped    int                 `json:"skipped" doc:"How many services were left alone: a stack's and the one TierPlan runs in"`
 	OldRemoved bool                `json:"oldRemoved" doc:"True when the old object was removed"`
-	RemoveCode string              `json:"removeCode" enum:"object_in_use,remove_failed," doc:"Why the old object stayed although removeOld was asked for: object_in_use (a service spec, a stack's, still names it) or remove_failed; empty otherwise"`
+	RemoveCode string              `json:"removeCode" enum:"object_in_use,remove_failed," doc:"Why the old object stayed although removeOld was asked for: object_in_use (the spec of a skipped service still names it) or remove_failed; empty otherwise"`
 }
 
 // RotateOutput wraps RotateBody for huma.
@@ -180,7 +182,7 @@ func registerSecretRotate(r *httpx.Router, d SecretsDeps) {
 	httpx.Register(r, huma.Operation{
 		OperationID: "previewSecretRotate", Method: http.MethodPost, Path: "/api/env/{envId}/secrets/{secretId}/rotate/preview",
 		Summary: "Preview the rotate of a swarm secret",
-		Description: "What a new version of the secret would do, without changing anything: the name the new secret would have (the next {base}_v{n}, or the one given in newName, with nameTaken when the swarm has it), the labels it would copy, and every service whose spec references the secret in name order, with how it mounts the secret and, for a standalone service, its spec as it is and as it would be (current and next, masked for a caller without secrets.reveal). Services a stack owns are listed as skipped. " +
+		Description: "What a new version of the secret would do, without changing anything: the name the new secret would have (the next {base}_v{n}, or the one given in newName, with nameTaken when the swarm has it), the labels it would copy, and every service whose spec references the secret in name order, with how it mounts the secret and, for a standalone service, its spec as it is and as it would be (current and next, masked for a caller without secrets.reveal). Services a stack owns are listed as skipped, and so is the one TierPlan itself runs in (code own_service). " +
 			"404 secret_not_found; 409 not_a_swarm. Needs secrets.manage (Admin) and services.control (Operator) on the environment; a caller without the second is refused 403 and audited as permission.denied. A preview is not audited otherwise.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermSecretsManage, Scope: rbac.ScopeEnvironment},
@@ -200,7 +202,7 @@ func registerSecretRotate(r *httpx.Router, d SecretsDeps) {
 		OperationID: "rotateSecret", Method: http.MethodPost, Path: "/api/env/{envId}/secrets/{secretId}/rotate",
 		Summary: "Rotate a swarm secret to a new version",
 		Description: "Creates a new secret with the new value under {base}_v{n} (or the name given), copies the old secret's labels, points every standalone service that uses the old secret at the new one, with the same file name, owner, group and mode, and removes the old secret when removeOld is set and nothing uses it any more. " +
-			"Each service is updated through the same steps as an edit (the host-escalation policy on its whole spec for the caller, the registry credential, the version just read), one at a time in name order and never retried. Services a stack owns are skipped. " +
+			"Each service is updated through the same steps as an edit (the host-escalation policy on its whole spec for the caller, the registry credential, the version just read), one at a time in name order and never retried. Services a stack owns are skipped, and so is the one TierPlan itself runs in (code own_service); the old object then stays. " +
 			"The first failure stops the run and leaves the old secret and the services after it as they were: the answer is that failure's problem (for example 409 service_changed for a service somebody edited in between, 422 spec_rejected, 403 privileged_service), with errors listing the new secret (created), the services already moved (updated), the stack's (skipped), the one it stopped at (failedAt) and the reason, and a detail that says Updated k of n services. A failed create of the new secret (409 name_taken, 422 spec_rejected, ...) changes nothing else and says so. " +
 			"The value goes to the swarm once and is never kept, logged, audited or returned. A body over 1 MiB is refused. " +
 			"Needs secrets.manage (Admin) and services.control (Operator) on the environment; a caller without the second is refused 403 and audited as permission.denied. " +
@@ -233,7 +235,7 @@ func registerConfigRotate(r *httpx.Router, d ConfigsDeps) {
 	httpx.Register(r, huma.Operation{
 		OperationID: "previewConfigRotate", Method: http.MethodPost, Path: "/api/env/{envId}/configs/{configId}/rotate/preview",
 		Summary: "Preview the rotate of a swarm config",
-		Description: "What a new version of the config would do, without changing anything: the name the new config would have (the next {base}_v{n}, or the one given in newName, with nameTaken when the swarm has it), its templating and labels, which the new version copies, and every service whose spec references the config in name order, with how it mounts the config and, for a standalone service, its spec as it is and as it would be (current and next, masked for a caller without secrets.reveal). Services a stack owns are listed as skipped. " +
+		Description: "What a new version of the config would do, without changing anything: the name the new config would have (the next {base}_v{n}, or the one given in newName, with nameTaken when the swarm has it), its templating and labels, which the new version copies, and every service whose spec references the config in name order, with how it mounts the config and, for a standalone service, its spec as it is and as it would be (current and next, masked for a caller without secrets.reveal). Services a stack owns are listed as skipped, and so is the one TierPlan itself runs in (code own_service). " +
 			"404 config_not_found; 409 not_a_swarm. Needs configs.manage (Admin) and services.control (Operator) on the environment; a caller without the second is refused 403 and audited as permission.denied. A preview is not audited otherwise.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermConfigsManage, Scope: rbac.ScopeEnvironment},
@@ -253,7 +255,7 @@ func registerConfigRotate(r *httpx.Router, d ConfigsDeps) {
 		OperationID: "rotateConfig", Method: http.MethodPost, Path: "/api/env/{envId}/configs/{configId}/rotate",
 		Summary: "Rotate a swarm config to a new version",
 		Description: "Creates a new config with the new content under {base}_v{n} (or the name given), with the templating given and the old config's labels, points every standalone service that uses the old config at the new one, with the same file name or path, owner, group and mode, and removes the old config when removeOld is set and nothing uses it any more. " +
-			"Each service is updated through the same steps as an edit (the host-escalation policy on its whole spec for the caller, the registry credential, the version just read), one at a time in name order and never retried. Services a stack owns are skipped. " +
+			"Each service is updated through the same steps as an edit (the host-escalation policy on its whole spec for the caller, the registry credential, the version just read), one at a time in name order and never retried. Services a stack owns are skipped, and so is the one TierPlan itself runs in (code own_service); the old object then stays. " +
 			"The first failure stops the run and leaves the old config and the services after it as they were: the answer is that failure's problem (for example 409 service_changed, 422 spec_rejected, 403 privileged_service), with errors listing the new config (created), the services already moved (updated), the stack's (skipped), the one it stopped at (failedAt) and the reason, and a detail that says Updated k of n services. A failed create of the new config (409 name_taken, ...) changes nothing else and says so. " +
 			"A body over 2 MiB is refused. " +
 			"Needs configs.manage (Admin) and services.control (Operator) on the environment; a caller without the second is refused 403 and audited as permission.denied. " +
@@ -357,7 +359,7 @@ func previewRotate(ctx context.Context, d ServicesDeps, k rotateKind, p *rbac.Pr
 	}
 	for _, u := range res.Users {
 		ub := RotateUserBody{
-			ServiceID: u.ServiceID, Service: u.Name, Stack: u.Stack, Skipped: u.Skipped,
+			ServiceID: u.ServiceID, Service: u.Name, Stack: u.Stack, Skipped: u.Skipped, Code: u.Code,
 			File: u.File, UID: u.UID, GID: u.GID, Mode: fileMode(os.FileMode(u.Mode)),
 		}
 		if !u.Skipped {
@@ -519,7 +521,7 @@ func rotateNotCreated(problem error, newName string) error {
 
 // rotateStopped words a run that stopped at a service. The detail says how many of the standalone
 // services moved and that the old object stays; the errors carry the new object (created), the services
-// that moved (updated), those a stack owns (skipped), the one it stopped at (failedAt) and the reason on
+// that moved (updated), those left alone (skipped), the one it stopped at (failedAt) and the reason on
 // its own.
 func rotateStopped(problem error, k rotateKind, res swarmops.RotateResult) error {
 	m, ok := problem.(*huma.ErrorModel)
@@ -555,7 +557,7 @@ func rotateBody(res swarmops.RotateResult) RotateBody {
 	}
 	for _, s := range res.Services {
 		body.Services = append(body.Services, RotateServiceBody{
-			ServiceID: s.ServiceID, Service: s.Name, Stack: s.Stack, State: s.State, Image: s.Image, Digest: s.Digest,
+			ServiceID: s.ServiceID, Service: s.Name, Stack: s.Stack, State: s.State, Code: s.Code, Image: s.Image, Digest: s.Digest,
 		})
 	}
 	return body
