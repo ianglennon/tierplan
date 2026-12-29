@@ -7525,7 +7525,7 @@ export interface paths {
         };
         /**
          * List the instance warnings that need an admin's attention
-         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
+         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. file_outdated is listed, for instance admins only, while the compose or stack file of TierPlan's own install, as it was last applied, named an older version than the one that runs or another image; file says which. It cannot be dismissed and is not stored: it goes once a corrected file has been applied. It is answered from memory, so it may be some minutes behind until GET /api/settings/install is read, and while an update of TierPlan is unfinished it is not listed. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
          */
         get: operations["listWarnings"];
         put?: never;
@@ -22233,6 +22233,8 @@ export interface components {
              * @description For refusal_burst: how many times that user was refused inside one minute. For unknown_agents: how many agents TierPlan does not know
              */
             count?: number;
+            /** @description For file_outdated: what the compose or stack file named when it was last applied. The item cannot be dismissed: it goes once a corrected file has been applied */
+            file?: components["schemas"]["WarningFile"];
             /** @description For proxy_url_mismatch: the host the newest request was for */
             host?: string;
             /** @description For the https_ warnings: the facts the bell turns into a headline and a fix */
@@ -22241,7 +22243,7 @@ export interface components {
              * @description Which warning this is
              * @enum {string}
              */
-            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "update_outcome" | "release_available";
+            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "update_outcome" | "file_outdated" | "release_available";
             /** @description For the ingress_ warnings: the facts the bell turns into a headline and a sentence */
             ingress?: components["schemas"]["WarningIngressCertBody"];
             /** @description For ingress_render_failed: the route TierPlan could not render and why, as a code */
@@ -22269,6 +22271,20 @@ export interface components {
             url?: string;
             /** @description For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code */
             vulnDb?: components["schemas"]["WarningVulnDBBody"];
+        };
+        WarningFile: {
+            /**
+             * @description Which file names the image
+             * @enum {string}
+             */
+            kind: "compose" | "stack";
+            /** @description The version the file named, X.Y or X.Y.Z without a v, or with a pre-release suffix; empty for other_image */
+            named: string;
+            /**
+             * @description older: it named an older version than the one that runs; other_image: it named another image by its digest
+             * @enum {string}
+             */
+            state: "older" | "other_image";
         };
         WarningHTTPSBody: {
             /** @description For https_renewal_failed: the error class of the last failed order */

@@ -154,7 +154,8 @@ func TestFileFact(t *testing.T) {
 		wantFact(t, f, "at its age", four)
 		wantFact(t, f, "while the read runs", four)
 		r.pass(FileFactAge)
-		wantFact(t, f, "when the next read would be due", four)
+		// The next read would be due, and what was seen is two ages old: nothing is answered, and no second read starts.
+		wantFact(t, f, "when the next read would be due", nil)
 		letGo()
 		f.Wait()
 		r.wantCount(t, "with a read in flight", 2)

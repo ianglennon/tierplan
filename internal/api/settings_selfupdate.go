@@ -421,7 +421,9 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 			b.Manual = Some(manualBody(*in.Manual))
 		}
 		// An update is looked for after the labels are read, so that one that began meanwhile is seen.
-		if in.FileImage != nil && !updateUnfinished(d) {
+		// What is read during an update is between two states: it is neither told nor kept for the bell.
+		if in.FileImage == nil || !updateUnfinished(d) {
+			d.FileFacts.Saw(in)
 			b.FileImage = fileImageBody(in.FileImage)
 		}
 		return &SelfInstallOutput{CacheControl: "no-store", Body: b}, nil

@@ -1728,6 +1728,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			VulnDBStates:  vdb.mirror.Store.List,
 			ScanningInUse: vdbOpts.ScanningInUse,
 			ReleaseNotice: releases.Notice,
+			FileOutdated:  fileFacts.Outdated,
+			UpdateDriver:  updateDriver,
+			UpdateFiles:   exchange.Open(info.Path),
 			ListenPort:    listenPort(cfg.Listen),
 			// The password budget shared with the token routes (see pwLimiter).
 			Limiter: pwLimiter,
@@ -1785,7 +1788,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, FileFacts: fileFacts, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -2054,6 +2057,8 @@ func (s *Server) Close() error {
 	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the
 	// database closes.
 	s.vulnDB.mirror.Wait()
+	// A read of the install for the bell reads the database: it ends before that closes.
+	s.fileFacts.Close()
 	// The checks of git stacks, and the automatic deploys that follow them, run apart from the poller (and a webhook
 	// starts them too). They are ended and waited for before the jobs and the database close, so none writes to either
 	// afterwards.

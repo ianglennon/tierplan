@@ -76,6 +76,9 @@ const (
 	// warningUpdateOutcome tells how the last update of TierPlan itself ended (phase 52 D-40, D-63). It is for instance
 	// admins only and one of them can dismiss it.
 	warningUpdateOutcome = "update_outcome"
+	// warningFileOutdated tells that the compose or stack file of TierPlan's own install named an older or another image
+	// when it was last applied (D-30). It is derived, for instance admins only, and cannot be dismissed.
+	warningFileOutdated = "file_outdated"
 	// warningProxyPrefix turns an observer signal kind into a warning ID: the
 	// reverse proxy warnings are proxy_untrusted_forwarded, proxy_url_mismatch and
 	// the third kind with the same prefix (D-53).
@@ -182,7 +185,7 @@ type ChangePasswordOutput struct {
 
 // WarningBody is one instance warning that needs an admin's attention.
 type WarningBody struct {
-	ID      string `json:"id" enum:"data_not_persisted,key_backup,proxy_untrusted_forwarded,proxy_url_mismatch,proxy_websocket_failing,refusal_burst,backup_failed,unknown_agents,https_cert_fallback,https_renewal_failed,https_acme_paused,https_clock_off,https_cert_expiring,https_txt_left,ingress_cert_expiring,ingress_cert_renewal_failed,ingress_certs_paused,ingress_render_failed,vuln_db_stale,update_outcome,release_available" doc:"Which warning this is"`
+	ID      string `json:"id" enum:"data_not_persisted,key_backup,proxy_untrusted_forwarded,proxy_url_mismatch,proxy_websocket_failing,refusal_burst,backup_failed,unknown_agents,https_cert_fallback,https_renewal_failed,https_acme_paused,https_clock_off,https_cert_expiring,https_txt_left,ingress_cert_expiring,ingress_cert_renewal_failed,ingress_certs_paused,ingress_render_failed,vuln_db_stale,update_outcome,file_outdated,release_available" doc:"Which warning this is"`
 	Reason  string `json:"reason,omitempty" doc:"For data_not_persisted: why the data directory is not persisted"`
 	KeyPath string `json:"keyPath,omitempty" doc:"For key_backup: where the generated encryption key is stored"`
 	IP      string `json:"ip,omitempty" doc:"For the untrusted-forwarded and failing-upgrade warnings: the address the newest sighting came from"`
@@ -202,6 +205,8 @@ type WarningBody struct {
 	VulnDB *WarningVulnDBBody `json:"vulnDb,omitempty" doc:"For vuln_db_stale: which DB schema, how old its newest build is and the last mirror error, as a code"`
 	// Update is a pointer so that the other warnings leave it out.
 	Update *WarningUpdate `json:"update,omitempty" doc:"For update_outcome: how the last update of TierPlan ended"`
+	// File is a pointer so that the other warnings leave it out.
+	File *WarningFile `json:"file,omitempty" doc:"For file_outdated: what the compose or stack file named when it was last applied. The item cannot be dismissed: it goes once a corrected file has been applied"`
 	// Release is a pointer so that the other warnings leave it out.
 	Release *WarningRelease `json:"release,omitempty" doc:"For release_available: the newer TierPlan release"`
 }
@@ -217,6 +222,14 @@ type WarningUpdate struct {
 	To             string    `json:"to" doc:"The version the update was to, with its v"`
 	StartedBy      *string   `json:"startedBy" nullable:"true" doc:"The user name of who started the update; null when it is not known"`
 	FinishedAt     time.Time `json:"finishedAt"`
+}
+
+// WarningFile is the facts of the file_outdated item. It holds no path, no command, no digest and no text of a label
+// (D-30); GET /api/settings/install has the rest.
+type WarningFile struct {
+	Kind  string `json:"kind" enum:"compose,stack" doc:"Which file names the image"`
+	State string `json:"state" enum:"older,other_image" doc:"older: it named an older version than the one that runs; other_image: it named another image by its digest"`
+	Named string `json:"named" doc:"The version the file named, X.Y or X.Y.Z without a v, or with a pre-release suffix; empty for other_image"`
 }
 
 // WarningRelease is the facts of the release_available item: the version and nothing more. The release
@@ -466,6 +479,7 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			"The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. " +
 			"vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. " +
 			"update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. " +
+			"file_outdated is listed, for instance admins only, while the compose or stack file of TierPlan's own install, as it was last applied, named an older version than the one that runs or another image; file says which. It cannot be dismissed and is not stored: it goes once a corrected file has been applied. It is answered from memory, so it may be some minutes behind until GET /api/settings/install is read, and while an update of TierPlan is unfinished it is not listed. " +
 			"release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. " +
 			"The plain-HTTP warning is the browser's to compute and is not listed.",
 		Tags: []string{"settings"},
@@ -524,6 +538,11 @@ func RegisterAccount(r *httpx.Router, d AccountDeps) {
 			return nil, internal("read who may be told of an update", err)
 		}
 		items = append(items, updated...)
+		files, err := fileItems(ctx, d)
+		if err != nil {
+			return nil, internal("read who may be told of the compose or stack file", err)
+		}
+		items = append(items, files...)
 		// Last: it is information, after everything that is wrong (D-43).
 		releaseList, err := releaseItems(ctx, d)
 		if err != nil {
@@ -910,6 +929,36 @@ func updateItems(ctx context.Context, d AccountDeps) ([]WarningBody, error) {
 	return []WarningBody{{ID: warningUpdateOutcome, Update: &WarningUpdate{
 		UpdateID: last.UpdateID, Outcome: string(last.Outcome), NothingChanged: last.NothingChanged, DataRestored: last.DataRestored,
 		From: last.From, To: last.To, StartedBy: nameOrNull(last.StartedBy), FinishedAt: last.FinishedAt,
+	}}}, nil
+}
+
+// fileItems is the file_outdated item, for an active instance admin only: that the file is behind, and how TierPlan is
+// deployed, is not for others to learn. It is answered from memory, is never stored and has no dismissal. There is none
+// while an update is unfinished, when the file is between two states, and the install is not read for it then.
+func fileItems(ctx context.Context, d AccountDeps) ([]WarningBody, error) {
+	if d.FileOutdated == nil || d.Checker == nil {
+		return nil, nil
+	}
+	a, err := d.Checker.Access(ctx, httpx.PrincipalFrom(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if !a.Active || !a.InstanceAdmin {
+		return nil, nil
+	}
+	log := d.Log
+	if log == nil {
+		log = slog.Default()
+	}
+	if updateUnfinished(SettingsDeps{UpdateDriver: d.UpdateDriver, UpdateFiles: d.UpdateFiles, Log: log}) {
+		return nil, nil
+	}
+	fact, ok := d.FileOutdated(ctx)
+	if !ok {
+		return nil, nil
+	}
+	return []WarningBody{{ID: warningFileOutdated, File: &WarningFile{
+		Kind: string(fact.Kind), State: string(fact.State), Named: fact.Named,
 	}}}, nil
 }
 
