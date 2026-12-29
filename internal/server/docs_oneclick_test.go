@@ -247,6 +247,11 @@ func checkUnfinishedGuide(doc, lostLog string) []string {
 		"**The old version runs.**",
 		"**The new version runs.**",
 		docLossWords,
+		// Which parts are for whom, and what compose must be left to do.
+		"With compose, the names in those parts are your container's",
+		"Do not run `docker compose up` before the end",
+		"[If the old container is gone](#if-the-old-container-is-gone)",
+		"With compose, put the old image in your compose file",
 	})
 
 	// Look, stop and remove the helper, see that no server runs, the database, the name, the policy, the start.
@@ -275,9 +280,11 @@ func checkUnfinishedGuide(doc, lostLog string) []string {
 	})...)
 
 	// The only things a command of this part removes are the containers of the update, by name and never with their
-	// volumes. A second container that only works on the files goes by itself (--rm), and takes no volume with it.
+	// volumes. A second container that only works on the files goes by itself (--rm), and takes no volume with it,
+	// whether it gets them from a container or by the volume's name, as on a swarm.
 	for _, c := range docCommands(sec) {
 		checked := strings.Replace(c, "docker run --rm --volumes-from ", "docker run --volumes-from ", 1)
+		checked = strings.Replace(checked, `docker run --rm -v "$DATA":/data `, `docker run -v "$DATA":/data `, 1)
 		for _, destroys := range docDestroys {
 			if destroys.MatchString(checked) && !slices.Contains(docUnfinishedRemovals(), c) {
 				bad = append(bad, fmt.Sprintf("the command %q removes something this part must not", c))

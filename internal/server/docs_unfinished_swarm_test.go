@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package server
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/proto/selfupdatewire"
+	"github.com/ianglennon/tierplan/proto/updatehelper"
+)
+
+// These tests keep the way back by hand on a swarm true: it is read while TierPlan is down, and its commands are copied
+// as they stand (D-41). The database is copied only after nothing of TierPlan can run, and swarm's rollback, which
+// knows nothing of the database, is never asked for.
+
+const (
+	docSwarmLookPart = "Look on a swarm"
+	docSwarmHandPart = "Go back by hand on a swarm"
+	docDrainedPart   = "If the node was drained"
+)
+
+// docSwarmForbidden are the commands that no code block of the part may have: swarm's own rollback, which can start the
+// older version on the newer database, and what takes away the data or the service.
+var docSwarmForbidden = []*regexp.Regexp{
+	regexp.MustCompile(`\bservice\s+rollback\b`),
+	regexp.MustCompile(`--rollback\b`),
+	regexp.MustCompile(`\bvolume\s+(rm|remove|prune)\b`),
+	regexp.MustCompile(`\b(service|stack)\s+(rm|remove)\b`),
+}
+
+// docSwarmSteps are the commands of the way back by hand, in the order that keeps the data: the helper is stopped and
+// removed, the service has no replica, nothing of the update is listed, the snapshot is copied over the database, the
+// plan is set aside, and the old image gets one replica, stop-first and without asking the registry.
+func docSwarmSteps() []string {
+	helperName := `"` + updatehelper.NamePrefix + `$ID"`
+	return []string{
+		"docker stop " + helperName,
+		"docker rm -f " + helperName,
+		`docker service scale "$SERVICE=0"`,
+		`docker ps --format '{{.Names}}' --filter "label=com.docker.swarm.service.name=$SERVICE"`,
+		"cp -p /data/" + selfupdatewire.BackupsDir + "/SNAPSHOT /data/" + selfupdatewire.DatabaseFile + ".new",
+		"mv /data/" + selfupdatewire.Dir + "/" + selfupdatewire.PlanFile + " ",
+		"docker service update --no-resolve-image --update-order stop-first",
+		`--image "$IMAGE" --replicas 1 "$SERVICE"`,
+	}
+}
+
+func checkSwarmWayBack(doc string) []string {
+	sec := guideSection(doc, upgradeUnfinishedSection)
+	look, hand := docPart(sec, docSwarmLookPart), docPart(sec, docSwarmHandPart)
+	var bad []string
+	for name, part := range map[string]string{docSwarmLookPart: look, docSwarmHandPart: hand, docDrainedPart: docPart(sec, docDrainedPart)} {
+		if part == "" {
+			bad = append(bad, fmt.Sprintf("section %q has no part %q", upgradeUnfinishedSection, name))
+		}
+	}
+	bad = append(bad, docInOrder(docSwarmHandPart, strings.Join(docCommands(hand), "\n"), docSwarmSteps())...)
+	// The listing is what says that the copy may be made.
+	bad = append(bad, docInOrder(docSwarmHandPart, docWords(hand), []string{"This must print nothing", "cp -p /data/"})...)
+	for _, c := range docCommands(sec) {
+		for _, forbidden := range docSwarmForbidden {
+			if forbidden.MatchString(c) {
+				bad = append(bad, fmt.Sprintf("the command %q must not be in this part", c))
+			}
+		}
+	}
+
+	bad = append(bad, docLacks(upgradeUnfinishedSection, docWords(sec), []string{
+		// What stands there, by the words of the files.
+		"**TierPlan cannot leave this by itself**",
+		`"outcome":"` + string(selfupdatewire.OutcomeUpdated) + `"`,
+		`"outcome":"` + string(selfupdatewire.OutcomeRolledBack) + `"`,
+		`"reason":"` + string(selfupdatewire.ReasonRestoreFailed) + `"`,
+		`"reason":"` + string(selfupdatewire.ReasonOldUnhealthy) + `"`,
+		`"reason":"` + string(selfupdatewire.ReasonStateChanged) + `"`,
+		`"by":"` + string(selfupdatewire.PartyHelper) + `"`,
+		`"dataRestored":true`,
+		"`updateSettings`",
+		"`" + store.ErrDowngrade.Error() + "`",
+		// A server that refuses a half-moved database, in its own words.
+		"`" + exchange.ErrHalfRestored.Error() + "`",
+		"docker node update --availability active NODE-HOSTNAME",
+		"while swarm's task history limit allows it",
+	})...)
+	return bad
+}
+
+// TestDocsUnfinishedSwarm: TierPlan can be brought back on a swarm with this part and Docker alone.
+func TestDocsUnfinishedSwarm(t *testing.T) {
+	t.Parallel()
+	doc := docText(t, "upgrade.md")
+	for _, p := range checkSwarmWayBack(doc) {
+		t.Error(p)
+	}
+	listing := docSwarmSteps()[3]
+	copyLine := "docker run --rm -v \"$DATA\":/data alpine sh -c \\\n"
+	for name, change := range map[string]func(string) string{
+		"two commands swapped": swapFirst(`docker service scale "$SERVICE=0"`, copyLine),
+		"the listing left out": func(sec string) string { return strings.Replace(sec, listing, "true", 1) },
+		"swarm's rollback": func(sec string) string {
+			return sec + "\n```sh\ndocker service rollback \"$SERVICE\"\n```\n"
+		},
+		"the volume removed": func(sec string) string {
+			return sec + "\n```sh\ndocker volume rm \"$DATA\"\n```\n"
+		},
+	} {
+		// Each change is made in the part that goes back, so that a command of another part does not stand in for it.
+		part := docPart(guideSection(doc, upgradeUnfinishedSection), docSwarmHandPart)
+		changed := change(part)
+		if part == "" || changed == part {
+			t.Errorf("known bad: %s: nothing to change", name)
+		} else if len(checkSwarmWayBack(strings.Replace(doc, part, changed, 1))) == 0 {
+			t.Errorf("known bad: %s was accepted", name)
+		}
+	}
+}
