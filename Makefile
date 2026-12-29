@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-shapes-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -936,6 +936,28 @@ self-update-route-smoke: web web-sbom
 	build good v0.5.1 selfupdatetest ""; \
 	build bad v0.5.2 selfupdatetest exit_ready; \
 	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run scripts/self-update-route-smoke.sh
+
+# TierPlan's update of itself in all four install shapes on the dev swarm (53-24, D-39, D-40;
+# scripts/self-update-shapes-smoke.sh): docker run, compose, a swarm service made by hand and the
+# stack of the swarm guide are each installed on the first manager, updated, rolled back and, where
+# the shape has them, their file corrected and the way back by hand of docs/upgrade.md run. SHAPES
+# names the shapes, by default all four. The three server images are those of the route smoke; the
+# agent of the witness environment is built beside them. About 20 minutes after the build. Needs the
+# dev swarm (scripts/dev-swarm.sh up), Docker with buildx, pnpm, curl, jq, openssl, python3 and the
+# images registry:2, alpine:latest and docker:29-dind. Not part of CI.
+self-update-shapes-smoke: web web-sbom
+	@images="old good bad agent"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	build good v0.5.1 selfupdatetest ""; \
+	build bad v0.5.2 selfupdatetest exit_ready; \
+	ctx=$$dist/agent-ctx; rm -rf "$$ctx"; mkdir -p "$$ctx/linux/amd64" "$$ctx/agent/image"; \
+	cp -R agent/image/state "$$ctx/agent/image/state"; cp LICENSE NOTICE "$$ctx/"; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C agent build -trimpath -ldflags "-s -w -X $(AGENT_VERSION_PKG).Version=v0.5.0" \
+	  -o "$(CURDIR)/$$ctx/linux/amd64/tierplan-agent" ./cmd/tierplan-agent; \
+	docker buildx build -q --platform linux/amd64 -f agent/Dockerfile -t "$$tag:agent-$$run" --load "$$ctx" >/dev/null; \
+	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run AGENT_IMAGE=$$tag:agent-$$run \
+	  scripts/self-update-shapes-smoke.sh
 
 # The same update on a virtual machine that loses its power in the middle of it, forward and back (D-22,
 # D-47; scripts/self-update-reboot.sh). TIERPLAN_REBOOT_AT names the stages, by default all eight. About
