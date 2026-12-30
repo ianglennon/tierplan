@@ -489,6 +489,21 @@ func TestHoldStandaloneEnable(t *testing.T) {
 		}
 	})
 
+	t.Run("cancelled before the deploy began", func(t *testing.T) {
+		o := newOpenedStandaloneRig(t)
+		deps := o.deps
+		deps.Hold = stoppingHold{laterHold: o.gate, stop: func() {
+			for _, j := range o.hub.List(func(j jobs.Job) bool { return j.Kind == ingressdeploy.JobKindEnable }) {
+				_ = o.hub.Cancel(j.ID) // the job of the first enable has ended and says so
+			}
+		}}
+		o.svc = ingressdeploy.New(deps)
+		o.enable(ingressdeploy.EnableRequest{})
+		if claimed, _ := o.claim(); claimed {
+			t.Error("the claim was not given back")
+		}
+	})
+
 	t.Run("switching off", func(t *testing.T) {
 		h := newHeldStandaloneRig(t)
 		ctx := testsupport.Context(t)
