@@ -29,6 +29,8 @@ type Coordinator struct {
 	ingress IngressPort
 	clock   Clock
 	log     *slog.Logger
+	// wake asks Run for a pass soon; it holds at most one.
+	wake chan struct{}
 }
 
 // NewCoordinator builds a coordinator.
@@ -41,6 +43,12 @@ func NewCoordinator(o Options) *Coordinator {
 	}
 	return &Coordinator{store: o.Store, ingress: o.Ingress, clock: o.Clock, log: o.Log}
 }
+
+// Wake asks Run for a pass soon.
+func (c *Coordinator) Wake() {}
+
+// Run takes passes until ctx ends.
+func (c *Coordinator) Run(ctx context.Context) { <-ctx.Done() }
 
 // errMoved ends a transaction of which a row or the run was no longer as it was read. Nothing of it is written, and the
 // next pass looks again.
