@@ -36,6 +36,9 @@ type SystemDeployInput struct {
 	Subnet string
 	// NoWait has the up return once the containers are started: the proxy cannot be healthy before it has enrolled.
 	NoWait bool
+	// Pins, when not nil, is the image of each service that has one, by the service's name: a digest reference or an
+	// image ID.
+	Pins map[string]string
 	// OnDone, when set, is called once with the result before the job's last item is finished.
 	OnDone func(DeployResult)
 }
