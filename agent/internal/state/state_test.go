@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -158,6 +160,25 @@ func TestMarkConnectedWritesTheTimeOfTheHandshake(t *testing.T) {
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b)))
 	if err != nil || at.Before(before) || at.After(time.Now().Add(2*time.Second)) {
 		t.Fatalf("connected marker = %q (%v), want the current time as RFC 3339", b, err)
+	}
+}
+
+// The version that connected is kept beside the connected marker, which the
+// self-update helper reads and which stays as it is (D-41).
+func TestMarkConnectedVersion(t *testing.T) {
+	dir := t.TempDir()
+	if err := MarkConnectedVersion(dir, "v1.5.0"); err != nil {
+		t.Fatalf("MarkConnectedVersion: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, ConnectedVersionFile)) //nolint:gosec // a test reads the file it just wrote
+	if err != nil || string(b) != "v1.5.0\n" {
+		t.Fatalf("%s = %q, %v; want the version and a newline", ConnectedVersionFile, b, err)
+	}
+	if got, err := ConnectedVersion(dir); err != nil || got != "v1.5.0" {
+		t.Fatalf("ConnectedVersion = %q, %v; want v1.5.0", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ConnectedFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("recording the version also touched the connected marker: %v", err)
 	}
 }
 

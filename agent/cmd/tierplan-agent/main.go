@@ -12,6 +12,8 @@
 // the state volume, then connect (D-21, D-22). The check waits for the drop because
 // root, with every capability but SETUID and SETGID dropped, cannot open the state
 // directory (G-02-5).
+//
+// `tierplan-agent healthcheck` is the image's health check (healthcheck.go).
 package main
 
 import (
@@ -73,6 +75,12 @@ func run(d deps) int {
 			_, _ = fmt.Fprintln(d.stdout, version.Version)
 			return 0
 		}
+	}
+
+	// Before the configuration is read: the health check must not depend on the
+	// join token or the server's address (D-41).
+	if len(d.args) > 0 && d.args[0] == "healthcheck" {
+		return runHealthcheck(d)
 	}
 
 	log := slog.New(slog.NewTextHandler(d.stderr, nil))

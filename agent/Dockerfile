@@ -38,7 +38,13 @@ COPY --chown=1000:1000 --chmod=0700 agent/image/state/ /var/lib/tierplan-agent/
 COPY LICENSE NOTICE /licenses/tierplan/
 VOLUME ["/var/lib/tierplan-agent"]
 
-# No HEALTHCHECK: a distroless image has no curl, and the server judges the
-# agent by its connection (heartbeats), not by a probe inside the container.
+# The health check succeeds once this version of the agent has connected to
+# TierPlan from this host (D-41). Without it swarm takes an agent that runs and
+# cannot connect for healthy and replaces every node before the server can act;
+# with it swarm stops at the first node. A distroless image has no curl, so the
+# binary checks itself, from its state volume. An agent whose version is on
+# record stays healthy while TierPlan is away. No --start-interval: Engine 24
+# does not know it.
+HEALTHCHECK --interval=5s --timeout=5s --start-period=3m --retries=3 CMD ["/usr/local/bin/tierplan-agent","healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/tierplan-agent"]

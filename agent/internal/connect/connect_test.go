@@ -579,6 +579,69 @@ func TestFirstStartEnrolsWithTheTokenAndKeepsItsIdentityOnTheVolume(t *testing.T
 	}
 }
 
+// The image's health check passes for the version on record, so the record is
+// written by the welcome and by nothing earlier (D-41): for a first enrolment and
+// for an agent that reconnects after its image was changed.
+func TestTheConnectedVersionIsWrittenAfterTheWelcome(t *testing.T) {
+	for name, tc := range map[string]struct {
+		token    string
+		previous string
+	}{
+		"first enrolment":                     {token: "tpjt_tok"},
+		"another version than the one before": {previous: "v1.4.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.previous != "" {
+				enrolledState(t, dir)
+				if err := state.MarkConnectedVersion(dir, tc.previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			beforeWelcome := make(chan string, 1)
+			srv := newFakeServer(t, func(int, wire.Auth) reply {
+				got, _ := state.ConnectedVersion(dir)
+				select {
+				case beforeWelcome <- got:
+				default:
+				}
+				return reply{}
+			})
+			startAgent(t, Config{URL: srv.url(), JoinToken: tc.token, Version: "v1.5.0", StateDir: dir, SocketPath: filepath.Join(dir, "none.sock")}, fastEnv())
+
+			srv.heartbeatsAfterWelcome(t, 1)
+			if got := testsupport.Await(t, "the handshake", beforeWelcome); got != tc.previous {
+				t.Errorf("before the welcome the version on record was %q, want %q", got, tc.previous)
+			}
+			if got, err := state.ConnectedVersion(dir); err != nil || got != "v1.5.0" {
+				t.Errorf("the version on record after the welcome = %q, %v; want v1.5.0", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, state.ConnectedFile)); err != nil {
+				t.Errorf("the connected marker is missing: %v", err)
+			}
+		})
+	}
+}
+
+// A record that cannot be written costs a warning and nothing else.
+func TestAConnectedVersionThatCannotBeWrittenDoesNotStopTheAgent(t *testing.T) {
+	dir := t.TempDir()
+	// A directory with something in it where the file belongs: the rename fails.
+	if err := os.MkdirAll(filepath.Join(dir, state.ConnectedVersionFile, "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := newFakeServer(t, func(int, wire.Auth) reply { return reply{} })
+	startAgent(t, Config{URL: srv.url(), JoinToken: "tpjt_tok", Version: "v1.5.0", StateDir: dir, SocketPath: filepath.Join(dir, "none.sock")}, fastEnv())
+
+	srv.heartbeatsAfterWelcome(t, 2)
+	if srv.attempts() != 1 {
+		t.Errorf("the agent connected %d times, want the one connection to hold", srv.attempts())
+	}
+	if _, err := os.Stat(filepath.Join(dir, state.ConnectedFile)); err != nil {
+		t.Errorf("the connected marker is missing: %v", err)
+	}
+}
+
 func TestARestartReconnectsInHelloModeWithItsCertificateAndNoToken(t *testing.T) {
 	dir := t.TempDir()
 	saved := enrolledState(t, dir)

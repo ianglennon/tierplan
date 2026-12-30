@@ -1065,7 +1065,7 @@ func (r *runner) credentials() (credentials, error) {
 
 // accept records the outcome of a welcome: an enrolment's identity is kept in
 // memory and saved, the server's pins are merged in, and every welcome marks the
-// agent as connected. verified says the session ran over TLS that was verified;
+// agent, and the version it announced, as connected. verified says the session ran over TLS that was verified;
 // pins from any other session are not taken, so a spoofed server cannot plant one
 // (T-02-33).
 func (r *runner) accept(cr credentials, w wire.Welcome, verified bool, tg target) error {
@@ -1133,6 +1133,10 @@ func (r *runner) accept(cr credentials, w wire.Welcome, verified bool, tg target
 	if r.cfg.StateDir != "" {
 		if err := state.MarkConnected(r.cfg.StateDir); err != nil {
 			r.log.Warn("the agent could not write its connected marker", "error", err)
+		}
+		// The image's health check passes once this version is on record (D-41).
+		if err := state.MarkConnectedVersion(r.cfg.StateDir, r.cfg.Version); err != nil {
+			r.log.Warn("the agent could not record the version that connected; the container's health check does not see it", "error", err)
 		}
 	}
 	return nil
