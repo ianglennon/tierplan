@@ -45,13 +45,14 @@ var (
 	reservedConsts = []string{"agents.ServiceName", "ingress.ProjectName", "ingress.ServiceName", "ingress.ServiceNameKeepalived"}
 )
 
-// askLink says that the function at from calls call. A function is named "internal/<path>.go:Func", a method
+// askLink says that the function at from calls call, or hands it on as a value where call is not one of gateFuncs. A function is named "internal/<path>.go:Func", a method
 // "internal/<path>.go:Recv.Func".
 type askLink struct{ from, call string }
 
 // imageWriter is one function that writes, with how many writes it holds. It says how it asks the gate, or why it need
 // not. asks leads from the function, or from a caller of it, to one of gateFuncs. passes says that the function writes
-// what its caller hands it: a call of it is a write of the caller's, so every caller is on the list too.
+// what its caller hands it: a call of it is a write of the caller's, so every caller is on the list too. The asks of such
+// a function are what it does itself, a claim, and need not reach the gate.
 type imageWriter struct {
 	site   string
 	writes int
@@ -67,14 +68,132 @@ type imageUse struct {
 	reason      string
 }
 
+// The files of the writers, so that the lists stay readable.
+const (
+	agentsInstall   = "internal/agents/install.go:"
+	agentsUninstall = "internal/agents/uninstall.go:"
+	agentsUpdater   = "internal/agents/updater.go:"
+	agentsHold      = "internal/agents/updater_hold.go:"
+	agentsPutBack   = "internal/agents/updater_putback.go:"
+
+	ingressEnable       = "internal/ingressdeploy/enable.go:"
+	ingressEnsure       = "internal/ingressdeploy/ensure.go:"
+	ingressStandalone   = "internal/ingressdeploy/ensure_standalone.go:"
+	ingressHold         = "internal/ingressdeploy/hold.go:"
+	ingressHoldSpec     = "internal/ingressdeploy/hold_spec.go:"
+	ingressHostEnable   = "internal/ingressdeploy/standalone_enable.go:"
+	ingressHostRollback = "internal/ingressdeploy/standalone_rollback.go:"
+	ingressVIPChange    = "internal/ingressdeploy/vip_change.go:"
+	ingressVIPEnable    = "internal/ingressdeploy/vip_enable.go:"
+)
+
 // gateAsks are the links from the functions of gateFuncs, and from the claims, down to the rollout itself.
-var gateAsks []askLink
+var gateAsks = []askLink{
+	{ingressHoldSpec + "Service.wantedProxy", "wanted"},
+	{ingressHoldSpec + "Service.wantedKeepalived", "wanted"},
+	{ingressHoldSpec + "Service.wanted", "held"},
+	{ingressHold + "Service.held", "ask"},
+	{ingressHold + "Service.held", "HeldFor"},
+	{ingressHold + "Service.ask", "Held"},
+	{ingressHold + "Service.wantedStandaloneImage", "HeldFor"},
+	{ingressHoldSpec + "Service.prepareKeepalived", "claimWrite"},
+	{ingressHold + "Service.claimStandalone", "claimWrite"},
+	{ingressHold + "Service.claimWrite", "Claim"},
+	{agentsHold + "Updater.held", "Held"},
+	{agentsHold + "Updater.heldByHand", "HeldByHand"},
+	{agentsHold + "Updater.allowedByHand", "heldByHand"},
+	{agentsHold + "Updater.claimOpened", "Claim"},
+}
+
+// The reasons that more than one writer has.
+const (
+	wayBack = "the way back to the image the part had: it runs after the failure is recorded and the rollout has claimed " +
+		"it, so the gate has nothing left to decide"
+	removal = "removes the agents of an environment that is being removed; it writes no image"
+)
+
+// keepalivedByHand is how a write of keepalived by hand asks: through prepareKeepalived.
+func keepalivedByHand(site string) []askLink {
+	return []askLink{{site, "prepareKeepalived"}, {ingressHoldSpec + "Service.prepareKeepalived", "wantedKeepalived"}}
+}
 
 // imageWriters is every function of gatedPackages that writes.
-var imageWriters []imageWriter
+var imageWriters = []imageWriter{
+	// The swarm proxy and keepalived.
+	{site: ingressEnable + "Service.ensureService", writes: 2, asks: []askLink{
+		{ingressEnable + "Service.ensureService", "wantedProxy"}, {ingressEnable + "Service.ensureService", "claimWrite"},
+	}},
+	{site: ingressEnsure + "Service.ensureKeepalived", writes: 2, asks: []askLink{
+		{ingressEnsure + "Service.ensureKeepalived", "wantedKeepalived"}, {ingressEnsure + "Service.ensureKeepalived", "claimWrite"},
+	}},
+	{site: ingressVIPEnable + "vipRun.makeService", writes: 2, asks: keepalivedByHand(ingressVIPEnable + "vipRun.makeService")},
+	{site: ingressVIPChange + "vipChangeRun.roll", writes: 2, asks: keepalivedByHand(ingressVIPChange + "vipChangeRun.roll")},
+	{site: ingressVIPChange + "vipChangeRun.replace", writes: 1, asks: keepalivedByHand(ingressVIPChange + "vipChangeRun.replace")},
+
+	// The proxy of a standalone host.
+	{site: ingressStandalone + "Service.runSystemJob", writes: 1, passes: true,
+		reason: "brings up the project its caller built"},
+	{site: ingressStandalone + "Service.redeployStandalone", writes: 1, passes: true,
+		reason: "brings up the image its caller got from wantedStandaloneImage, and claims the write itself",
+		asks:   []askLink{{ingressStandalone + "Service.redeployStandalone", "claimStandalone"}}},
+	{site: ingressStandalone + "Service.ensureStandalonePass", writes: 1, asks: []askLink{
+		{ingressStandalone + "Service.ensureStandalonePass", "redeployStandalone"},
+		{ingressStandalone + "Service.ensureStandalonePass", "ask"},
+		{ingressStandalone + "Service.ensureStandalonePass", "standaloneSurvey"},
+		{ingressStandalone + "Service.standaloneSurvey", "wantedStandaloneImage"},
+	}},
+	{site: ingressHostEnable + "standaloneEnable.systemStep", writes: 1, passes: true,
+		reason: "brings up the image tokenStep of the same job got from wantedStandaloneImage, and claims the write itself",
+		asks:   []askLink{{ingressHostEnable + "standaloneEnable.systemStep", "claimStandalone"}}},
+	{site: ingressHostEnable + "Service.runStandaloneEnable", writes: 1, asks: []askLink{
+		{ingressHostEnable + "Service.runStandaloneEnable", "systemStep"},
+		{ingressHostEnable + "Service.runStandaloneEnable", "tokenStep"},
+		{ingressHostEnable + "standaloneEnable.tokenStep", "ask"},
+		{ingressHostEnable + "standaloneEnable.tokenStep", "wantedStandaloneImage"},
+	}},
+	{site: ingressHostRollback + "Service.rollBackLocked", writes: 1, passes: true, reason: wayBack},
+	{site: ingressHostRollback + "Service.RollBackStandalone", writes: 1, reason: wayBack},
+
+	// The agents.
+	{site: agentsUpdater + "hubSource.SendUpdate", writes: 1,
+		reason: "the adapter of the hub to the updater; every call of SendUpdate is on this list"},
+	{site: agentsUpdater + "Updater.send", writes: 1, passes: true, reason: "writes the message of the update its caller made"},
+	{site: agentsUpdater + "Updater.start", writes: 1, passes: true,
+		reason: "starts the update to this server's version; its callers ask the gate"},
+	{site: agentsUpdater + "Updater.autoSend", writes: 1, asks: []askLink{
+		{agentsUpdater + "Updater.autoSend", "held"}, {agentsUpdater + "Updater.autoSend", "claimOpened"},
+	}},
+	{site: agentsUpdater + "Updater.UpdateAgent", writes: 2,
+		asks: []askLink{{agentsUpdater + "Updater.UpdateAgent", "heldByHand"}}},
+	{site: agentsUpdater + "Updater.UpdateAll", writes: 2, asks: []askLink{
+		{agentsUpdater + "Updater.UpdateAll", "heldByHand"}, {agentsUpdater + "Updater.UpdateAll", "allowedByHand"},
+	}},
+	{site: agentsPutBack + "Updater.putBack", writes: 1, passes: true, reason: wayBack},
+	{site: agentsPutBack + "Updater.PutBack", writes: 1, reason: wayBack},
+	{site: agentsUpdater + "hubSource.SendUninstall", writes: 1, reason: removal},
+	{site: agentsUninstall + "Updater.uninstallOne", writes: 1, reason: removal},
+}
 
 // serverImageUses is every use of serverImages.
-var serverImageUses []imageUse
+var serverImageUses = []imageUse{
+	{ingressEnable + "Service.Preview", "IngressImage", 1, "shown in the preview of an enable"},
+	{ingressEnable + "Service.runEnable", "IngressImage", 1, "what the job and its audit entry report"},
+	{ingressEnable + "Service.desiredService", "IngressImage", 1, "the wanted spec, which is written through wantedProxy"},
+	{ingressHold + "Service.wantedStandaloneImage", "IngressImage", 1, "the answer for a standalone proxy, under the gate"},
+	{ingressHostEnable + "Service.previewStandalone", "IngressImage", 1,
+		"shown in the preview while the host is not read; then wantedStandaloneImage takes its place"},
+	{ingressEnsure + "Service.desiredKeepalived", "KeepalivedImage", 1, "the wanted spec, which is written through wantedKeepalived"},
+	{ingressVIPEnable + "Service.runVIPEnable", "KeepalivedImage", 1, "what the job reports"},
+	{ingressVIPChange + "Service.runVIPChange", "KeepalivedImage", 1, "what the job reports"},
+	{agentsUpdater + "Updater.target", "AgentImage", 1,
+		"the image of the update to this server's version, sent only through start, whose callers ask"},
+	{agentsInstall + "BuildInstall", "AgentImage", 1, "the install command of a new agent: it makes what is missing"},
+	{agentsInstall + "HostRouteMountCommand", "AgentImage", 1, "a command an admin runs; the server writes nothing"},
+	{agentsInstall + "UpdateHint", "AgentImage", 1, "a command shown to an admin; the server writes nothing"},
+	{"internal/api/agents.go:AgentsDeps.updates", "AgentImage", 1, "a command shown to an admin; the server writes nothing"},
+	{"internal/api/settings_selfupdate_rollout.go:rolloutCommand", "AgentImage", 1,
+		"a command shown to an admin; the server writes nothing"},
+}
 
 // reservedWriters are files outside gatedPackages that name a reserved service and write, each with why that is safe.
 var reservedWriters = map[string]string{}
@@ -196,7 +315,7 @@ func linkProblems(tree sourceTree, links []askLink) []string {
 		switch fn := tree.funcs[l.from]; {
 		case fn == nil:
 			out = append(out, fmt.Sprintf("%s: the function that is to call %s is not found. %s", l.from, l.call, advice))
-		case !fn.calls[l.call]:
+		case !fn.calls[l.call] && (fn.selects[l.call] == 0 || slices.Contains(gateFuncs, l.call)):
 			out = append(out, fmt.Sprintf("%s no longer calls %s, so the gate is not asked on this way. %s", l.from, l.call, advice))
 		}
 	}
@@ -250,7 +369,7 @@ func writerProblems(tree sourceTree, writers []imageWriter) []string {
 			continue
 		}
 		out = append(out, linkProblems(tree, w.asks)...)
-		if !slices.ContainsFunc(w.asks, func(l askLink) bool { return slices.Contains(gateFuncs, l.call) }) {
+		if !w.passes && !slices.ContainsFunc(w.asks, func(l askLink) bool { return slices.Contains(gateFuncs, l.call) }) {
 			out = append(out, fmt.Sprintf("%s: its way of asking reaches none of %s", w.site, strings.Join(gateFuncs, ", ")))
 		}
 		// Every link has to lead to the function, or the entry would be satisfied by a question asked somewhere else.
@@ -357,7 +476,7 @@ func sourceFiles(t *testing.T) map[string]string {
 			if !strings.HasSuffix(rel, ".go") || strings.HasSuffix(rel, "_test.go") {
 				return nil
 			}
-			src, err := os.ReadFile(p)
+			src, err := os.ReadFile(p) //nolint:gosec // G304: a file of this repository, found by the walk above
 			out[rel] = string(src)
 			return err
 		})
