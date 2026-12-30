@@ -71,7 +71,7 @@ func (s *Service) ensureStandalone(ctx context.Context, envID string, state ingr
 func (s *Service) ensureStandalonePass(ctx context.Context, envID string, state ingressstore.DeployState, info EnvInfo, sp *selfPass) (string, bool) {
 	// The gate is asked once a pass, so that both reads of the host and the redeploy go by one answer.
 	v := s.ask(ctx, envID, rollout.KindProxy, info.Nodes[0].AgentID)
-	l, plan, want, err := s.standaloneSurvey(ctx, info, state, sp, v)
+	l, plan, _, err := s.standaloneSurvey(ctx, info, state, sp, v)
 	if err != nil {
 		s.log().Warn("the ingress ensure loop could not read a standalone host", "environment", envID, "error", err)
 		return EnsureUnreachable, true
@@ -106,6 +106,7 @@ func (s *Service) ensureStandalonePass(ctx context.Context, envID string, state 
 	if state.Paused {
 		return s.observePaused(ctx, envID, state)
 	}
+	var want standaloneWant
 	if l, plan, want, err = s.standaloneSurvey(ctx, info, state, sp, v); err != nil {
 		s.log().Warn("the ingress ensure loop could not read a standalone host under the lock", "environment", envID, "error", err)
 		return EnsureUnreachable, true
