@@ -100,6 +100,8 @@ type Agent struct {
 	Role string
 	// SelfUpdate is whether the host owner lets the agent update itself.
 	SelfUpdate bool
+	// ScannerDigest is the digest of the scanner image the agent says it is pinned to, empty when it says none.
+	ScannerDigest string
 }
 
 // AgentOf describes a live session for the updater.
@@ -198,6 +200,8 @@ type Updater struct {
 	log     *slog.Logger
 	// hold is the rollout's gate, nil when there is none.
 	hold Hold
+	// engine reads what the agents run for a rollout (rollout_facts.go), nil when there is no way to.
+	engine EngineReader
 
 	answerFor, standaloneFor, swarmFor time.Duration
 

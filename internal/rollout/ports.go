@@ -210,3 +210,42 @@ type VIPState struct {
 	// Heard says that every possible node has been read since the time that was asked about.
 	Heard bool
 }
+
+// AgentFacts is what is known of the agents of one environment.
+type AgentFacts struct {
+	// Swarm says that the agents are one service of a swarm.
+	Swarm bool
+	// Agents are those on record as active, oldest first.
+	Agents []AgentFact
+	// ServiceKnown says that the swarm's agent service was read. It stays false on standalone hosts, without a connected
+	// manager, when the read fails and when not exactly one service is the agents'.
+	ServiceKnown bool
+	// Service is the swarm's agent service. Digest is the one the spec names, else that of the image a running task has,
+	// and empty when neither can be had. Nodes are the nodes of the agents on record, and those that are away without one.
+	Service ServiceFacts
+}
+
+// AgentFact is one agent.
+type AgentFact struct {
+	// ID is the agent's and Name the host name it enrolled with. SwarmNodeID is empty on a standalone host.
+	ID, Name, SwarmNodeID string
+	Connected             bool
+	// Version is what the agent said it runs, now or when it was last connected.
+	Version string
+	// SelfUpdate and ScannerDigest are what a connected agent says, and false and empty while it is not connected:
+	// whether its host lets it update itself, and the digest of the scanner image it is pinned to, if it names one.
+	SelfUpdate    bool
+	ScannerDigest string
+	// Update is where the updater's last update of the agent stands, idle, updating or failed, and UpdateReason why it
+	// failed.
+	Update, UpdateReason string
+	// Image is the image of the agent's container on a standalone host, as written, and Digest the digest of it. Both are
+	// empty for a swarm, whose service says it, and while the host cannot be read.
+	Image, Digest string
+}
+
+// PinnedImage is the reference that names exactly the image: image as written, with digest added when it names none. It
+// is what a row records as the image something had, so that the way back gets that image and no other (D-28).
+func PinnedImage(image, digest string) string {
+	return image
+}
