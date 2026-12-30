@@ -4,6 +4,7 @@
 package ingressdeploy_test
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"sort"
@@ -49,6 +50,9 @@ type proxyFixture struct {
 	URL, Pin string
 	// Self puts the container on TierPlan's self network as well as the ingress network.
 	Self bool
+	// Health is the engine's health word, "" for none, and Created the reference the container was made with when it is not
+	// the one its image label holds.
+	Health, Created string
 }
 
 // The address and pin the rig's deployer wants of a proxy (newRig's Deps).
@@ -202,7 +206,8 @@ func (f *fakeSystem) reconfigure() {
 			state = "running"
 		}
 		fc := dockertest.FakeContainer{
-			ID: "proxy-1", Names: []string{"/tierplan-ingress-proxy-1"}, Image: p.Image, State: state, Labels: labels,
+			ID: "proxy-1", Names: []string{"/tierplan-ingress-proxy-1"}, Image: cmp.Or(p.Created, p.Image), State: state,
+			Health: p.Health, Labels: labels,
 			Inspect: dockertest.FakeInspect{Env: env, StartedAt: "2026-11-21T12:00:00Z"},
 		}
 		if p.Self {
