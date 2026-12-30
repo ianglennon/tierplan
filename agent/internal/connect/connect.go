@@ -822,8 +822,12 @@ func (r *runner) once(ctx context.Context) (welcomed bool, err error) {
 	if r.cfg.Scan != nil {
 		reported.Scan = r.cfg.Scan.Facts()
 	}
+	// The check is off unless the host's owner turns it on, and a self-update may have left
+	// the old mount out in a helper whose log is gone, so this log names the cause.
 	if reported.HostNet == wire.HostNetUnmounted {
-		r.log.Info("the host's route file is not mounted; the subnet picker skips this host's route check", "path", r.routeFile())
+		r.log.Info("the host's route file cannot be read, so the subnet picker skips this host's route check. "+
+			"No install mounts it: newer kernels refuse the mount of /proc/1/net/route that installs up to 0.4.0 made, "+
+			"and a self-update leaves that mount out. To turn the check on see docs/agent.md, Host routes", "path", r.routeFile())
 	}
 
 	cr, err := r.credentials()
