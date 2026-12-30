@@ -417,6 +417,18 @@ func TestAServiceThatHasNoImageToPatchAnswersUpdateFailedAndPostsNothing(t *test
 	}
 }
 
+func TestUpdateSettingsThatAreNoObjectAnswerUpdateFailedAndPostNothing(t *testing.T) {
+	f, m := swarmFixture(t, nil)
+	f.service = serviceWith(`[1]`)
+	res := m.Update(context.Background(), wire.Update{T: wire.TypeUpdate, Image: newImage})
+	if res.OK || res.Error != wire.UpdateErrFailed {
+		t.Fatalf("want %s: %+v", wire.UpdateErrFailed, res)
+	}
+	if len(f.servicePosts) != 0 {
+		t.Fatal("a spec with update settings that could not be read was posted")
+	}
+}
+
 func TestTwoUpdatesAtOnceAnswerBusyForTheSecond(t *testing.T) {
 	f, m := swarmFixture(t, nil)
 	gate := make(chan struct{})
