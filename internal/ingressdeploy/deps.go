@@ -17,6 +17,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingresshub"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
 
@@ -149,6 +150,19 @@ type ManagerPolicies interface {
 
 var _ ManagerPolicies = (*envs.Clusters)(nil)
 
+// Hold is the gate of a rollout, which says whether the image of a live service may be changed yet: *rollout.Holds has
+// these methods.
+type Hold interface {
+	// Held answers for the part of kind in the environment. An error comes with a verdict that holds.
+	Held(ctx context.Context, envID string, kind rollout.Kind, nodeID string) (rollout.Verdict, error)
+	// Claim takes the one write of an "open once" verdict, at the service's version index.
+	Claim(ctx context.Context, v rollout.Verdict, serviceVersion uint64) (bool, error)
+	// Release gives the claim back, when the write was not made.
+	Release(ctx context.Context, v rollout.Verdict) error
+}
+
+var _ Hold = (*rollout.Holds)(nil)
+
 // Deps are what the deployer reads and writes. A nil Stacks lists no stacks; every other field is required
 // by the operation that uses it.
 type Deps struct {
@@ -157,6 +171,9 @@ type Deps struct {
 	Stacks Stacks
 	Store  *ingressstore.Store
 	Tokens Tokens
+	// Hold holds back the image of a live service while a rollout is at another part (D-02, D-03). Nil holds nothing.
+	// Give it only a non-nil *rollout.Holds, since a nil one inside the interface is not nil.
+	Hold Hold
 	// Nodes lists the enrolled proxy nodes, for the status; nil reads none.
 	Nodes NodeLister
 	// Managers reads the managers' privileged-services opt-in for the virtual IP's status and gate; nil leaves the table

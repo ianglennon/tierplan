@@ -23,6 +23,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/netspace"
 	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/proto/ingresswire"
@@ -706,7 +707,8 @@ func serviceChanges(desired swarm.ServiceSpec, liveSpec json.RawMessage, nets []
 
 // ensureService creates the global proxy service, or, when one that is TierPlan's exists, updates it at the version
 // read, carrying its force-update counter over so the update does not restart the proxy by itself. Unless in.always is
-// set it writes only when the live spec differs from the desired one. It reports whether it wrote. It is the service
+// set it writes only when the live spec differs from the desired one. A live service that the gate of a rollout holds is
+// not written at all, and the one write of a part that is open once is claimed before it is made. It reports whether it wrote. It is the service
 // step of the enable job and of the ensure loop; c is a manager's client, inside one write. Nothing waits for the
 // update to converge.
 func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in serviceInput) (bool, error) {
@@ -741,20 +743,34 @@ func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in servi
 			if len(changes) == 0 {
 				return false, nil
 			}
-			if s.updateHeld(in.envID, &cur, spec) {
-				return false, errUpdateHeld
-			}
+		}
+		image := spec.TaskTemplate.ContainerSpec.Image
+		verdict, leave := s.held(ctx, in.envID, rollout.KindProxy, cur.Image, image)
+		if leave {
+			return false, nil
+		}
+		if !in.always && s.updateHeld(in.envID, &cur, spec) {
+			return false, errUpdateHeld
 		}
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return false, err
 		}
+		giveBack, ok, err := s.claimWrite(ctx, verdict, cur.Version, cur.Image, image)
+		if err != nil || !ok {
+			return false, err
+		}
 		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, in.auth); err != nil {
+			giveBack()
 			return false, err
 		}
 		s.noteWritten(in.envID, spec)
 		return true, nil
 	case errors.Is(err, dockerx.ErrServiceNotFound):
+		// Switching ingress on always works (D-04); the loop leaves a part alone whose way back is under way.
+		if _, leave := s.held(ctx, in.envID, rollout.KindProxy, "", spec.TaskTemplate.ContainerSpec.Image); leave && !in.always {
+			return false, nil
+		}
 		raw, err := json.Marshal(spec)
 		if err != nil {
 			return false, err

@@ -26,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
@@ -343,7 +344,7 @@ func (s *Service) observePaused(ctx context.Context, envID string, state ingress
 // needsWrite makes the plan from the swarm as read: no secret for the current token, no network, a self network wanted and
 // missing, no service or one that differs from what this server wants, or old token secrets to take away. It writes nothing,
 // so a pass over a swarm that is as wanted never takes the lock. A service whose update to the wanted spec was rolled back is
-// not a thing to write (held), though the old secrets may still be.
+// not a thing to write (held), though the old secrets may still be. Neither is one that the gate of a rollout holds.
 func (s *Service) needsWrite(ctx context.Context, envID string, state ingressstore.DeployState, l live, sp *selfPass) (ensurePlan, error) {
 	p := ensurePlan{l: l}
 	st, err := s.d.Tokens.TokenStatus(ctx, envID)
@@ -373,7 +374,8 @@ func (s *Service) needsWrite(ctx context.Context, envID string, state ingresssto
 		return p, nil
 	}
 	if l.service == nil {
-		p.work = true
+		_, leave := s.held(ctx, envID, rollout.KindProxy, "", IngressImage(s.d.ServerVersion))
+		p.work = !leave
 		return p, nil
 	}
 	desired := s.desiredService(serviceInput{secretID: cur.ID, secretName: cur.Name, accessLog: state.AccessLogs, selfNetwork: sp.attachWanted(l)})
@@ -382,11 +384,13 @@ func (s *Service) needsWrite(ctx context.Context, envID string, state ingresssto
 		return p, err
 	}
 	if len(changes) > 0 {
-		if !s.updateHeld(envID, l.service, desired) {
-			p.work = true
-			return p, nil
+		if _, leave := s.held(ctx, envID, rollout.KindProxy, l.service.Image, desired.TaskTemplate.ContainerSpec.Image); !leave {
+			if !s.updateHeld(envID, l.service, desired) {
+				p.work = true
+				return p, nil
+			}
+			p.held = true
 		}
-		p.held = true
 	}
 	p.work = serviceSettled(l.service) && len(staleSecrets(l.secrets, envID, cur.Name, liveSecretNames(l.service)...)) > 0
 	return p, nil
