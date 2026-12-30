@@ -245,7 +245,7 @@ The flags mean what they do on a swarm, with these differences:
 
 The **Compose file** view gives the same container for `docker compose -f tierplan-agent.yml up -d`.
 
-TierPlan 0.4.0 also puts `-v /proc/1/net/route:/host/route:ro` (on a swarm, `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro`) in these commands and files. Newer Linux kernels refuse that mount: delete it before you run them. See [An agent that will not start because of the mount](#an-agent-that-will-not-start-because-of-the-mount).
+TierPlan 0.4.0 and earlier also put `-v /proc/1/net/route:/host/route:ro` (on a swarm, `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro`) in these commands and files. Newer Linux kernels refuse that mount: delete it before you run them. See [An agent that will not start because of the mount](#an-agent-that-will-not-start-because-of-the-mount).
 
 ```sh
 docker logs tierplan-agent
@@ -315,6 +315,15 @@ The subnet picker can warn when a subnet you are about to choose overlaps a rout
 
 The check needs two things: the mount at `/host/net`, and a variable that names the route file. The agent reads only IPv4 routes, at most 512 of them.
 
+**Check first.** A host that refuses the mount does not start the container at all, so nothing is left to report it. Try it with a throwaway container on each host (on each node of a swarm):
+
+```sh
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+  -v /proc/1/net:/host/net:ro busybox head -n 3 /host/net/route
+```
+
+A header line and the host's routes mean the host can have the check. An error means it cannot: leave the check off.
+
 **Swarm agents.** Run this on a manager. It changes the service in one update, one node at a time, and also removes the mount at `/host/route` that TierPlan 0.4.0 and earlier made:
 
 ```sh
@@ -333,28 +342,70 @@ A service installed from the stack file is called `<stack>_tierplan-agent`. `doc
       - /proc/1/net:/host/net:ro
 ```
 
-**Standalone agents.** Recreate the container with the two extra flags. The `tierplan-agent` volume keeps the agent's identity, so no join token is needed. Add the `TIERPLAN_AGENT_PIN` line if your install had one:
+**The way back**, if the agent does not start on a node, or to turn the check off:
 
 ```sh
-docker pull ghcr.io/ianglennon/tierplan-agent:<version> && docker rm -f tierplan-agent && docker run -d --name tierplan-agent --restart unless-stopped \
-  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
-  -v /var/run/docker.sock:/var/run/docker.sock -v tierplan-agent:/var/lib/tierplan-agent \
-  -v /proc/1/net:/host/net:ro -e 'TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route' \
-  --label tierplan.agent=true \
-  -e 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' ghcr.io/ianglennon/tierplan-agent:<version>
+docker service update --mount-rm /host/net --env-rm TIERPLAN_AGENT_HOST_ROUTE_FILE tierplan-agent
 ```
 
-With a compose file, add the same `environment` line and `volumes` entry as above and run `docker compose -f tierplan-agent.yml up -d`.
+**Standalone agents.** The container has to be made again. Keep the old one, stopped, until the new one works. The first command saves its settings (**the two files hold secrets**) and lists what you have to give as flags, the second sets the old one aside:
+
+```sh
+(umask 077
+ docker inspect tierplan-agent > tierplan-agent-inspect.json
+ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan-agent > tierplan-agent.env)
+docker inspect -f 'image    {{.Config.Image}}
+restart  {{.HostConfig.RestartPolicy.Name}}
+ports    {{json .HostConfig.PortBindings}}
+{{range .Mounts}}mount    {{or .Name .Source}} -> {{.Destination}}{{if not .RW}} (read-only){{end}}
+{{end}}{{range .HostConfig.GroupAdd}}group    {{.}}
+{{end}}{{range $name, $_ := .NetworkSettings.Networks}}network  {{$name}}
+{{end}}{{range $key, $value := .Config.Labels}}label    {{$key}}={{$value}}
+{{end}}' tierplan-agent
+```
+
+```sh
+docker stop tierplan-agent && docker update --restart no tierplan-agent && docker rename tierplan-agent tierplan-agent-previous
+```
+
+The new one has the two extra flags. `--env-file` passes every variable the old one had, and the image and the state volume (the agent's identity) come from the old one. Add a flag for every other mount, network, group and label in your list ([as in these steps](upgrade.md#the-host-route-mount-remove-it-before-you-reboot)):
+
+```sh
+docker run -d --name tierplan-agent --restart unless-stopped \
+  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  --env-file tierplan-agent.env \
+  -v /proc/1/net:/host/net:ro -e TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/tierplan-agent"}}{{or .Name .Source}}{{end}}{{end}}' tierplan-agent-previous)":/var/lib/tierplan-agent \
+  --label tierplan.agent=true \
+  "$(docker inspect -f '{{.Config.Image}}' tierplan-agent-previous)"
+```
+
+When `docker logs tierplan-agent` says it is connected:
+
+```sh
+docker rm tierplan-agent-previous
+rm tierplan-agent-inspect.json tierplan-agent.env
+```
+
+**The way back**, if the new one does not start (only one of the two may run, they are one agent):
+
+```sh
+docker inspect tierplan-agent-previous > /dev/null && docker rm -f tierplan-agent && docker rename tierplan-agent-previous tierplan-agent \
+  && docker update --restart unless-stopped tierplan-agent && docker start tierplan-agent
+```
+
+With a compose file, add the same `environment` line and `volumes` entry as above and run `docker compose -f tierplan-agent.yml up -d`; the way back is to remove them and run it again.
 
 The update commands TierPlan shows do not include these two flags: add them again when you recreate a standalone agent by hand. A swarm `docker service update` keeps them, and so does an agent that updates itself.
 
-**TierPlan's own host** has no agent. It reads the file from its own container. Add to TierPlan's `docker run`:
+**TierPlan's own host** has no agent. It reads the file from its own container. Make the container again as in [the server's steps](upgrade.md#the-host-route-mount-remove-it-before-you-reboot), with one more line in the `docker run`:
 
 ```sh
   -v /proc/1/net:/host/net:ro -e TIERPLAN_HOST_ROUTE_FILE=/host/net/route \
 ```
 
-or to its compose file:
+or add to its compose file and run `docker compose up -d`:
 
 ```yaml
     environment:
@@ -363,9 +414,11 @@ or to its compose file:
       - /proc/1/net:/host/net:ro
 ```
 
-**To turn it off again**, remove the mount and the variable. On a swarm: `docker service update --mount-rm /host/net --env-rm TIERPLAN_AGENT_HOST_ROUTE_FILE tierplan-agent`.
+The way back is the same as for an agent: the kept container with `docker run`, or the two entries removed with compose.
 
-**Hosts where it may not work.** Rootless Docker, a user-namespace remap (`userns-remap`), some SELinux or AppArmor profiles and Docker Desktop may refuse the mount, or show an empty or different table (on Docker Desktop it is the virtual machine's). We have not tested these. When the file can't be read, the agent reports that and the picker skips the check.
+**To turn it off later** on a standalone host or on TierPlan's own, make the container again the same way without the new line, and delete the `HOST_ROUTE_FILE` line from the saved `.env` file first. With compose, remove the two entries. On a swarm, use the command under **The way back** above.
+
+**Hosts where it may not work.** Rootless Docker, a user-namespace remap (`userns-remap`), some SELinux or AppArmor profiles and Docker Desktop may refuse the mount or show an empty or different table (on Docker Desktop it is the virtual machine's). We have not tested these. The two differ: if Docker **refuses the mount**, the container does not start (use the check above and the way back); if the container starts and **the file cannot be read**, the agent reports that and the picker skips the check.
 
 ### An agent that will not start because of the mount
 
@@ -379,7 +432,7 @@ and on a swarm each agent task on such a node fails with the same error (see `do
 
 The cause is a kernel change for [CVE-2026-99841](https://www.cve.org/CVERecord?id=CVE-2026-99841): the kernel now refuses a mount of anything below `/proc/<pid>/net`, on purpose ([the patch series](https://lwn.net/Articles/1102654/)). A newer kernel will not fix it, and distributions add the change to older kernel versions, so the version number does not tell you whether a host is affected. We saw it on the Ubuntu kernels 7.0.0-56 and 6.8.0-163, and the same error on a Raspberry Pi kernel, `6.18.65+rpt-rpi-v8`.
 
-The fix is to remove the mount: see [The host route mount](upgrade.md#the-host-route-mount-remove-it-before-you-reboot). Mounting the directory `/proc/1/net`, as above, still works on those Ubuntu kernels.
+The fix is to remove the mount: see [The host route mount](upgrade.md#the-host-route-mount-remove-it-before-you-reboot). Mounting the directory `/proc/1/net`, as above, works on Ubuntu 7.0.0-56.
 
 ## Settings on the host: read-only, self-update and privileged services
 

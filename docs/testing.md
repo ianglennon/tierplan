@@ -243,7 +243,7 @@ Run it with `go test -tags=swarm ./internal/agents/ -run 'TestSwarmShared/Janito
 Two integration-tagged tests prove the standalone half on real engines (`make test-int` runs them with the rest):
 
 - `TestSmallSubnetHashStableOnARealEngine` (`internal/stackops`) deploys a standalone stack with small subnets on at `/26`, then deploys it again with the setting off, with a service changed and rolled back, and checks the network keeps its ID and subnet: the Compose engine stamps a hash of the whole network on it, so sending a different subnet would recreate it under its running containers. A stack deployed before the setting was turned on also keeps its network when it is deployed again with the setting on.
-- `TestStandaloneAgentReportsHostNet` (`internal/agents`) installs a standalone agent with the generated command and checks its `hostNet` fact is `ok` and its routes come back through the server, recreates it without the route mount and checks `unmounted`, and then runs the fix command an operator is shown for an older agent and checks `ok` again.
+- `TestStandaloneAgentReportsHostNet` (`internal/agents`) installs a standalone agent with the generated command, which mounts nothing of `/proc`, and checks its `hostNet` fact is `unmounted`; recreates it with the command that turns the route check on and checks `ok` and that its routes come back through the server; then recreates it without the mount and the variable and checks `unmounted` again.
 
 The Docker Hub `toomanyrequests` failure can appear in these runs. It is the registry's limit and not a defect; run the step again.
 

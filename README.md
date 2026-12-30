@@ -32,7 +32,7 @@ docker run -d --name tierplan --restart unless-stopped \
   ghcr.io/ianglennon/tierplan:0.4
 ```
 
-> **Installed with `-v /proc/1/net/route:/host/route:ro`?** Newer Linux kernels refuse that mount, so the container does not start after a reboot. [Remove it before you reboot](docs/upgrade.md#the-host-route-mount-remove-it-before-you-reboot). The install and agent commands shown by TierPlan 0.4.0 itself still carry the mount: delete it from them too.
+> **Installed with `-v /proc/1/net/route:/host/route:ro`?** Newer Linux kernels refuse that mount, so the container does not start after a reboot. [Remove it before you reboot](docs/upgrade.md#the-host-route-mount-remove-it-before-you-reboot). The install and agent commands shown by TierPlan 0.4.0 and earlier still carry the mount: delete it from them too.
 
 The same thing as a Compose file:
 

@@ -11,7 +11,7 @@ rather than a floating tag.
 
 ## The host route mount: remove it before you reboot
 
-**Who is affected.** Every install command and file up to and including TierPlan 0.4.0 mounted the host's `/proc/1/net/route` into the server and the agents. Newer Linux kernels refuse that mount ([CVE-2026-99841](https://www.cve.org/CVERecord?id=CVE-2026-99841), [the patch series](https://lwn.net/Articles/1102654/)), so after a reboot into such a kernel a container that has it does not start:
+**Who is affected.** TierPlan 0.4.0 and earlier mounted the host's `/proc/1/net/route` in every agent install command and file, and the README's `docker run` and compose file mounted it in the server. (The server's [swarm stack file](install-in-swarm.md) never had it.) Newer Linux kernels refuse that mount ([CVE-2026-99841](https://www.cve.org/CVERecord?id=CVE-2026-99841), [the patch series](https://lwn.net/Articles/1102654/)), so after a reboot into such a kernel a container that has it does not start:
 
 ```text
 error mounting "/proc/1/net/route" to rootfs at "/host/route": ... no such file or directory
@@ -37,18 +37,110 @@ docker service update --mount-rm /host/route tierplan-agent
 
 The agents restart one node at a time and keep their identity. Also delete the `/proc/1/net/route` entry from your stack file, if you use one, or the next `docker stack deploy` puts it back.
 
-**The server, started with `docker run`.** A mount cannot be taken off a container, so remove it and run it again without the `-v /proc/1/net/route:/host/route:ro` line, with every other flag as before: the same volume on `/data` (the first command above shows its name), the same published ports and the same environment variables. With the flags of the [README](../README.md#install):
+**The server, or a standalone agent, started with `docker run`.** A mount cannot be taken off a container, so a new container has to be made. Keep the old one, stopped, until the new one works:
+
+1. Save every setting of the old container. **The two files hold secrets** (an encryption key or a join token, if the container has one): keep them private.
+2. Stop the old container, keep it from starting again, and rename it.
+3. Run a new one with the same image, variables, ports, volumes, networks and labels.
+4. Remove the old one only after the new one has started well.
+
+Step 3 passes every variable from the saved file and takes the image name and the data volume from the old container. Docker uses the copy of that image on the host, so the version and the data stay the same, unless you have pulled the same tag since. A variable whose value spans several lines does not fit the file: give it with its own `-e`. An unnamed volume (a long string of letters and digits in the list) is passed on by that name too. Never run the new container without that `-v`: it would start empty.
+
+**The server.** If it still runs, take a backup first ([Before you upgrade](#before-you-upgrade), step 2). Then save the settings and list what you have to give as flags:
 
 ```sh
-docker rm -f tierplan
-docker run -d --name tierplan --restart unless-stopped \
-  -p 7480:7480 \
-  -v tierplan-data:/data \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  ghcr.io/ianglennon/tierplan:0.4
+(umask 077
+ docker inspect tierplan > tierplan-inspect.json
+ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan > tierplan.env)
+docker inspect -f 'image    {{.Config.Image}}
+restart  {{.HostConfig.RestartPolicy.Name}}
+ports    {{json .HostConfig.PortBindings}}
+{{range .Mounts}}mount    {{or .Name .Source}} -> {{.Destination}}{{if not .RW}} (read-only){{end}}
+{{end}}{{range .HostConfig.GroupAdd}}group    {{.}}
+{{end}}{{range $name, $_ := .NetworkSettings.Networks}}network  {{$name}}
+{{end}}{{range $key, $value := .Config.Labels}}label    {{$key}}={{$value}}
+{{end}}' tierplan
 ```
 
-If `/data` is not on a named volume or a bind mount, read [Upgrade with docker run](#upgrade-with-docker-run) first.
+```sh
+docker stop tierplan && docker update --restart no tierplan && docker rename tierplan tierplan-previous
+```
+
+The next command has the flags of the [README](../README.md#install). **Change them to match your list before you run it:**
+
+- one `-p` for each port: `"7480/tcp":[{"HostIp":"127.0.0.1","HostPort":"8443"}]` is `-p 127.0.0.1:8443:7480` (leave the address out when `HostIp` is empty);
+- one `-v name:path` for each mount other than `/data`, the Docker socket and `/host/route` (add `:ro` where the list says read-only). `/host/route` is the one to leave out, and if your socket has another source than `/var/run/docker.sock`, use yours;
+- `--network <name>` for a network other than `bridge` (add a second one afterwards with `docker network connect <name> tierplan`);
+- one `--label` for each label of your own (`org.opencontainers.` labels come with the image);
+- the `restart` line if it is not `unless-stopped`, `--group-add` for each `group` line, and any other flag you started it with: the saved `.json` file has every setting.
+
+```sh
+docker run -d --name tierplan --restart unless-stopped \
+  --env-file tierplan.env \
+  -p 7480:7480 \
+  -v "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{or .Name .Source}}{{end}}{{end}}' tierplan-previous)":/data \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  "$(docker inspect -f '{{.Config.Image}}' tierplan-previous)"
+```
+
+Check `docker ps` and `docker logs tierplan`, and sign in. Then:
+
+```sh
+docker rm tierplan-previous
+rm tierplan-inspect.json tierplan.env
+```
+
+**A standalone agent** is the same, with the agent's own flags. Its variables include what the host's owner set, such as `TIERPLAN_AGENT_READ_ONLY` and `TIERPLAN_AGENT_SELF_UPDATE`, as well as the address and pin:
+
+```sh
+(umask 077
+ docker inspect tierplan-agent > tierplan-agent-inspect.json
+ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan-agent > tierplan-agent.env)
+docker inspect -f 'image    {{.Config.Image}}
+restart  {{.HostConfig.RestartPolicy.Name}}
+ports    {{json .HostConfig.PortBindings}}
+{{range .Mounts}}mount    {{or .Name .Source}} -> {{.Destination}}{{if not .RW}} (read-only){{end}}
+{{end}}{{range .HostConfig.GroupAdd}}group    {{.}}
+{{end}}{{range $name, $_ := .NetworkSettings.Networks}}network  {{$name}}
+{{end}}{{range $key, $value := .Config.Labels}}label    {{$key}}={{$value}}
+{{end}}' tierplan-agent
+```
+
+```sh
+docker stop tierplan-agent && docker update --restart no tierplan-agent && docker rename tierplan-agent tierplan-agent-previous
+```
+
+Change the next command to match your list, as above: a flag for every other mount, network, group and label (never `/host/route`).
+
+```sh
+docker run -d --name tierplan-agent --restart unless-stopped \
+  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  --env-file tierplan-agent.env \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/tierplan-agent"}}{{or .Name .Source}}{{end}}{{end}}' tierplan-agent-previous)":/var/lib/tierplan-agent \
+  --label tierplan.agent=true \
+  "$(docker inspect -f '{{.Config.Image}}' tierplan-agent-previous)"
+```
+
+When `docker logs tierplan-agent` says it is connected and TierPlan shows the agent online:
+
+```sh
+docker rm tierplan-agent-previous
+rm tierplan-agent-inspect.json tierplan-agent.env
+```
+
+An agent and its old copy have one identity, so only one of them may run. `docker update --restart no` keeps the old one stopped, also when Docker restarts.
+
+An agent that never connected (it was installed on a kernel that refuses the mount) is recovered the same way, while its join token is still valid. If you have since made a new token, run `docker rm -f tierplan-agent` and then the install command TierPlan shows, with the mount line deleted and your own settings added.
+
+**If the new container does not start**, the old one still holds every setting. When `docker ps -a` shows both, remove the new one with `docker rm -f tierplan` (or `tierplan-agent`), correct the command and run it again (do not repeat the steps that save the settings: they would read the wrong container). To go back to the old container instead (for the agent, use `tierplan-agent` in each place, and your own restart policy if it was not `unless-stopped`):
+
+```sh
+docker inspect tierplan-previous > /dev/null && docker rm -f tierplan && docker rename tierplan-previous tierplan \
+  && docker update --restart unless-stopped tierplan && docker start tierplan
+```
+
+Going back works only while this host's kernel still accepts the mount, that is before the reboot. On a kernel that refuses it the old container cannot start, and the way forward is to correct the new command. Remove the two saved files when you are done.
 
 **The server, or a standalone agent, with compose.** Delete the `/proc/1/net/route` line from the file, then:
 
@@ -56,26 +148,11 @@ If `/data` is not on a named volume or a bind mount, read [Upgrade with docker r
 docker compose up -d
 ```
 
-(for the agent's file, `docker compose -f tierplan-agent.yml up -d`).
+(for the agent's file, `docker compose -f tierplan-agent.yml up -d`). Compose keeps every other setting of the file.
 
-**A standalone agent, started with `docker run`.** Note its address and pin, then recreate it without the mount. No join token is needed once the agent has connected before:
+**Updating from TierPlan is not enough on a swarm.** A swarm agent of 0.4.0 or earlier that updates itself keeps the mount, so run the `docker service update` above. A standalone agent of 0.4.0 or earlier that updates itself to a release after 0.4.0 loses the mount, if it can still run to update itself. **Delete the line from your compose or stack file too**, or the next `docker compose up -d` or `docker stack deploy` puts it back.
 
-```sh
-docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan-agent | grep -E '^TIERPLAN_AGENT_(URL|PIN)='
-docker rm -f tierplan-agent && docker run -d --name tierplan-agent --restart unless-stopped \
-  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
-  -v /var/run/docker.sock:/var/run/docker.sock -v tierplan-agent:/var/lib/tierplan-agent \
-  --label tierplan.agent=true \
-  -e 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' \
-  -e 'TIERPLAN_AGENT_PIN=sha256/...' \
-  ghcr.io/ianglennon/tierplan-agent:0.4.0
-```
-
-Use your own address and pin, leave the pin line out if the first command shows none, and keep the image version the agent ran. An agent that never connected (it was installed on a kernel that refuses the mount) has no identity yet: run `docker rm -f tierplan-agent`, then the install command from TierPlan again with the mount line deleted.
-
-**Updating from TierPlan is not enough on a swarm.** A swarm agent of 0.4.0 or earlier that updates itself keeps the mount, so run the `docker service update` above. A standalone agent of 0.4.0 or earlier that updates itself to a release after 0.4.0 loses the mount, if it can still run to update itself.
-
-**TierPlan 0.4.0 still shows the mount** in its install commands, in the compose and stack files it offers, in the manual standalone update command and in the subnet picker's fix. Delete `-v /proc/1/net/route:/host/route:ro` (or the `--mount type=bind,src=/proc/1/net/route,...` part) before you run them.
+**TierPlan 0.4.0 and earlier still show the mount** in the install commands, in the compose and stack files they offer, in the manual standalone update command and in the subnet picker's fix. Delete `-v /proc/1/net/route:/host/route:ro` (or the `--mount type=bind,src=/proc/1/net/route,...` part) before you run them.
 
 ## Before you upgrade
 
