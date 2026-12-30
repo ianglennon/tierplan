@@ -6566,6 +6566,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/rollout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get the progress of an update of TierPlan and of what it runs
+         * @description The update that goes on, or else the latest one, with one row for each node of each ingress proxy, virtual IP and agent that it works on, in its order. run is null and rows is empty when no update is on record. The words are codes, and a newer version may add to them: a reader must accept words it does not know. A command is built when it is read. The request reads the database only, asks no host, agent or registry and changes nothing, and a server that holds every change for an update answers it too. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        get: operations["getSelfUpdateRollout"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/self-update/start": {
         parameters: {
             query?: never;
@@ -16319,6 +16339,73 @@ export interface components {
             text: string;
             /** @description True when the log was, or may have been, longer than text */
             truncated: boolean;
+        };
+        SelfUpdateRolloutBody: {
+            /** @description What the update works on, in its order; empty without a run, and until the update has listed it */
+            rows: components["schemas"]["SelfUpdateRolloutRowBody"][];
+            /** @description The update that goes on, or else the latest one; null when none is on record */
+            run: components["schemas"]["SelfUpdateRolloutRunBody"] | null;
+        };
+        SelfUpdateRolloutRowBody: {
+            /** @description A command for a POSIX shell, already quoted: it puts the previous image back on a swarm service that was not rolled back, or updates the agent of a manual row by hand. Empty for every other row and where no command can be built */
+            command: string;
+            /** @description The environment's name as the update recorded it */
+            environment: string;
+            /** @description The environment's ID; the environment may have been removed since */
+            environmentId: string;
+            /** @description The version the row had, with its v; empty when it was not recorded */
+            fromVersion: string;
+            /** @description The row's ID */
+            id: string;
+            /** @description proxy, keepalived or agent. A reader must accept words it does not know */
+            kind: string;
+            /** @description The node's or host's name as the update recorded it */
+            node: string;
+            /** @description More about a row that is under way: waiting_standby, waiting_reconnect or rolling_back. A reader must accept words it does not know */
+            note: string;
+            /** @description Why the row was skipped (offline, unreachable, auto_off, after_failure, busy or removed), needs a command (version_window, too_old, self_update_off or not_allowed) or failed (not_started, not_connected, wrong_version, not_ready, not_finished, no_standby, holder_unsettled, scanner_differs, image_unavailable, write_failed or timeout). A reader must accept words it does not know */
+            reason: string;
+            /** @description What came of the way back of a failed row: done, unchanged (nothing had been changed), not_done or unknown; empty while there is no answer. A reader must accept words it does not know */
+            rollback: string;
+            /** @description The scanner version that the host's updated agent reported; empty when it reported none */
+            scanner: string;
+            /** @description True when the row is of the environment that serves TierPlan itself */
+            servesTierplan: boolean;
+            /** @description queued, updating, verifying, done, failed, skipped or manual (needs a command by hand). A reader must accept words it does not know */
+            state: string;
+            /** @description The version the row is moved to, with its v; empty when it was not recorded */
+            toVersion: string;
+        };
+        SelfUpdateRolloutRunBody: {
+            /**
+             * Format: date-time
+             * @description When it was closed; null while it goes on
+             */
+            endedAt: string | null;
+            /** @description The user name of who ended it; null when nobody did */
+            endedBy: string | null;
+            /** @description The version before the update, with its v */
+            from: string;
+            /** @description The ID of this record of the update */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When the update was started
+             */
+            startedAt: string;
+            /** @description The user name of who started the update; null when it is not recorded */
+            startedBy: string | null;
+            /** @description server (TierPlan's own update is under way), running, halted (stopped at a failure and waiting for an admin), done, ended (by an admin), failed (at the server step) or superseded (closed because TierPlan moved to another version). A reader must accept words it does not know */
+            state: string;
+            /**
+             * Format: date-time
+             * @description When it last stopped at a failure; null when it never did
+             */
+            stoppedAt: string | null;
+            /** @description The version the update is to, with its v */
+            to: string;
+            /** @description The ID of the server's update that it followed */
+            updateId: string;
         };
         SelfUpdateRunningBody: {
             /** @description The version before the update, with its v */
@@ -37082,6 +37169,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelfUpdateLogBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSelfUpdateRollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdateRolloutBody"];
                 };
             };
             /** @description Error */

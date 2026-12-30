@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -72,6 +73,8 @@ type ingressDeployDeps struct {
 	// IngressCerts is the ingress certificate store, read for one hostname's certificate state (D-09); nil answers unknown.
 	IngressCerts hostCertReader
 	Clock        stackops.Clock
+	// Gate is the rollout's gate; nil holds nothing.
+	Gate *rollout.Holds
 }
 
 // hubLive is the hub's Live, or nil (no check) without a hub.
@@ -121,11 +124,17 @@ func ingressDeployOf(d ingressDeployDeps) ingressdeploy.Deps {
 	if d.Clusters != nil {
 		managers = d.Clusters
 	}
+	// The same for the gate: a nil one must not become an interface that is not nil.
+	var hold ingressdeploy.Hold
+	if d.Gate != nil {
+		hold = d.Gate
+	}
 	connect, disconnect := selfConnector(d.SocketPath, d.SelfID)
 	return ingressdeploy.Deps{
 		Engine:         ingressEngine{agg: d.Aggregator, clusters: d.Clusters},
 		Envs:           ingressEnvReader{st: d.Store, svc: d.Envs},
 		Store:          d.Ingress,
+		Hold:           hold,
 		Notifier:       d.Notifier,
 		Tokens:         d.Tokens,
 		NodeRows:       d.Tokens,

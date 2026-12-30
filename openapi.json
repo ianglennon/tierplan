@@ -21572,6 +21572,185 @@
         ],
         "type": "object"
       },
+      "SelfUpdateRolloutBody": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "description": "What the update works on, in its order; empty without a run, and until the update has listed it",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdateRolloutRowBody"
+            },
+            "type": "array"
+          },
+          "run": {
+            "description": "The update that goes on, or else the latest one; null when none is on record",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfUpdateRolloutRunBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateRolloutRowBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "A command for a POSIX shell, already quoted: it puts the previous image back on a swarm service that was not rolled back, or updates the agent of a manual row by hand. Empty for every other row and where no command can be built",
+            "type": "string"
+          },
+          "environment": {
+            "description": "The environment's name as the update recorded it",
+            "type": "string"
+          },
+          "environmentId": {
+            "description": "The environment's ID; the environment may have been removed since",
+            "type": "string"
+          },
+          "fromVersion": {
+            "description": "The version the row had, with its v; empty when it was not recorded",
+            "type": "string"
+          },
+          "id": {
+            "description": "The row's ID",
+            "type": "string"
+          },
+          "kind": {
+            "description": "proxy, keepalived or agent. A reader must accept words it does not know",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's or host's name as the update recorded it",
+            "type": "string"
+          },
+          "note": {
+            "description": "More about a row that is under way: waiting_standby, waiting_reconnect or rolling_back. A reader must accept words it does not know",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the row was skipped (offline, unreachable, auto_off, after_failure, busy or removed), needs a command (version_window, too_old, self_update_off or not_allowed) or failed (not_started, not_connected, wrong_version, not_ready, not_finished, no_standby, holder_unsettled, scanner_differs, image_unavailable, write_failed or timeout). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "rollback": {
+            "description": "What came of the way back of a failed row: done, unchanged (nothing had been changed), not_done or unknown; empty while there is no answer. A reader must accept words it does not know",
+            "type": "string"
+          },
+          "scanner": {
+            "description": "The scanner version that the host's updated agent reported; empty when it reported none",
+            "type": "string"
+          },
+          "servesTierplan": {
+            "description": "True when the row is of the environment that serves TierPlan itself",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "queued, updating, verifying, done, failed, skipped or manual (needs a command by hand). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "toVersion": {
+            "description": "The version the row is moved to, with its v; empty when it was not recorded",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "environmentId",
+          "environment",
+          "node",
+          "state",
+          "reason",
+          "note",
+          "rollback",
+          "command",
+          "fromVersion",
+          "toVersion",
+          "scanner",
+          "servesTierplan"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateRolloutRunBody": {
+        "additionalProperties": false,
+        "properties": {
+          "endedAt": {
+            "description": "When it was closed; null while it goes on",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endedBy": {
+            "description": "The user name of who ended it; null when nobody did",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "The version before the update, with its v",
+            "type": "string"
+          },
+          "id": {
+            "description": "The ID of this record of the update",
+            "type": "string"
+          },
+          "startedAt": {
+            "description": "When the update was started",
+            "format": "date-time",
+            "type": "string"
+          },
+          "startedBy": {
+            "description": "The user name of who started the update; null when it is not recorded",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "server (TierPlan's own update is under way), running, halted (stopped at a failure and waiting for an admin), done, ended (by an admin), failed (at the server step) or superseded (closed because TierPlan moved to another version). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "stoppedAt": {
+            "description": "When it last stopped at a failure; null when it never did",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The version the update is to, with its v",
+            "type": "string"
+          },
+          "updateId": {
+            "description": "The ID of the server's update that it followed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "updateId",
+          "state",
+          "from",
+          "to",
+          "startedBy",
+          "startedAt",
+          "endedAt",
+          "endedBy",
+          "stoppedAt"
+        ],
+        "type": "object"
+      },
       "SelfUpdateRunningBody": {
         "additionalProperties": false,
         "properties": {
@@ -64258,6 +64437,51 @@
           }
         ],
         "summary": "Get the log of the version of TierPlan that failed",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout": {
+      "get": {
+        "description": "The update that goes on, or else the latest one, with one row for each node of each ingress proxy, virtual IP and agent that it works on, in its order. run is null and rows is empty when no update is on record. The words are codes, and a newer version may add to them: a reader must accept words it does not know. A command is built when it is read. The request reads the database only, asks no host, agent or registry and changes nothing, and a server that holds every change for an update answers it too. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "getSelfUpdateRollout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfUpdateRolloutBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get the progress of an update of TierPlan and of what it runs",
         "tags": [
           "settings"
         ],

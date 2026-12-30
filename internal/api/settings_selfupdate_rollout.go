@@ -5,13 +5,19 @@ package api
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/ianglennon/tierplan/internal/agents"
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/rollout"
 )
 
 // How far an update of TierPlan and of what it runs has come (Phase 54, FLEET-02). It is read from the database alone, so
@@ -74,7 +80,70 @@ func registerSelfUpdateRollout(r *httpx.Router, d SettingsDeps) {
 			"A command is built when it is read. The request reads the database only, asks no host, agent or registry and changes nothing, and a server that holds every change for an update answers it too. " +
 			"Needs self_update.manage, an instance admin; no API token holds it.",
 		Tags: []string{"settings"},
-	}, rbac.Requirement{Perm: rbac.PermSelfUpdateManage, Scope: rbac.ScopeGlobal}, func(context.Context, *struct{}) (*SelfUpdateRolloutOutput, error) {
-		return &SelfUpdateRolloutOutput{CacheControl: "no-store", Body: SelfUpdateRolloutBody{Rows: []SelfUpdateRolloutRowBody{}}}, nil
+	}, rbac.Requirement{Perm: rbac.PermSelfUpdateManage, Scope: rbac.ScopeGlobal}, func(ctx context.Context, _ *struct{}) (*SelfUpdateRolloutOutput, error) {
+		body, err := selfUpdateRollout(ctx, d)
+		if err != nil {
+			d.Log.Error("settings request failed", "step", "read the progress of an update", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		return &SelfUpdateRolloutOutput{CacheControl: "no-store", Body: body}, nil
 	})
+}
+
+// selfUpdateRollout is what the route tells, from the database and the settings.
+func selfUpdateRollout(ctx context.Context, d SettingsDeps) (SelfUpdateRolloutBody, error) {
+	b := SelfUpdateRolloutBody{Rows: []SelfUpdateRolloutRowBody{}}
+	v, err := rollout.NewStore(d.Store).Current(ctx)
+	if err != nil || v == nil {
+		return b, err
+	}
+	run := v.Run
+	b.Run = Some(SelfUpdateRolloutRunBody{
+		ID: run.ID, UpdateID: run.UpdateID, State: string(run.State), From: run.FromVersion, To: run.ToVersion,
+		StartedBy: nameOrNull(run.ActorName), StartedAt: run.CreatedAt, EndedAt: timePtr(run.EndedAt),
+		EndedBy: nameOrNull(run.EndedBy), StoppedAt: timePtr(run.HaltedAt),
+	})
+	// The type of each environment that a command was asked for, read once.
+	envTypes := map[string]string{}
+	for _, row := range v.Rows {
+		command, err := rolloutCommand(ctx, d, envTypes, row)
+		if err != nil {
+			return b, err
+		}
+		b.Rows = append(b.Rows, SelfUpdateRolloutRowBody{
+			ID: row.ID, Kind: string(row.Kind), EnvironmentID: row.EnvID, Environment: row.EnvName, Node: row.NodeName,
+			State: string(row.State), Reason: string(row.Reason), Note: string(row.Note), Rollback: string(row.Rollback),
+			Command: command, FromVersion: row.FromVersion, ToVersion: row.ToVersion, Scanner: row.Scanner,
+			ServesTierPlan: row.ServesTierPlan,
+		})
+	}
+	return b, nil
+}
+
+// rolloutCommand is the command a person runs for row, or empty. It is built now, from the row and the settings, and is
+// stored nowhere (D-33).
+func rolloutCommand(ctx context.Context, d SettingsDeps, envTypes map[string]string, row rollout.Row) (string, error) {
+	switch {
+	case row.State == rollout.StateFailed && row.Rollback == rollout.RolledBackNotDone:
+		// A row without a service, as of a standalone host, gets none.
+		return agents.PreviousImageCommand(row.FromImage, row.ServiceName), nil
+	case row.State == rollout.StateManual && row.Kind == rollout.KindAgent:
+		envType, read := envTypes[row.EnvID]
+		if !read {
+			env, err := d.Store.RQ.GetEnvironment(ctx, row.EnvID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return "", fmt.Errorf("read the environment of a row: %w", err)
+			}
+			envType = env.EnvType.String // empty for an environment that was removed, which has no command
+			envTypes[row.EnvID] = envType
+		}
+		// The agent is brought to the version of the server that runs, as the node list's command does.
+		version := buildinfo.Get().Version
+		p := agents.InstallParams{Endpoint: d.Instance.AgentEndpoint(), ServerVersion: version}
+		if d.TLSPin != nil {
+			p.Pin = d.TLSPin()
+		}
+		return agents.ManualUpdateCommand(envType, agents.AgentImage(version), p), nil
+	}
+	return "", nil
 }

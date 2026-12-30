@@ -1623,7 +1623,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	}
 	// The ingress deployer shares the stack routes' operation lock and the job hub, so an enable and a stack operation exclude
 	// each other. Its stack side lists the stacks to redeploy.
-	ingressDeploy := newIngressDeploy(ingressDeployDeps{
+	ingressDeps := ingressDeployDeps{
 		Log: log, Store: st, Audit: aud, Aggregator: aggregator, Clusters: clusters, Envs: envSvc, Ingress: ingressStore, Notifier: ingressNotifier, Tokens: ingressSvc, Hub: ingressHub, Broker: broker,
 		Jobs: jobHub, Locks: stackLocks, Resolver: resolver, AddressSpaces: addressSpaces, Instance: inst, Pins: rt.WelcomePins,
 		OwnHTTP01InUse: ownHTTP01InUse(acmeWire.mgr), Clock: bo.janitorClock,
@@ -1636,7 +1636,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			b, ok := ingressRecon.Current(envID)
 			return b.ID, ok
 		},
-	})
+		// Nothing writes a rollout yet, so the gate is open (D-05).
+		Gate: newRolloutGate(st, log),
+	}
+	ingressDeploy := newIngressDeploy(ingressDeps)
 	// Every observation of a self network reaches the holder, which keeps only TierPlan's own environment's.
 	ingressDeploy.OnSelfObserved(selfRt.Observe)
 	// The environment's route list derives TierPlan's own route's row from the deployer's facts (A-07).
@@ -1792,7 +1795,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, FileFacts: fileFacts, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, FileFacts: fileFacts, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), TLSPin: tlsPin, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1907,6 +1910,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressCertStore: certStore,
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
+		ingressGate:      ingressDeployOf(ingressDeps).Hold,
 		hold:             hold,
 		updateDriver:     updateDriver,
 		fileFacts:        fileFacts,

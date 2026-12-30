@@ -205,10 +205,19 @@ func TestRolloutReadCommands(t *testing.T) {
 	}
 	f.seedRollout(t, rollout.Run{ID: "run-1", UpdateID: "up-1", ToVersion: "v0.5.1", State: rollout.RunHalted, CreatedAt: rolloutStarted}, rows...)
 
+	raw, err := json.Marshal(f.rolloutBody(t, cookie))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Rows []struct{ ID, Command string }
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
 	got := map[string]string{}
-	for _, r := range f.rolloutBody(t, cookie)["rows"].([]any) {
-		row := r.(map[string]any)
-		got[row["id"].(string)] = row["command"].(string)
+	for _, r := range body.Rows {
+		got[r.ID] = r.Command
 	}
 	for _, c := range cases {
 		if command, there := got[c.id]; !there || command != c.want {
