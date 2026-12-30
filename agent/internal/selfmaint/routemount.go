@@ -27,7 +27,7 @@ const (
 	// routeMountDropped is the one warning of an update that left the mount out.
 	routeMountDropped = "self-update: the mount of /proc/1/net/route was left out, because newer kernels refuse it and the agent would not start. " +
 		"If a compose or stack file started this agent, delete the mount there too, or the next deploy puts it back. " +
-		"The subnet picker no longer checks this host's routes (docs/agent.md, Host routes, says how to turn the check on again)"
+		"If the subnet picker's route check read that file, it is now off (docs/agent.md, Host routes, says how to turn the check on again)"
 )
 
 // withoutRouteMount is hc without a bind of routeMountSource, in the Binds form ("src:dst" or
