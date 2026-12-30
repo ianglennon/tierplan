@@ -103,7 +103,7 @@ func swarmFixture(t *testing.T, mut func(*Config)) (*fakeEngine, *Maint) {
 	return f, newMaint(f, mut)
 }
 
-func TestSwarmUpdatePatchesOnlyTheImageAndPostsWithTheInspectedVersion(t *testing.T) {
+func TestSwarmUpdatePatchesTheImageAndTheFailureActionAndPostsWithTheInspectedVersion(t *testing.T) {
 	f, m := swarmFixture(t, nil)
 
 	res := m.Update(context.Background(), wire.Update{T: wire.TypeUpdate, ID: "req-7", Image: newImage})
@@ -122,13 +122,15 @@ func TestSwarmUpdatePatchesOnlyTheImageAndPostsWithTheInspectedVersion(t *testin
 		t.Fatalf("posted to service %q with version %q, want svc1 and the inspected index 42", post.ID, post.Version)
 	}
 
-	// Everything in the spec but the image is exactly as inspected, including the
-	// fields this client has no type for and the number a float would round.
+	// Everything in the spec but the image and the failure action is exactly as
+	// inspected, including the fields this client has no type for and the number a
+	// float would round.
 	want := sub(t, decodeNumbers(t, []byte(serviceJSON)), "Spec")
 	sub(t, want, "TaskTemplate", "ContainerSpec")["Image"] = newImage
+	sub(t, want, "UpdateConfig")["FailureAction"] = "rollback"
 	got := decodeNumbers(t, post.Body)
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the posted spec differs from the inspected one in more than the image:\n got: %s\nwant: %v", post.Body, want)
+		t.Fatalf("the posted spec differs from the inspected one in more than the image and the failure action:\n got: %s\nwant: %v", post.Body, want)
 	}
 	if !strings.Contains(string(post.Body), `"FutureContainerField":{"x":[1,2,3],"big":12345678901234567890123}`) {
 		t.Fatalf("the raw bytes of an unknown field were not kept: %s", post.Body)
@@ -137,6 +139,113 @@ func TestSwarmUpdatePatchesOnlyTheImageAndPostsWithTheInspectedVersion(t *testin
 	// The only writes are that one update.
 	if w := f.writes(); len(w) != 1 || !strings.HasPrefix(w[0], "POST /services/svc1/update?version=42") {
 		t.Fatalf("self-update wrote more than the one service update: %v", w)
+	}
+}
+
+// serviceWith is a service whose spec holds updateConfig as its UpdateConfig; ""
+// leaves the key out, as the engine does for a service made with no update flag.
+func serviceWith(updateConfig string) string {
+	if updateConfig != "" {
+		updateConfig = `,"UpdateConfig":` + updateConfig
+	}
+	return `{"ID":"svc1","Version":{"Index":42},"Spec":{"Name":"tierplan-agent",
+  "TaskTemplate":{"ContainerSpec":{"Image":"` + ownImage + `","Env":["Q=a&b<c>"]}},
+  "RollbackConfig":{"Parallelism":3,"FailureAction":"pause"},
+  "FutureSpecField":12345678901234567890123` + updateConfig + `}}`
+}
+
+// ownUpdateSettings is an UpdateConfig as a user may have set it, with a field no
+// client knows and no FailureAction.
+const ownUpdateSettings = `{"Parallelism":3,"Delay":7000000000,"Monitor":15000000000,"MaxFailureRatio":0.25,` +
+	`"Order":"start-first","FutureUpdateField":{"big":12345678901234567890123,"text":"a&b<c>"}}`
+
+func TestSwarmUpdateSetsRollback(t *testing.T) {
+	// A configuration that has to be made replaces one agent at a time: the failure
+	// action alone means parallelism 0, which replaces every agent at once.
+	const made = `{"Parallelism":1,"FailureAction":"rollback"}`
+	withRollback := strings.TrimSuffix(ownUpdateSettings, "}") + `,"FailureAction":"rollback"}`
+
+	for name, c := range map[string]struct{ have, want string }{
+		"missing":             {"", made},
+		"null":                {"null", made},
+		"an empty object":     {"{}", made},
+		"the user's settings": {ownUpdateSettings, withRollback},
+		"pause": {
+			`{"Parallelism":2,"Delay":10000000000,"FailureAction":"pause"}`,
+			`{"Parallelism":2,"Delay":10000000000,"FailureAction":"rollback"}`,
+		},
+		"continue, every agent at once": {
+			`{"Parallelism":0,"FailureAction":"continue"}`,
+			`{"Parallelism":0,"FailureAction":"rollback"}`,
+		},
+		"a delay only":     {`{"Delay":10000000000}`, `{"Delay":10000000000,"FailureAction":"rollback"}`},
+		"rollback already": {made, made},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, m := swarmFixture(t, nil)
+			f.service = serviceWith(c.have)
+
+			if res := m.Update(context.Background(), wire.Update{T: wire.TypeUpdate, Image: newImage}); !res.OK {
+				t.Fatalf("the update was refused: %+v", res)
+			}
+			if len(f.servicePosts) != 1 {
+				t.Fatalf("want one service update, got %d", len(f.servicePosts))
+			}
+
+			want := sub(t, decodeNumbers(t, []byte(serviceWith(c.have))), "Spec")
+			sub(t, want, "TaskTemplate", "ContainerSpec")["Image"] = newImage
+			want["UpdateConfig"] = decodeNumbers(t, []byte(c.want))
+			got := decodeNumbers(t, f.servicePosts[0].Body)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("the posted spec:\n got: %s\nwant: %v", f.servicePosts[0].Body, want)
+			}
+		})
+	}
+}
+
+func TestSwarmUpdatePatchIsStable(t *testing.T) {
+	for name, have := range map[string]string{"no update settings": "", "null": "null", "the user's settings": ownUpdateSettings} {
+		t.Run(name, func(t *testing.T) {
+			first, _, err := patchServiceImage([]byte(serviceWith(have)), newImage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, _, err := patchServiceImage([]byte(`{"Version":{"Index":43},"Spec":`+string(first)+`}`), newImage)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(first, again) {
+				t.Fatalf("patching the result again changed it:\n first: %s\n again: %s", first, again)
+			}
+			keep := []string{`"FailureAction":"rollback"`, `"FutureSpecField":12345678901234567890123`, `"Q=a&b<c>"`}
+			if have == ownUpdateSettings {
+				keep = append(keep, `"FutureUpdateField":{"big":12345678901234567890123,"text":"a&b<c>"}`)
+			}
+			for _, want := range keep {
+				if !strings.Contains(string(first), want) {
+					t.Errorf("the patched spec lacks %s: %s", want, first)
+				}
+			}
+		})
+	}
+}
+
+// The engine refuses a spec posted at a version that is no longer the service's
+// own: something else changed the service since it was read. Nothing is written
+// over that, and no second attempt is made.
+func TestSwarmUpdateLosesARace(t *testing.T) {
+	f, m := swarmFixture(t, nil)
+	f.serviceErr = 500 // the fake's message is the engine's: update out of sequence
+
+	res := m.Update(context.Background(), wire.Update{T: wire.TypeUpdate, ID: "race", Image: newImage})
+	if res.OK || res.Error != wire.UpdateErrFailed || res.ID != "race" {
+		t.Fatalf("want %s with the id echoed: %+v", wire.UpdateErrFailed, res)
+	}
+	if len(f.servicePosts) != 1 || f.servicePosts[0].Version != "42" {
+		t.Fatalf("want one POST at the inspected version 42: %+v", f.servicePosts)
+	}
+	if w := f.writes(); len(w) != 1 {
+		t.Fatalf("want that one write only: %v", w)
 	}
 }
 
