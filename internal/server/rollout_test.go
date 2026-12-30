@@ -6,9 +6,12 @@ package server
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"net/http"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/agents"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -95,5 +98,29 @@ func TestGateIsOpenInTheServer(t *testing.T) {
 	// Without a gate the deployer's dependency is nil, not an interface around a nil pointer.
 	if g := ingressDeployOf(ingressDeployDeps{}).Hold; g != nil {
 		t.Errorf("with no gate the deployer has %#v", g)
+	}
+}
+
+// The agent updater of a built server asks the gate of its database: what a person does by hand is refused while a rollout
+// has not reached the agents (D-07).
+func TestTheServersUpdaterAsks(t *testing.T) {
+	setServerVersion(t, "v0.5.1")
+	srv := buildOn(t, dataDir(t), emptyEngine(t))
+	ctx := testsupport.Context(t)
+	env, err := srv.agents.CreateEnvironment(ctx, audit.SystemCLI, "Production", "", "")
+	check(t, err)
+	_, err = srv.Store().Write.Exec(`INSERT INTO agents (id, env_id, name, role, engine_id, public_key, cert_serial,
+		cert_fingerprint, cert_not_after, agent_version, status, created_at)
+		VALUES ('a1', ?, 'host', 'standalone', 'ENG:host', x'00', '1', 'f', 1, '0.5.0', 'active', 1)`, env.EnvID)
+	check(t, err)
+	update := func() error { return srv.updater.UpdateAgent(ctx, audit.SystemCLI, env.EnvID, "a1", "", "") }
+
+	// Without a rollout the answer is the updater's own: nothing is connected.
+	if err := update(); !errors.Is(err, agents.ErrAgentOffline) {
+		t.Fatalf("without a rollout: %v, want ErrAgentOffline", err)
+	}
+	seedRollout(t, srv.Store(), rollout.Run{ID: "run-1", UpdateID: "up-1", ToVersion: "v0.5.1", State: rollout.RunServer})
+	if err := update(); !errors.Is(err, agents.ErrRolloutHolds) {
+		t.Errorf("under a rollout: %v, want ErrRolloutHolds", err)
 	}
 }

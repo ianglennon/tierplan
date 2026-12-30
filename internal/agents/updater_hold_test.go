@@ -6,6 +6,7 @@ package agents_test
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -431,5 +432,183 @@ func TestUpdaterHeldWhenUnread(t *testing.T) {
 		r.upd.WithHold(unread)
 		r.everyWay(t, r.standalone("a1", holdAgent, true))
 		r.wantSent(t, "unread")
+	})
+
+	t.Run("by hand", func(t *testing.T) {
+		r := newHoldRig(t)
+		r.upd.WithHold(unread)
+		a := r.host(t, "node-1", holdAgent)
+		r.hub.set(r.env, a)
+		r.wantRefused(t, "unread", a.ID)
+		r.wantSent(t, "unread")
+	})
+}
+
+// person is the admin who updates by hand.
+var person = audit.Actor{Type: audit.ActorUser, ID: "u-1", Name: "ada"}
+
+// host records the agent of a standalone host in the rig's environment and answers it as a connected one of version. It
+// writes the rows itself: an environment enrols one host only, and the updater takes as many as it is told of.
+func (r *holdRig) host(t *testing.T, name, version string) agents.Agent {
+	t.Helper()
+	if _, err := r.st.Write.Exec(`UPDATE environments SET env_type = 'standalone' WHERE id = ?`, r.env); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.Write.Exec(`INSERT INTO agents (id, env_id, name, role, engine_id, public_key, cert_serial,
+		cert_fingerprint, cert_not_after, agent_version, status, created_at)
+		VALUES (?, ?, ?, 'standalone', ?, x'00', '1', 'f', 1, ?, 'active', 1)`,
+		"agent-"+name, r.env, name, "ENG:"+name, version); err != nil {
+		t.Fatal(err)
+	}
+	return agents.Agent{ID: "agent-" + name, EnvID: r.env, Node: name, Version: version, Role: "standalone", SelfUpdate: true}
+}
+
+// swarmNode enrols the agent of one node of the rig's swarm and answers it as a connected one behind the server.
+func (r *holdRig) swarmNode(t *testing.T, node, role string) agents.Agent {
+	t.Helper()
+	req := newProof(t, "tierplan.example").request(r.token)
+	req.Facts.Hostname = node
+	req.Facts.EngineID = "ENG:" + node
+	req.Facts.Swarm = &wire.SwarmFacts{State: "active", NodeID: node, ClusterID: "cl-1", Control: role == "manager"}
+	res, err := r.svc.Enrol(r.ctx, req)
+	if err != nil {
+		t.Fatalf("Enrol: %v", err)
+	}
+	return agents.Agent{ID: res.AgentID, EnvID: r.env, Node: node, Version: holdAgent, Role: role, SelfUpdate: true}
+}
+
+// wantRefused asserts that the rollout refuses both ways of updating by hand, and that the refusal is no audit entry.
+func (r *holdRig) wantRefused(t *testing.T, when, agentID string) {
+	t.Helper()
+	before := count(t, r.st, `SELECT COUNT(*) FROM audit_log`)
+	if err := r.upd.UpdateAgent(r.ctx, person, r.env, agentID, "", ""); !errors.Is(err, agents.ErrRolloutHolds) {
+		t.Errorf("%s: UpdateAgent: %v, want ErrRolloutHolds", when, err)
+	}
+	if n, err := r.upd.UpdateAll(r.ctx, person, r.env, "", ""); n != 0 || !errors.Is(err, agents.ErrRolloutHolds) {
+		t.Errorf("%s: UpdateAll: %d, %v; want 0, ErrRolloutHolds", when, n, err)
+	}
+	if after := count(t, r.st, `SELECT COUNT(*) FROM audit_log`); after != before {
+		t.Errorf("%s: %d audit entries for a refusal", when, after-before)
+	}
+}
+
+// TestUpdateByHandIsRefused: no click brings an agent forward before the rollout has reached it (D-07).
+func TestUpdateByHandIsRefused(t *testing.T) {
+	t.Run("a swarm", func(t *testing.T) {
+		r := newHoldRig(t)
+		m1, w1 := r.swarmNode(t, "n1", "manager"), r.swarmNode(t, "n2", "worker")
+		r.leader(m1.ID)
+		r.run(t, rollout.RunRunning, r.proxyRow(rollout.StateUpdating),
+			r.agentRow(m1.ID, rollout.StateQueued), r.agentRow(w1.ID, rollout.StateQueued))
+
+		// The reason comes before every other one: nothing connected, one up to date, a host that refuses, no manager.
+		r.wantRefused(t, "nothing connected", m1.ID)
+		current, off := m1, m1
+		current.Version, off.SelfUpdate = "0.5.1", false
+		for name, connected := range map[string][]agents.Agent{
+			"behind": {m1, w1}, "up to date": {current, w1}, "self-update off": {off, w1}, "no manager": {w1},
+		} {
+			r.hub.set(r.env, connected...)
+			r.wantRefused(t, name, m1.ID)
+		}
+		r.wantSent(t, "refused")
+		if got := r.state(m1.ID); got != agents.UpdateIdle {
+			t.Errorf("state = %q, want idle", got)
+		}
+
+		// Unknown and revoked agents are told as they are.
+		if err := r.upd.UpdateAgent(r.ctx, person, r.env, "nobody", "", ""); !errors.Is(err, agents.ErrAgentNotFound) {
+			t.Errorf("an unknown agent: %v, want ErrAgentNotFound", err)
+		}
+		if _, err := r.st.Write.Exec(`UPDATE agents SET status = 'revoked' WHERE id = ?`, w1.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.upd.UpdateAgent(r.ctx, person, r.env, w1.ID, "", ""); !errors.Is(err, agents.ErrAlreadyRevoked) {
+			t.Errorf("a revoked agent: %v, want ErrAlreadyRevoked", err)
+		}
+	})
+
+	t.Run("standalone hosts, those that are allowed go", func(t *testing.T) {
+		r := newHoldRig(t)
+		waits, skipped := r.host(t, "node-1", holdAgent), r.host(t, "node-2", holdAgent)
+		r.run(t, rollout.RunRunning, r.agentRow(waits.ID, rollout.StateQueued), r.agentRow(skipped.ID, rollout.StateSkipped))
+
+		// With nothing connected a host that is allowed makes it "offline".
+		if _, err := r.upd.UpdateAll(r.ctx, person, r.env, "", ""); !errors.Is(err, agents.ErrAgentOffline) {
+			t.Errorf("nothing connected: %v, want ErrAgentOffline", err)
+		}
+		r.hub.set(r.env, waits, skipped)
+		if err := r.upd.UpdateAgent(r.ctx, person, r.env, waits.ID, "", ""); !errors.Is(err, agents.ErrRolloutHolds) {
+			t.Errorf("the host that waits: %v, want ErrRolloutHolds", err)
+		}
+		if n, err := r.upd.UpdateAll(r.ctx, person, r.env, "", ""); n != 1 || err != nil {
+			t.Fatalf("UpdateAll: %d, %v; want 1", n, err)
+		}
+		r.wantSent(t, "the allowed one", skipped.ID)
+		if rows := r.auditRows(t, audit.ActionAgentUpdated); len(rows) != 1 || rows[0]["actor"] != person.ID || rows[0]["details.mode"] != "manual" {
+			t.Errorf("agent.updated rows = %v, want one by the admin", rows)
+		}
+	})
+
+	t.Run("standalone hosts, none is allowed", func(t *testing.T) {
+		r := newHoldRig(t)
+		a, b := r.host(t, "node-1", holdAgent), r.host(t, "node-2", holdAgent)
+		r.run(t, rollout.RunServer, r.agentRow(a.ID, rollout.StateQueued), r.agentRow(b.ID, rollout.StateQueued))
+		r.wantRefused(t, "nothing connected", a.ID)
+		r.hub.set(r.env, a, b)
+		r.wantRefused(t, "connected", a.ID)
+		r.wantSent(t, "refused")
+	})
+}
+
+// TestUpdateByHandAfterASkip: what was skipped after a failure is a person's to update (D-16).
+func TestUpdateByHandAfterASkip(t *testing.T) {
+	for _, state := range []rollout.RunState{rollout.RunRunning, rollout.RunDone} {
+		t.Run("a swarm, run "+string(state), func(t *testing.T) {
+			r := newHoldRig(t)
+			m1 := r.swarmNode(t, "n1", "manager")
+			r.leader(m1.ID)
+			row := r.agentRow(m1.ID, rollout.StateSkipped)
+			row.Reason = rollout.ReasonAfterFailure
+			r.run(t, state, row)
+
+			r.everyWay(t, m1)
+			r.wantSent(t, "not by itself")
+			if err := r.upd.UpdateAgent(r.ctx, person, r.env, m1.ID, "", ""); err != nil {
+				t.Fatalf("UpdateAgent: %v", err)
+			}
+			r.wantSent(t, "by hand", m1.ID)
+
+			m1.Version = "0.5.1"
+			r.connect(m1)
+			if got := r.state(m1.ID); got != agents.UpdateIdle {
+				t.Errorf("state = %q, want idle", got)
+			}
+			if err := r.upd.UpdateAgent(r.ctx, person, r.env, m1.ID, "", ""); !errors.Is(err, agents.ErrAgentUpToDate) {
+				t.Errorf("after the update: %v, want ErrAgentUpToDate", err)
+			}
+		})
+	}
+
+	t.Run("a standalone host", func(t *testing.T) {
+		r := newHoldRig(t)
+		a := r.host(t, "node-1", holdAgent)
+		row := r.agentRow(a.ID, rollout.StateSkipped)
+		row.Reason = rollout.ReasonAfterFailure
+		r.run(t, rollout.RunDone, row)
+		r.connect(a)
+		r.wantSent(t, "not by itself")
+
+		if n, err := r.upd.UpdateAll(r.ctx, person, r.env, "", ""); n != 1 || err != nil {
+			t.Fatalf("UpdateAll: %d, %v; want 1", n, err)
+		}
+		a.Version = "0.5.1"
+		r.connect(a)
+		// On the server's version nothing is held any more.
+		v, err := r.gate(holdServer).Held(r.ctx, r.env, rollout.KindAgent, a.ID)
+		if err != nil || v.HeldFor(true) {
+			t.Errorf("the gate after the update: held %v, %v", v.HeldFor(true), err)
+		}
+		r.wantSent(t, "by hand", a.ID)
 	})
 }

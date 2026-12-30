@@ -5,6 +5,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ianglennon/tierplan/internal/rollout"
 )
@@ -13,6 +14,8 @@ import (
 type Hold interface {
 	// Held answers for the part of kind in the environment. An error comes with a verdict that holds.
 	Held(ctx context.Context, envID string, kind rollout.Kind, nodeID string) (rollout.Verdict, error)
+	// HeldByHand says whether an update by hand is refused. An error comes with true.
+	HeldByHand(ctx context.Context, envID, nodeID string) (bool, error)
 	// Claim takes the one write of an "open once" verdict.
 	Claim(ctx context.Context, v rollout.Verdict, serviceVersion uint64) (bool, error)
 	// Release gives the claim back, when nothing was sent.
@@ -20,6 +23,10 @@ type Hold interface {
 }
 
 var _ Hold = (*rollout.Holds)(nil)
+
+// ErrRolloutHolds means a rollout has not reached the agent yet, or waits for an
+// admin's decision about it (D-07).
+var ErrRolloutHolds = errors.New("agents: the rollout holds this agent back")
 
 // WithHold sets the rollout's gate. Without one, or with nil, it is open. Call it before use.
 func (u *Updater) WithHold(h Hold) *Updater {

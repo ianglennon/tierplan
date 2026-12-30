@@ -178,6 +178,11 @@ func gateRule(run Run, rows []Row, running string) Verdict {
 	return held // no rows, or all of them skipped or manual
 }
 
+// HeldByHand says whether an update of an agent by hand is refused.
+func (h *Holds) HeldByHand(ctx context.Context, envID, nodeID string) (bool, error) {
+	return false, nil
+}
+
 // Claim takes the one write of the attempt a verdict with Once was given for, and records the swarm's version index the
 // write is made at, 0 where there is none or where the row has it already. It reports false when the write was taken
 // before, when the part has moved on or when the verdict is not one to claim: then the image is not written. The caller

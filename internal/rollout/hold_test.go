@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -706,5 +707,102 @@ func TestPutBackClaimedOnce(t *testing.T) {
 		if n := claims(t, claim); n != 0 {
 			t.Errorf("run %s: %d claims given, want none", run, n)
 		}
+	}
+}
+
+// TestHeldByHand is the rule for an update of an agent by hand (D-07, D-16): refused until the rollout has reached the
+// agent, and never by a rollout that is closed.
+func TestHeldByHand(t *testing.T) {
+	r := newRig(t)
+	refused := func(name, envID, nodeID string, h *rollout.Holds, want bool) {
+		t.Helper()
+		got, err := h.HeldByHand(context.Background(), envID, nodeID)
+		if err != nil || got != want {
+			t.Errorf("%s: refused %v, %v; want %v", name, got, err, want)
+		}
+	}
+	// row is a row of one kind, on a node of its own, with the reason its state carries.
+	row := func(kind rollout.Kind, state rollout.RowState, node string) rollout.Row {
+		p := part(kind, state)
+		p.NodeID = node
+		return p
+	}
+	load := func(state rollout.RunState, rows ...rollout.Row) {
+		t.Helper()
+		r.reset(t)
+		insert(t, r.s, newRun("run1", state), rows...)
+	}
+
+	refused("without a run", "env1", "", r.h, false)
+
+	// The agent's own row in every state, with the proxies and keepalived through.
+	after := map[rollout.RowState]bool{
+		rollout.StateQueued: true, rollout.StateUpdating: false, rollout.StateVerifying: false, rollout.StateDone: false,
+		rollout.StateFailed: true, rollout.StateSkipped: false, rollout.StateManual: false,
+	}
+	for _, run := range runStates {
+		for _, state := range rowStates {
+			load(run, row(rollout.KindProxy, rollout.StateDone, "n1"), row(rollout.KindAgent, state, "a1"))
+			want := false
+			switch run {
+			case rollout.RunServer:
+				want = true
+			case rollout.RunRunning, rollout.RunHalted:
+				want = after[state]
+			}
+			refused("run "+string(run)+", agent "+string(state), "env1", "", r.h, want)
+		}
+	}
+	skippedAfter := row(rollout.KindAgent, rollout.StateSkipped, "a1")
+	skippedAfter.Reason = rollout.ReasonAfterFailure
+	load(rollout.RunRunning, skippedAfter)
+	refused("skipped after a failure", "env1", "", r.h, false)
+
+	// Stage 2 not finished refuses every agent, whatever its own row says, also from another environment's rows.
+	unfinished := []rollout.RowState{rollout.StateQueued, rollout.StateUpdating, rollout.StateVerifying, rollout.StateFailed}
+	for _, state := range rowStates {
+		for _, kind := range []rollout.Kind{rollout.KindProxy, rollout.KindKeepalived} {
+			other := row(kind, state, "n1")
+			other.EnvID = "env2"
+			for _, run := range []rollout.RunState{rollout.RunRunning, rollout.RunHalted} {
+				load(run, other, row(rollout.KindAgent, rollout.StateSkipped, "a1"))
+				refused(string(kind)+" "+string(state)+", run "+string(run), "env1", "", r.h, slices.Contains(unfinished, state))
+			}
+		}
+	}
+
+	// A part without rows, once stage 2 is through.
+	load(rollout.RunRunning, row(rollout.KindProxy, rollout.StateDone, "n1"))
+	refused("no rows of the agents", "env1", "", r.h, false)
+
+	// The agents of standalone hosts are parts of their own; a swarm's are one.
+	load(rollout.RunRunning, row(rollout.KindAgent, rollout.StateQueued, "a1"), row(rollout.KindAgent, rollout.StateSkipped, "a2"))
+	refused("the host that waits", "env1", "a1", r.h, true)
+	refused("its skipped neighbour", "env1", "a2", r.h, false)
+	refused("a swarm with a node that waits", "env1", "", r.h, true)
+	load(rollout.RunHalted, row(rollout.KindAgent, rollout.StateFailed, "a1"), row(rollout.KindAgent, rollout.StateDone, "a2"))
+	refused("a swarm with a failed node", "env1", "", r.h, true)
+	refused("the done neighbour of a failed host", "env1", "a2", r.h, false)
+
+	// Another version than the run's target runs: an open run refuses, a closed one does not.
+	other := rollout.NewHolds(r.db, oldVersion, quiet())
+	for _, run := range runStates {
+		load(run, row(rollout.KindAgent, rollout.StateSkipped, "a1"))
+		refused("another version runs, run "+string(run), "env1", "", other, run.Open())
+	}
+
+	// A run that failed at the server stage is not the one that answers (D-48).
+	load(rollout.RunHalted, row(rollout.KindAgent, rollout.StateQueued, "a1"))
+	failed := newRun("run2", rollout.RunFailed)
+	failed.CreatedAt = t0.Add(time.Hour)
+	insert(t, r.s, failed)
+	refused("failed in front of halted", "env1", "", r.h, true)
+
+	// What cannot be read refuses (D-44).
+	if err := r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.h.HeldByHand(context.Background(), "env1", ""); !got || err == nil {
+		t.Errorf("unread: refused %v, %v; want refused with an error", got, err)
 	}
 }
