@@ -51,6 +51,10 @@ func checkRouteWarning(t *testing.T, log string, dropped bool) {
 	if !strings.Contains(got[0], "docs/agent.md") || !strings.Contains(got[0], "Host routes") {
 		t.Errorf("the warning does not name the doc section: %s", got[0])
 	}
+	// A compose or stack file that still holds the line puts the mount back.
+	if !strings.Contains(got[0], "compose or stack file") {
+		t.Errorf("the warning does not say to edit the compose or stack file: %s", got[0])
+	}
 }
 
 const (
