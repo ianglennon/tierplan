@@ -269,6 +269,15 @@ func TestHeld(t *testing.T) {
 		t.Fatalf("the table has %d run states, want %d", len(want), len(runStates))
 	}
 
+	// Only an admin who ended the run releases what was tried under it (D-50).
+	for _, run := range runStates {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", run), part(rollout.KindAgent, rollout.StateSkipped))
+		if got := held(t, r.h, "env1", rollout.KindAgent, "").Released; got != (run == rollout.RunEnded) {
+			t.Errorf("run %s: released %v", run, got)
+		}
+	}
+
 	// A part without rows is held in an open run, and only there: another kind, and another environment.
 	for _, run := range runStates {
 		r.reset(t)

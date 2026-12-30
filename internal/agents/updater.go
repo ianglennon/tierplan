@@ -189,6 +189,8 @@ type Updater struct {
 	version string
 	now     func() time.Time
 	log     *slog.Logger
+	// hold is the rollout's gate, nil when there is none.
+	hold Hold
 
 	answerFor, standaloneFor, swarmFor time.Duration
 

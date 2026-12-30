@@ -23,6 +23,8 @@ type Verdict struct {
 	// GoingBack says that the way back of a failure is under way: the part is left alone altogether, and what is missing
 	// is not made either.
 	GoingBack bool
+	// Released says that an admin ended the rollout: what was tried under it stands in the way of no new try (D-50).
+	Released bool
 
 	// The part and the attempt, which a claim is made for.
 	runID, envID, nodeID string
