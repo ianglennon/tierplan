@@ -105,9 +105,9 @@ func (b *runBuilder) option(flag, name, value string) {
 // data directory is mounted from.
 //
 // It writes the name, the restart policy, the published ports, the volumes and bind mounts, the network and the added
-// groups. A bind of the host's route file gets no line (package routemount). Everything else that is set is named and not written, and no value of a variable, a label or a log option is
-// read into the answer. While anything is missing the command does not run (D-44, D-54). Every value from Docker passes
-// the quoter (D-13).
+// groups. A bind of the host's route file gets no line (package routemount). Everything else that is set is named and
+// not written, and no value of a variable, a label or a log option is read into the answer. While anything is missing
+// the command does not run (D-44, D-54). Every value from Docker passes the quoter (D-13).
 func runCommand(document []byte, image dockerx.ImageConfig, data dataMount, ref string) (runStep, error) {
 	var doc container.InspectResponse
 	// The host config is read a second time as a map, so that a field a newer engine adds is named and not dropped.

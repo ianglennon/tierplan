@@ -14,9 +14,10 @@ import (
 // test guesses of a secret, the encryption key among them, so it is made of names and of what is no secret (D-06, D-51).
 // The recipe may change from one version to the next: only the helper of the plan's own version compares it.
 
-// Fingerprint is the SHA-256, in hex, of spec without the things an update changes (the image, the update settings,
-// the replica count and the mount of the host's route file, which Forward takes away), with every value of an environment variable, label and option left out, their names kept, and
-// with only the number of the command's, the arguments' and the health test's words.
+// Fingerprint is the SHA-256, in hex, of spec without the things an update changes (the image, the update settings, the
+// replica count and the mount of the host's route file, which Forward takes away), with every value of an environment
+// variable, label and option left out, their names kept, and with only the number of the command's, the arguments' and
+// the health test's words.
 func Fingerprint(spec json.RawMessage) (string, error) {
 	s, err := open(spec)
 	if err != nil {
