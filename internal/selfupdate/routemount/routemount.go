@@ -9,6 +9,8 @@
 package routemount
 
 import (
+	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -27,27 +29,65 @@ const Warning = "the mount of /proc/1/net/route was left out, because newer kern
 // Is says whether a mount of the type kind from source is that mount.
 func Is(kind mount.Type, source string) bool { return kind == mount.TypeBind && source == Source }
 
-// IsBind is Is for an entry of HostConfig.Binds, "source:target" or "source:target:options".
-func IsBind(bind string) bool {
+// isBind is Is for an entry of HostConfig.Binds, "source:target" or "source:target:options".
+func isBind(bind string) bool {
 	source, _, ok := strings.Cut(bind, ":")
 	return ok && source == Source
 }
 
-// Without is doc, the inspect of a container, without the mount: in HostConfig.Binds, HostConfig.Mounts and Mounts. It
-// says whether the container was asked for it. One that has it only by --volumes-from was not, and comes back as it
-// is: a create copied from it has the mount too. doc itself is not changed.
+// Without is doc, the engine's inspect answer of a container, without the mount: in HostConfig.Binds, HostConfig.Mounts
+// and Mounts, and its target in Config.Volumes. It says whether the container was asked for it. One that has it only by
+// --volumes-from was not, and comes back as it is. doc itself is not changed.
 func Without(doc container.InspectResponse) (container.InspectResponse, bool) {
 	if doc.HostConfig == nil {
 		return doc, false
 	}
 	isMount := func(m mount.Mount) bool { return Is(m.Type, m.Source) }
-	if !slices.ContainsFunc(doc.HostConfig.Binds, IsBind) && !slices.ContainsFunc(doc.HostConfig.Mounts, isMount) {
+	if !slices.ContainsFunc(doc.HostConfig.Binds, isBind) && !slices.ContainsFunc(doc.HostConfig.Mounts, isMount) {
 		return doc, false
 	}
+	targets := emptied(doc)
 	host := *doc.HostConfig
-	host.Binds = slices.DeleteFunc(slices.Clone(host.Binds), IsBind)
+	host.Binds = slices.DeleteFunc(slices.Clone(host.Binds), isBind)
 	host.Mounts = slices.DeleteFunc(slices.Clone(host.Mounts), isMount)
 	doc.HostConfig = &host
 	doc.Mounts = slices.DeleteFunc(slices.Clone(doc.Mounts), func(m container.MountPoint) bool { return Is(m.Type, m.Source) })
+	if doc.Config != nil {
+		config := *doc.Config
+		config.Volumes = maps.Clone(config.Volumes)
+		maps.DeleteFunc(config.Volumes, func(dir string, _ struct{}) bool { return targets[path.Clean(dir)] })
+		doc.Config = &config
+	}
 	return doc, true
+}
+
+// emptied are the folders that have nothing mounted once the mount is gone. Some tools list every mount's target in
+// Config.Volumes (Portainer's form, Docker Compose up to 2.13), where it does nothing beside the mount and without it
+// makes the engine put an empty volume. A VOLUME of the new image at such a folder comes from the image, as any does.
+func emptied(doc container.InspectResponse) map[string]bool {
+	gone, kept := map[string]bool{}, map[string]bool{}
+	note := func(route bool, target string) {
+		if route {
+			gone[path.Clean(target)] = true
+		} else {
+			kept[path.Clean(target)] = true
+		}
+	}
+	for _, bind := range doc.HostConfig.Binds {
+		if _, rest, ok := strings.Cut(bind, ":"); ok {
+			target, _, _ := strings.Cut(rest, ":")
+			note(isBind(bind), target)
+		}
+	}
+	for _, m := range doc.HostConfig.Mounts {
+		note(Is(m.Type, m.Source), m.Target)
+	}
+	for _, m := range doc.Mounts {
+		note(Is(m.Type, m.Source), m.Destination)
+	}
+	for target := range doc.HostConfig.Tmpfs {
+		note(false, target)
+	}
+	maps.DeleteFunc(gone, func(dir string, _ bool) bool { return kept[dir] })
+	return gone
 }

@@ -96,6 +96,37 @@ func TestCompareRouteMount(t *testing.T) {
 					t.Errorf("with the mount: %v", got)
 				}
 
+				// The same when the old container lists its mounts' targets in Config.Volumes.
+				listing := asForm(t, raw, form, routeFile, "/host/route")
+				listsTargets(&listing.Old)
+				listsTargets(&listing.Created)
+				withMount := clone(t, listing.Created)
+				withoutRouteBind(&listing.Created)
+				delete(listing.Created.Config.Volumes, "/host/route")
+				if got := listing.compare(); len(got) != 0 {
+					t.Errorf("targets listed, without the mount: %v", got)
+				}
+				without := clone(t, listing.Created)
+				listing.Created = withMount
+				if got := listing.compare(); !slices.Contains(got, "Config.Volumes[/host/route]") || !slices.Contains(got, "Mounts[/host/route]") {
+					t.Errorf("targets listed, with the mount: %v", got)
+				}
+				// The empty volume that the engine would make at the target is a difference.
+				listing.Created = clone(t, without)
+				listing.Created.Config.Volumes["/host/route"] = struct{}{}
+				listing.Created.Mounts = append(listing.Created.Mounts, container.MountPoint{
+					Type: mount.TypeVolume, Name: strings.Repeat("9", 64), Destination: "/host/route", Driver: "local", RW: true,
+				})
+				if got := listing.compare(); !slices.Contains(got, "Config.Volumes[/host/route]") {
+					t.Errorf("an empty volume at the target: %v", got)
+				}
+				// And so is any other volume that the old container does not list.
+				listing.Created = clone(t, without)
+				listing.Created.Config.Volumes["/more"] = struct{}{}
+				if got := listing.compare(); !slices.Equal(got, []string{"Config.Volumes[/more]"}) {
+					t.Errorf("a volume more: %v", got)
+				}
+
 				// Another mount that is missing is still one.
 				p.Created = clone(t, made)
 				withoutRouteBind(&p.Created)
@@ -146,6 +177,25 @@ func oldServerHasBoth(form string) func(*dockertest.FakeConfig, *selfupdatewire.
 	}
 }
 
+// listsTargets lists the target of every mount of doc in Config.Volumes too, as Portainer's create form and Docker
+// Compose up to 2.13 do. Beside the mount the entry does nothing. Without it the engine makes an empty volume there.
+func listsTargets(doc *container.InspectResponse) {
+	if doc.Config.Volumes == nil {
+		doc.Config.Volumes = map[string]struct{}{}
+	}
+	for _, m := range doc.Mounts {
+		doc.Config.Volumes[m.Destination] = struct{}{}
+	}
+}
+
+// listed makes the scene's old server one that lists its mounts' targets, after change.
+func listed(change func(*dockertest.FakeConfig, *selfupdatewire.Plan)) func(*dockertest.FakeConfig, *selfupdatewire.Plan) {
+	return func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+		change(cfg, plan)
+		listsTargets(cfg.Containers[0].Inspect.Document)
+	}
+}
+
 // madeWithoutRoute asks that the one create of the run has the directory and every other mount, and not the file.
 func (s *scene) madeWithoutRoute(form string) {
 	s.t.Helper()
@@ -163,6 +213,9 @@ func (s *scene) madeWithoutRoute(form string) {
 	}
 	if !slices.Equal(h.Binds, wantBinds) || !slices.Equal(mounts, wantMounts) {
 		s.t.Errorf("binds %q, mounts %q, want %q and %q", h.Binds, mounts, wantBinds, wantMounts)
+	}
+	if _, ok := s.newContainer().Config.Volumes["/host/route"]; ok {
+		s.t.Errorf("a volume is asked for at the mount's target: %v", s.newContainer().Config.Volumes)
 	}
 }
 
@@ -182,22 +235,43 @@ func (s *scene) saidOnce() {
 
 func TestReplaceLeavesRouteMountOut(t *testing.T) {
 	for _, form := range []string{"binds", "mounts"} {
-		t.Run(form, func(t *testing.T) {
-			s := newScene(t, oldServerHasBoth(form))
-			before := s.inspect(oldID)
-			var during container.InspectResponse
-			s.onWrite = func(write string) {
-				if isNewStart(write) {
-					during = s.inspect(oldID)
+		for name, change := range map[string]func(*dockertest.FakeConfig, *selfupdatewire.Plan){
+			form: oldServerHasBoth(form), form + ", targets listed as volumes": listed(oldServerHasBoth(form)),
+		} {
+			t.Run(name, func(t *testing.T) {
+				s := newScene(t, change)
+				before := s.inspect(oldID)
+				var during container.InspectResponse
+				s.onWrite = func(write string) {
+					if isNewStart(write) {
+						during = s.inspect(oldID)
+					}
 				}
-			}
+				s.updated()
+				s.madeWithoutRoute(form)
+				s.saidOnce()
+				// Every other entry of the old container's volumes is asked for again.
+				for dir := range before.Config.Volumes {
+					if _, ok := s.newContainer().Config.Volumes[dir]; !ok && dir != "/host/route" && dir != "/data" {
+						t.Errorf("the volume %s is not asked for: %v", dir, s.newContainer().Config.Volumes)
+					}
+				}
+				if during.HostConfig == nil || !slices.Equal(during.HostConfig.Binds, before.HostConfig.Binds) ||
+					len(during.HostConfig.Mounts) != len(before.HostConfig.Mounts) || len(during.Mounts) != len(before.Mounts) ||
+					len(during.Config.Volumes) != len(before.Config.Volumes) {
+					t.Errorf("the old container was changed: %+v", during.HostConfig)
+				}
+			})
+		}
+	}
+	// A VOLUME of the new image at that path is like any other of its volumes: the engine makes it.
+	for _, form := range []string{"binds", "mounts"} {
+		t.Run(form+", the new image has a volume there", func(t *testing.T) {
+			s := newScene(t, listed(func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+				oldServerHas(form, routeFile, "/host/route")(cfg, plan)
+				cfg.Images[1].Volumes = []string{"/data", "/host/route"}
+			}))
 			s.updated()
-			s.madeWithoutRoute(form)
-			s.saidOnce()
-			if during.HostConfig == nil || !slices.Equal(during.HostConfig.Binds, before.HostConfig.Binds) ||
-				len(during.HostConfig.Mounts) != len(before.HostConfig.Mounts) || len(during.Mounts) != len(before.Mounts) {
-				t.Errorf("the old container was changed: %+v", during.HostConfig)
-			}
 		})
 	}
 	t.Run("no route mount, no warning", func(t *testing.T) {
@@ -215,7 +289,7 @@ func TestResumeLeavesRouteMountOut(t *testing.T) {
 	for _, point := range []string{"before created", "after created", "journal compared", "before started"} {
 		for _, form := range []string{"binds", "mounts"} {
 			t.Run(point+"/"+form, func(t *testing.T) {
-				s := newScene(t, oldServerHasBoth(form))
+				s := newScene(t, listed(oldServerHasBoth(form)))
 				s.dieAt(point, 1)
 				s.updated()
 				s.madeWithoutRoute(form)

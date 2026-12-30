@@ -46,6 +46,20 @@ func TestRunCommandLeavesRouteMountOut(t *testing.T) {
 			})},
 			volumes: []string{"-v " + data, "-v " + socket, "-v /proc/1/net:/host/net:ro"},
 		},
+		"as -v, the targets listed as volumes": {
+			edits: []func(object){
+				host("Binds", []string{data, socket, "/proc/1/net/route:/host/route:ro"}),
+				config("Volumes", object{"/data": object{}, "/var/run/docker.sock": object{}, "/host/route": object{}}),
+			},
+			volumes: []string{"-v " + data, "-v " + socket},
+		},
+		"as --mount, the targets listed as volumes": {
+			edits: []func(object){
+				host("Mounts", []any{object{"Type": "bind", "Source": "/proc/1/net/route", "Target": "/host/route"}}),
+				config("Volumes", object{"/data": object{}, "/var/run/docker.sock": object{}, "/host/route": object{}}),
+			},
+			volumes: []string{"-v " + data, "-v " + socket},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := built(t, runDocument(t, append(c.edits, noEnv)...), recordedImageConfig(), recordedData())
@@ -57,6 +71,17 @@ func TestRunCommandLeavesRouteMountOut(t *testing.T) {
 				t.Errorf("missing %q, command:\n%s", got.MissingOptions, got.Command)
 			}
 		})
+	}
+}
+
+// A folder of Config.Volumes that nothing fills is still named as missing, beside the mount's target, which is not.
+func TestRunCommandNamesAnotherVolumeBesideTheRouteMount(t *testing.T) {
+	got := built(t, runDocument(t, noEnv,
+		host("Binds", []string{"tp51-rec-run-data:/data", "/proc/1/net/route:/host/route:ro"}),
+		config("Volumes", object{"/data": object{}, "/host/route": object{}, "/more": object{}}),
+	), recordedImageConfig(), recordedData())
+	if !slices.Equal(got.MissingOptions, []string{"--volume"}) {
+		t.Errorf("missing %q, command:\n%s", got.MissingOptions, got.Command)
 	}
 }
 
