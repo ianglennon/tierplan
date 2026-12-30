@@ -278,7 +278,6 @@ stop until the new container starts.
      -p 7480:7480 \
      -v tierplan-data:/data \
      -v /var/run/docker.sock:/var/run/docker.sock \
-     -v /proc/1/net/route:/host/route:ro \
      ghcr.io/ianglennon/tierplan:0.4
    ```
 
@@ -289,6 +288,8 @@ stop until the new container starts.
    you get an empty TierPlan:
    `docker inspect --format '{{json .Mounts}}' tierplan-vX.Y.Z` shows it. An anonymous volume, whose
    name is a long row of letters and digits, carries over when you name it: `-v NAME:/data`.
+   Do not add a mount of `/proc/1/net/route` that the list shows: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
    Where About could not fill in the value of a variable, its command holds
    `"${SET_NAME?type the value of NAME}"` for it, and the shell stops there. Replace that part, its
@@ -487,7 +488,9 @@ From 0.5.0 on, such a service on a manager can also
 
    `--update-order stop-first` stops the old task before the new one starts, whatever the service is
    set to. Without it two TierPlans could share the database. Add `--with-registry-auth` if the node
-   needs your login to pull.
+   needs your login to pull. If the service mounts `/proc/1/net/route`, also add
+   `--mount-rm /host/route`, with your own target: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
 3. Check that it started, on a manager:
 
@@ -619,6 +622,12 @@ What the helper then does depends on the install:
   and starts the new one on the same node. All other settings of the service stay as they are, and the
   rest of the stack is not touched. TierPlan is away while swarm replaces the task. At the end the
   helper writes your update settings back.
+
+A one-click update leaves out a mount of `/proc/1/net/route`, which newer kernels refuse (see
+[The host route mount](#the-host-route-mount-remove-it-before-you-reboot)). A compose or stack file
+that still has the line puts it back at the next deploy, so delete it there. Going back with
+`docker run` or compose starts your old container with the mount, as it was; on a swarm the old
+version runs without it.
 
 And it ends the same way:
 
@@ -1758,7 +1767,6 @@ docker run -d --name tierplan --restart unless-stopped \
   -p 7480:7480 \
   -v tierplan-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /proc/1/net/route:/host/route:ro \
   ghcr.io/ianglennon/tierplan:0.4
 ```
 
