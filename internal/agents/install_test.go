@@ -132,43 +132,38 @@ func TestInstallCommandCarriesTheNamesTheAgentIdentifiesItselfBy(t *testing.T) {
 	}
 }
 
-// TestInstallCommandMountsOnlyTheRouteFile pins the prohibition on the host-route mount (NET-05, T-10-21): every form
-// of an install and the manual standalone update mount the one file /proc/1/net/route read-only at /host/route, and
-// none mounts /proc, /proc/1/net or any other procfs path.
-func TestInstallCommandMountsOnlyTheRouteFile(t *testing.T) {
+// TestInstallTextsMountNothingOfProc pins what an install may mount. A kernel with the fix for CVE-2026-99841
+// refuses a bind mount of anything below /proc/<pid>/net, so no install text and no manual update command names a
+// /proc path at all. The route check is opt-in: only the command HostRouteMountCommand gives names one, the
+// directory /proc/1/net, read-only, and never the route file.
+func TestInstallTextsMountNothingOfProc(t *testing.T) {
 	in := mustBuild(t, goldenParams())
 	p := goldenParams()
-	update := agents.ManualUpdateCommand("standalone", in.Image, p)
 
-	want := map[string]string{
-		"swarm command":       "--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro",
-		"standalone command":  "-v /proc/1/net/route:/host/route:ro",
-		"swarm stack file":    "      - type: bind\n        source: /proc/1/net/route\n        target: /host/route\n        read_only: true\n",
-		"standalone compose":  "      - /proc/1/net/route:/host/route:ro\n",
-		"update (standalone)": "-v /proc/1/net/route:/host/route:ro",
-	}
 	texts := allInstallText(in)
-	texts["update (standalone)"] = update
-	for name, mount := range want {
-		if got := strings.Count(texts[name], mount); got != 1 {
-			t.Errorf("%s holds the route mount %d times, want once:\n%s", name, got, texts[name])
-		}
-	}
-	// Any other mention of a procfs path in a source or target is a wider mount than the one file.
-	procfs := regexp.MustCompile(`/proc[^ \n'"]*`)
+	texts["update (standalone)"] = agents.ManualUpdateCommand("standalone", in.Image, p)
+	texts["update (swarm)"] = agents.ManualUpdateCommand("swarm", in.Image, p)
 	for name, text := range texts {
-		for _, m := range procfs.FindAllString(text, -1) {
-			if m != "/proc/1/net/route" && m != "/proc/1/net/route:/host/route:ro" && m != "/proc/1/net/route,dst=/host/route,ro" {
-				t.Errorf("%s names the procfs path %q; only /proc/1/net/route may be mounted:\n%s", name, m, text)
-			}
-		}
-		for _, bad := range []string{"src=/proc,", "source: /proc\n", " /proc:/", " -v /proc:", "/proc/1/net:", "/proc/net"} {
+		for _, bad := range []string{"/proc", "/host/", "TIERPLAN_AGENT_HOST_ROUTE_FILE"} {
 			if strings.Contains(text, bad) {
-				t.Errorf("%s mounts more of /proc than the route file (%q):\n%s", name, bad, text)
+				t.Errorf("%s names %q; an install mounts nothing of the host but the Docker socket and the volume:\n%s", name, bad, text)
 			}
 		}
 	}
-	// The hardening is unchanged by the extra mount.
+
+	procfs := regexp.MustCompile(`/proc[^ \n'",:]*`)
+	for name, text := range map[string]string{
+		"swarm fix":      agents.HostRouteMountCommand("swarm", p),
+		"standalone fix": agents.HostRouteMountCommand("standalone", p),
+	} {
+		if got := procfs.FindAllString(text, -1); len(got) != 1 || got[0] != "/proc/1/net" {
+			t.Errorf("%s names the procfs paths %q, want /proc/1/net once:\n%s", name, got, text)
+		}
+		if strings.Contains(text, "--network host") || strings.Contains(text, "--net host") || strings.Contains(text, "--privileged") {
+			t.Errorf("%s widens the container's access beyond the directory:\n%s", name, text)
+		}
+	}
+	// The hardening does not depend on the mount.
 	for name, text := range map[string]string{"swarm command": in.SwarmCommand, "standalone command": in.StandaloneCommand} {
 		for _, w := range []string{"--read-only", "--cap-drop ALL", "--cap-add SETUID", "--cap-add SETGID"} {
 			if !strings.Contains(text, w) {
@@ -185,14 +180,14 @@ func TestHostRouteMountCommand(t *testing.T) {
 	p := goldenParams()
 	p.Token = "" // an agent that is already installed has its identity; the fix carries no join token
 
-	const swarm = ` A=$(docker service ls -q --filter label=tierplan.agent=true) || A=; [ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }; case "$A" in "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;; *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;; *) docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro "$A";; esac`
+	const swarm = ` A=$(docker service ls -q --filter label=tierplan.agent=true) || A=; [ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }; case "$A" in "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;; *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;; *) docker service update --mount-rm /host/route --mount-add type=bind,src=/proc/1/net,dst=/host/net,ro --env-add TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route "$A";; esac`
 	if got := agents.HostRouteMountCommand("swarm", p); got != swarm {
 		t.Errorf("swarm = %q, want %q", got, swarm)
 	}
 
 	got := agents.HostRouteMountCommand("standalone", p)
 	for _, want := range []string{
-		"-v /proc/1/net/route:/host/route:ro", "docker rm -f tierplan-agent", "--read-only", "--cap-drop ALL",
+		"docker rm -f tierplan-agent", "--read-only", "--cap-drop ALL",
 		"--cap-add SETUID", "--cap-add SETGID", "--security-opt no-new-privileges",
 		"-v tierplan-agent:/var/lib/tierplan-agent", "TIERPLAN_AGENT_URL=" + goldenEndpoint,
 	} {
@@ -200,8 +195,14 @@ func TestHostRouteMountCommand(t *testing.T) {
 			t.Errorf("standalone lacks %q:\n%s", want, got)
 		}
 	}
-	if want := agents.ManualUpdateCommand("standalone", agents.AgentImage(p.ServerVersion), p); got != want {
-		t.Errorf("standalone = %q, want the recreate the manual update gives (%q)", got, want)
+	// The opt-in is the manual update command and nothing but the directory and the variable.
+	const optIn = " -v /proc/1/net:/host/net:ro -e 'TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route'"
+	update := agents.ManualUpdateCommand("standalone", agents.AgentImage(p.ServerVersion), p)
+	if n := strings.Count(got, optIn); n != 1 {
+		t.Errorf("standalone holds the opt-in %d times, want once:\n%s", n, got)
+	}
+	if without := strings.Replace(got, optIn, "", 1); without != update {
+		t.Errorf("standalone without the opt-in = %q, want the manual update (%q)", without, update)
 	}
 	if strings.Contains(got, "JOIN_TOKEN") || strings.Contains(got, "--network host") {
 		t.Errorf("standalone carries a join token or the host network:\n%s", got)
@@ -1036,7 +1037,7 @@ func TestSwarmUpdateAndMountCommandsResolveTheAgentServiceByLabel(t *testing.T) 
 		name, cmd, update string // update is the service update call without its target
 	}{
 		{"update", agents.ManualUpdateCommand("swarm", image, p), "service update --image " + image},
-		{"host-route mount", agents.HostRouteMountCommand("swarm", p), "service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro"},
+		{"host-route mount", agents.HostRouteMountCommand("swarm", p), "service update --mount-rm /host/route --mount-add type=bind,src=/proc/1/net,dst=/host/net,ro --env-add TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route"},
 	} {
 		for _, tc := range agentLookupCases {
 			for _, shell := range shells(t) {

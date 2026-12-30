@@ -1495,6 +1495,44 @@ func TestHandshakeReportsHostNet(t *testing.T) {
 	}
 }
 
+// The route check is off by default, and a self-update may have taken the mount out in a helper container whose
+// log is gone with it. So the agent that cannot read the file says why, in its own log: the cause and the doc
+// section.
+func TestAnAgentWithoutTheRouteFileNamesTheCauseAndTheDocSection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path   string
+		logged bool
+	}{
+		"the route file is missing": {filepath.Join(t.TempDir(), "absent"), true},
+		"the route file reads":      {hostRouteFixture(t), false},
+	} {
+		srv := newFakeServer(t, func(int, wire.Auth) reply { return reply{} })
+		var logs lockedBuffer
+		startAgent(t, Config{URL: srv.url(), JoinToken: "tpjt_tok", HostRouteFile: tc.path, Log: slog.New(slog.NewTextHandler(&logs, nil))}, fastEnv())
+		srv.authN(t, 1) // the line is logged before the first hello is sent
+		var lines []string
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, "route check") {
+				lines = append(lines, line)
+			}
+		}
+		if !tc.logged {
+			if len(lines) != 0 {
+				t.Errorf("%s: the agent says the check is skipped: %v", name, lines)
+			}
+			continue
+		}
+		if len(lines) == 0 {
+			t.Fatalf("%s: nothing says the route check is skipped:\n%s", name, logs.String())
+		}
+		for _, want := range []string{"/proc/1/net/route", "newer kernels refuse", "docs/agent.md, Host routes"} {
+			if !strings.Contains(lines[0], want) {
+				t.Errorf("%s: the line does not name %q: %s", name, want, lines[0])
+			}
+		}
+	}
+}
+
 func TestARefusedDockerRequestIsReportedOnTheControlStream(t *testing.T) {
 	sock := fakeEngine(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("OK")) })
 	for name, tc := range map[string]struct {
