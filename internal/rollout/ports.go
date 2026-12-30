@@ -59,6 +59,43 @@ const (
 	UpdateUnknown     UpdateState = "unknown"
 )
 
+// UpdateStateOf is the state for the swarm's word about a service's last update or rollback, "" for a service without one.
+func UpdateStateOf(swarmState string) UpdateState {
+	switch swarmState {
+	case "":
+		return UpdateNone
+	case "updating":
+		return UpdateUpdating
+	case "paused", "rollback_paused":
+		return UpdatePaused
+	case "completed":
+		return UpdateCompleted
+	case "rollback_started":
+		return UpdateRollingBack
+	case "rollback_completed":
+		return UpdateRolledBack
+	}
+	return UpdateUnknown
+}
+
+// BorneOut is the update's state as far as the tasks bear it out. The swarm drops the status when a service is written,
+// but that of a roll that was under way can still show after it. A completed or a rolled-back update with a task that
+// should run on another image, and a paused one with no task of the image at all, are of an earlier write, and are told as
+// none, so that neither counts for this one (D-18).
+func BorneOut(u UpdateState, image string, tasks []TaskFact) UpdateState {
+	switch u {
+	case UpdateCompleted, UpdateRolledBack:
+		if slices.ContainsFunc(tasks, func(t TaskFact) bool { return t.WantedRunning && !SameImage(t.Image, image) }) {
+			return UpdateNone
+		}
+	case UpdatePaused:
+		if !slices.ContainsFunc(tasks, func(t TaskFact) bool { return SameImage(t.Image, image) }) {
+			return UpdateNone
+		}
+	}
+	return u
+}
+
 // TaskState is the word for where a task stands. Which reason each leads to is decided by failedReason alone.
 type TaskState string
 
@@ -114,6 +151,17 @@ func TaskStateOf(swarmState, engineText string) TaskState {
 var fetchTexts = []string{
 	"No such image", "failed to resolve reference", "failed to pull", "failed to copy", "no match for platform",
 	"no matching manifest",
+}
+
+// SwarmTask is the fact of one task of a service, from the swarm's words for its state and the state it wants, the
+// engine's text, and whether it has a container. NodeTasks chooses among them.
+func SwarmTask(nodeID, image, swarmState, desiredState, engineText string, hasContainer bool) TaskFact {
+	return TaskFact{
+		NodeID: nodeID, Image: image, State: TaskStateOf(swarmState, engineText),
+		// A task that waits for the delay of its restart is desired ready, and is meant to run.
+		WantedRunning: desiredState == "running" || desiredState == "ready",
+		Started:       swarmState == "running" || swarmState == "complete" || (swarmState == "failed" && hasContainer),
+	}
 }
 
 // NodeTasks are, for each node and image, the newest task that should run, or else the newest that failed, from every task
@@ -247,5 +295,8 @@ type AgentFact struct {
 // PinnedImage is the reference that names exactly the image: image as written, with digest added when it names none. It
 // is what a row records as the image something had, so that the way back gets that image and no other (D-28).
 func PinnedImage(image, digest string) string {
-	return image
+	if digest == "" || strings.Contains(image, "@") {
+		return image
+	}
+	return image + "@" + digest
 }

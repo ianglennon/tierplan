@@ -132,7 +132,8 @@ func agentContainerRow(id, image, state string, labels ...string) dockertest.Fak
 	for _, k := range labels {
 		l[k] = "true"
 	}
-	return dockertest.FakeContainer{ID: id, Names: []string{"/" + id}, Image: image, ImageID: "sha256:image-old", State: state, Labels: l}
+	return dockertest.FakeContainer{ID: id, Names: []string{"/" + id}, Image: image, ImageID: "sha256:image-old", State: state, Labels: l,
+		Inspect: dockertest.FakeInspect{ImageID: "sha256:image-old"}}
 }
 
 // swarmRig is a swarm of four enrolled nodes: m1 on the new version, w1 on the old with self-update off, w2 away, and one
@@ -159,7 +160,7 @@ func newSwarmFactsRig(t *testing.T, image, updateState string, tasks ...swarm.Ta
 	r.w1.Version, r.w1.SelfUpdate = backTo, false
 	r.hub.set(r.env, r.m1, r.w1)
 	r.manager = dockertest.FakeConfig{
-		SwarmState: "active",
+		SwarmState: "active", SwarmControl: true,
 		NodeRows: []dockertest.FakeNode{
 			{ID: "n1", Hostname: "n1", Role: "manager", Leader: true}, {ID: "n2", Hostname: "n2"},
 			{ID: "n3", Hostname: "n3", State: "down"}, {ID: "n5", Hostname: "n5", Availability: "drain"},

@@ -106,10 +106,14 @@ type Agent struct {
 
 // AgentOf describes a live session for the updater.
 func AgentOf(s *tunnel.Session) Agent {
-	return Agent{
+	a := Agent{
 		ID: s.AgentID, EnvID: s.EnvID, Node: s.Facts.Hostname, Version: s.AgentVersion,
 		Role: roleOf(s.Facts), SelfUpdate: s.Facts.Policy.SelfUpdate,
 	}
+	if s.Facts.Scan != nil {
+		a.ScannerDigest = s.Facts.Scan.ScannerDigest
+	}
+	return a
 }
 
 // UpdateHub is the part of the tunnel hub the updater uses.

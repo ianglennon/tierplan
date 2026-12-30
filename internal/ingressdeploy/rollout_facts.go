@@ -120,39 +120,13 @@ func (s *Service) swarmFacts(ctx context.Context, envID string, kind rollout.Kin
 			if out[t.NodeID] {
 				continue
 			}
-			state := rollout.TaskStateOf(t.State, t.Err)
-			tasks = append(tasks, rollout.TaskFact{
-				NodeID: t.NodeID, Image: t.Image, State: state,
-				// A task that waits for the delay of its restart is desired ready, and is meant to run.
-				WantedRunning: t.DesiredState == "running" || t.DesiredState == "ready",
-				Started:       t.State == "running" || t.State == "complete" || (t.State == "failed" && t.ContainerID != ""),
-			})
+			tasks = append(tasks, rollout.SwarmTask(t.NodeID, t.Image, t.State, t.DesiredState, t.Err, t.ContainerID != ""))
 		}
 		f.Tasks = rollout.NodeTasks(tasks)
-		f.Update = borneOut(updateState(d.UpdateStatus), f.Image, f.Tasks)
+		f.Update = rollout.BorneOut(updateState(d.UpdateStatus), f.Image, f.Tasks)
 		return nil
 	})
 	return f, away, err
-}
-
-// borneOut is the update's state as far as the tasks bear it out. The swarm drops the status when a service is written,
-// but that of a roll that was under way can still show after it. A completed or a rolled-back update with a task that
-// should run on another image, and a paused one with no task of the image at all, are of an earlier write, and are told as
-// none, so that neither counts for this one (D-18).
-func borneOut(u rollout.UpdateState, image string, tasks []rollout.TaskFact) rollout.UpdateState {
-	switch u {
-	case rollout.UpdateCompleted, rollout.UpdateRolledBack:
-		if slices.ContainsFunc(tasks, func(t rollout.TaskFact) bool {
-			return t.WantedRunning && !rollout.SameImage(t.Image, image)
-		}) {
-			return rollout.UpdateNone
-		}
-	case rollout.UpdatePaused:
-		if !slices.ContainsFunc(tasks, func(t rollout.TaskFact) bool { return rollout.SameImage(t.Image, image) }) {
-			return rollout.UpdateNone
-		}
-	}
-	return u
 }
 
 // standaloneFacts reads the proxy container of a standalone host in the form of a service with one task. The image is the
@@ -243,19 +217,5 @@ func updateState(u *dockerx.ServiceUpdateStatus) rollout.UpdateState {
 	if u == nil {
 		return rollout.UpdateNone
 	}
-	switch u.State {
-	case "":
-		return rollout.UpdateNone
-	case "updating":
-		return rollout.UpdateUpdating
-	case updatePaused, updateRollbackPaused:
-		return rollout.UpdatePaused
-	case "completed":
-		return rollout.UpdateCompleted
-	case updateRollbackStarted:
-		return rollout.UpdateRollingBack
-	case updateRollbackCompleted:
-		return rollout.UpdateRolledBack
-	}
-	return rollout.UpdateUnknown
+	return rollout.UpdateStateOf(u.State)
 }

@@ -1242,6 +1242,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// through the same control streams, and hears their answers the same way (D-30).
 	envSvc.WithUninstaller(updater)
 	aggregator := envs.NewAggregator(envSvc, snapshots, hub, time.Now)
+	// A rollout reads what the agents run through the same engines as the ingress does.
+	updater.WithEngine(ingressEngine{agg: aggregator, clusters: clusters})
 	// The address reader tells how full the address pools of an environment are. The networks,
 	// stacks and dashboard routes read it as well as its own route, so it is built once.
 	addressSpaces := envs.NewAddressSpaces(envSvc, aggregator, clusters, envs.AddressSpaceOptions{Now: bo.addressClock, Log: log})
