@@ -44,13 +44,20 @@ EXPOSE 7480
 # A distroless image has no curl, so the binary probes itself. It always probes
 # https and verifies TierPlan's own certificate (D-03, D-86).
 #
-# During the 20 s start period the engine probes every second (--start-interval),
-# so after a restart the swarm VIP admits the new task about a second after
-# TierPlan answers, rather than at the engine's default 5 s start probe. Measured
-# on Engine 29 in Phase 36 (D-14): the window was 5.0 s, now about 1.0 s. Engine 24
-# ignores the flag and first probes at the 30 s interval, so there the window can last
-# until then. The steady 30 s interval is unchanged.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --start-interval=1s --retries=3 \
+# The engine probes every second (--start-interval) until the first success, so
+# after a restart the swarm VIP admits the new task about a second after TierPlan
+# answers, rather than at the engine's default 5 s start probe. Measured on
+# Engine 29 in Phase 36 (D-14): the window was 5.0 s, now about 1.0 s. Engine 24
+# ignores the flag and first probes at the 30 s interval, so there the window can
+# last until then.
+#
+# No failed probe counts for the first 35 minutes (--start-period), which is above
+# the longest time an update gives a new version to migrate the database
+# (helper.ReadyLimit, at most 30 minutes), so swarm does not replace a server that
+# is still migrating (D-45). A container that was healthy once is judged by the
+# 30 s interval as before: 3 failures. The price is that swarm replaces a server
+# that hangs before its first success only after 35 minutes.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=35m --start-interval=1s --retries=3 \
   CMD ["/usr/local/bin/tierplan", "healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/tierplan"]

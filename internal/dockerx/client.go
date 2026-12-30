@@ -12,6 +12,7 @@ package dockerx
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/moby/moby/client"
 
@@ -37,6 +38,9 @@ type Client struct {
 	// cannot race on swapping the client. It is a channel, not a mutex, so a
 	// probe that is waiting can abandon the wait when its context ends.
 	probeSem chan struct{}
+
+	// specLimit, when not zero, is the limit of ServiceSpecUpdate (LimitServiceSpecUpdate).
+	specLimit atomic.Int64
 }
 
 // New builds a Client over t. It never reads DOCKER_* environment variables:

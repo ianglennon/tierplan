@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -34,6 +36,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/internal/vault"
@@ -102,10 +105,15 @@ func (j fakeJobs) ReleaseStarts() { j.r.add("releasestarts"); j.Hub.ReleaseStart
 type fakeGit struct {
 	r     *recorder
 	stuck bool
+	// onQuiet runs while the git checks are waited for, with everything held.
+	onQuiet func()
 }
 
 func (g *fakeGit) Quiet(ctx context.Context) error {
 	g.r.add("quiet")
+	if g.onQuiet != nil {
+		g.onQuiet()
+	}
 	if g.stuck {
 		<-ctx.Done()
 		return ctx.Err()
@@ -179,9 +187,13 @@ func (f *fakeInstall) Preflight(context.Context) selfupdate.Preflight {
 	}
 }
 
+// allPassed is the checks of a plain container, which the fake install of these tests is: all but the swarm's.
 func allPassed() []selfupdate.Check {
 	var checks []selfupdate.Check
 	for _, id := range selfupdate.CheckIDs {
+		if id == selfupdate.SwarmCheck {
+			continue
+		}
 		checks = append(checks, selfupdate.Check{ID: id, State: selfupdate.Passed})
 	}
 	return checks
@@ -389,6 +401,19 @@ func refusedWith(t *testing.T, err error, code Code) []selfupdate.Check {
 	return r.Checks
 }
 
+// updatableShapes are the shapes of an install that TierPlan can update in one click, when it is capable of it.
+var updatableShapes = []selfupdate.Shape{selfupdate.SwarmStack, selfupdate.SwarmService, selfupdate.Compose, selfupdate.DockerRun}
+
+// startRefusal is a start that is refused.
+type startRefusal struct {
+	name  string
+	set   func(*scene)
+	code  Code
+	files []string
+	// held is that the refusal came after everything was held.
+	held bool
+}
+
 func TestStartRefuses(t *testing.T) {
 	shape := func(shape selfupdate.Shape, v selfupdate.Verdict) func(*scene) {
 		return func(s *scene) {
@@ -404,25 +429,13 @@ func TestStartRefuses(t *testing.T) {
 	}
 	failing := slices.Clone(allPassed())
 	failing[2] = selfupdate.Check{ID: selfupdate.IdleCheck, State: selfupdate.Failed, Reason: selfupdate.CheckBusy}
-	cases := []struct {
-		name  string
-		set   func(*scene)
-		code  Code
-		files []string
-		// held is that the refusal came after everything was held.
-		held bool
-	}{
-		{name: "swarm stack", set: shape(selfupdate.SwarmStack, selfupdate.Yes), code: CodeShapeUnsupported},
-		{name: "swarm service", set: shape(selfupdate.SwarmService, selfupdate.Yes), code: CodeShapeUnsupported},
-		{name: "compose", set: shape(selfupdate.Compose, selfupdate.Yes), code: CodeShapeUnsupported},
+	cases := []startRefusal{
 		{name: "unmanaged", set: shape(selfupdate.Unmanaged, selfupdate.No), code: CodeShapeUnsupported},
 		// Docker did not answer: nothing is said of the kind of install (C-WR-03).
 		{name: "unreadable", set: unreadable(selfupdate.EngineUnreachable), code: CodeInstallUnreadable},
 		{name: "a read that failed", set: unreadable(selfupdate.ReadFailed), code: CodeInstallUnreadable},
 		// Access that is refused does not come back by trying again.
 		{name: "a socket that is refused", set: unreadable(selfupdate.SocketRefused), code: CodeShapeUnsupported},
-		{name: "docker run that cannot", set: shape(selfupdate.DockerRun, selfupdate.No), code: CodeShapeUnsupported},
-		{name: "docker run of unknown capability", set: shape(selfupdate.DockerRun, selfupdate.Unknown), code: CodeInstallUnreadable},
 		{name: "another offer", code: CodeOfferChanged, set: func(s *scene) { s.releases.target.Digest = oldDigest }},
 		{name: "another version", code: CodeOfferChanged, set: func(s *scene) { s.releases.target.Version = "v0.5.2" }},
 		{name: "nothing on offer", code: CodeOfferChanged, set: func(s *scene) {
@@ -445,6 +458,18 @@ func TestStartRefuses(t *testing.T) {
 				s.releases.target.Digest = oldDigest
 			}
 		}},
+	}
+	// The verdict alone decides for every shape that can be updated: with yes the start goes on to the next question, which
+	// is what is on offer.
+	for _, of := range updatableShapes {
+		cases = append(cases, []startRefusal{
+			{name: string(of) + " that cannot", set: shape(of, selfupdate.No), code: CodeShapeUnsupported},
+			{name: string(of) + " of unknown capability", set: shape(of, selfupdate.Unknown), code: CodeInstallUnreadable},
+			{name: string(of) + " that can, with nothing on offer", code: CodeOfferChanged, set: func(s *scene) {
+				shape(of, selfupdate.Yes)(s)
+				s.releases.target = release.Target{None: release.NoTargetUpToDate}
+			}},
+		}...)
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -512,6 +537,138 @@ func TestStartRefuses(t *testing.T) {
 }
 
 // A restore asked for its restart first: the update is recorded already, so its end is recorded too.
+// managerOfAService turns the scene's engine into the manager node-a, on which the server is the one task of a swarm
+// service that is pinned there, and returns the install as the server's own reader tells it.
+func (s *scene) managerOfAService() *selfupdate.Service {
+	labels := map[string]string{
+		"com.docker.swarm.service.id": "svc1", "com.docker.swarm.service.name": "tierplan", "com.docker.swarm.node.id": "node-a",
+		"com.docker.swarm.task.id": "svc1-task-1",
+	}
+	// Swarm lists the task the server is, which runs the service's template.
+	s.engine.TasksFollowWrites = true
+	s.engine.SwarmState, s.engine.SwarmControl, s.engine.SwarmNodeID, s.engine.Hostname = "active", true, "node-a", "node-1"
+	s.engine.Containers[0].Inspect.Document.Config.Labels = labels
+	replicas := uint64(1)
+	s.engine.ServiceRows = []dockertest.FakeService{{
+		ID: "svc1", Name: "tierplan", Replicas: 1, Desired: 1, Constraints: []string{"node.id == node-a"},
+		Spec: &swarm.ServiceSpec{
+			Annotations: swarm.Annotations{Name: "tierplan"},
+			TaskTemplate: swarm.TaskSpec{
+				ContainerSpec: &swarm.ContainerSpec{Image: oldImageName + "@" + oldDigest},
+				Placement:     &swarm.Placement{Constraints: []string{"node.id == node-a"}},
+			},
+			Mode: swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
+		},
+	}}
+	s.engine.NodeRows = []dockertest.FakeNode{{ID: "node-a", Hostname: "node-1", Role: "manager"}}
+	s.engine.Volumes = []dockertest.FakeVolume{{Name: "tierplan-data", Driver: "local"}}
+	s.fake.Reconfigure(s.engine)
+	return s.reader()
+}
+
+// reader is the server's own reader of the scene's install.
+func (s *scene) reader() *selfupdate.Service {
+	return selfupdate.New(selfupdate.Options{
+		SocketPath: s.socket, SelfID: selfID, DataDir: s.dir, RunningVersion: "v0.5.0",
+		Target:       s.releases.Target,
+		DatabaseSize: func() (int64, error) { return 200 << 20, nil },
+		FreeBytes:    func(string) (uint64, error) { return 1 << 40, nil },
+		Busy:         func(context.Context) ([]selfupdate.Busy, error) { return nil, nil },
+		Log:          slog.New(slog.DiscardHandler), Timeout: time.Minute,
+	})
+}
+
+// The page said that an update could start, and the node is a worker by the time it is asked for: it is refused by what
+// the capability says now, and neither the gate is closed nor anything written (D-14).
+func TestStartOnADemotedNode(t *testing.T) {
+	demoted := func(t *testing.T) (*scene, *selfupdate.Service) {
+		t.Helper()
+		s := newScene(t)
+		install := s.managerOfAService()
+		page := install.Preflight(context.Background())
+		swarmPassed := slices.ContainsFunc(page.Checks, func(c selfupdate.Check) bool {
+			return c.ID == selfupdate.SwarmCheck && c.State == selfupdate.Passed
+		})
+		if !page.Ready() || !swarmPassed {
+			t.Fatalf("the page before the demotion: ready %t, %+v %+v", page.Ready(), page.Capability, page.Checks)
+		}
+		s.engine.SwarmControl = false
+		s.fake.Reconfigure(s.engine)
+		return s, install
+	}
+
+	t.Run("at the start", func(t *testing.T) {
+		s, install := demoted(t)
+		written := len(s.fake.Writes())
+		o := s.options()
+		o.Install = install
+
+		_, err := New(o).Start(context.Background(), s.request())
+
+		refusedWith(t, err, CodeShapeUnsupported)
+		want := []selfupdate.CapabilityReason{{Code: selfupdate.CodeSwarmWorker, Node: "node-1"}}
+		if got := install.Install(context.Background()).Capability; !reflect.DeepEqual(got.Reasons, want) {
+			t.Errorf("capability = %+v, want the reason %+v", got, want)
+		}
+		if calls := s.r.list(); slices.Contains(calls, "begin") || slices.Contains(calls, "drain") {
+			t.Errorf("the changes were held: %q", calls)
+		}
+		if got := len(s.fake.Writes()); got != written {
+			t.Errorf("the engine was written to: %q", s.fake.Writes()[written:])
+		}
+		s.nothingChanged()
+	})
+
+	// A demotion that comes while the work in progress is waited for is found by the checks that are made again, with
+	// everything held.
+	t.Run("while the changes are held", func(t *testing.T) {
+		s := newScene(t)
+		install := s.managerOfAService()
+		s.git.onQuiet = func() {
+			s.engine.SwarmControl = false
+			s.fake.Reconfigure(s.engine)
+		}
+		o := s.options()
+		o.Install = install
+
+		_, err := New(o).Start(context.Background(), s.request())
+
+		checks := refusedWith(t, err, CodeNotReady)
+		if slices.ContainsFunc(checks, func(c selfupdate.Check) bool { return c.ID == selfupdate.SwarmCheck }) {
+			t.Errorf("a worker was asked about the swarm: %+v", checks)
+		}
+		if !slices.Contains(s.r.list(), "quiet") {
+			t.Errorf("the start was refused before anything was held: %q", s.r.list())
+		}
+		s.nothingChanged()
+	})
+}
+
+// A deploy that swarm paused leaves the service naming what the server does not run, and the way back of an update
+// starts what the service names. The start is refused, with everything held and nothing changed.
+func TestStartOnASpecThatDoesNotRun(t *testing.T) {
+	s := newScene(t)
+	install := s.managerOfAService()
+	s.git.onQuiet = func() {
+		s.fake.SetServiceTasks("tierplan",
+			dockertest.FakeServiceTask{ID: "svc1-task-1", Node: "node-a", State: "running", Old: true})
+	}
+	o := s.options()
+	o.Install = install
+
+	_, err := New(o).Start(context.Background(), s.request())
+
+	checks := refusedWith(t, err, CodeNotReady)
+	i := slices.IndexFunc(checks, func(c selfupdate.Check) bool { return c.ID == selfupdate.SwarmCheck })
+	want := selfupdate.Check{
+		ID: selfupdate.SwarmCheck, State: selfupdate.Failed, Reason: selfupdate.CheckSpecNotRunning, Service: "tierplan",
+	}
+	if i < 0 || !reflect.DeepEqual(checks[i], want) {
+		t.Errorf("checks = %+v, want %+v among them", checks, want)
+	}
+	s.nothingChanged()
+}
+
 func TestStartRestartTaken(t *testing.T) {
 	s := newScene(t)
 	s.refuseRestart = true
@@ -576,6 +733,68 @@ func TestStartOrder(t *testing.T) {
 	}
 	if got := s.files(); len(got) != 0 {
 		t.Errorf("files before the closing: %v", got)
+	}
+}
+
+// The plan of a server that is a task of a service says what the switch changes of the service's spec, what the data is
+// on, and a fingerprint of the rest of the spec, which holds no value of it (D-06).
+func TestStartRecordsTheFingerprint(t *testing.T) {
+	s := newScene(t)
+	const pinned = oldImageName + "@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	replicas := uint64(1)
+	spec := swarm.ServiceSpec{
+		Annotations:  swarm.Annotations{Name: "tp_tp"},
+		TaskTemplate: swarm.TaskSpec{ContainerSpec: &swarm.ContainerSpec{Image: pinned, Env: []string{"TIERPLAN_CANARY=canary-value"}}},
+		Mode:         swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
+		UpdateConfig: &swarm.UpdateConfig{Parallelism: 2, FailureAction: "rollback", Order: "start-first"},
+	}
+	s.engine.SwarmState, s.engine.SwarmControl, s.engine.SwarmNodeID = "active", true, "node-a"
+	s.engine.ServiceRows = []dockertest.FakeService{{ID: "svc1", Name: "tp_tp", Spec: &spec}}
+	s.engine.Containers[0].Inspect.Document.Config.Labels = map[string]string{"com.docker.swarm.service.id": "svc1"}
+	s.fake.Reconfigure(s.engine)
+
+	plan, err := s.driver().readServer(context.Background(), selfupdate.SwarmStack)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := plan.Server.Service
+	if got == nil {
+		t.Fatal("the plan has no service")
+	}
+
+	cli, err := s.driver().dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cli.Close() }()
+	_, raw, err := cli.ServiceInspect(context.Background(), "svc1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct{ Spec json.RawMessage }
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	fingerprint, err := svcspec.Fingerprint(doc.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := selfupdatewire.Service{
+		ID: "svc1", Name: "tp_tp", NodeID: "node-a", Image: pinned, Replicas: 1, DataSource: "tierplan-data",
+		UpdateSettings: &selfupdatewire.UpdateSettings{Parallelism: 2, FailureAction: "rollback", Order: "start-first"},
+		Fingerprint:    fingerprint,
+	}
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("service %+v, settings %+v, want %+v, settings %+v", *got, got.UpdateSettings, want, want.UpdateSettings)
+	}
+
+	// The plan is kept on the volume: no environment value of the container or the service goes into it.
+	kept, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(kept, []byte("svc1")) || bytes.Contains(kept, []byte("canary-value")) {
+		t.Errorf("the plan has no service or holds an environment value: %s", kept)
 	}
 }
 
@@ -816,6 +1035,29 @@ func TestGiveUpAfter(t *testing.T) {
 		if got := giveUpAfter(c.plan, time.Minute); got != c.want {
 			t.Errorf("giveUpAfter(stop %d, ready %d) = %s, want %s",
 				c.plan.Server.StopTimeoutSeconds, c.plan.ReadyLimitSeconds, got, c.want)
+		}
+	}
+}
+
+// Engine 29 lists an image that swarm pulled by tag and digest as repo:tag@digest, so that the running server of a
+// service has its digest under that name only. Without it the plan of its update names no digest of the old release.
+func TestServerDigest(t *testing.T) {
+	digest, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	repo := release.ServerRepository
+	for name, c := range map[string]struct {
+		refs []string
+		want string
+	}{
+		"by the digest":                    {[]string{repo + "@" + digest}, digest},
+		"by tag and digest":                {[]string{repo + ":0.5.0@" + digest}, digest},
+		"after another repository":         {[]string{"mirror.example/tierplan@" + other, repo + ":0.5.0@" + digest}, digest},
+		"a repository that only begins so": {[]string{repo + "-agent@" + digest, repo + "-agent:0.5.0@" + digest}, ""},
+		"a tag without a digest":           {[]string{repo + ":0.5.0"}, ""},
+		"what is no reference":             {[]string{"", "<none>@<none>", repo + "@sha256:short"}, ""},
+		"built or loaded on the host":      {nil, ""},
+	} {
+		if got := serverDigest(c.refs); got != c.want {
+			t.Errorf("%s: %q gives %q, want %q", name, c.refs, got, c.want)
 		}
 	}
 }

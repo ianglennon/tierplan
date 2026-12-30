@@ -4026,3 +4026,104 @@ describe("HealthBell update outcome", () => {
     expect(warningsCalls()).toHaveLength(0);
   });
 });
+
+// The entry about a compose or stack file that names an older or another TierPlan (plan 53-20, D-30).
+// The server alone says who is told of it, and there is no way to put it away.
+const fileOutdated = (over: object = {}) => ({
+  id: "file_outdated",
+  file: { kind: "compose", state: "older", named: "0.5.0", ...over },
+});
+const FILE_TITLE = "Your compose file named TierPlan v0.5.0";
+
+describe("HealthBell file entry", () => {
+  const clock = (node: string, since: string) =>
+    ({
+      id: "clock_skew",
+      severity: "warning",
+      envId: "e1",
+      envName: "prod",
+      node,
+      offsetSeconds: 400,
+      since,
+    }) as Parameters<typeof bellEntries>[0][number];
+  const stopped = () =>
+    ({
+      id: "env_offline",
+      severity: "error",
+      envId: "e2",
+      envName: "lab",
+      reason: "timeout",
+      since: "2026-12-27T07:00:00Z",
+    }) as Parameters<typeof bellEntries>[0][number];
+  const order = (file: object[], update = wentBack()) =>
+    bellEntries([clock("dated", "2026-12-27T08:00:00Z"), stopped()], {
+      keyBackup: true,
+      proxy: [],
+      updateOutcome: [update] as never,
+      file: file as never,
+      release: [release("v0.6.0")] as never,
+    }).map((e) => (e.kind === "env" ? e.w.id : e.kind));
+
+  it("is the last of the warnings", () => {
+    expect(order([fileOutdated()]).join(" ")).toBe(
+      "env_offline update_outcome clock_skew keyBackup file release",
+    );
+  });
+
+  it("stands before the notices of a good update and of a release", () => {
+    expect(order([fileOutdated()], outcome()).join(" ")).toBe(
+      "env_offline clock_skew keyBackup file update_outcome release",
+    );
+  });
+
+  it("is listed once, however often the server says it", () => {
+    const listedKinds = order([fileOutdated(), fileOutdated({ state: "other_image", named: "" })]);
+    expect(listedKinds.filter((kind) => kind === "file")).toHaveLength(1);
+  });
+
+  it.each([
+    ["a state the page does not know", [fileOutdated({ state: "gone" })]],
+    ["a kind the page does not know", [fileOutdated({ kind: "helm" })]],
+    ["no facts", [{ id: "file_outdated" }]],
+    ["nothing", []],
+  ])("has no entry for %s", (_name, file) => {
+    expect(order(file)).not.toContain("file");
+  });
+
+  it("is drawn and counted as a warning, with one link and no button", async () => {
+    items = [fileOutdated()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    expect(await screen.findByText(FILE_TITLE)).toBeTruthy();
+    expect(popoverTitle()).toBe("Warnings");
+    expect(bellBadge()?.textContent).toBe("1");
+    expect(bellBadge()?.classList.contains("bg-status-warning")).toBe(true);
+    const popover = document.querySelector("[data-slot=popover-content]");
+    expect(popover?.classList.contains("w-80")).toBe(true);
+    const item = itemOf("file_outdated");
+    expect(within(item).queryAllByRole("button")).toHaveLength(0);
+    expect(within(item).getByRole("link").getAttribute("href")).toBe(
+      "/settings/about#file-version",
+    );
+  });
+
+  it("closes the list when the link to About is followed", async () => {
+    items = [fileOutdated()];
+    renderWarnings();
+    await openBell("Warnings, 1 item");
+    fireEvent.click(await screen.findByRole("link", { name: "View in About" }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/about"));
+    expect(router.state.location.hash).toBe("file-version");
+    await waitFor(() => expect(screen.queryByText(FILE_TITLE)).toBeNull());
+    expect(document.activeElement).not.toBe(bellButton());
+  });
+
+  it("neither lists nor counts one the page does not know", async () => {
+    items = [fileOutdated({ state: "gone" })];
+    renderWarnings();
+    await openBell("Warnings");
+    expect(await screen.findByText("No warnings")).toBeTruthy();
+    expect(bellBadge()).toBeNull();
+    expect(listed()).toEqual([]);
+  });
+});

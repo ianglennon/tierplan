@@ -38,12 +38,13 @@ const (
 	CodeDataNotMounted CapabilityCode = "data_not_mounted"
 	CodeDataTmpfs      CapabilityCode = "data_tmpfs"
 	CodeDataAnonymous  CapabilityCode = "data_anonymous"
+	CodeDataNotLocal   CapabilityCode = "data_not_local"
 )
 
 // CapabilityCodes are all the codes, in the order in which reasons are given.
 var CapabilityCodes = []CapabilityCode{
 	CodeUnmanaged, CodeSwarmWorker, CodeSwarmReplicas, CodeSwarmNotPinned, CodeOtherUser, CodeAutoRemove,
-	CodeDataNotMounted, CodeDataTmpfs, CodeDataAnonymous,
+	CodeDataNotMounted, CodeDataTmpfs, CodeDataAnonymous, CodeDataNotLocal,
 }
 
 // CapabilityReason is one reason, with the values its sentence needs. A value the code does not use is empty.
@@ -78,16 +79,11 @@ type capabilityFacts struct {
 	nodes   []dockerx.NodeRow
 }
 
-// capability reads what the rules need of an install with a known shape, and applies them. Only a manager is asked for
-// the service and the nodes: a worker cannot read them (D-50).
-func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Install) Capability {
-	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data, otherUser: s.o.OtherUser}
+// capability reads what the rules need of an install with a known shape, and applies them to it and to its swarm
+// service, which is nil when it was not read. Only a manager is asked for the nodes: a worker cannot read them (D-50).
+func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Install, service *dockerx.ServiceDetail) Capability {
+	f := capabilityFacts{dataDir: s.o.DataDir, data: in.data, otherUser: s.o.OtherUser, service: service}
 	if in.Node != nil && in.Node.Role == RoleManager {
-		if service, _, err := cli.ServiceInspect(ctx, in.serviceID); err != nil {
-			s.warn("the swarm service could not be read", err, "step", "read the service")
-		} else {
-			f.service = &service
-		}
 		nodes, err := cli.SwarmNodes(ctx)
 		if err != nil {
 			s.warn("the swarm nodes could not be read", err, "step", "list the nodes")
@@ -100,9 +96,9 @@ func (s *Service) capability(ctx context.Context, cli *dockerx.Client, in Instal
 // capabilityOf applies the rules of D-07 in the order of CapabilityCodes and gives every reason that applies (D-08).
 // What was not read makes the answer partial, and a partial answer is never yes.
 //
-// The verdict is about the install and says nothing about this moment, which the readiness checks do (D-06). It
-// describes what the design of the update can do: a compose project and a swarm service read as capable although their
-// update does not exist yet, so the update itself must refuse every shape that it does not handle (D-09).
+// The verdict is about the install and says nothing about this moment, which the readiness checks do (D-06). It is also
+// all that the update itself goes by: every install that reads as capable is offered the update in one click, so a shape
+// is judged capable only when its update and its way back have passed on a real engine (D-02).
 func capabilityOf(in Install, f capabilityFacts) Capability {
 	c := Capability{Reasons: []CapabilityReason{}}
 	switch in.Shape {
@@ -117,6 +113,8 @@ func capabilityOf(in Install, f capabilityFacts) Capability {
 	case SwarmStack, SwarmService:
 		c.judgeService(in, f)
 		c.judgeContainer(in, f)
+		// Last, as its reason is the last of CapabilityCodes.
+		c.judgeServiceData(f)
 	case Compose, DockerRun:
 		c.judgeContainer(in, f)
 	}
@@ -159,6 +157,20 @@ func (c *Capability) judgeService(in Install, f capabilityFacts) {
 		}
 	default:
 		c.Partial = true
+	}
+}
+
+// judgeServiceData is the rule of a swarm service's data: it has to stay on one node, which a volume of the node and a
+// bind mount do (D-12). Compose and docker run start on the host they are on, so they are not asked.
+func (c *Capability) judgeServiceData(f capabilityFacts) {
+	if f.data.Kind != mountVolume {
+		return
+	}
+	switch {
+	case !f.data.LocalKnown:
+		c.Partial = true
+	case f.data.NotLocal:
+		c.add(CapabilityReason{Code: CodeDataNotLocal, Dir: f.dataDir})
 	}
 }
 

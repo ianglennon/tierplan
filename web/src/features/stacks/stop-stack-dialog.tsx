@@ -23,6 +23,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { followStackOperation, refusalKey } from "@/features/stacks/follow-operation";
+import { ownStackWords } from "@/features/stacks/own-stack";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastSuccess } from "@/lib/toast";
 
@@ -91,7 +92,7 @@ export function StopStackDialog({ stack, open, onOpenChange }: StopStackDialogPr
       setRefusal(
         t("stackStop.dialog.failed", {
           name: stack.name,
-          reason: t(refusalKey(e as DeployRequestError)),
+          reason: t(refusalKey(e as DeployRequestError), ownStackWords(stack)),
         }),
       );
     } finally {

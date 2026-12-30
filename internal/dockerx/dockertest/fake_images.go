@@ -4,9 +4,11 @@
 package dockertest
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -415,10 +417,10 @@ func (f *Fake) PullAuth() []string {
 }
 
 // withImages returns c with the images pulled through the daemon listed after its own, the
-// images removed through it dropped and the names taken off an image gone. The slices are
-// copied, so the Fake's own configuration is not touched.
-func (c FakeConfig) withImages(pulled []FakeImage, gone map[string]bool, untagged map[string]map[string]bool) FakeConfig {
-	if len(pulled) == 0 && len(gone) == 0 && len(untagged) == 0 {
+// images removed through it dropped, the names a tag moved at their new images and the names
+// taken off an image gone. The slices are copied, so the Fake's own configuration is not touched.
+func (c FakeConfig) withImages(pulled []FakeImage, gone map[string]bool, untagged map[string]map[string]bool, tagged map[string]string) FakeConfig {
+	if len(pulled) == 0 && len(gone) == 0 && len(untagged) == 0 && len(tagged) == 0 {
 		return c
 	}
 	all := append(slices.Clone(c.Images), pulled...)
@@ -426,6 +428,18 @@ func (c FakeConfig) withImages(pulled []FakeImage, gone map[string]bool, untagge
 	for _, fi := range all {
 		if gone[fi.ID] {
 			continue
+		}
+		if len(tagged) > 0 {
+			fi.RepoTags = slices.DeleteFunc(slices.Clone(fi.RepoTags), func(n string) bool {
+				to, moved := tagged[normaliseImage(n)]
+				return moved && to != fi.ID
+			})
+			for _, name := range slices.Sorted(maps.Keys(tagged)) {
+				has := slices.ContainsFunc(fi.RepoTags, func(n string) bool { return normaliseImage(n) == name })
+				if tagged[name] == fi.ID && !has {
+					fi.RepoTags = append(fi.RepoTags, name)
+				}
+			}
 		}
 		if off := untagged[fi.ID]; len(off) > 0 {
 			keep := func(n string) bool { return !off[normaliseImage(n)] }
@@ -436,6 +450,58 @@ func (c FakeConfig) withImages(pulled []FakeImage, gone map[string]bool, untagge
 	}
 	c.Images = out
 	return c
+}
+
+var _ = registerFakeHandler((*Fake).serveImageTag)
+
+// imageTagPath matches POST /images/{name}/tag.
+var imageTagPath = regexp.MustCompile(`^/images/(.+)/tag$`)
+
+// serveImageTag answers POST /images/{name}/tag as a daemon does: the name in repo and tag goes to the image, whoever had
+// it, and an image that is left without a name stays. An unknown image is the 404 a real daemon gives. The write is
+// recorded with its query whatever the answer.
+func (f *Fake) serveImageTag(w http.ResponseWriter, r *http.Request, p string, cfg FakeConfig) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	m := imageTagPath.FindStringSubmatch(p)
+	if m == nil {
+		return false
+	}
+	f.recordWrite(r)
+	defer f.beginWrite(cfg.WriteDelay)()
+	cfg = f.config()
+	if cfg.DropWrites && dropConnection(w) {
+		return true
+	}
+	if cfg.PolicyDeny {
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": "agent_policy_denied: " + r.Method + " " + r.URL.Path})
+		return true
+	}
+	if cfg.WriteError != "" {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": cfg.WriteError})
+		return true
+	}
+	fi, ok := cfg.resolveImage(m[1])
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"message": "No such image: " + m[1]})
+		return true
+	}
+	repo, tag := r.URL.Query().Get("repo"), r.URL.Query().Get("tag")
+	if repo == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "repository name must have at least one component"})
+		return true
+	}
+	name := normaliseImage(repo + ":" + cmp.Or(tag, "latest"))
+	f.mu.Lock()
+	if f.imgTagged == nil {
+		f.imgTagged = map[string]string{}
+	}
+	f.imgTagged[name] = fi.ID
+	delete(f.imgUntagged[fi.ID], name)
+	f.mu.Unlock()
+	w.WriteHeader(http.StatusCreated)
+	return true
 }
 
 var _ = registerFakeHandler((*Fake).serveImageRemove)
@@ -532,6 +598,13 @@ func (f *Fake) Restore(id string) {
 	defer f.mu.Unlock()
 	delete(f.imgGone, id)
 	delete(f.imgUntagged, id)
+	for _, fi := range f.cfg.Images {
+		if fi.ID == id {
+			for _, n := range fi.RepoTags {
+				delete(f.imgTagged, normaliseImage(n))
+			}
+		}
+	}
 }
 
 // imageUsers are the IDs of the containers created from an image, or one stand-in for a

@@ -504,7 +504,14 @@ export function UpdateConfirmDialog({
           </Alert>
         ) : refused && data ? (
           <Alert role="status">
-            <AlertTitle>{t("updates.confirm.refusal.title")}</AlertTitle>
+            {/* TierPlan's own service or stack is not up to date for that: "Nothing to update" would be untrue. */}
+            <AlertTitle>
+              {t(
+                data.refusal === "own_service"
+                  ? "ownSelf.update.title"
+                  : "updates.confirm.refusal.title",
+              )}
+            </AlertTitle>
             <AlertDescription className="break-words">
               {t(refusalKey(data.refusal), { name: workload.name, environment: envName })}
             </AlertDescription>

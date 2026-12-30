@@ -59,7 +59,7 @@ type StartSelfUpdateOutput struct {
 // not_ready.
 type StartSelfUpdateProblem struct {
 	huma.ErrorModel
-	Checks []ReadinessCheckBody `json:"checks,omitempty" nullable:"false" doc:"All five readiness checks as they were made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready"`
+	Checks []ReadinessCheckBody `json:"checks,omitempty" nullable:"false" doc:"Every readiness check of the install as it was made while changes were held, in the form of GET /api/settings/update-readiness; only for not_ready"`
 }
 
 // startRefusals is the sentence of each refusal of the driver.
@@ -99,6 +99,8 @@ func RegisterSelfUpdateStart(r *httpx.Router, d SettingsDeps) {
 			"422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. " +
 			"409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or " +
 			problemSelfUpdateUnavailable + "; a start that is refused changes nothing. 503 updating while changes are held for an update. " +
+			"shape_unsupported means that this install cannot be updated in one click, as capability of GET /api/settings/install says, a swarm node demoted meanwhile included. " +
+			"A swarm service on a manager is asked for the check swarm too. " +
 			"Needs self_update.manage, an instance admin's permission. No API token can call it, so it takes no Idempotency-Key: there is no script that would send it again, " +
 			"and a second start is refused while the first one runs. It takes no wait: the server that would answer is the one that is replaced.",
 		Tags:          []string{"settings"},

@@ -172,6 +172,15 @@ func (f *Folder) RemoveReserve() error {
 	return nil
 }
 
+// ReadOwn reads a file of the folder that is this version's own and no part of the frozen format, at most limit bytes of
+// it, with the care a frozen file is read with: no link is followed and no pipe is waited for.
+func (f *Folder) ReadOwn(name string, limit int) ([]byte, bool, error) {
+	return f.readAtMost(filepath.Base(name), limit)
+}
+
+// WriteOwn writes such a file whole, over the one that is there, and makes the folder when there is none.
+func (f *Folder) WriteOwn(name string, raw []byte) error { return f.replace(filepath.Base(name), raw) }
+
 // EndedByOther says whether the helper of the update updateID has no part in it any more: the result or the claim is by
 // the server, or the plan is gone or of another update. The helper asks it before every change, so that one that wakes
 // up late changes nothing (D-74). What cannot be read is an error, never "no".

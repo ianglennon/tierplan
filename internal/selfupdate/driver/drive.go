@@ -12,6 +12,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
+	"github.com/ianglennon/tierplan/internal/selfupdate/quiesce"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
@@ -31,6 +32,9 @@ const (
 //
 // Once the helper has the update, Drive does not return before the update has ended otherwise than as updated: no
 // other TierPlan may start on the data while the helper works on it (D-22).
+//
+// The server does not answer meanwhile, so until Drive returns it keeps the note by which the health check of its
+// container still passes (D-46).
 func (d *Driver) Drive(ctx context.Context) error {
 	d.mu.Lock()
 	plan := d.plan
@@ -40,7 +44,19 @@ func (d *Driver) Drive(ctx context.Context) error {
 	}
 	log := d.log.With("update", plan.UpdateID)
 
-	if err := d.save(ctx, *plan); err != nil {
+	// What an earlier update left goes first: emptying the folder after the note is there would take the note with it.
+	err := d.folder.Clear()
+	// Before the snapshot, which for a large database takes longer than the engine gives a server that fails its check.
+	end := quiesce.Keep(ctx, d.o.DataDir, d.o.SelfID, d.noteClock, log)
+	defer end()
+	if err == nil {
+		if d.beforeSnapshot != nil {
+			d.beforeSnapshot()
+		}
+		// Nobody writes to the database now.
+		err = backup.PreUpdateSnapshot(ctx, d.o.DataDir, plan.Snapshot)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -78,14 +94,6 @@ func (d *Driver) Drive(ctx context.Context) error {
 		}
 	}
 	return d.wait(ctx, log, cli, sup, *plan)
-}
-
-// save empties the folder of what an earlier update left and saves the database, which nobody writes to now.
-func (d *Driver) save(ctx context.Context, plan selfupdatewire.Plan) error {
-	if err := d.folder.Clear(); err != nil {
-		return err
-	}
-	return backup.PreUpdateSnapshot(ctx, d.o.DataDir, plan.Snapshot)
 }
 
 // startHelper makes and starts the helper from the inspect of this server, which sup keeps to make another.
@@ -209,6 +217,7 @@ func (d *Driver) fail(log *slog.Logger, plan selfupdatewire.Plan, reason selfupd
 		UpdateID: plan.UpdateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 		Step: selfupdatewire.StepClaim, Reason: reason, From: plan.From, To: plan.To, NothingChanged: true,
 		JobID: plan.JobID, Actor: plan.Actor, StartedAt: plan.CreatedAt, FinishedAt: d.clock.Now().UTC(),
+		Service: plan.Server.Service != nil,
 	})
 	if err != nil {
 		log.Error("could not write the result of the update", "reason", reason, "error", err)

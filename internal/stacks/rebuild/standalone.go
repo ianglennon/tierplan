@@ -128,7 +128,7 @@ func (b *standaloneBuild) build() (Result, error) {
 	if err := b.declare(project); err != nil {
 		return Result{}, err
 	}
-	yml, err := marshal(project, &b.subs)
+	yml, err := marshal(project, b.in.Base, &b.subs)
 	if err != nil {
 		return Result{}, err
 	}
@@ -296,7 +296,6 @@ func (b *standaloneBuild) service(g standaloneGroup, known map[string]bool, rc s
 	text, pin, local := standaloneImage(first.Inspect.Config.Image, first.Image)
 	svc.Image = text
 	b.in.Base.keepImage(g.name, &svc, &b.subs)
-	b.in.Base.hideSecrets(&svc, &b.subs)
 	if text != "" {
 		b.pins[g.name] = pin
 		switch {

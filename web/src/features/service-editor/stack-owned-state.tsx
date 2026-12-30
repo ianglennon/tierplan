@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/empty";
 import { loadSpecFormat, renderSpec, type SpecValue } from "@/features/spec-editor/spec-format";
 import { SpecViewer } from "@/features/spec-editor/spec-viewer";
+import { useInOwnStack } from "@/features/stacks/own-stack";
 import { useT } from "@/i18n/use-t";
 
 interface StackOwnedStateProps {
@@ -36,7 +37,8 @@ interface StackOwnedStateProps {
 // shows the spec read-only, in the format the person last chose. Scale, force update and roll
 // back stay on the service's own page. For a stack TierPlan manages the state offers Open stack (the
 // accent button) beside the outline Back to {name}; a stack made some other way has no page, so no
-// button.
+// button. The stack TierPlan runs in isn't deployed from here (D-55), so for its other services the page sends the change to
+// the person's own file.
 export function StackOwnedState({
   envId,
   serviceId,
@@ -46,6 +48,7 @@ export function StackOwnedState({
   spec,
 }: StackOwnedStateProps) {
   const t = useT();
+  const own = useInOwnStack(envId, tierplanStackId);
   const format = useMemo(() => loadSpecFormat(), []);
   const text = useMemo(() => renderSpec(spec, format), [spec, format]);
   return (
@@ -58,7 +61,9 @@ export function StackOwnedState({
           <EmptyTitle role="heading" aria-level={2} className="break-words">
             {t("specEditor.stackOwned.heading", { name, stack })}
           </EmptyTitle>
-          <EmptyDescription>{t("specEditor.stackOwned.body")}</EmptyDescription>
+          <EmptyDescription>
+            {t(own ? "ownSelf.stack.neighbourChange" : "specEditor.stackOwned.body")}
+          </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
           {tierplanStackId ? (

@@ -15,6 +15,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
@@ -55,6 +56,9 @@ type Service struct {
 	// Failures holds the digest an update last failed with, per workload (IMG-07, D-14). A workload whose newest version is that
 	// digest reads rolled_back or rollback_failed instead of update_available. Nil means no failure is remembered.
 	Failures *FailureStore
+	// Self is what TierPlan knows of the container it runs in. Its service, and the stack that holds it, get no image update
+	// (NotUpdatableOwn). Nil means nothing is known, and nothing is refused.
+	Self *selfid.Source
 }
 
 // Snapshotter reads what an environment runs, node by node. *envs.Aggregator is one.
@@ -78,13 +82,65 @@ func (s *Service) staleAfter(envID string) time.Duration {
 	return defaultStaleAfter
 }
 
+// markOwn sets Own on the workloads TierPlan runs in and OwnStack on those of a stack that holds one, and answers them.
+func (s *Service) markOwn(ws []Workload) []Workload {
+	if s.Self == nil {
+		return ws
+	}
+	id := s.Self.Identity()
+	for i := range ws {
+		switch ws[i].Kind {
+		case "service":
+			ws[i].Own = id.OwnsService(ws[i].ID)
+		case "container":
+			ws[i].Own = id.OwnsContainer(ws[i].ID)
+		}
+	}
+	// The services and the containers of a swarm are marked apart, so a Compose project is not taken for a stack of the swarm.
+	for i := range ws {
+		ws[i].OwnStack = ws[i].Stack != "" && holdsOwn(ws, ws[i].Stack, false)
+	}
+	return ws
+}
+
+// RunsInStack says whether the stack of that name in the environment is the one TierPlan runs in, from what the environment's
+// caches hold. Nothing is read for a name that is neither the own swarm stack nor the own Compose project.
+func (s *Service) RunsInStack(ctx context.Context, envID, stack string) (bool, error) {
+	if s.Self == nil || stack == "" {
+		return false, nil
+	}
+	if id := s.Self.Identity(); stack != id.StackNamespace && stack != id.ComposeProject {
+		return false, nil
+	}
+	swarm, err := s.isSwarm(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	ws, err := s.Workloads(ctx, envID)
+	if err != nil {
+		return false, err
+	}
+	return holdsOwn(ws, stack, swarm), nil
+}
+
+// MarkedServiceWorkloads is ServiceWorkloads with TierPlan's own service and stack marked. rows are all the services of the
+// environment: the stack of the own service is known only from the row of that service.
+func (s *Service) MarkedServiceWorkloads(rows []dockerx.ServiceRow) []Workload {
+	return s.markOwn(ServiceWorkloads(rows))
+}
+
+// containerWorkloads is ContainerWorkloads with TierPlan's own container marked.
+func (s *Service) containerWorkloads(ctx context.Context, envID string, agg envs.Aggregate) []Workload {
+	return s.markOwn(ContainerWorkloads(agg, s.textFunc(ctx, envID, agg)))
+}
+
 // ServiceVerdicts judges every checkable service of rows by the check stored for its tag under the
 // credential the environment resolves for it (D-19), keyed by service ID. The agent service and the job
 // modes are not in the answer. A multi-platform image is judged platform by platform (D-02): the
 // platforms of the index a service runs come from memory, else from one read of that index by digest
 // from its registry, at most one for each distinct running digest. Nothing else is sent to a registry.
 func (s *Service) ServiceVerdicts(ctx context.Context, envID string, rows []dockerx.ServiceRow) (map[string]Verdict, error) {
-	return s.judge(ctx, envID, s.withPlatforms(ctx, envID, ServiceWorkloads(rows)))
+	return s.judge(ctx, envID, s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(rows)))
 }
 
 // judge matches the stored checks to the workloads and judges each, keyed by workload ID. The verdicts are live: a workload with
@@ -267,7 +323,7 @@ func (s *Service) ContainerJudgements(ctx context.Context, envID string, agg env
 
 // containerJudgements is ContainerJudgements with the live state left out when live is false.
 func (s *Service) containerJudgements(ctx context.Context, envID string, agg envs.Aggregate, live bool) (ContainerJudgement, error) {
-	ws := ContainerWorkloads(agg, s.textFunc(ctx, envID, agg))
+	ws := s.containerWorkloads(ctx, envID, agg)
 	verdicts, err := s.judgeWith(ctx, envID, ws, live)
 	if err != nil {
 		return ContainerJudgement{}, err
@@ -327,7 +383,7 @@ func (s *Service) Tally(ctx context.Context, envID string) (Tally, error) {
 		if err != nil && st.FetchedAt.IsZero() {
 			return Tally{}, err
 		}
-		verdicts, err := s.judgeWith(ctx, envID, s.withPlatforms(ctx, envID, ServiceWorkloads(st.Read.Services)), false)
+		verdicts, err := s.judgeWith(ctx, envID, s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(st.Read.Services)), false)
 		if err != nil {
 			return Tally{}, err
 		}
@@ -386,7 +442,7 @@ func (s *Service) EnvVerdicts(ctx context.Context, envID string) ([]WorkloadVerd
 		if err != nil && st.FetchedAt.IsZero() {
 			return nil, cov, err
 		}
-		ws := s.withPlatforms(ctx, envID, ServiceWorkloads(st.Read.Services))
+		ws := s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(st.Read.Services))
 		verdicts, err := s.judge(ctx, envID, ws)
 		if err != nil {
 			return nil, cov, err
@@ -473,7 +529,7 @@ func (s *Service) StackVerdicts(ctx context.Context, envID string) (map[string]S
 		if err != nil && st.FetchedAt.IsZero() {
 			return nil, nil, err
 		}
-		ws := s.withPlatforms(ctx, envID, ServiceWorkloads(st.Read.Services))
+		ws := s.withPlatforms(ctx, envID, s.MarkedServiceWorkloads(st.Read.Services))
 		verdicts, err := s.judge(ctx, envID, ws)
 		if err != nil {
 			return nil, nil, err
@@ -512,6 +568,8 @@ func (s *Service) StackVerdicts(ctx context.Context, envID string) (map[string]S
 				best = v
 			}
 		}
+		// Whichever container stands for the service, the service is TierPlan's own when one of them is.
+		best.Workload.Own = slices.ContainsFunc(vs, func(v ServiceVerdict) bool { return v.Workload.Own })
 		put(k.stack, k.service, best)
 	}
 	out := make(map[string]StackVerdict, len(perService))
@@ -614,25 +672,22 @@ func (s *Service) find(ctx context.Context, envID, kind, name string, unique boo
 // containers cannot be read is an error unless it is a swarm, which the services still answer for.
 func (s *Service) Workloads(ctx context.Context, envID string) ([]Workload, error) {
 	var ws []Workload
-	swarm := false
-	if s.Clusters != nil {
-		var err error
-		if swarm, err = s.Clusters.IsSwarm(ctx, envID); err != nil {
-			return nil, err
-		}
+	swarm, err := s.isSwarm(ctx, envID)
+	if err != nil {
+		return nil, err
 	}
 	if swarm {
 		st, err := s.Clusters.State(ctx, envID)
 		if err != nil {
 			return nil, err
 		}
-		ws = ServiceWorkloads(st.Read.Services)
+		ws = s.MarkedServiceWorkloads(st.Read.Services)
 	}
 	if s.Aggregator != nil {
 		agg, _, err := s.Aggregator.Snapshot(ctx, envID)
 		switch {
 		case err == nil:
-			ws = append(ws, ContainerWorkloads(agg, s.textFunc(ctx, envID, agg))...)
+			ws = append(ws, s.containerWorkloads(ctx, envID, agg)...)
 		case !swarm:
 			return nil, err
 		}
@@ -641,6 +696,14 @@ func (s *Service) Workloads(ctx context.Context, envID string) ([]Workload, erro
 		ws[i].EnvID = envID
 	}
 	return ws, nil
+}
+
+// isSwarm says whether the environment is a swarm. A Service without Clusters reads none.
+func (s *Service) isSwarm(ctx context.Context, envID string) (bool, error) {
+	if s.Clusters == nil {
+		return false, nil
+	}
+	return s.Clusters.IsSwarm(ctx, envID)
 }
 
 // LastChecked is when the newest check of an image the environment runs was made, whatever came of it, and

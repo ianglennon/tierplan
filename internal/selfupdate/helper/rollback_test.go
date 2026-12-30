@@ -1136,3 +1136,83 @@ func TestRollbackReserve(t *testing.T) {
 		}
 	})
 }
+
+// The file part of the way back is one function, which the container path and the service path both run through (D-57).
+// The database is touched only after the caller's condition, that no server runs, has held twice: before the lock is
+// taken, and once more with the lock held, right before the first file is moved.
+func TestPutFilesBackAsksFirst(t *testing.T) {
+	// asked is one ask of the condition: whether the lock was held then, and the step the journal said.
+	type asked struct {
+		locked bool
+		step   selfupdatewire.Step
+	}
+	for name, c := range map[string]struct {
+		// fails is the ask at which the condition no longer holds, 0 for none.
+		fails int
+		asks  []asked
+	}{
+		"it holds":         {asks: []asked{{false, selfupdatewire.StepDBRestored}, {true, selfupdatewire.StepDBRestored}}},
+		"it does not hold": {fails: 1, asks: []asked{{false, selfupdatewire.StepDBRestored}}},
+		"it no longer holds with the lock held": {
+			fails: 2, asks: []asked{{false, selfupdatewire.StepDBRestored}, {true, selfupdatewire.StepDBRestored}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t, nil)
+			s.withDatabase()
+			s.wrote(true)
+			before := s.dataFiles()
+			o := s.options()
+			o.Timing = o.Timing.withDefaults()
+			r := &run{Options: o, plan: s.plan}
+			still := errors.New("a server runs")
+			var seen []asked
+			stopped := func(context.Context) error {
+				seen = append(seen, asked{s.locked(), s.journal().Step})
+				if len(seen) == c.fails {
+					return still
+				}
+				return nil
+			}
+			f := failure{step: selfupdatewire.StepObserving, reason: selfupdatewire.ReasonUnhealthy, cause: errors.New("unwell")}
+
+			release, res, written, err := r.putFilesBack(testsupport.Context(t), f, stopped)
+			if !slices.Equal(seen, c.asks) {
+				t.Errorf("asked %v, want %v", seen, c.asks)
+			}
+			if c.fails != 0 {
+				if !errors.Is(err, still) || written {
+					t.Errorf("err %v, written %t", err, written)
+				}
+				if s.dataFiles() != before || before[2] == "" {
+					t.Error("a file was touched although the condition did not hold")
+				}
+				if _, there := s.result(); there {
+					t.Error("a result")
+				}
+				if s.locked() {
+					t.Error("the lock is still held")
+				}
+				return
+			}
+			if err != nil || !written {
+				t.Fatalf("err %v, written %t\n%s", err, written, s.logs)
+			}
+			if rows, version := s.database(); !slices.Equal(rows, []string{"before"}) || version != 1 {
+				t.Errorf("the database holds %q, schema %d", rows, version)
+			}
+			stands, there := s.result()
+			if !there || stands.Outcome != selfupdatewire.OutcomeRolledBack || !stands.DataRestored || res.Outcome != stands.Outcome ||
+				res.Step != f.step || res.Reason != f.reason {
+				t.Errorf("result %+v, answered %+v", stands, res)
+			}
+			// The lock is the caller's to let go, right before it starts the old server.
+			if !s.locked() {
+				t.Error("the lock was let go")
+			}
+			if err := release(); err != nil || s.locked() {
+				t.Errorf("release: %v", err)
+			}
+		})
+	}
+}

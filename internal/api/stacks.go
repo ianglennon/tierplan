@@ -27,6 +27,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -201,6 +202,9 @@ type StacksDeps struct {
 	// SelfContainerID is the ID of the container TierPlan runs in and SelfNamespace the swarm namespace of
 	// that container; either is empty when TierPlan cannot tell. The lists flag the stack that holds them (D-49).
 	SelfContainerID, SelfNamespace string
+	// Self is what TierPlan knows of its own container. The stack or Compose project that holds it is not deployed,
+	// rolled back, started, stopped or removed (D-55). Nil means nothing is known, so nothing is refused.
+	Self *selfid.Source
 	// SelfRoute reads the facts of TierPlan's own route (the ingress deployer), which the environment's route list derives the
 	// system row's network and backend conditions from. Nil leaves them unknown.
 	SelfRoute SelfRouteReader
@@ -288,6 +292,8 @@ type StackItem struct {
 	// LastDeployedTrigger says the newest successful deploy was an automatic one.
 	LastDeployedTrigger string `json:"lastDeployedTrigger,omitempty" enum:"poll,webhook" doc:"Left out unless set: what started the newest successful deploy when no person did, a poll check or a webhook. Then lastDeployedBy is the system actor and not a person"`
 	HasDraft            bool   `json:"hasDraft" doc:"True when the draft holds changes that have not been deployed"`
+	// Own marks the stack TierPlan runs in, which the pages offer no change of (D-55).
+	Own bool `json:"own,omitempty" doc:"Left out unless true: true for the swarm stack or Compose project TierPlan itself runs in. Its reads and draft stay open; a deploy, roll back, start, stop or removal is refused as own_stack and an image update as own_service"`
 	// ServicesRunning and ServicesTotal are the engine's own count of the stack's services, read from the
 	// cache the lists use. They are left out for a stack that was never deployed and for one the engine could not be read for.
 	ServicesRunning *int `json:"servicesRunning,omitempty" doc:"Services of the stack that run now; left out for a stack not deployed and when the engine could not be read"`
@@ -645,7 +651,7 @@ func stackItemWithServices(reads *stackReads, st stackops.Stack, latest stackops
 	state, running, total := stackops.DeriveState(in)
 	item := StackItem{
 		ID: st.ID, Name: st.Name, Target: string(st.Target), Source: string(st.Source.Kind), Managed: true,
-		State: string(state), HasDraft: hasDraft,
+		State: string(state), HasDraft: hasDraft, Own: reads.own(st.Target, st.Name),
 	}
 	if state != stackops.StateNotDeployed && state != stackops.StateUnknown && !in.Unknown {
 		item.ServicesRunning, item.ServicesTotal = &running, &total

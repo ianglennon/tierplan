@@ -17,7 +17,8 @@ import (
 
 // The end of an update. The result updated is the one moment that makes it final (D-34): it is written before anything
 // is removed, and from then on the helper never goes back, whatever fails and however often it is started again. What is
-// left then is tidying: the old container goes, without its volumes, the older snapshots go, and last the helper's own
+// left then is tidying: a compose project's local tag moves to the new image (filetag.go), the old container goes,
+// without its volumes, or a service gets its update settings back; the older snapshots go, and last the helper's own
 // container. The old image stays (D-38).
 
 // tidyTries is how often each thing that is left is tried.
@@ -40,6 +41,7 @@ func (r *run) makeFinal(ctx context.Context) error {
 		// Nothing is removed for a result that may not be on the disk. The helper is started again and looks.
 		return fmt.Errorf("write the result of the update: %w", err)
 	}
+	r.point("result written")
 	if !won {
 		r.Log.Warn("someone else has ended the update; the helper changes nothing more")
 		return errEnded
@@ -52,16 +54,17 @@ func (r *run) makeFinal(ctx context.Context) error {
 // every case the helper's own container. What cannot be removed is logged and stays; the update is as final as before.
 func (r *run) finish(ctx context.Context, updated bool) error {
 	if updated {
-		err := r.tidy(ctx, "the update worked, but the old container could not be removed", func(ctx context.Context) error {
-			return r.change(ctx, callTimeout, func(ctx context.Context) error {
-				// Without its volumes (D-30), and by its ID: nothing else can have it.
-				err := r.Engine.ContainerRemove(ctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
-				if dockerx.IsNotFound(err) {
-					return nil
-				}
-				return err
-			})
-		}, "container", r.plan.Server.Name+"-"+r.plan.UpdateID)
+		// A service has no old container to remove: swarm removes that of the old task. What is left of it instead are
+		// the update settings the switch wrote.
+		var err error
+		if r.plan.Server.Service == nil {
+			// A compose project's tag first (D-25): a helper that is cut off here comes back to it.
+			if err = r.moveFileTag(ctx); err == nil {
+				err = r.removeOld(ctx)
+			}
+		} else {
+			err = r.settingsBack(ctx, true)
+		}
 		if err != nil {
 			return err
 		}
@@ -76,6 +79,20 @@ func (r *run) finish(ctx context.Context, updated bool) error {
 		}
 	}
 	return r.removeSelf(ctx)
+}
+
+// removeOld removes the old server's container.
+func (r *run) removeOld(ctx context.Context) error {
+	return r.tidy(ctx, "the update worked, but the old container could not be removed", func(ctx context.Context) error {
+		return r.change(ctx, callTimeout, func(ctx context.Context) error {
+			// Without its volumes (D-30), and by its ID: nothing else can have it.
+			err := r.Engine.ContainerRemove(ctx, r.plan.Server.ContainerID, dockerx.RemoveOptions{})
+			if dockerx.IsNotFound(err) {
+				return nil
+			}
+			return err
+		})
+	}, "container", r.plan.Server.Name+"-"+r.plan.UpdateID)
 }
 
 // tidy tries one thing that is left, and logs failed when it cannot be done. It returns an error only when the helper

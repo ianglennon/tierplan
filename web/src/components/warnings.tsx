@@ -10,6 +10,7 @@ import { api } from "@/api/client";
 import { type CredentialAlert, credentialAlertsQuery } from "@/api/registries";
 import type { components } from "@/api/schema";
 import { ENV_WARNINGS_KEY, TOKEN_WARNINGS_KEY, WARNINGS_KEY } from "@/api/warnings";
+import { FileOutdatedItem, hasFileWords } from "@/components/file-outdated-item";
 import { useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -185,6 +186,13 @@ type Entry =
       since?: string;
       update: NonNullable<Warning["update"]>;
     }
+  | {
+      kind: "file";
+      key: string;
+      severity: "warning";
+      since?: string;
+      file: NonNullable<Warning["file"]>;
+    }
   | { kind: "release"; key: string; severity: "info"; since?: string; version: string }
   | {
       kind: "tokenExpiry";
@@ -313,6 +321,7 @@ export function bellEntries(
     vulnDb?: Warning[];
     tokens?: TokenWarning[];
     updateOutcome?: Warning[];
+    file?: Warning[];
     release?: Warning[];
   },
   now: number = Date.now(),
@@ -581,6 +590,11 @@ export function bellEntries(
       update,
     });
   }
+  // A compose or stack file that names an older or another TierPlan (D-30). It has no time, and is
+  // pushed after all that has none, so it is the last of the warnings. There is at most one, and one
+  // that has no words here is neither listed nor counted.
+  const file = (instance.file ?? []).find((w) => w.file && hasFileWords(w.file))?.file;
+  if (file) entries.push({ kind: "file", key: "file_outdated", severity: "warning", file });
   for (const w of instance.release ?? []) {
     const version = w.release?.version;
     if (version) entries.push({ kind: "release", key: w.id, severity: "info", version });
@@ -1920,7 +1934,8 @@ function EnvEntry({ w, close, finishSetup, canFinishSetup }: { w: EnvWarning } &
 // "Warnings" popover that lists it (D-59). It merges the instance warnings (an
 // admin's), the reverse proxy problems and the environment problems of every
 // environment the caller may read (D-39). The data-not-persisted warning has its own
-// banner, so it is not repeated here. A newer release is listed last, and a good update of
+// banner, so it is not repeated here. A file of the person's that names an older TierPlan is the last
+// of the warnings. A newer release is listed last, and a good update of
 // TierPlan before it: neither is counted beside anything that is wrong; alone, they have a
 // neutral badge and the popover is "Notices".
 export function HealthBell() {
@@ -1952,6 +1967,7 @@ export function HealthBell() {
   const ingressItems = items.filter((w) => INGRESS_ORDER.some((id) => id === w.id));
   const vulnDbItems = items.filter((w) => w.id === "vuln_db_stale");
   const updateOutcome = items.filter((w) => w.id === "update_outcome");
+  const fileItems = items.filter((w) => w.id === "file_outdated");
   const releaseItems = items.filter((w) => w.id === "release_available");
   const now = useNow();
   const entries = bellEntries(
@@ -1968,6 +1984,7 @@ export function HealthBell() {
       vulnDb: vulnDbItems,
       tokens: tokenItems,
       updateOutcome,
+      file: fileItems,
       release: releaseItems,
     },
     now,
@@ -2117,6 +2134,10 @@ export function HealthBell() {
                           version={entry.version}
                           close={closeForAbout}
                         />
+                      );
+                    case "file":
+                      return (
+                        <FileOutdatedItem key={entry.key} file={entry.file} close={closeForAbout} />
                       );
                     case "update_outcome":
                       return (

@@ -32,7 +32,7 @@ export function SyncErrorAlert({ stack }: SyncErrorAlertProps) {
   });
   if (git?.status !== "error") return null;
 
-  const reason = reasonOfGit(t, git) ?? git.reasonDetail ?? t("stackGit.badge.errorTip");
+  const reason = reasonOfGit(t, git, stack) ?? git.reasonDetail ?? t("stackGit.badge.errorTip");
   const checking = git.checking || check.running;
   return (
     <Alert variant="warning" role="status" aria-live="polite" data-slot="sync-error-alert">

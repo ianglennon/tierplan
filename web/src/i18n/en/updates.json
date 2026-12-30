@@ -230,7 +230,8 @@
         "not_checked": "TierPlan has no check result for this image yet. Choose Check now first.",
         "check_failed": "The last check failed: {{reason}} Choose Check now to try again.",
         "offline": "{{environment}} isn't reporting, so TierPlan can't update it.",
-        "task_container": "Update the service {{name}} instead. Its tasks are replaced for you."
+        "task_container": "Update the service {{name}} instead. Its tasks are replaced for you.",
+        "own_service": "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About."
       },
       "updateAnyway": "Update anyway…"
     },
@@ -339,7 +340,8 @@
         "stack_nothing": "Every service of {{name}} already runs the newest version, or its update is skipped or ignored.",
         "compose_unmanaged": "{{name}} belongs to a Compose project TierPlan doesn't manage. Adopt the project first so an update has a revision to roll back to.",
         "task_container": "{{name}} is a task of a service. Update the service instead; its tasks are replaced for you.",
-        "ambiguous_name": "{{name}} is the name of a container on more than one node, so TierPlan can't tell which one to update. Nothing was changed. Rename one of them and try again."
+        "ambiguous_name": "{{name}} is the name of a container on more than one node, so TierPlan can't tell which one to update. Nothing was changed. Rename one of them and try again.",
+        "own_service": "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About."
       },
       "failed": {
         "title": "Couldn't start the update.",
@@ -505,6 +507,7 @@
           "ambiguous_name": "{{name}} is the name of a container on more than one node, so it was skipped and nothing was changed. Rename one of them.",
           "pinned_in_file": "The image of {{name}} is pinned to a digest in its file.",
           "not_checked": "The image of {{name}} has not been checked yet.",
+          "own_service": "TierPlan runs in {{name}} or in its stack, so it was skipped. Update TierPlan in Settings > About.",
           "other": "{{name}} was not updated, and nothing was changed."
         },
         "rolledBackReason": "{{reason}}. TierPlan put the previous version back.",

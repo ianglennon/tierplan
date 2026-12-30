@@ -113,6 +113,7 @@ const CHECKS: ReadinessInfo["checks"] = ["socket", "space", "idle", "verified", 
     dir: "",
     path: "",
     node: "",
+    service: "",
     command: "",
     busy: [],
   }),
@@ -128,6 +129,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: CHECKS,
   confirmation: "confirm-1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 
 const GUIDE =
@@ -147,6 +150,7 @@ const NOT_STARTED = "The update didn't start. Nothing was changed.";
 const WATCHED: WatchedUpdate = { updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 };
 
 let server: Server;
+let ready: ReadinessInfo;
 let startAnswer: () => Response | Promise<Response>;
 // The paths asked past the typed client, which are the screen's own questions, and those asked
 // through it.
@@ -192,13 +196,14 @@ async function serve(input: Request | string): Promise<Response> {
   }
   if (path === "/api/settings/releases") return json(RELEASES);
   if (path === "/api/settings/releases/notes") return json({ releases: [], olderOmitted: false });
-  if (path === "/api/settings/update-readiness") return json(READY);
+  if (path === "/api/settings/update-readiness") return json(ready);
   if (path === "/api/environments") return json({ items: [] });
   return Response.json({}, { status: 404 });
 }
 
 beforeEach(() => {
   server = idle;
+  ready = READY;
   startAnswer = () =>
     Response.json(
       { updateId: "up-1", jobId: "job-1", statusUrl: "/api/jobs/job-1", giveUpAfterSeconds: 900 },
@@ -482,6 +487,16 @@ describe("the waiting screen", () => {
     );
   });
 
+  it("words the reason of a swarm service as a swarm's", async () => {
+    await open();
+    await watch();
+    await then(oldWith(result({ outcome: "failed", reason: "stop_failed", service: true })));
+    expect(lines()).toEqual([
+      "Swarm couldn't stop the running TierPlan.",
+      "TierPlan can't say that everything is as it was. Check your environments and stacks.",
+    ]);
+  });
+
   it("tells an update that failed, with the way to the manual steps", async () => {
     await open();
     await watch();
@@ -609,6 +624,74 @@ describe("the waiting screen", () => {
     expect(document.activeElement?.textContent).toBe("See what happened");
   });
 
+  // The late words of each install (the UI spec's "Waiting screen").
+  const lateBody = (first: string) =>
+    `This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. ${first} This page keeps checking.`;
+  const LATE_BY_SHAPE: Record<string, string> = {
+    compose: lateBody("Don't remove any containers or run docker compose for this project first."),
+    swarm_stack: lateBody(
+      "Don't remove any containers, deploy the stack or change TierPlan's service first.",
+    ),
+    swarm_service: lateBody("Don't remove any containers or change TierPlan's service first."),
+  };
+
+  it.each([
+    ...Object.entries(LATE_BY_SHAPE),
+    ["docker_run", LATE],
+    ["unmanaged", LATE],
+    ["unreadable", LATE],
+    ["a word the page does not have", LATE],
+    ["toString", LATE],
+    ["", LATE],
+  ])("says when it is late what not to do on %s, and nothing else before", async (shape, body) => {
+    await open();
+    await watch({ ...WATCHED, shape });
+    server = down;
+    // No answer is a stage of an update like any other, in the same words for every install.
+    await tick(898_000);
+    expect(title()).toBe("Updating TierPlan to v0.5.1");
+    expect(lines()).toEqual([RESTARTING]);
+    expect(notes()).toEqual([NOTE, SLOW]);
+    expect(guide()).toBeNull();
+    await tick(2000);
+    expect(title()).toBe("TierPlan hasn't come back");
+    expect(lines()).toEqual([body]);
+    expect(said()).toBe(body);
+    const asked = probes.length;
+    await then(oldHeld);
+    expect(probes.length).toBeGreaterThan(asked);
+    expect(title()).toBe("The update is taking too long");
+    expect(lines()).toEqual([body]);
+  });
+
+  it("scrolls with the longest words and keeps what can be pressed in reach", async () => {
+    await open();
+    await watch({ ...WATCHED, shape: "swarm_stack" });
+    server = down;
+    await tick(900_000);
+    expect(lines()).toEqual([LATE_BY_SHAPE.swarm_stack]);
+    // The page's width cannot be tried here: what scrolls and what wraps can.
+    const host = drawn().parentElement?.parentElement as HTMLElement;
+    for (const name of ["fixed", "inset-0", "overflow-y-auto"]) {
+      expect(host.className.split(" ")).toContain(name);
+    }
+    expect(drawn().parentElement?.className.split(" ")).toContain("min-h-full");
+    // Without a height of its own the card grows with its words, and the screen scrolls to all of it.
+    expect(drawn().className).not.toMatch(/(^| )(max-)?h-/);
+    const line = drawn().querySelector('[data-slot="updating-lines"] > p') as HTMLElement;
+    expect(line.className.split(" ")).toContain("wrap-anywhere");
+    // A link with an address and no tabindex is reached by the keyboard, and it is not inert.
+    const link = guide() as HTMLAnchorElement;
+    expect(link.getAttribute("href")).toBe(GUIDE);
+    expect(link.hasAttribute("tabindex")).toBe(false);
+    expect(link.closest("[inert]")).toBeNull();
+    act(() => link.focus());
+    expect(document.activeElement).toBe(link);
+    // The end brings the button, which takes the focus.
+    await then(oldWith(ROLLED_BACK));
+    expect(document.activeElement?.textContent).toBe("See what happened");
+  });
+
   it("draws the screen anew for a second update", async () => {
     await open();
     await watch();
@@ -664,6 +747,16 @@ describe("the waiting screen, from the dialog", () => {
     await tick();
     return router;
   }
+
+  it("speaks when late of the install the dialog was about", async () => {
+    ready = { ...READY, shape: "compose" };
+    await start();
+    server = down;
+    await tick(900_000);
+    expect(lines()).toEqual([
+      "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers or run docker compose for this project first. This page keeps checking.",
+    ]);
+  });
 
   it("takes the focus from the dialog that closes", async () => {
     await start();

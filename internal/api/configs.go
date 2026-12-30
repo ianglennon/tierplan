@@ -23,6 +23,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/internal/store"
@@ -64,13 +65,15 @@ type ConfigsDeps struct {
 	Checker *rbac.Checker
 	// Store holds the stacks a stack label is confirmed against (T-07-146). Nil links no stack.
 	Store *store.Store
+	// Self is what the server runs in: a rotate leaves its own service on the old object (D-55). Nil knows nothing.
+	Self *selfid.Source
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
 
 // services is the part of the dependencies the shared swarm problem mapping and a rotate read.
 func (d ConfigsDeps) services() ServicesDeps {
-	return ServicesDeps{Aggregator: d.Aggregator, Clusters: d.Clusters, Resolver: d.Resolver, Audit: d.Audit, Checker: d.Checker, Store: d.Store, Log: d.Log, Inflight: d.Inflight}
+	return ServicesDeps{Aggregator: d.Aggregator, Clusters: d.Clusters, Resolver: d.Resolver, Audit: d.Audit, Checker: d.Checker, Store: d.Store, Self: d.Self, Log: d.Log, Inflight: d.Inflight}
 }
 
 // ConfigItem is one swarm config as the list shows it. There is no content: the manager sends

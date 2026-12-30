@@ -21,10 +21,7 @@ func stackSteps(in Install, m Manual, image string) (Manual, error) {
 	}
 	m.Block, m.FileService = BlockUpdate, in.Service
 	m.ScaleDown, m.ScaleUp = scaleCommands(service)
-	// The file names the service without the stack's name, which docker stack deploy puts before it.
-	if short, ok := strings.CutPrefix(in.Service, in.Stack+"_"); ok && short != "" {
-		m.FileService = short
-	}
+	m.FileService = fileService(in)
 	m.Steps = []Step{
 		taskBackupStep(in.Service),
 		newStep(StepEditImage, "image: "+image),
@@ -32,6 +29,17 @@ func stackSteps(in Install, m Manual, image string) (Manual, error) {
 		serviceLogsStep(service),
 	}
 	return m, nil
+}
+
+// fileService is the name of the server's service in the file of its stack or compose project. A stack's file names it
+// without the stack's name, which docker stack deploy puts before it.
+func fileService(in Install) string {
+	if in.Shape == SwarmStack {
+		if short, ok := strings.CutPrefix(in.Service, in.Stack+"_"); ok && short != "" {
+			return short
+		}
+	}
+	return in.Service
 }
 
 // serviceSteps updates a swarm service that was made by hand, on a manager (D-11). The old task stops before the new

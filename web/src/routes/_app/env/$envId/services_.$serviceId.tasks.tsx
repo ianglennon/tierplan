@@ -36,7 +36,9 @@ function ServiceTasksRoute() {
   const [scaling, setScaling] = useState(false);
 
   if (query.data) {
-    const mayScale = needs.allowed && detail !== undefined && canScale(detail);
+    // TierPlan's own services are not scaled from here: the empty table offers no Scale.
+    const mayScale =
+      needs.allowed && detail !== undefined && canScale(detail) && !detail.own && !detail.ingress;
     return (
       <>
         <TaskTable

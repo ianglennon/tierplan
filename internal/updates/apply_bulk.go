@@ -141,8 +141,8 @@ type bulkCounts struct {
 }
 
 // StartBulk starts the update of the items of one environment as one job. It reads each item (an item that is gone, that is a kind
-// a bulk update does not update, or that is one of an agent, a job or a Compose project TierPlan does not manage, is skipped and
-// named), takes the environment's operation lock (when it is held, every item is skipped locked and nothing is started), records
+// a bulk update does not update, or that is one of an agent, a job, a Compose project TierPlan does not manage or what TierPlan
+// itself runs in, is skipped and named), takes the environment's operation lock (when it is held, every item is skipped locked and nothing is started), records
 // each remaining item as a queued run and starts the job that updates them in order. It answers the job's ID, empty when no job was
 // started, and the items it skipped. The registry is not asked here: each item is judged again at its turn, in the job, where a
 // digest that moved or a version that failed before skips the item and is named in the job and in the summary. jobs.ErrTooMany is
@@ -328,6 +328,22 @@ func (a *Applier) bulkWorks(ctx context.Context, req BulkRequest) ([]*bulkWork, 
 			continue
 		}
 
+		if stackID != "" && a.Service.Self != nil {
+			// A stack TierPlan runs in is left out before a run is made for it, whatever the caller may deploy.
+			swarm, err := a.Service.isSwarm(ctx, req.EnvID)
+			if err != nil {
+				return nil, nil, err
+			}
+			ws, err := workloads()
+			if err != nil {
+				return nil, nil, err
+			}
+			if holdsOwn(ws, stackName, swarm) {
+				skip(it, NotUpdatableOwn)
+				continue
+			}
+		}
+
 		if stackID != "" {
 			switch {
 			case !req.StackDeploy:
@@ -450,6 +466,7 @@ var itemSentences = map[string]string{
 	NotUpdatablePinned:           "Its image is pinned to a digest in its file.",
 	NotUpdatableNotChecked:       "Its image has not been checked yet.",
 	NotUpdatableAmbiguousName:    "More than one node has a container of this name, so TierPlan cannot tell which to update. Rename one of them.",
+	NotUpdatableOwn:              "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About.",
 }
 
 // refuse ends the run of an item that was not updated, without anything having been written, and returns the sentence for the job.

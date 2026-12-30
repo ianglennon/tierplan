@@ -12,6 +12,7 @@ import type {
   StackGitWebhookFlavour,
   StackGitWebhookSecret,
 } from "@/api/stack-git";
+import { stackQuery } from "@/api/stacks";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { RelativeTime } from "@/components/relative-time";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -21,6 +22,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { SetUpWebhookDialog } from "@/features/stack-git/set-up-webhook-dialog";
 import { CopyValueRow, ShowOnceSecret } from "@/features/stack-git/show-once-secret";
 import { RemoveWebhookDialog, RotateSecretDialog } from "@/features/stack-git/webhook-dialogs";
+import { ownStackWords } from "@/features/stacks/own-stack";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
@@ -43,12 +45,14 @@ interface WebhookCardProps {
 // and its last delivery. Setting one up shows the address and the secret once, in a panel held in this component's
 // state only: it is cleared by Done, by leaving the stack and by unmounting, and it is in no query, no storage, no
 // toast and no address. Only an Admin of the environment manages the webhook; anyone who can read the stack sees it.
+// On the stack TierPlan runs in, the card says that a push deploys nothing (D-55).
 export function WebhookCard({ envId, stackId, stackName, git }: WebhookCardProps) {
   const t = useT();
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   const needs = useNeeds("git.manage", envId);
   const environments = useQuery(environmentsQuery);
+  const stack = useQuery(stackQuery(envId, stackId));
   const [setupOpen, setSetupOpen] = useState(false);
   const [rotateOpen, setRotateOpen] = useState(false);
   const [removeOpen, setRemoveOpen] = useState(false);
@@ -133,6 +137,14 @@ export function WebhookCard({ envId, stackId, stackName, git }: WebhookCardProps
           <CardDescription>{t("stackGit.webhook.body")}</CardDescription>
         </CardHeader>
         <CardContent className="flex min-w-0 flex-col gap-4">
+          {stack.data?.own ? (
+            <Alert role="note">
+              <Info aria-hidden="true" />
+              <AlertDescription>
+                {t("ownSelf.stack.git", ownStackWords(stack.data))}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {shown ? <ShowOnceSecret id={`${headingId}-once`} secret={shown} onDone={done} /> : null}
           {webhook ? (
             <>

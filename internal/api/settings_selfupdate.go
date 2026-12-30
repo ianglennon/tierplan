@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -32,9 +33,9 @@ type SelfInstallNodeBody struct {
 // InstallReasonBody is one reason why the install cannot be updated in one click, as a code with the values its
 // sentence needs. A value the code does not use is empty.
 type InstallReasonBody struct {
-	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs or data_anonymous"`
+	Code string `json:"code" doc:"unmanaged, swarm_worker, swarm_replicas, swarm_not_pinned, other_user, auto_remove, data_not_mounted, data_tmpfs, data_anonymous or data_not_local"`
 	Node string `json:"node" doc:"The swarm node's host name, for swarm_worker and swarm_not_pinned"`
-	Dir  string `json:"dir" doc:"The configured data directory, for auto_remove, data_not_mounted, data_tmpfs and data_anonymous"`
+	Dir  string `json:"dir" doc:"The configured data directory, for auto_remove, data_not_mounted, data_tmpfs, data_anonymous and data_not_local"`
 	Path string `json:"path" doc:"The Docker socket, for unmanaged when there is no socket"`
 }
 
@@ -86,6 +87,8 @@ type SelfInstallBody struct {
 	Capability InstallCapabilityBody         `json:"capability" doc:"Whether this install can be updated in one click; it is about the install, not about this moment"`
 	Manual     Nullable[ManualBody]          `json:"manual" doc:"How to update this install by hand; null while there is no release to name"`
 	NoCommand  string                        `json:"noCommand" doc:"Why manual is null: up_to_date, none_offered, check_off, not_release, other_source, never_checked, never_succeeded or release_unreadable; empty when manual is there"`
+	// FileImage does not depend on the release on offer or on the release check (D-32).
+	FileImage Nullable[FileImageBody] `json:"fileImage" doc:"What the compose or stack file named when it was last applied; TierPlan never opens the file. Null for an install that has no file, and while an update of TierPlan is unfinished"`
 }
 
 // SelfInstallOutput wraps SelfInstallBody for huma.
@@ -118,14 +121,15 @@ type ReadinessBusyBody struct {
 
 // ReadinessCheckBody is the outcome of one readiness check. A field that the reason does not use is empty or 0.
 type ReadinessCheckBody struct {
-	ID      string              `json:"id" doc:"socket, space, idle, verified or pulled"`
+	ID      string              `json:"id" doc:"socket, swarm, space, idle, verified or pulled; swarm is a check of a swarm service only, and not of one on a worker"`
 	State   string              `json:"state" doc:"passed, failed, or unknown when the check could not be made, which is never passed"`
-	Reason  string              `json:"reason" doc:"Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command"`
+	Reason  string              `json:"reason" doc:"Why the check did not pass; empty when it passed. socket: socket_denied, changes_refused, socket_missing or engine_no_answer. swarm: no_quorum, node_not_ready, node_not_active, update_running, spec_not_running (the server's own task does not run what the service now names) or engine_no_answer. space: not_enough_space or unreadable. idle: busy or unreadable. verified: not_verified, no_release or release_unreadable. pulled: not_pulled, not_verified, no_release, release_unreadable, engine_no_answer or unreadable. pulled is unknown with not_verified when the release is not verified: it is not looked for, and there is no command"`
 	Free    int64               `json:"free" doc:"Bytes that are free on the volume of the data directory, for not_enough_space"`
 	Needed  int64               `json:"needed" doc:"Bytes that are needed there, three times the database with its write-ahead log, for not_enough_space"`
 	Dir     string              `json:"dir" doc:"The data directory, for not_enough_space"`
 	Path    string              `json:"path" doc:"Where the Docker socket was looked for, for socket_missing"`
-	Node    string              `json:"node" doc:"The swarm node on which the image has to be pulled, for not_pulled in a swarm"`
+	Node    string              `json:"node" doc:"The swarm node on which the image has to be pulled, for not_pulled in a swarm, or on which swarm would place no new task, for node_not_ready and node_not_active"`
+	Service string              `json:"service" doc:"The swarm service, for update_running and spec_not_running"`
 	Command string              `json:"command" doc:"The docker pull command of the verified release, for not_pulled"`
 	Busy    []ReadinessBusyBody `json:"busy" nullable:"false" doc:"What is in progress, for busy; empty otherwise"`
 }
@@ -135,9 +139,12 @@ type ReadinessBody struct {
 	Capability string                        `json:"capability" doc:"Whether this install can be updated in one click at all: yes, no or unknown. It is the verdict of GET /api/settings/install, read with the checks, so that the two cannot disagree"`
 	Target     Nullable[ReadinessTargetBody] `json:"target" doc:"The release the checks are about; null when there is none to move to or it could not be read"`
 	NoTarget   string                        `json:"noTarget" doc:"Why there is no release to move to: up_to_date, none_offered, check_off, not_release, other_source, never_checked or never_succeeded. Empty when there is one, and when it could not be read, which the verified check then says with release_unreadable"`
-	Checks     []ReadinessCheckBody          `json:"checks" nullable:"false" doc:"All five checks, the passed ones too, in the order socket, space, idle, verified, pulled"`
+	Checks     []ReadinessCheckBody          `json:"checks" nullable:"false" doc:"Every check of the install, the passed ones too, in the order socket, swarm, space, idle, verified, pulled; swarm is there for a swarm service on a manager, and for one whose node could not be read"`
 	// Confirmation ties a start to the release the person saw.
 	Confirmation string `json:"confirmation" doc:"What POST /api/settings/self-update/start takes to start the update to target; it changes with the version and the digest. Empty when target is null or the release could not be read again"`
+	// Shape and FileAfter are what the dialog words itself by, read with the confirmation so that the two belong together.
+	Shape     string        `json:"shape" doc:"How TierPlan was installed, as shape of GET /api/settings/install: swarm_stack, swarm_service, compose, docker_run, unmanaged or unreadable"`
+	FileAfter FileAfterBody `json:"fileAfter" doc:"What the compose or stack file will name once the server runs the version of target"`
 }
 
 // ReadinessOutput wraps ReadinessBody for huma.
@@ -159,7 +166,11 @@ type SelfUpdateLastBody struct {
 	StartedAt      time.Time `json:"startedAt"`
 	FinishedAt     time.Time `json:"finishedAt"`
 	ExitCode       *int      `json:"exitCode" nullable:"true" doc:"The exit code of the version that failed; null when there is none"`
-	HasLog         bool      `json:"hasLog" doc:"True when GET /api/settings/self-update/log has lines of the log of the version that failed; false while another update runs"`
+	HasLog         bool      `json:"hasLog" doc:"True when GET /api/settings/self-update/log has lines of the log of the version that failed or what swarm said of its task; false while another update runs"`
+	Service        bool      `json:"service" doc:"True when the update was of a swarm service. False for a plain container, and when the files of the update do not say"`
+	// Snapshot is what a person needs who has to put the data back by hand.
+	Snapshot            string `json:"snapshot" doc:"The file name, in the backups folder of the data directory, of the database as it was before the update. Given only when the outcome is failed, something was changed and the database was not put back; empty otherwise"`
+	SettingsNotRestored bool   `json:"settingsNotRestored" doc:"True when the service's update settings, which the rollback had written over, could not be written again. It can turn true after the outcome is first read. False otherwise"`
 }
 
 // SelfUpdateRunningBody is an update that has begun and has not ended.
@@ -180,7 +191,7 @@ type SelfUpdateDownloadBody struct {
 
 // SelfUpdateBody is the state of updates of TierPlan itself.
 type SelfUpdateBody struct {
-	Button     string                          `json:"button" enum:"show,unsupported_shape,hidden" doc:"Whether there is a button that starts an update: show; unsupported_shape for an install that could be updated but not yet in one click; hidden when the install cannot be updated, when that is not known, and while an update runs"`
+	Button     string                          `json:"button" enum:"show,hidden" doc:"Whether there is a button that starts an update: show; hidden when the install cannot be updated, when that is not known, and while an update runs"`
 	InProgress Nullable[SelfUpdateRunningBody] `json:"inProgress" doc:"The update that has begun and has not ended; null when none runs"`
 	Last       Nullable[SelfUpdateLastBody]    `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
 	// Download is what a page that is loaded again finds the download by.
@@ -211,9 +222,8 @@ func knownReason(r selfupdatewire.Reason) string {
 
 // The values of button.
 const (
-	buttonShow             = "show"
-	buttonUnsupportedShape = "unsupported_shape"
-	buttonHidden           = "hidden"
+	buttonShow   = "show"
+	buttonHidden = "hidden"
 )
 
 // selfUpdateState is what the state route tells: the update that runs, or else the button, and how the last one ended.
@@ -238,9 +248,11 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 	// While the next update runs the log route gives nothing, so there is none to say of.
 	hasLog := false
 	if running == nil {
-		if _, _, hasLog, err = failedLog(d, res); err != nil {
+		log, err := failedLog(d, res)
+		if err != nil {
 			return b, err
 		}
+		hasLog = log.there()
 	}
 	// The bell says the same of the outcome, by the same rule.
 	s := outcome.SummaryOf(res)
@@ -248,8 +260,23 @@ func selfUpdateState(ctx context.Context, d SettingsDeps) (SelfUpdateBody, error
 		UpdateID: s.UpdateID, Outcome: string(s.Outcome), NothingChanged: s.NothingChanged, DataRestored: s.DataRestored,
 		Reason: knownReason(res.Reason), From: s.From, To: s.To, StartedBy: nameOrNull(s.StartedBy),
 		StartedAt: res.StartedAt, FinishedAt: s.FinishedAt, ExitCode: res.ExitCode, HasLog: hasLog,
+		Service: res.Service, Snapshot: snapshotToTell(res.Snapshot, s), SettingsNotRestored: res.SettingsNotRestored,
 	})
 	return b, nil
+}
+
+// snapshotToTell is the name of the snapshot a result names, where a person has a use for it: the update failed, and the
+// database from before it was not put back. A name from the file is taken by its base, and one that is none is left out.
+func snapshotToTell(name string, s outcome.Summary) string {
+	if s.Outcome != selfupdatewire.OutcomeFailed || s.DataRestored || s.NothingChanged {
+		return ""
+	}
+	switch base := filepath.Base(name); base {
+	case ".", "..", string(filepath.Separator):
+		return ""
+	default:
+		return base
+	}
 }
 
 // lastDownload is the download of the release on offer. One that cannot be read is told as none, which costs nothing:
@@ -270,18 +297,10 @@ func lastDownload(ctx context.Context, d SettingsDeps) Nullable[SelfUpdateDownlo
 	return Some(SelfUpdateDownloadBody{JobID: last.JobID, Version: last.Version, State: last.State})
 }
 
-// updateButton judges the install. Only a plain container is updated in one click so far; the other shapes that could
-// be are told apart, so that the page can say so (D-09).
+// updateButton judges the install: there is a button where the capability's verdict is yes, whatever the shape (D-02).
 func updateButton(ctx context.Context, s *selfupdate.Service) string {
-	if s == nil {
+	if s == nil || s.Install(ctx).Capability.Verdict != selfupdate.Yes {
 		return buttonHidden
-	}
-	in := s.Install(ctx)
-	switch {
-	case in.Capability.Verdict != selfupdate.Yes:
-		return buttonHidden
-	case in.Shape != selfupdate.DockerRun:
-		return buttonUnsupportedShape
 	}
 	return buttonShow
 }
@@ -297,6 +316,9 @@ func runningUpdate(d SettingsDeps) (*SelfUpdateRunningBody, error) {
 	if !begun {
 		var there bool
 		var err error
+		if d.UpdateFiles == nil {
+			return nil, nil
+		}
 		if plan, there, err = d.UpdateFiles.ReadPlan(); err != nil || !there {
 			return nil, err
 		}
@@ -371,6 +393,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Summary:     "Get how this TierPlan was installed",
 		Description: "The shape of the install, read from the server's own container through its own Docker socket at each request, with the names and the image reference of that container, " +
 			"whether such an install can be updated in one click or every reason why not, and the steps to update it by hand to the offered release, or why there are none. " +
+			"For a compose project and a swarm stack it also says, from labels alone, what image the file named when it was last applied, with the line and the commands that make it name the version that runs; nothing of that while an update is unfinished. " +
 			"A read that fails is not an error: the shape is unreadable and reason says why. No value of an environment variable of the container is part of the answer. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
@@ -396,6 +419,12 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		if in.Manual != nil {
 			b.Manual = Some(manualBody(*in.Manual))
 		}
+		// An update is looked for after the labels are read, so that one that began meanwhile is seen.
+		// What is read during an update is between two states: it is neither told nor kept for the bell.
+		if in.FileImage == nil || !updateUnfinished(d) {
+			d.FileFacts.Saw(in)
+			b.FileImage = fileImageBody(in.FileImage)
+		}
 		return &SelfInstallOutput{CacheControl: "no-store", Body: b}, nil
 	})
 
@@ -404,9 +433,10 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Method:      http.MethodGet,
 		Path:        "/api/settings/update-readiness",
 		Summary:     "Get whether an update of TierPlan could start",
-		Description: "Five checks, made at each request: the Docker socket takes changes, there is room for a snapshot of the database, no work is in progress that an update would interrupt, " +
+		Description: "The checks of this install, made at each request: the Docker socket takes the changes an update of its shape makes; for a swarm service on a manager, the swarm can carry the update out now; there is room for a snapshot of the database, no work is in progress that an update would interrupt, " +
 			"a release is offered and verified, and its image is on the engine under the verified digest. Every check is listed with its state, with the release they are about and whether this install can be updated in one click at all. " +
 			"A check that could not be made is unknown, not an error. Work in progress is told as kinds and counts, never with an environment, a stack or a person. " +
+			"It also says how TierPlan was installed, and what a compose or stack file will name once the server runs the release. " +
 			"With a release to move to the answer also holds its image, the confirmation value that starts the update to it, and whether an update to that version was rolled back here before. " +
 			"An answer is true for the moment it was read only. The request changes nothing on a host. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. 503 updating while changes are held for an update. Needs settings.read; no API token holds it.",
@@ -444,7 +474,10 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 }
 
 func readinessBody(p selfupdate.Preflight) ReadinessBody {
-	b := ReadinessBody{Capability: string(p.Capability.Verdict), NoTarget: string(p.NoTarget)}
+	b := ReadinessBody{
+		Capability: string(p.Capability.Verdict), NoTarget: string(p.NoTarget),
+		Shape: string(p.Shape), FileAfter: fileAfterBody(p.FileAfter),
+	}
 	if p.Target != nil {
 		b.Target = Some(ReadinessTargetBody{Version: p.Target.Version, Skipped: p.Target.Skipped})
 	}
@@ -459,7 +492,7 @@ func readinessChecks(checks []selfupdate.Check) []ReadinessCheckBody {
 		check := ReadinessCheckBody{
 			ID: string(c.ID), State: string(c.State), Reason: string(c.Reason),
 			Free: int64(min(c.Free, math.MaxInt64)), Needed: int64(min(c.Needed, math.MaxInt64)), //nolint:gosec // bounded just before
-			Dir: c.Dir, Path: c.Path, Node: c.Node, Command: c.Command, Busy: []ReadinessBusyBody{},
+			Dir: c.Dir, Path: c.Path, Node: c.Node, Service: c.Service, Command: c.Command, Busy: []ReadinessBusyBody{},
 		}
 		for _, busy := range c.Busy {
 			check.Busy = append(check.Busy, ReadinessBusyBody{Kind: string(busy.Kind), Count: busy.Count})

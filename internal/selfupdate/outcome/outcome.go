@@ -92,6 +92,8 @@ type Start struct {
 	From      selfupdatewire.Release `json:"from"`
 	To        selfupdatewire.Release `json:"to"`
 	StartedAt time.Time              `json:"startedAt"`
+	// Service says that the update is of a swarm service, for a result that is written without the plan.
+	Service bool `json:"service,omitempty"`
 	// IP and UserAgent are the client's, for the audit row of the start only.
 	IP        string `json:"-"`
 	UserAgent string `json:"-"`
@@ -368,7 +370,7 @@ func SettleUnfinished(ctx context.Context, d Deps) error {
 		stopped := selfupdatewire.Result{
 			V: selfupdatewire.Version, UpdateID: s.UpdateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 			Reason: selfupdatewire.ReasonServerStopped, From: s.From, To: s.To, NothingChanged: true,
-			JobID: s.JobID, Actor: s.Actor, StartedAt: s.StartedAt, FinishedAt: d.now().UTC(),
+			JobID: s.JobID, Actor: s.Actor, StartedAt: s.StartedAt, FinishedAt: d.now().UTC(), Service: s.Service,
 		}
 		if !there {
 			// Of two results for one update the first stands, so what is in the file afterwards is what is told.

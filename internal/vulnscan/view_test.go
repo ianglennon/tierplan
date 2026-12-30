@@ -4,6 +4,7 @@
 package vulnscan
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -405,7 +406,10 @@ func (r *rig) holdScanned(env string, k Key, names []string, fs ...scanwire.Find
 	r.addNamed(env, agent, k, names...)
 	in := saveInput(k, ScopeShared, storeT0, fs...)
 	in.Source.AgentID = agent
-	if err := r.store.Save(testsupport.Context(r.t), in); err != nil {
+	// Storing the largest result (50,000 findings) takes more than one Deadline on a loaded machine under -race.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if err := r.store.Save(ctx, in); err != nil {
 		r.t.Fatal(err)
 	}
 }

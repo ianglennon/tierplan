@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-reboot ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-shapes-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -129,6 +129,11 @@ test-go:
 	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the tests of a test build" >&2; rc=1; else \
 	  echo "test-go: the tests behind the tag selfupdatetest ($${left}s left of the $$TEST_BUDGET budget)"; \
 	  { $(call TAGGED_SELFUPDATE_TEST,$${left}s); } || rc=1; \
+	fi; \
+	left=$$(( end - $$(date +%s) )); \
+	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the whole crash matrix of the update helper" >&2; rc=1; else \
+	  echo "test-go: the whole crash matrix of the update helper, without -race ($${left}s left of the $$TEST_BUDGET budget)"; \
+	  $(GOTESTSUM) --format pkgname --jsonfile $(CURDIR)/$(TEST_RESULTS)/go-helper-matrix.json -- ./internal/selfupdate/helper -count=1 -shuffle=on -timeout $${left}s || rc=1; \
 	fi; \
 	left=$$(( end - $$(date +%s) )); \
 	if [ "$$left" -le 0 ]; then echo "test-go: the $$TEST_BUDGET budget (TEST_GO_BUDGET) was used up before the ingress no-new-privileges test" >&2; rc=1; else \
@@ -283,7 +288,8 @@ test-int: agent-image agent-release-images ingress-image keepalived-image scanne
 # of 3 managers and 1 worker, for the engine TIERPLAN_TEST_ENGINE names (default
 # 29). Needs Docker it can reach, with buildx for the agent image; the virtual IP
 # case (Phase 26) also needs the ingress and keepalived images, so they are built
-# first and the case loads them into the nodes. Only the
+# first and the case loads them into the nodes. The tests of TierPlan's update
+# of itself need the server images of self-update-test-images. Only the
 # swarm-tagged package (internal/agents) runs, derived like test-int's list. The
 # suite took 3565 s on the dev host (TestSwarmShared 2138 s of it) and 62 to 78
 # minutes per CI leg, so CI runs it as shards (Phase 47). SWARM_SHARD picks one
@@ -319,7 +325,7 @@ endif
 SWARM_JSON := swarm-$(SWARM_SHARD).json
 SWARM_SHARD_FLAG := '$(SWARM_FLAGS)'
 endif
-test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image
+test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image self-update-test-images
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
 	echo "test-swarm: shard $(if $(SWARM_SHARD),$(SWARM_SHARD),all): $$pkgs"; \
@@ -936,6 +942,28 @@ self-update-route-smoke: web web-sbom
 	build bad v0.5.2 selfupdatetest exit_ready; \
 	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run scripts/self-update-route-smoke.sh
 
+# TierPlan's update of itself in all four install shapes on the dev swarm (53-24, D-39, D-40;
+# scripts/self-update-shapes-smoke.sh): docker run, compose, a swarm service made by hand and the
+# stack of the swarm guide are each installed on the first manager, updated, rolled back and, where
+# the shape has them, their file corrected and the way back by hand of docs/upgrade.md run. SHAPES
+# names the shapes, by default all four. The three server images are those of the route smoke; the
+# agent of the witness environment is built beside them. About 10 minutes after the build. Needs the
+# dev swarm (scripts/dev-swarm.sh up), Docker with buildx, pnpm, curl, jq, openssl, python3 and the
+# images registry:2, alpine:latest and docker:29-dind. Not part of CI.
+self-update-shapes-smoke: web web-sbom
+	@images="old good bad agent"; \
+	$(SELF_UPDATE_BUILD); \
+	build old v0.5.0 selfupdatetest ""; \
+	build good v0.5.1 selfupdatetest ""; \
+	build bad v0.5.2 selfupdatetest exit_ready; \
+	ctx=$$dist/agent-ctx; rm -rf "$$ctx"; mkdir -p "$$ctx/linux/amd64" "$$ctx/agent/image"; \
+	cp -R agent/image/state "$$ctx/agent/image/state"; cp LICENSE NOTICE "$$ctx/"; \
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C agent build -trimpath -ldflags "-s -w -X $(AGENT_VERSION_PKG).Version=v0.5.0" \
+	  -o "$(CURDIR)/$$ctx/linux/amd64/tierplan-agent" ./cmd/tierplan-agent; \
+	docker buildx build -q --platform linux/amd64 -f agent/Dockerfile -t "$$tag:agent-$$run" --load "$$ctx" >/dev/null; \
+	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run AGENT_IMAGE=$$tag:agent-$$run \
+	  scripts/self-update-shapes-smoke.sh
+
 # The same update on a virtual machine that loses its power in the middle of it, forward and back (D-22,
 # D-47; scripts/self-update-reboot.sh). TIERPLAN_REBOOT_AT names the stages, by default all eight. About
 # 15 minutes. Needs /dev/kvm, Docker with buildx, pnpm, curl, jq, openssl, python3 and ssh, and fetches
@@ -947,6 +975,25 @@ self-update-reboot: web web-sbom
 	build new v0.5.1 "" ""; \
 	build schema v0.5.1 selfupdatetest exit; \
 	OLD_IMAGE=$$tag:old-$$run NEW_IMAGE=$$tag:new-$$run NEW_IMAGE_SCHEMA=$$tag:schema-$$run scripts/self-update-reboot.sh
+
+# The images that TestServerSelfUpdate and TestServerSelfUpdateCompose (internal/agents, tag swarm)
+# update between, a prerequisite of test-swarm: the old server (v0.5.0), the new one (v0.5.1) and one
+# whose new server ends after its migration (v0.5.2), all builds of this tree with the tag
+# selfupdatetest under fixed local tags. The runs use the API only, so no pnpm is needed: web/dist is
+# taken as it is, and the list of the web packages is an empty one.
+SELF_UPDATE_TEST_DIST := .devdata/dist-selfupdate-test
+self-update-test-images:
+	@set -e; dist=$(SELF_UPDATE_TEST_DIST); \
+	mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp LICENSE NOTICE "$$dist/"; \
+	printf '{}\n' >"$$dist/build/sbom/tierplan-web.spdx.json"; \
+	build() { \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags selfupdatetest \
+	    -ldflags "-X $(PKG).Version=$$2 -X $(SELF_UPDATE_FAULTS).Server=$$3" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
+	  docker buildx build -q --platform linux/amd64 -f Dockerfile -t "tierplan-selfupdate-test:$$1" --load "$$dist" >/dev/null; \
+	}; \
+	build old v0.5.0 ""; \
+	build new v0.5.1 ""; \
+	build bad v0.5.2 exit
 
 # The clipboard fallback in a real Chromium on an insecure origin (http://tierplan.test
 # mapped to 127.0.0.1, so there is no navigator.clipboard), against the real

@@ -502,3 +502,87 @@ func TestRotatePreviewOfAnObjectNothingUsesHasNoUsers(t *testing.T) {
 		t.Errorf("RotatePreview = %+v, %v, want no users and spare_v2", res, err)
 	}
 }
+
+// The service TierPlan runs in is skipped, whether a person made it or a stack did: it carries the code own_service and no stack.
+// The other users move, and the old object stays, since it is still in use.
+func TestRotateSkipsTheOwnService(t *testing.T) {
+	for name, c := range map[string]struct {
+		own     string
+		want    []string
+		skipped int
+	}{
+		"made by hand": {own: "svc-worker", want: []string{"api:updated", "shop_web:skipped", "worker:skipped", "zulu:updated"}, skipped: 2},
+		"in a stack":   {own: "svc-shop", want: []string{"api:updated", "shop_web:skipped", "worker:updated", "zulu:updated"}, skipped: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newRotateRig(t)
+			o.deps.OwnService = func(id string) bool { return id == c.own }
+
+			preview, err := o.previewRotate(o.adminReveal, swarmops.KindSecret, oldSecretID, "")
+			if err != nil {
+				t.Fatalf("RotatePreview: %v", err)
+			}
+			if preview.Skipped != c.skipped {
+				t.Errorf("preview skipped = %d, want %d", preview.Skipped, c.skipped)
+			}
+			for _, u := range preview.Users {
+				if u.ServiceID == c.own && (!u.Skipped || u.Code != swarmops.CodeOwnService || u.Stack != "" || u.Current.Name != "" || u.Next.Name != "") {
+					t.Errorf("preview of the own service = %+v, want skipped with own_service and no stack or spec", u)
+				}
+				if u.ServiceID != c.own && u.Code != "" {
+					t.Errorf("preview user %s has the code %q, want none", u.Name, u.Code)
+				}
+			}
+
+			res, err := o.rotateSecret(o.adminReveal)
+			if err != nil {
+				t.Fatalf("Rotate: %v", err)
+			}
+			if got := states(res); !slices.Equal(got, c.want) {
+				t.Errorf("services = %v, want %v", got, c.want)
+			}
+			if res.Skipped != c.skipped || res.OldRemoved || res.RemoveCode != "object_in_use" {
+				t.Errorf("skipped %d removed %v code %q, want %d and the old object in use", res.Skipped, res.OldRemoved, res.RemoveCode, c.skipped)
+			}
+			for _, s := range res.Services {
+				if s.ServiceID == c.own && (s.Code != swarmops.CodeOwnService || s.Stack != "") {
+					t.Errorf("own service = %+v, want the code own_service and no stack", s)
+				}
+			}
+			for _, u := range o.fake.ServiceUpdates() {
+				if u.ServiceID == c.own {
+					t.Errorf("the own service was updated: %+v", u)
+				}
+			}
+		})
+	}
+
+	// The server can learn which service it is in between the first read of a run and the write: the write asks again.
+	t.Run("learned while the run is under way", func(t *testing.T) {
+		o := newRotateRig(t)
+		asked := 0
+		o.deps.OwnService = func(id string) bool {
+			if id != "svc-worker" {
+				return false
+			}
+			asked++
+			return asked > 1
+		}
+
+		res, err := o.rotateSecret(o.adminReveal)
+		if err != nil {
+			t.Fatalf("Rotate: %v", err)
+		}
+		if got, want := states(res), []string{"api:updated", "shop_web:skipped", "worker:skipped", "zulu:updated"}; !slices.Equal(got, want) {
+			t.Errorf("services = %v, want %v", got, want)
+		}
+		if res.Skipped != 2 {
+			t.Errorf("skipped = %d, want 2", res.Skipped)
+		}
+		for _, u := range o.fake.ServiceUpdates() {
+			if u.ServiceID == "svc-worker" {
+				t.Errorf("the own service was updated: %+v", u)
+			}
+		}
+	})
+}

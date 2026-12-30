@@ -39,6 +39,8 @@ type TaskRow struct {
 	Err, Message string
 	// ContainerID is the task's container, empty until it has one.
 	ContainerID string
+	// Image is the image that the task's own spec names, which stays when the service's spec moves on.
+	Image string
 	// ExitCode is the exit code of the task's container, nil when the task has no
 	// container status.
 	ExitCode *int
@@ -87,7 +89,7 @@ func (c *Client) Tasks(ctx context.Context, f TaskFilter) ([]TaskRow, error) {
 	}
 	res, err := c.cur().TaskList(ctx, client.TaskListOptions{Filters: filters})
 	if err != nil {
-		return nil, fmt.Errorf("list swarm tasks on %s: %w", c.t.Describe(), err)
+		return nil, fmt.Errorf("list swarm tasks on %s: %w", c.t.Describe(), ofCluster(err))
 	}
 	rows := make([]TaskRow, 0, len(res.Items))
 	for _, t := range res.Items {
@@ -97,6 +99,9 @@ func (c *Client) Tasks(ctx context.Context, f TaskFilter) ([]TaskRow, error) {
 			Err: t.Status.Err, Message: t.Status.Message,
 			CreatedAt: t.CreatedAt.UTC(), UpdatedAt: t.UpdatedAt.UTC(), StateSince: t.Status.Timestamp.UTC(),
 			SpecHash: specHash(t.Spec), PlacementFreeHash: placementFreeHash(t.Spec),
+		}
+		if cs := t.Spec.ContainerSpec; cs != nil {
+			row.Image = cs.Image
 		}
 		if r := t.Spec.Resources; r != nil && r.Limits != nil {
 			row.MemoryLimit = r.Limits.MemoryBytes

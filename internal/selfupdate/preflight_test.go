@@ -113,10 +113,18 @@ func (f facts) preflight(t *testing.T, in *install) (Preflight, *dockertest.Fake
 	return got, fake, logs
 }
 
-// checksWith is the five checks passed, with those given in the place of theirs.
-func checksWith(others ...Check) []Check {
-	out := make([]Check, 0, len(CheckIDs))
-	for _, id := range CheckIDs {
+// hostChecks are the checks of an install that is no swarm service.
+var hostChecks = []CheckID{SocketCheck, SpaceCheck, IdleCheck, VerifiedCheck, PulledCheck}
+
+// checksWith is the five checks of a container passed, with those given in the place of theirs.
+func checksWith(others ...Check) []Check { return passedBut(hostChecks, others) }
+
+// swarmChecksWith is checksWith for a swarm service on a manager, which has the swarm's check too.
+func swarmChecksWith(others ...Check) []Check { return passedBut(CheckIDs, others) }
+
+func passedBut(ids []CheckID, others []Check) []Check {
+	out := make([]Check, 0, len(ids))
+	for _, id := range ids {
 		c := Check{ID: id, State: Passed}
 		if i := slices.IndexFunc(others, func(o Check) bool { return o.ID == id }); i >= 0 {
 			c = others[i]
@@ -135,7 +143,7 @@ func wantChecks(t *testing.T, got Preflight, want []Check) {
 
 // With everything in order an update could start: five passed checks, a capable install and Ready.
 func TestPreflightReady(t *testing.T) {
-	ids := []CheckID{"socket", "space", "idle", "verified", "pulled"}
+	ids := []CheckID{"socket", "swarm", "space", "idle", "verified", "pulled"}
 	if !slices.Equal(CheckIDs, ids) {
 		t.Fatalf("CheckIDs = %q, want %q", CheckIDs, ids)
 	}
@@ -165,8 +173,8 @@ func TestPreflightReady(t *testing.T) {
 	}
 
 	// Ready is true of that answer and of no other.
-	if len(got.Checks) != len(CheckIDs) {
-		t.Fatalf("%d checks, want %d", len(got.Checks), len(CheckIDs))
+	if len(got.Checks) != len(hostChecks) {
+		t.Fatalf("%d checks, want %d", len(got.Checks), len(hostChecks))
 	}
 	for name, change := range map[string]func(*Preflight){
 		"no checks":          func(p *Preflight) { p.Checks = nil },
@@ -214,8 +222,8 @@ func TestPreflightReady(t *testing.T) {
 	}
 }
 
-// Each check can fail alone, with its reason and what its sentence needs, and the other four then pass. One that could
-// not be made is not passed (D-16).
+// Each check can fail alone, with its reason and what its sentence needs, and the others then pass. One that could not
+// be made is not passed (D-16). The swarm's own check has TestSwarmCheck.
 func TestPreflightOneFails(t *testing.T) {
 	short := Check{
 		ID: SpaceCheck, State: Failed, Reason: CheckNotEnoughSpace,
@@ -341,7 +349,11 @@ func TestPreflightOneFails(t *testing.T) {
 				tc.facts(&f)
 			}
 			got, _, logs := f.preflight(t, in)
-			wantChecks(t, got, checksWith(tc.want...))
+			want := checksWith(tc.want...)
+			if got.Shape == SwarmStack {
+				want = swarmChecksWith(tc.want...)
+			}
+			wantChecks(t, got, want)
 			if got.Ready() {
 				t.Error("Ready() = true")
 			}
@@ -534,6 +546,68 @@ func TestPreflightPulled(t *testing.T) {
 	})
 }
 
+// The swarm's check is in the list of a swarm service whose node can be asked, and in no other, and Ready asks for
+// exactly the list of the shape (D-13).
+func TestPreflightChecksByShape(t *testing.T) {
+	swarmUnread := Check{ID: SwarmCheck, State: NotChecked, Reason: CheckEngineNoAnswer}
+	for _, tc := range []struct {
+		name, base string
+		change     func(*install)
+		shape      Shape
+		want       []Check
+		ready      bool
+	}{
+		{"docker run", "docker-run.json", nil, DockerRun, checksWith(), true},
+		{"compose", "compose.json", nil, Compose, checksWith(), true},
+		{"a stack on a manager", "swarm-stack.json", nil, SwarmStack, swarmChecksWith(), true},
+		{"a service on a manager", "swarm-service.json", nil, SwarmService, swarmChecksWith(), true},
+		{"a worker", "swarm-worker.json", nil, SwarmService, checksWith(), false},
+		{"not a container", "swarm-stack.json", func(in *install) { in.selfID = "" }, Unmanaged, checksWith(), false},
+		// Whether this node is a manager is not known, so the check is listed and could not be made.
+		{"a node that could not be read", "swarm-stack.json", func(in *install) { in.engine.FailInfo = true },
+			SwarmStack, swarmChecksWith(swarmUnread), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := goodInstall(t, tc.base)
+			withPulled(in)
+			if tc.change != nil {
+				tc.change(in)
+			}
+			got, fake, _ := allGood().preflight(t, in)
+			wantChecks(t, got, tc.want)
+			if got.Shape != tc.shape || got.Ready() != tc.ready {
+				t.Errorf("shape %q, ready %t; want %q and %t: %+v", got.Shape, got.Ready(), tc.shape, tc.ready, got.Capability)
+			}
+			if tc.base == "swarm-worker.json" && asksSwarm(fake) {
+				t.Errorf("the service or the nodes were asked for on a worker: %q", fake.RequestLines())
+			}
+		})
+	}
+
+	// An answer with the list of another shape is not ready, whatever its checks say.
+	for _, tc := range []struct {
+		name   string
+		answer Preflight
+		ready  bool
+	}{
+		{"the swarm's six", Preflight{Shape: SwarmStack, Checks: swarmChecksWith()}, true},
+		{"a swarm service without the swarm check", Preflight{Shape: SwarmService, Checks: checksWith()}, false},
+		{"a stack with a failed swarm check", Preflight{Shape: SwarmStack,
+			Checks: swarmChecksWith(Check{ID: SwarmCheck, State: Failed, Reason: CheckNoQuorum})}, false},
+		{"a stack with a swarm check not made", Preflight{Shape: SwarmStack, Checks: swarmChecksWith(swarmUnread)}, false},
+		{"a container with the swarm's six", Preflight{Shape: DockerRun, Checks: swarmChecksWith()}, false},
+		{"compose with its five", Preflight{Shape: Compose, Checks: checksWith()}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.answer
+			p.Capability, p.Target = Capability{Verdict: Yes}, &OfferedRelease{Version: "v0.4.0"}
+			if p.Ready() != tc.ready {
+				t.Errorf("Ready() = %t, want %t", p.Ready(), tc.ready)
+			}
+		})
+	}
+}
+
 // The answer carries the capability, and an install that is not known to be capable is never ready (D-52). The reasons
 // of the capability are no check: the checks are about this moment (D-06).
 func TestPreflightCapability(t *testing.T) {
@@ -613,7 +687,8 @@ func TestPreflightAtOnce(t *testing.T) {
 
 	cancel()
 	got := testsupport.Await(t, "the cancelled reading to return while the engine holds its ping", cancelled)
-	if got.Ready() || len(got.Checks) != len(CheckIDs) {
+	// It was given up before the shape was read, so that nothing says there is a swarm to ask.
+	if got.Ready() || len(got.Checks) != len(hostChecks) {
 		t.Errorf("the cancelled reading: ready %t, checks %+v", got.Ready(), got.Checks)
 	}
 	if len(answers) != 0 {
@@ -622,7 +697,7 @@ func TestPreflightAtOnce(t *testing.T) {
 
 	close(hold)
 	want := testsupport.Await(t, "a reading", answers)
-	wantChecks(t, want, checksWith())
+	wantChecks(t, want, swarmChecksWith())
 	if !want.Ready() {
 		t.Fatalf("a reading is not ready: %+v", want)
 	}
@@ -654,7 +729,7 @@ func TestPreflightAsksForWorkLast(t *testing.T) {
 
 	got := f.service(in, fake, slog.New(slog.DiscardHandler)).Preflight(testsupport.Context(t))
 
-	wantChecks(t, got, checksWith(Check{ID: IdleCheck, State: Failed, Reason: CheckBusy, Busy: started}))
+	wantChecks(t, got, swarmChecksWith(Check{ID: IdleCheck, State: Failed, Reason: CheckBusy, Busy: started}))
 }
 
 // A read that nobody waits for any more is no fault of the host, and an engine that is not there is said once, by the

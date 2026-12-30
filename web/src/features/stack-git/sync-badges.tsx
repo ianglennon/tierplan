@@ -8,6 +8,7 @@ import type { StackGit } from "@/api/stack-git";
 import { Badge } from "@/components/ui/badge";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { reasonOfGit } from "@/features/stack-git/sync-status";
+import type { OwnStackFacts } from "@/features/stacks/own-stack";
 import { useT } from "@/i18n/use-t";
 
 interface BadgeProps {
@@ -54,11 +55,11 @@ export function BehindBadge({ git }: BadgeProps) {
 // SyncErrorBadge marks a git stack whose last sync check could not be made. Its Tooltip gives the reason in the words
 // of the Sync error reasons, and falls back to the server's own sentence for a code this build has no words for. The
 // reason is text, never markup.
-export function SyncErrorBadge({ git }: BadgeProps) {
+export function SyncErrorBadge({ git, stack }: BadgeProps & { stack?: OwnStackFacts }) {
   const t = useT();
   const descriptionId = useId();
   if (git?.status !== "error") return null;
-  const tip = reasonOfGit(t, git) ?? git.reasonDetail ?? t("stackGit.badge.errorTip");
+  const tip = reasonOfGit(t, git, stack) ?? git.reasonDetail ?? t("stackGit.badge.errorTip");
   return (
     <Tooltip>
       <TooltipTrigger asChild>

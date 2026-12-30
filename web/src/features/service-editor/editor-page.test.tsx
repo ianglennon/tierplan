@@ -436,7 +436,7 @@ describe("the Spec tab", () => {
     [
       "stack_owned",
       409,
-      "This service is managed by a stack, so it can't be edited here. Change it through the stack.",
+      "This service is managed by a stack, so it can't be edited here. Change it where the stack is defined.",
     ],
   ] as const)(
     "words the refusal %s of a review as an alert and stays on the editor",

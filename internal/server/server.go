@@ -51,6 +51,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
@@ -214,6 +215,8 @@ type Server struct {
 	restart *restarter
 	// updateDriver starts a one-click update of TierPlan and carries it on once the server has closed.
 	updateDriver *driver.Driver
+	// fileFacts is what the bell knows of the compose or stack file of TierPlan's own install.
+	fileFacts *selfupdate.FileFacts
 
 	// listening is closed by Run once its address is bound, and never when the
 	// bind fails. listeningOnce keeps a second Run from closing it twice.
@@ -613,6 +616,11 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 	if err != nil {
 		return nil, err
 	}
+	// Before anything of the data directory is written, its lock and its database too: a database that an update has
+	// only half put back is never opened.
+	if err := exchange.RefuseHalfRestored(cfg.DataDir, buildinfo.Get().Version); err != nil {
+		return nil, err
+	}
 
 	info, err := datadir.Prepare(cfg.DataDir, datadir.Options{})
 	if err != nil {
@@ -870,6 +878,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		AppVersion: buildinfo.Get().Version,
 		DataDir:    info.Path,
 		SkipBackup: cfg.SkipPreMigrateBackup,
+		SourceURL:  buildinfo.Get().SourceURL,
 	})
 	if err != nil {
 		_ = st.Close()
@@ -1081,7 +1090,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	monitor := envs.NewMonitor(log, nil, nil)
 	bo.self = checkedSelfID(ctx, socketPath, bo.self, info.Path, 0, log)
 	selfID := bo.self.ContainerID
-	selfNamespace := readSelfNamespace(ctx, socketPath, selfID, log)
+	// What the server is part of, for the stack lists and for what it refuses to do to itself (D-55).
+	selfIdentity := selfid.NewSource(ctx, selfIdentityReader(socketPath, selfID, log), time.Now)
+	selfNamespace := selfIdentity.Identity().StackNamespace
 	envSvc := envs.NewService(st, aud, monitor, cfg.DockerHost, selfID, nil)
 	// The dashboard counts and the four lists read one snapshot of Docker, cached
 	// for 5 seconds per environment (Pitfall 22, D-57).
@@ -1477,6 +1488,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ImageTexts: &updates.ImageTextCache{Inspect: updates.InspectImageTexts(aggregator)},
 		// Skips and ignores people set, read with the checks (D-15, D-16).
 		Ignores: &updates.IgnoreStore{Q: st.Q, W: st.Write},
+		// TierPlan's own service and stack, which no image update touches (D-55).
+		Self: selfIdentity,
 	}
 	gitDeps := api.GitDeps{
 		Git: gitClient, Conns: gitConns, Envs: envSvc, Audit: aud, Checker: checker, Log: log, Access: accessSvc, Instance: inst,
@@ -1599,7 +1612,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			return audit.Actor{Type: audit.ActorUser, ID: key, Name: name}
 		},
 	}
-	stacksDeps := api.StacksDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Platforms: stackops.NewPlatformMemo(), Audit: aud, Checker: checker, Jobs: jobHub, Store: st, Vault: vlt, Ingress: ingressStore, IngressCerts: certStore, IngressRoutes: routeSources{Reconciler: ingressRecon, Service: ingressSvc, hub: ingressHub}, ConvergeTimeout: cfg.StackConvergeTimeout, Locks: stackLocks, AddressSpaces: addressSpaces, Drift: driftStore, DriftRecheck: driftMonitor.Recheck, RevisionsKept: inst.StackRevisionsKept, SelfContainerID: selfID, SelfNamespace: selfNamespace, GitConns: gitConns, GitSync: gitDeps.Sync, GitDeployed: gitDeps.Sync.Deployed, GitRolledBack: gitDeps.Sync.RolledBack, GitDeployFailed: gitDeps.Sync.DeployFailed, Envs: envSvc, Updates: updateService, Scan: scanGateOf(vulnScanSvc), ScanReview: scanReviewOf(vulnScanSvc), Log: log}.WithDeployCancels()
+	stacksDeps := api.StacksDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Platforms: stackops.NewPlatformMemo(), Audit: aud, Checker: checker, Jobs: jobHub, Store: st, Vault: vlt, Ingress: ingressStore, IngressCerts: certStore, IngressRoutes: routeSources{Reconciler: ingressRecon, Service: ingressSvc, hub: ingressHub}, ConvergeTimeout: cfg.StackConvergeTimeout, Locks: stackLocks, Self: selfIdentity, AddressSpaces: addressSpaces, Drift: driftStore, DriftRecheck: driftMonitor.Recheck, RevisionsKept: inst.StackRevisionsKept, SelfContainerID: selfID, SelfNamespace: selfNamespace, GitConns: gitConns, GitSync: gitDeps.Sync, GitDeployed: gitDeps.Sync.Deployed, GitRolledBack: gitDeps.Sync.RolledBack, GitDeployFailed: gitDeps.Sync.DeployFailed, Envs: envSvc, Updates: updateService, Scan: scanGateOf(vulnScanSvc), ScanReview: scanReviewOf(vulnScanSvc), Log: log}.WithDeployCancels()
 	// The claims of a stack whose deploy was cut off go back to its last good revision's before anything is served, so a
 	// crash never leaves a failed revision's hostnames held (D-45). A failure is logged and never stops the start.
 	if err := api.RestoreInterruptedIngressClaims(ctx, stacksDeps, interrupted); err != nil {
@@ -1650,6 +1663,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	selfUpdate := buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
 		return busyNow(jobHub, stackLocks, inflight, updater, backups, restart, &restoreApplying, info.Path, log)
 	}, log)
+	// What the bell knows of the compose or stack file, which it reads apart from the request.
+	fileFacts := selfupdate.NewFileFacts(ctx, selfUpdate.Install, time.Now)
 	// What starts a one-click update of this server, and carries it on once the server has closed.
 	updateDriver := buildUpdateDriver(driver.Options{
 		Install: selfUpdate, Releases: releases, Gate: hold, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
@@ -1714,6 +1729,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			VulnDBStates:  vdb.mirror.Store.List,
 			ScanningInUse: vdbOpts.ScanningInUse,
 			ReleaseNotice: releases.Notice,
+			FileOutdated:  fileFacts.Outdated,
+			UpdateDriver:  updateDriver,
+			UpdateFiles:   exchange.Open(info.Path),
 			ListenPort:    listenPort(cfg.Listen),
 			// The password budget shared with the token routes (see pwLimiter).
 			Limiter: pwLimiter,
@@ -1737,11 +1755,11 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Networks:         api.NetworksDeps{Aggregator: aggregator, Clusters: clusters, AddressSpaces: addressSpaces, Audit: aud, SelfContainerID: selfID, Log: log},
 		AddressSpace:     addressSpaceDeps,
 		Janitor:          janitorDeps,
-		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Inflight: inflight, Log: log},
+		Services:         api.ServicesDeps{Aggregator: aggregator, Clusters: clusters, Resolver: resolver, AddressSpaces: addressSpaces, Audit: aud, Checker: checker, Store: st, Updates: updateService, Scan: scanGateOf(vulnScanSvc), Locks: stackLocks, Jobs: jobHub, Inflight: inflight, Self: selfIdentity, Log: log},
 		Updates:          api.UpdatesDeps{Updates: updateService, Checker: checker, Store: st, Audit: aud, Policies: updatePolicies, Scheduler: updateSched, Applier: updateApplier, Stacks: stacksDeps, Log: log},
 		RestartLoop:      api.RestartLoopDeps{Store: st, Clusters: clusters, Aggregator: aggregator, Audit: aud, Log: log},
-		Secrets:          api.SecretsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
-		Configs:          api.ConfigsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Log: log},
+		Secrets:          api.SecretsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Self: selfIdentity, Log: log},
+		Configs:          api.ConfigsDeps{Inflight: inflight, Aggregator: aggregator, Clusters: clusters, Resolver: resolver, Audit: aud, Checker: checker, Store: st, Self: selfIdentity, Log: log},
 		Nodes:            api.NodesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Agents: agentSvc, Live: tunnelHub, SelfContainerID: selfID, VIP: ingressDeploy, Inflight: inflight, Log: log},
 		Volumes:          api.VolumesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, Log: log},
 		Images:           api.ImagesDeps{Aggregator: aggregator, Clusters: clusters, Audit: aud, Checker: checker, SelfContainerID: selfID, Store: st, StackImages: stackops.ImageFacts{Repo: janitorFacts.Repo, Log: log}, Now: janitorNow, Locks: stackLocks, Exporting: vulnScanSvc.service.InFlight(), Log: log},
@@ -1771,7 +1789,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, FileFacts: fileFacts, UpdateDriver: updateDriver, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1888,6 +1906,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressHub:       ingressHub,
 		hold:             hold,
 		updateDriver:     updateDriver,
+		fileFacts:        fileFacts,
 		update: &updateWatch{
 			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
 			dataDir: info.Path, socketPath: socketPath, containerID: selfID, clock: updateClock, step: bo.heldStep, log: log,
@@ -2039,6 +2058,8 @@ func (s *Server) Close() error {
 	// A fetch of the DB mirror runs under the background context and writes its state row: it ends before the
 	// database closes.
 	s.vulnDB.mirror.Wait()
+	// A read of the install for the bell reads the database: it ends before that closes.
+	s.fileFacts.Close()
 	// The checks of git stacks, and the automatic deploys that follow them, run apart from the poller (and a webhook
 	// starts them too). They are ended and waited for before the jobs and the database close, so none writes to either
 	// afterwards.

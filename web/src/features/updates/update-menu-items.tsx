@@ -59,6 +59,9 @@ interface UpdateMenuItemsProps {
   // revision of its stack, and the confirm takes the person to the stack's console. Like the ignore
   // dialog, the confirm belongs to the row.
   onUpdate?: () => void;
+  // Why the row takes no change at all, in the words its other write items use: it then stands on
+  // Update… in place of what the image's own state says (D-55).
+  blockedReason?: string;
   // For a container: the Compose project it belongs to and the swarm service it is a task of. The
   // server refuses a one-click update of a container of a project TierPlan does not manage
   // (the item is "Adopt to update…" and goes to that project's adopt flow, D-21) and of a task
@@ -85,6 +88,7 @@ export function UpdateMenuItems({
   update,
   onIgnore,
   onUpdate,
+  blockedReason,
   project,
   service,
   onChosen,
@@ -114,6 +118,7 @@ export function UpdateMenuItems({
   const canAdopt =
     isContainer && update?.refusal === "compose_unmanaged" && gate.shown && !!project;
   const canUpdate = onUpdate !== undefined && gate.shown && !gate.adopt;
+  const updateReason = blockedReason ?? gate.reason;
 
   const state = update?.state;
   const labelled = update?.ignore?.scope === "label";
@@ -149,12 +154,12 @@ export function UpdateMenuItems({
         </NeedsTooltip>
       ) : null}
       {canUpdate ? (
-        <NeedsTooltip reason={gate.reason}>
+        <NeedsTooltip reason={updateReason}>
           <DropdownMenuItem
             className="max-md:min-h-11"
-            disabled={gate.unavailable}
+            disabled={gate.unavailable && !updateReason}
             onSelect={() => {
-              if (gate.reason || gate.unavailable) return;
+              if (updateReason || gate.unavailable) return;
               onChosen?.();
               onUpdate?.();
             }}

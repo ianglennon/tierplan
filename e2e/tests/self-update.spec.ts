@@ -18,8 +18,8 @@
 
 import type { Locator, Page } from "@playwright/test";
 
-import { AUTH_STATE, at, ORIGIN } from "./env";
-import { expect, type PageTracker, PHONE, TOUCH, test, trackPage } from "./helpers";
+import { AUTH_STATE, at } from "./env";
+import { expect, PHONE, test, trackPage } from "./helpers";
 import {
   check,
   type Ending,
@@ -28,11 +28,32 @@ import {
   LINK_HOST,
   LOG_LINES,
   LONG,
-  PASSWORD,
   PLAIN,
   readiness,
   UpdateServer,
 } from "./self-update-answers";
+import {
+  bell,
+  button,
+  card,
+  confirm,
+  expectFrame,
+  lastUpdate,
+  later,
+  lines,
+  open,
+  overlay,
+  PROBE_EVERY_MS,
+  picture,
+  popover,
+  pressUpdate,
+  type Seen,
+  screens,
+  see,
+  settle,
+  updateDialog,
+  ZOOMED,
+} from "./self-update-screens";
 
 test.use({ storageState: AUTH_STATE, viewport: PHONE });
 // Each test here loads pages many times over and checks a screen after each, 14 to 22 s apiece on the
@@ -40,12 +61,8 @@ test.use({ storageState: AUTH_STATE, viewport: PHONE });
 test.describe.configure({ timeout: 90_000 });
 
 const DESKTOP = { width: 1280, height: 860 } as const;
-// What a page of a 375 px phone has at 200 % zoom.
-const ZOOMED = { width: 188, height: 406 } as const;
-
 // What the page asks on its own, and how often (update-watch.ts, updating-banner.tsx,
 // api/selfupdate.ts).
-const PROBE_EVERY_MS = 2000;
 const BANNER_ASKS_MS = 5000;
 const JOB_READ_MS = 1000;
 const CALM_MS = 30_000;
@@ -59,172 +76,8 @@ const HELD = "TierPlan is being updated, so changes are paused.";
 const HELD_BEFORE = "Changes were paused while TierPlan was updated. Try again.";
 const GUIDE = /\/blob\/main\/docs\/upgrade\.md#if-a-one-click-update-does-not-finish$/;
 
-const card = (page: Page) => page.locator("[data-updating-card]");
-// The layer the card lies on, which scrolls when the card is higher than the window.
-const overlay = (page: Page) => page.locator("body > div").filter({ has: card(page) });
-const lines = (page: Page) => card(page).locator('[data-slot="updating-lines"]');
 const banner = (page: Page) => page.getByTestId("updating-banner");
 const toasts = (page: Page) => page.locator("[data-sonner-toast]");
-const lastUpdate = (page: Page) => page.locator("#last-update");
-const bell = (page: Page) => page.getByRole("button", { name: /^(Warnings|Notices)/ });
-const popover = (page: Page) => page.locator('[data-slot="popover-content"]');
-const see = (page: Page) => card(page).getByRole("button", { name: "See what happened" });
-
-const updateDialog = (page: Page, version: string) =>
-  page.getByRole("dialog", { name: `Update TierPlan to ${version}`, exact: true });
-const button = (scope: Page | Locator, name: string) =>
-  scope.getByRole("button", { name, exact: true });
-
-// layoutFaults names whatever inside an element scrolls sideways, is cut off, runs out of its own
-// box or out of the element.
-function layoutFaults(root: Element): string[] {
-  const faults: string[] = [];
-  const outer = root.getBoundingClientRect();
-  if (outer.left < -1 || outer.right > window.innerWidth + 1) {
-    faults.push(`the screen itself is not inside the window: ${outer.left} to ${outer.right}`);
-  }
-  for (const el of [root, ...root.querySelectorAll("*")]) {
-    if (!(el instanceof HTMLElement) || el.closest(".sr-only")) continue;
-    const style = getComputedStyle(el);
-    const box = el.getBoundingClientRect();
-    if (style.visibility === "hidden" || box.width <= 1 || box.height <= 1) continue;
-    const text = (el.textContent ?? "").trim();
-    const name = `${el.tagName.toLowerCase()} "${text.slice(0, 50)}"`;
-    const wider = el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1;
-    const own =
-      el.matches("button, a, input") ||
-      [...el.childNodes].some((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim());
-    if (wider && (style.overflowX === "auto" || style.overflowX === "scroll")) {
-      faults.push(`scrolls sideways: ${name}`);
-    } else if (wider && style.textOverflow === "ellipsis") {
-      faults.push(`ends in an ellipsis: ${name}`);
-    } else if (wider && text !== "" && (own || style.overflowX !== "visible")) {
-      faults.push(`is cut off or runs out of its box: ${name}`);
-    }
-    if (style.webkitLineClamp !== "none" && el.scrollHeight > el.clientHeight + 1) {
-      faults.push(`has lines cut off: ${name}`);
-    }
-    if (!own) continue;
-    if (box.right > outer.right + 1 || box.left < outer.left - 1) {
-      faults.push(`sticks out of the screen: ${name}`);
-      continue;
-    }
-    // What a box around it hides from side to side. A box that starts before its parent is not
-    // seen in any scroll width.
-    for (let up = el.parentElement; up && up !== root; up = up.parentElement) {
-      if (getComputedStyle(up).overflowX === "visible") continue;
-      const clip = up.getBoundingClientRect();
-      if (box.right > clip.right + 1 || box.left < clip.left - 1) {
-        faults.push(`is hidden in part by the box around it: ${name}`);
-      }
-      break;
-    }
-  }
-  return faults;
-}
-
-// Waits for the fonts and the finite animations: a box measured before them is not the box a person
-// sees.
-async function settle(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-    const finite = document
-      .getAnimations()
-      .filter((a) => Number.isFinite(a.effect?.getComputedTiming().endTime as number));
-    await Promise.allSettled(finite.map((a) => a.finished));
-  });
-}
-
-interface Seen {
-  page: Page;
-  tracker: PageTracker;
-  // What of the page is looked at.
-  on: Locator[];
-  // Its main buttons: whole, and 44 px high on a phone.
-  buttons?: Locator[];
-  // The page behind is not looked at, only what covers it.
-  covering?: boolean;
-}
-
-// A test's screens, in the order they were looked at, and the one way to look at one.
-function screens(server: UpdateServer) {
-  const looked: string[] = [];
-  async function expectScreen(name: string, seen: Seen): Promise<void> {
-    const { page, tracker, on, buttons = [], covering } = seen;
-    for (const part of on) await expect(part, name).toBeVisible();
-    await settle(page);
-    const width = page.viewportSize()?.width ?? 0;
-    if (!covering) {
-      const scrolls = await page.evaluate(() => document.scrollingElement?.scrollWidth ?? 0);
-      expect(scrolls, `${name}: the page scrolls sideways`).toBeLessThanOrEqual(width);
-    }
-    for (const part of on) {
-      expect(await part.evaluate(layoutFaults), `${name}: layout`).toEqual([]);
-    }
-    for (const target of buttons) {
-      await target.scrollIntoViewIfNeeded();
-      await expect(target, `${name}: a main button`).toBeInViewport({ ratio: 0.99 });
-      const box = await target.boundingBox();
-      if (width < 768) {
-        expect(box?.height ?? 0, `${name}: a main button's height`).toBeGreaterThanOrEqual(TOUCH);
-      }
-    }
-    tracker.assertNoCspViolations();
-    tracker.assertSameOrigin(ORIGIN);
-    expect(server.unexpected, `${name}: requests nothing answers`).toEqual([]);
-    looked.push(name);
-  }
-  return { looked, expectScreen };
-}
-
-async function picture(page: Page, name: string, of: Page | Locator = page): Promise<void> {
-  const folder = process.env.TIERPLAN_E2E_SCREENS;
-  if (!folder || page.viewportSize()?.width !== PHONE.width) return;
-  await settle(page);
-  await of.screenshot({ path: `${folder}/${name}.png`, animations: "disabled" });
-}
-
-// A new document on a page of the app. An address that differs from the current one by its anchor
-// only would keep the document, so a blank one comes between.
-async function open(page: Page, path: string): Promise<void> {
-  if (path.includes("#")) await page.goto("about:blank");
-  await page.goto(at(path));
-}
-
-// The page's clock jumps, without running anything that waits: the next question it asks finds that
-// this much time has passed.
-async function later(page: Page, ms: number): Promise<void> {
-  const now = await page.evaluate(() => Date.now());
-  await page.clock.setSystemTime(now + ms);
-}
-
-async function pressUpdate(page: Page, version: string): Promise<Locator> {
-  await button(page, `Update to ${version}`).click();
-  const dialog = updateDialog(page, version);
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-async function confirm(dialog: Locator): Promise<void> {
-  await dialog.getByLabel("Your password", { exact: true }).fill(PASSWORD);
-  await button(dialog, "Update now").click();
-}
-
-// The dialog's header and footer are in view with its middle at either end.
-async function expectFrame(dialog: Locator, what: string): Promise<void> {
-  const body = dialog.locator('[data-slot="update-body"]');
-  for (const end of [true, false]) {
-    await body.evaluate((el, toEnd) => {
-      el.scrollTop = toEnd ? el.scrollHeight : 0;
-    }, end);
-    for (const part of [
-      dialog.getByRole("heading", { level: 2 }),
-      dialog.locator("footer, [data-slot=dialog-footer]"),
-    ]) {
-      await expect(part, `${what}: header and footer`).toBeInViewport({ ratio: 0.99 });
-    }
-  }
-}
 
 test("the button, its lines and the dialog in each stage fit a 375px screen", async ({
   page,
@@ -247,11 +100,6 @@ test("the button, its lines and the dialog in each stage fit a 375px screen", as
 
   await open(page, "/settings/about");
   await expectScreen("the button", seen([section], [button(section, `Update to ${LONG.to}`)]));
-
-  server.state = idle("unsupported_shape");
-  await open(page, "/settings/about");
-  await expect(section).toContainText("TierPlan can't yet update this kind of install");
-  await expectScreen("the line of an install not yet supported", seen([section]));
 
   server.hold();
   await open(page, "/settings/about");
@@ -400,7 +248,6 @@ test("the button, its lines and the dialog in each stage fit a 375px screen", as
 
   expect(looked).toEqual([
     "the button",
-    "the line of an install not yet supported",
     "an update in progress",
     "stage 1, loading",
     "stage 2, readiness not read",

@@ -119,6 +119,11 @@ const (
 	// NotUpdatableAmbiguousName: two or more nodes of the environment hold a container of that name, so the name does not say which
 	// one is meant. Nothing is written until one of them is renamed (WR-07).
 	NotUpdatableAmbiguousName = "ambiguous_name"
+	// NotUpdatableOwn: it is the swarm service TierPlan runs in, or the update of a stack that holds it or, on a host, holds
+	// TierPlan's container (D-55). Such an update would replace the server in the middle of its own job, with an image that was
+	// not verified as a release and without a snapshot. The self-update is the way to change it: it calls none of the functions
+	// of this package and writes the service by its own path in the helper, so no refusal here has an exception for it (D-35).
+	NotUpdatableOwn = "own_service"
 )
 
 // digestGrammar is a digest as the image reference grammar writes one. Nothing else is ever put in a reference.
@@ -484,10 +489,14 @@ func NotUpdatableCode(row dockerx.ServiceRow) string {
 	return ""
 }
 
-// updatable refuses the services this path does not update: the ingress proxy, TierPlan's own agent, a job, and a service of a
-// stack TierPlan manages, which is updated through a revision of that stack. A service of a stack that was only discovered is a
-// plain one.
+// updatable refuses the services this path does not update: the service TierPlan runs in, the ingress proxy, TierPlan's own
+// agent, a job, and a service of a stack TierPlan manages, which is updated through a revision of that stack. A service of a
+// stack that was only discovered is a plain one, and is written alone, so one beside TierPlan's own stays updatable.
 func (a *Applier) updatable(ctx context.Context, envID string, row dockerx.ServiceRow) error {
+	// Asked before the row's own codes: its refusal is the one that says where TierPlan is updated.
+	if a.Service.Self.OwnsService(row.ID) {
+		return &NotUpdatableError{Code: NotUpdatableOwn}
+	}
 	if code := NotUpdatableCode(row); code != "" {
 		return &NotUpdatableError{Code: code}
 	}

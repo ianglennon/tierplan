@@ -241,7 +241,7 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"A secret or config that content changes replaces is removed at the end, once every service uses the new one. " +
 			"A compose file that does not load is 422 compose_invalid; one that uses a setting a swarm can't deploy at all is 422 compose_unsupported; one whose check finds an error is 422 stack_invalid, except that a stack whose only errors are hostnames another stack holds, a reserved one or one no registered domain covers is 409 ingress_refused, with the reason in detail, before anything is stored. " +
 			"A caller below env Admin is refused 403 privileged_compose, with each setting and its line in errors, when the stack asks for host access (a bind of the Docker socket or a host path outside /srv, /mnt and /media, an added capability, privileged, the host network, a device), judged on the values of the stack's variables. " +
-			"A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. " + stackJobLimits +
+			"A name that something TierPlan does not manage holds (a swarm namespace or a Compose project) is 409 stack_name_clash. An environment that is no longer the kind of target the stack was created for is 409 target_changed. " + ownStackNotice + stackJobLimits +
 			"503 jobs_unavailable with Retry-After when the job cannot be recorded: nothing is deployed, and no revision is kept. " +
 			"Only one stack operation at a time runs on an environment: while one does, on any stack, a deploy is refused 409 operation_locked with errors naming the stack, the job and when it started, and nothing is stored. " +
 			"Just before it writes anything the job judges the host access of the stack again for the caller, so a grant removed since the request still stops it (the check step fails needs_admin). " +
@@ -263,7 +263,7 @@ func registerStackDeploy(r *httpx.Router, d StacksDeps) {
 			"expectedDeployed is the number of the deployed revision the review was made against; if the stack was deployed again since, the answer is 409 deployed_changed and nothing is stored. " +
 			"It takes a revision of its own from it (the files, the variables and the images it ran, recorded as origin rollback with restored_from naming the revision it restored) and runs the same swarm deploy on it, so it is audited as stack.deployed with the mode rollback, the revision and restoredFrom. " +
 			"It uses exactly the images that revision ran and looks nothing up: a tag that has moved since is not followed. The draft is not touched. " +
-			"A stack with no earlier version that ran well is 409 no_previous_version. " +
+			"A stack with no earlier version that ran well is 409 no_previous_version. " + ownStackNotice +
 			"Everything a deploy is judged on is judged again: a revision that uses host access is refused 403 privileged_compose below env Admin, a stack that no longer loads is 422, and while another stack operation runs on the environment the answer is 409 operation_locked and nothing is stored. " +
 			"A stack of a standalone host rolls back the same way, through the Compose SDK: the containers whose configuration differs are recreated from the images the revision stored, networks and volumes a later revision added stay on the host, and the foreign-project check is made before anything is written. " +
 			"With mode restore, the roll back puts the deployed revision back to undo what was changed outside the stack (drift): revision must be the deployed one (409 deployed_changed when it is not, 409 no_deployed_revision when the stack has none, 422 revision_required without it), it is audited as stack.deployed with the mode restore and the job's mode is restore. Everything else is a roll back's, and it is recorded as a revision of origin rollback restoring the deployed one. " +
@@ -505,6 +505,10 @@ func deployDraft(ctx context.Context, d StacksDeps, p *rbac.Principal, env *http
 	}
 	if err := d.ops().CheckTarget(ctx, env.ID, st); err != nil {
 		return nil, targetProblem(d, env.ID, err)
+	}
+	// Before the draft is judged and before anything is stored: a standalone stack is asked about here too.
+	if err := refuseOwnStack(ctx, d, env, st); err != nil {
+		return nil, err
 	}
 	draft, err := repo.Draft(ctx, st.ID)
 	if err != nil {
@@ -898,6 +902,9 @@ func rollbackStack(ctx context.Context, d StacksDeps, in *StackRollbackInput) (*
 	if err := d.ops().CheckTarget(ctx, env.ID, st); err != nil {
 		return nil, targetProblem(d, env.ID, err)
 	}
+	if err := refuseOwnStack(ctx, d, env, st); err != nil {
+		return nil, err
+	}
 	standalone := st.Target == stacks.TargetStandalone
 	var req StackRollbackRequest
 	if in.Body != nil {
@@ -1230,6 +1237,13 @@ func runStackDeploy(ctx context.Context, d StacksDeps, l launch, r *jobs.Reporte
 // closes ready on every path, a panic included, and waits on nothing of the hub's before it does, so a hub
 // that is closing and waiting for its jobs is never waiting on itself.
 func launchStackDeploy(ctx context.Context, d StacksDeps, l launch) (*StackDeployOutput, error) {
+	// The last stop (D-55). Every path asks before it stores anything, so this one refuses only for a path that forgot, or
+	// when the engine first said what the server's own container is after the path had asked. The revision made for the
+	// operation goes again, and the caller frees the lock as for any launch that is refused.
+	if err := refuseOwnStack(ctx, d, l.env, l.st); err != nil {
+		dropRevision(context.WithoutCancel(ctx), d, l.st.ID, l.rev)
+		return nil, err
+	}
 	repo := d.repo()
 	ready := make(chan struct{})
 	goOn := sync.OnceFunc(func() { close(ready) })

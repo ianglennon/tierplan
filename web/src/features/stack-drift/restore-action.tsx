@@ -9,6 +9,7 @@ import { stackQuery } from "@/api/stacks";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Button } from "@/components/ui/button";
 import { useEnvName } from "@/features/resources/use-env-name";
+import { ownStackNeeds } from "@/features/stacks/own-stack";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
@@ -26,7 +27,7 @@ interface RestoreActionProps {
 // RestoreAction is "Redeploy to restore" (D-23): it opens the review in restore mode, which shows what the redeploy
 // would change and is where a person confirms it. It restores nothing itself. It needs Operator, waits while another
 // stack operation holds the environment and has nothing to do without drift; the reason is shown in each case and the
-// server refuses the same things again.
+// server refuses the same things again. The stack TierPlan runs in is not redeployed from here at all (D-55).
 export function RestoreAction({
   envId,
   stackId,
@@ -39,13 +40,16 @@ export function RestoreAction({
   const stack = useQuery(stackQuery(envId, stackId));
   const envName = useEnvName(envId);
   const label = t(ellipsis ? "stackRestore.actionAlert" : "stackRestore.action");
-  const reason = !needs.allowed
-    ? (needs.reason ?? t("needs.role.operator"))
-    : stack.data?.lock
-      ? t("stackConverge.lock.reason", { env: envName })
-      : drifted
-        ? undefined
-        : t("stackRestore.noDrift");
+  const own = ownStackNeeds(t, stack.data);
+  const reason = own
+    ? own.reason
+    : !needs.allowed
+      ? (needs.reason ?? t("needs.role.operator"))
+      : stack.data?.lock
+        ? t("stackConverge.lock.reason", { env: envName })
+        : drifted
+          ? undefined
+          : t("stackRestore.noDrift");
   if (reason) {
     return (
       <NeedsTooltip reason={reason}>

@@ -54,6 +54,7 @@ const CHECKS: Check[] = ["socket", "space", "idle", "verified", "pulled"].map((i
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
 }));
@@ -69,6 +70,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: CHECKS,
   confirmation: "confirm-1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 
 // A made-up password that would be noticed wherever it was kept. No assertion prints it.
@@ -143,6 +146,8 @@ afterEach(() => {
   setCsrfToken(null);
   resetUpdatingForTests();
 });
+
+const WATCHED = { updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 };
 
 let watched: unknown;
 function Watcher() {
@@ -446,6 +451,24 @@ describe("a refusal", () => {
     expect(password().value === "").toBe(true);
   });
 
+  // A node demoted while the start waits for running requests answers not_ready with every check
+  // passed: the capability is the reason, and the read after the refusal says so.
+  it("of 409 not_ready without a failed check ends at what the install can't do", async () => {
+    startAnswer = () => {
+      readinessAnswer = () => Response.json({ ...READY, capability: "no" });
+      return problem(409, "not_ready", { checks: CHECKS })();
+    };
+    await open();
+    await start();
+    expect(alerts()).toEqual(["TierPlan isn't ready to update. Nothing was started."]);
+    expect(dialog().textContent).toContain(
+      "This install can't be updated in one click. See How TierPlan was installed.",
+    );
+    expect(listed()).toEqual([]);
+    expect(field()).toBeNull();
+    expect(footer()).toEqual(["Close"]);
+  });
+
   // C-WR-03: a Docker that did not answer is a passing fault. The dialog stays as it was, so that the
   // person can try again, also while Docker is still away.
   it("of 409 install_unreadable keeps the password field and the button", async () => {
@@ -482,7 +505,7 @@ describe("a refusal", () => {
     await open();
     await start();
     expect(alerts()).toEqual([
-      "TierPlan can't update this kind of install in one click. Nothing was started.",
+      "This install can't be updated in one click. Nothing was started. How TierPlan was installed says why.",
     ]);
     expect(field()).toBeNull();
     expect(footer()).toEqual(["Close"]);
@@ -548,7 +571,7 @@ describe("what follows the start", () => {
     const before = stateReads();
     await start();
     await closed();
-    expect(watched).toEqual({ updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 });
+    expect(watched).toEqual({ ...WATCHED, shape: "docker_run" });
     // The state is read again, so that the page follows.
     expect(stateReads()).toBe(before + 1);
   });
@@ -570,10 +593,36 @@ describe("what follows the start", () => {
     const before = stateReads();
     await start();
     await closed();
-    expect(watched).toEqual({ unknown: true, version: "v0.5.1" });
+    expect(watched).toEqual({ unknown: true, version: "v0.5.1", shape: "docker_run" });
     expect(document.body.textContent).not.toContain("Nothing was started");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(stateReads()).toBe(before + 1);
+  });
+
+  // The shape that goes with the confirmation is the one the waiting screen is given.
+  it.each(["compose", "swarm_stack", "swarm_service"])(
+    "hands the shape %s to the watch",
+    async (shape) => {
+      readinessAnswer = () => Response.json({ ...READY, shape });
+      await open();
+      await start();
+      await closed();
+      expect(watched).toEqual({ ...WATCHED, shape });
+    },
+  );
+
+  it("hands over the shape of the press, whatever is read while the start is out", async () => {
+    const out = held();
+    startAnswer = out.answer;
+    readinessAnswer = () => Response.json({ ...READY, shape: "swarm_stack" });
+    await open();
+    type(CANARY);
+    fireEvent.click(startButton());
+    await waitFor(() => expect(starts()).toBe(1));
+    readinessAnswer = () => Response.json({ ...READY, shape: "compose" });
+    await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
+    await out.release(STARTED());
+    expect(watched).toEqual({ ...WATCHED, shape: "swarm_stack" });
   });
 
   it("watches the update although the page was left while the request was out", async () => {
@@ -586,7 +635,7 @@ describe("what follows the start", () => {
     cleanup();
     await out.release(STARTED());
     render(<Watcher />);
-    expect(watched).toEqual({ updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 });
+    expect(watched).toEqual({ ...WATCHED, shape: "docker_run" });
   });
 });
 

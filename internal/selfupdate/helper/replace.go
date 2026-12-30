@@ -78,6 +78,7 @@ func (r *run) replace(ctx context.Context, at standing) error {
 		}
 		cfg, host, first, more = updates.RecreateSpec(updates.WithMACs(old, macs), from.ref)
 		updates.ForgetImageDefaults(cfg, from.oldImage)
+		keepForCompose(cfg, old)
 		if from.allEndpoints && first != nil {
 			maps.Copy(first.EndpointsConfig, more)
 			more = nil
@@ -213,6 +214,19 @@ func (r *run) replace(ctx context.Context, at standing) error {
 	}
 
 	return r.makeFinal(ctx)
+}
+
+// keepForCompose gives cfg, the configuration of the new container, the labels of a compose project (composeLabels),
+// selfupdate.FileImageLabel among them. The labels of cfg can be the old container's own map, which is not written.
+func keepForCompose(cfg *container.Config, old container.InspectResponse) {
+	kept := composeLabels(old)
+	if len(kept) == 0 {
+		return
+	}
+	labels := map[string]string{}
+	maps.Copy(labels, cfg.Labels)
+	maps.Copy(labels, kept)
+	cfg.Labels = labels
 }
 
 // asItWas is the old server's container as it was before the helper took its restart policy and its name, which the

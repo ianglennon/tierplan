@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
 	"github.com/ianglennon/tierplan/internal/audit"
@@ -61,6 +65,13 @@ func newUpdatable(t *testing.T, opts ...Option) *updatable {
 // newUpdatableLogged is newUpdatable with a server that logs to log.
 func newUpdatableLogged(t *testing.T, log *slog.Logger, opts ...Option) *updatable {
 	t.Helper()
+	return newUpdatableAs(t, log, nil, opts...)
+}
+
+// newUpdatableAs is newUpdatableLogged with the server's container and its engine changed before the server is built,
+// for an install that is not a plain container.
+func newUpdatableAs(t *testing.T, log *slog.Logger, change func(*container.InspectResponse, *dockertest.FakeConfig), opts ...Option) *updatable {
+	t.Helper()
 	setServerVersion(t, "v0.3.0")
 	u := &updatable{t: t, dir: dataDir(t), ran: make(chan error, 1)}
 	u.folder = exchange.Open(u.dir)
@@ -92,6 +103,9 @@ func newUpdatableLogged(t *testing.T, log *slog.Logger, opts ...Option) *updatab
 	u.fake = dockertest.NewFake(t, cfg)
 	doc := ownDocument(oldServerID, "tierplan", oldImage, u.dir, u.fake.SocketPath())
 	doc.HostConfig.RestartPolicy.Name = "unless-stopped"
+	if change != nil {
+		change(doc, &cfg)
+	}
 	cfg.Containers[0].Inspect.Document = doc
 	u.fake.Reconfigure(cfg)
 	u.cfg, u.registry = cfg, releasetest.NewRegistry()
@@ -182,45 +196,95 @@ func (u *updatable) snapshots() []string {
 	return matches
 }
 
-// The whole of the old server's part, on a built server: the start as a call, the closing, the snapshot, the plan and
-// the helper, and then the stop signal that the helper sends.
+// The whole of the old server's part, on a built server of every shape that can be updated: the start as a call, the
+// closing, the snapshot, the plan and the helper, and then the stop signal that the helper sends. The plan of a task of a
+// swarm service names that service, and that of a container does not.
 func TestUpdateStartToHelper(t *testing.T) {
-	clock := acmetest.NewClock(updateStartedAt)
-	u := newUpdatable(t, updateClock(clock)).run()
-	started, err := u.start()
-	if err != nil {
-		t.Fatal(err)
+	serviceImage := "registry.example/tierplan:0.3.0@" + oldImage
+	ofAService := func(labels map[string]string) func(*container.InspectResponse, *dockertest.FakeConfig) {
+		return func(doc *container.InspectResponse, cfg *dockertest.FakeConfig) {
+			doc.Config.Labels = map[string]string{
+				"com.docker.swarm.service.id": "svc1", "com.docker.swarm.service.name": "tierplan", "com.docker.swarm.node.id": "node-a",
+				"com.docker.swarm.task.id": "svc1-task-1",
+			}
+			maps.Copy(doc.Config.Labels, labels)
+			// Swarm lists the task the server is, which runs the service's template.
+			cfg.TasksFollowWrites = true
+			cfg.SwarmState, cfg.SwarmControl, cfg.SwarmNodeID = "active", true, "node-a"
+			replicas := uint64(1)
+			cfg.ServiceRows = []dockertest.FakeService{{
+				ID: "svc1", Name: "tierplan", Replicas: 1, Desired: 1, Constraints: []string{"node.id == node-a"},
+				Spec: &swarm.ServiceSpec{
+					Annotations: swarm.Annotations{Name: "tierplan"},
+					TaskTemplate: swarm.TaskSpec{
+						ContainerSpec: &swarm.ContainerSpec{Image: serviceImage},
+						Placement:     &swarm.Placement{Constraints: []string{"node.id == node-a"}},
+					},
+					Mode: swarm.ServiceMode{Replicated: &swarm.ReplicatedService{Replicas: &replicas}},
+				},
+			}}
+			cfg.NodeRows = []dockertest.FakeNode{{ID: "node-a", Hostname: "node-1", Role: "manager"}}
+		}
 	}
-	req := u.closed()
-	if len(u.snapshots()) != 0 {
-		t.Fatal("a snapshot exists while the server could still write")
-	}
+	for _, c := range []struct {
+		shape   selfupdate.Shape
+		service bool
+		change  func(*container.InspectResponse, *dockertest.FakeConfig)
+	}{
+		{shape: selfupdate.DockerRun},
+		{shape: selfupdate.Compose, change: func(doc *container.InspectResponse, _ *dockertest.FakeConfig) {
+			doc.Config.Labels = map[string]string{
+				"com.docker.compose.project": "tp", "com.docker.compose.service": "tierplan", "com.docker.compose.container-number": "1",
+			}
+		}},
+		{shape: selfupdate.SwarmStack, service: true, change: ofAService(map[string]string{"com.docker.stack.namespace": "tp"})},
+		{shape: selfupdate.SwarmService, service: true, change: ofAService(nil)},
+	} {
+		t.Run(string(c.shape), func(t *testing.T) {
+			clock := acmetest.NewClock(updateStartedAt)
+			u := newUpdatableAs(t, slog.New(slog.DiscardHandler), c.change, updateClock(clock)).run()
+			started, err := u.start()
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := u.closed()
+			if len(u.snapshots()) != 0 {
+				t.Fatal("a snapshot exists while the server could still write")
+			}
 
-	execs := stubExec(t, func() error { return nil })
-	ended := make(chan error, 1)
-	go func() { ended <- Restart(u.ctx, RestartExec, req) }()
-	// The helper has the update and the server waits for its end.
-	clock.AwaitTimer(t, time.Second)
+			execs := stubExec(t, func() error { return nil })
+			ended := make(chan error, 1)
+			go func() { ended <- Restart(u.ctx, RestartExec, req) }()
+			// The helper has the update and the server waits for its end.
+			clock.AwaitTimer(t, time.Second)
 
-	u.wantLocked()
-	plan, there, err := u.folder.ReadPlan()
-	if err != nil || !there || plan.UpdateID != started.UpdateID || plan.Server.ContainerID != oldServerID {
-		t.Fatalf("plan = %+v, %t, %v", plan, there, err)
-	}
-	if got := u.snapshots(); len(got) != 1 || filepath.Base(got[0]) != plan.Snapshot {
-		t.Errorf("snapshots %v, want %s", got, plan.Snapshot)
-	}
-	creates := u.fake.ContainerCreates()
-	if len(creates) != 1 || creates[0].Name != updatehelper.NamePrefix+started.UpdateID || creates[0].Config.Image != oldImage {
-		t.Errorf("the creates are %+v, want the helper", creates)
-	}
+			u.wantLocked()
+			plan, there, err := u.folder.ReadPlan()
+			if err != nil || !there || plan.UpdateID != started.UpdateID || plan.Server.ContainerID != oldServerID {
+				t.Fatalf("plan = %+v, %t, %v", plan, there, err)
+			}
+			switch service := plan.Server.Service; {
+			case !c.service && service != nil:
+				t.Errorf("the plan of a container names the service %+v", service)
+			case c.service && (service == nil || service.ID != "svc1" || service.Image != serviceImage):
+				t.Errorf("the plan names the service %+v, want svc1 with %s", service, serviceImage)
+			}
+			if got := u.snapshots(); len(got) != 1 || filepath.Base(got[0]) != plan.Snapshot {
+				t.Errorf("snapshots %v, want %s", got, plan.Snapshot)
+			}
+			creates := u.fake.ContainerCreates()
+			if len(creates) != 1 || creates[0].Name != updatehelper.NamePrefix+started.UpdateID || creates[0].Config.Image != oldImage {
+				t.Errorf("the creates are %+v, want the helper", creates)
+			}
 
-	u.stop()
-	if err := testsupport.Await(t, "the process to end", ended); err != nil {
-		t.Fatalf("Restart = %v", err)
-	}
-	if *execs != 0 {
-		t.Error("a process that was told to stop started another one")
+			u.stop()
+			if err := testsupport.Await(t, "the process to end", ended); err != nil {
+				t.Fatalf("Restart = %v", err)
+			}
+			if *execs != 0 {
+				t.Error("a process that was told to stop started another one")
+			}
+		})
 	}
 }
 

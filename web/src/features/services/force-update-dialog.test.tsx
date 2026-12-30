@@ -29,6 +29,7 @@ const web: ServiceItem = {
   tierplanStackId: "",
   agent: false,
   ingress: false,
+  own: false,
   updatedAt: "2026-10-01T10:00:00Z",
   ports: [],
   updateMessage: "",

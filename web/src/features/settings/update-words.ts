@@ -32,7 +32,20 @@ const REASONS: readonly string[] = [
   "state_changed",
 ];
 
-export function reasonKey(code: string): string {
+// The reasons that a swarm service words its own way: there a person finds no old and new container,
+// but one service and what swarm or somebody else did with it (D-07, D-17, D-18).
+const SERVICE_REASONS: readonly string[] = [
+  "stop_failed",
+  "create_failed",
+  "start_failed",
+  "config_differs",
+  "state_changed",
+];
+
+// service is whether the update was of a swarm service; where the server does not say, the words are
+// a container's.
+export function reasonKey(code: string, service: boolean | undefined): string {
+  if (service && SERVICE_REASONS.includes(code)) return `${KEY}.reasonService.${code}`;
   return `${KEY}.reason.${REASONS.includes(code) ? code : "other"}`;
 }
 

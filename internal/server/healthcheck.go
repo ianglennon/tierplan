@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/config"
+	"github.com/ianglennon/tierplan/internal/selfupdate/quiesce"
 )
 
 const healthcheckTimeout = 3 * time.Second
@@ -161,4 +162,16 @@ func probeHost(host string) string {
 		return "127.0.0.1"
 	}
 	return host
+}
+
+// HealthcheckOrQuiesced is what `tierplan healthcheck` asks: Healthcheck, and where the server does not answer, whether
+// the server of this container, containerID, keeps the note that it has stopped serving on purpose, while it carries out
+// an update (D-46). Swarm would else replace it while it saves the database and waits for the update helper. The note is
+// looked at only when the probe failed, and nothing is written; the error is the probe's own.
+func HealthcheckOrQuiesced(ctx context.Context, listen, certFile, dataDir, containerID string, now time.Time) error {
+	err := Healthcheck(ctx, listen, certFile)
+	if err != nil && quiesce.Fresh(dataDir, containerID, now) {
+		return nil
+	}
+	return err
 }

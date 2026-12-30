@@ -20,6 +20,7 @@ import {
 import { useEnvName } from "@/features/resources/use-env-name";
 import { MuteMenuItem } from "@/features/restart-loop/mute-menu-item";
 import { ForceUpdateDialog } from "@/features/services/force-update-dialog";
+import { ownNeeds } from "@/features/services/own-service";
 import {
   RemoveServiceDialog,
   RemoveServiceMenuItem,
@@ -27,9 +28,10 @@ import {
 import { RollbackDialog } from "@/features/services/rollback-dialog";
 import { RollbackMenuItem } from "@/features/services/rollback-menu-item";
 import { ScaleDialog } from "@/features/services/scale-dialog";
+import { useInOwnStack } from "@/features/stacks/own-stack";
 import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
 import { useUpdateGate } from "@/features/updates/update-gate";
-import { type Needs, useNeeds } from "@/hooks/use-needs";
+import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastSuccess } from "@/lib/toast";
 
@@ -48,6 +50,7 @@ export function itemOf(d: ServiceDetail): ServiceItem {
     tierplanStackId: d.tierplanStackId,
     agent: d.agent,
     ingress: d.ingress,
+    own: d.own,
     updatedAt: d.updatedAt,
     ports: [],
     updateMessage: d.updateMessage,
@@ -76,11 +79,9 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
   const t = useT();
   const controlNeeds = useNeeds("services.control", envId);
   const manageNeeds = useNeeds("services.manage", envId);
-  // TierPlan's ingress proxy is TierPlan's own: every write control of it is unavailable, with
-  // the one reason, whatever the caller's role (D-29). The server refuses each write anyway.
-  const owned: Needs | undefined = detail.ingress
-    ? { allowed: false, reason: t("ingress.owned.reason") }
-    : undefined;
+  // TierPlan's ingress proxy and the service TierPlan runs in are TierPlan's own: every write
+  // control of them is unavailable, with the one reason, whatever the caller's role (D-29, D-55).
+  const owned = ownNeeds(t, detail);
   const needs = owned ?? controlNeeds;
   const manage = owned ?? manageNeeds;
   const navigate = useNavigate();
@@ -98,15 +99,16 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
   const gate = useUpdateGate(envId, detail.update);
   const envName = useEnvName(envId);
   // The proxy keeps an Update on offer, unavailable with the reason, so the page says why it
-  // cannot be used (UI-SPEC S3).
+  // cannot be used (UI-SPEC S3). So does TierPlan's own service, with the same reason as the rest.
   const canUpdate =
     detail.update?.state === "update_available" && (gate.shown || detail.ingress) && !detail.agent;
   const updateReason = owned?.reason ?? gate.reason;
   const host = useRef<HTMLDivElement>(null);
   const editBlocked = !needs.allowed || detail.stack !== "";
+  const ownStack = useInOwnStack(envId, detail.tierplanStackId);
+  const stackReason = ownStack ? "ownSelf.stack.neighbourReason" : "services.remove.stackOwned";
   const editReason =
-    needs.reason ??
-    (detail.stack ? t("services.remove.stackOwned", { stack: detail.stack }) : undefined);
+    needs.reason ?? (detail.stack ? t(stackReason, { stack: detail.stack }) : undefined);
 
   async function copyId() {
     if (await copyText(detail.id, host.current)) {
@@ -131,7 +133,7 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
           </Link>
         </Button>
       )}
-      {canScale(detail) || detail.ingress ? (
+      {canScale(detail) || owned ? (
         <NeedsTooltip reason={needs.reason}>
           <Button
             type="button"
@@ -201,7 +203,9 @@ export function ServiceHeaderActions({ envId, detail }: ServiceHeaderActionsProp
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           <RemoveServiceMenuItem
+            envId={envId}
             stack={detail.stack}
+            tierplanStackId={detail.tierplanStackId}
             needs={manage}
             onSelect={() => setRemoving(true)}
           />

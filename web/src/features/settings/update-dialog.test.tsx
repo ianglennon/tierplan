@@ -67,6 +67,7 @@ const passed = (id: Id): Check => ({
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
 });
@@ -90,6 +91,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: checks(),
   confirmation: "confirm-v0.5.1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 const NEWER: ReadinessInfo = {
   ...READY,
@@ -241,7 +244,7 @@ const BULLETS = [
 ];
 const IF_WRONG = [
   "If v0.5.1 doesn't start and pass its checks, TierPlan goes back to v0.5.0, with your data as it was just before the update.",
-  "Nothing is accepted while changes are paused, so nothing is accepted and then lost. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time.",
+  "No change is accepted meanwhile, so going back loses none. It can lose the record of something you only viewed meanwhile, such as the audit entry of an opened log. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time.",
 ];
 const ONE_WAY = [
   "Once v0.5.1 has passed its checks, there's no one-click way back.",
@@ -334,6 +337,22 @@ describe("the body of the dialog", () => {
     // It stands first.
     const body = dialog().textContent ?? "";
     expect(body.indexOf("was tried before")).toBeLessThan(body.indexOf("Running now"));
+  });
+
+  it.each([
+    { shape: "swarm_stack", sentence: "Swarm couldn't start a task with the new version." },
+    { shape: "swarm_service", sentence: "Swarm couldn't start a task with the new version." },
+    { shape: "compose", sentence: "Docker couldn't start the new container." },
+    { shape: "docker_run", sentence: "Docker couldn't start the new container." },
+  ])("words the reason of that rollback for $shape", async ({ shape, sentence }) => {
+    const at = "2026-12-20T10:00:00Z";
+    readinessAnswer = answer({
+      ...READY,
+      shape,
+      target: { ...READY.target, rolledBack: { at, reason: "start_failed" } },
+    });
+    await open();
+    expect(within(dialog()).getByText(/was tried before/).textContent).toContain(` ${sentence} `);
   });
 
   it("has no such box for a version that was never rolled back", async () => {
@@ -575,6 +594,117 @@ describe("the offer under the person's hands", () => {
     await open();
     expect(alerts()).toEqual([CHANGED]);
     expect(title()).toBe("Update TierPlan to v0.5.2");
+  });
+});
+
+// What differs by how TierPlan was installed. Each pair of words has its own test beside the component.
+describe("the install the dialog is about", () => {
+  const GENERAL = "Don't remove or prune anything on this host until the update is done.";
+  const MEANWHILE = {
+    docker_run: ONE_WAY[1] as string,
+    compose:
+      "Don't run docker compose for this project until the update is done. docker compose up can delete the old TierPlan container, and then there's no way back. Don't remove or prune containers either.",
+    swarm_stack:
+      "Until the update is done, don't deploy this stack, change TierPlan's service or prune this node. If something else changes the service, TierPlan stops the update and doesn't go back by itself.",
+    swarm_service:
+      "Until the update is done, don't change TierPlan's service or prune this node. If something else changes the service, TierPlan stops the update and doesn't go back by itself.",
+  };
+  const OLDER_STACK =
+    "Your file, as last applied, will then name an older TierPlan, and your next stack deploy could start it. After the update, change the tag on its image line to 0.5, remove any digest after it, and deploy. About shows the line and the command.";
+  const STAYS_COMPOSE =
+    "Your file named 0.5 when it was last applied, so it stays right. The next docker compose up -d restarts TierPlan once more, on v0.5.1.";
+  const older = { state: "older", tag: "0.5" };
+
+  const box = () =>
+    Array.from(
+      within(dialog()).getByText(ONE_WAY[0] as string).parentElement?.children ?? [],
+      (p) => p.textContent,
+    );
+  const fileHeading = () => within(dialog()).queryByRole("heading", { name: /^Afterwards/ });
+  const fileText = () => fileHeading()?.nextElementSibling?.textContent ?? null;
+  const status = () => dialog().querySelector('[role="status"][aria-live="polite"]')?.textContent;
+
+  it.each(Object.entries(MEANWHILE))("says what not to run of %s", async (shape, text) => {
+    readinessAnswer = answer({ ...READY, shape });
+    await open();
+    expect(box()).toEqual([ONE_WAY[0], text]);
+  });
+
+  it("says the general thing of a shape the page does not have", async () => {
+    readinessAnswer = answer({ ...READY, shape: "podman_quadlet", fileAfter: older });
+    await open();
+    expect(box()).toEqual([ONE_WAY[0], GENERAL]);
+    expect(fileHeading()).toBeNull();
+  });
+
+  it("says the general thing and nothing of a file while readiness loads", async () => {
+    readinessAnswer = () => new Promise<Response>(() => {});
+    renderPage();
+    await press();
+    await within(dialog()).findByText("Words of v0.5.1.");
+    expect(box()).toEqual([ONE_WAY[0], GENERAL]);
+    expect(fileHeading()).toBeNull();
+  });
+
+  it("says the general thing and nothing of a file when readiness failed", async () => {
+    await open();
+    readinessAnswer = answer({ ...READY, shape: "compose", fileAfter: older });
+    await reread();
+    await within(dialog()).findByRole("heading", { name: "Afterwards: your compose file" });
+    readinessAnswer = answer({}, 500);
+    await reread();
+    await within(dialog()).findByText("Couldn't check whether TierPlan is ready.");
+    expect(box()).toEqual([ONE_WAY[0], GENERAL]);
+    expect(fileHeading()).toBeNull();
+  });
+
+  it("stands the file between what goes wrong and the checks", async () => {
+    readinessAnswer = answer({ ...READY, shape: "swarm_stack", fileAfter: older });
+    await open();
+    expect(subheadings()).toEqual([
+      "Release notes for v0.5.1",
+      "What happens",
+      "If it goes wrong",
+      "Afterwards: your stack file",
+      "Before it starts",
+    ]);
+    expect(fileText()).toBe(OLDER_STACK);
+  });
+
+  it("follows a new answer without moving the focus or telling anything", async () => {
+    readinessAnswer = answer({ ...READY, shape: "swarm_stack", fileAfter: older });
+    await open();
+    const field = passwordField() as HTMLInputElement;
+    act(() => field.focus());
+    const said = status();
+    readinessAnswer = answer({
+      ...READY,
+      shape: "compose",
+      fileAfter: { state: "stays", tag: "0.5" },
+    });
+    await reread();
+    await within(dialog()).findByText(STAYS_COMPOSE);
+    expect(box()).toEqual([ONE_WAY[0], MEANWHILE.compose]);
+    expect(document.activeElement).toBe(field);
+    expect(status()).toBe(said);
+    expect(alerts()).toEqual([]);
+  });
+
+  it("scrolls in its middle with the longest words, and keeps header and footer", async () => {
+    readinessAnswer = answer({ ...READY, shape: "swarm_stack", fileAfter: older });
+    await open();
+    const middle = within(dialog())
+      .getByText(OLDER_STACK)
+      .closest('[data-slot="update-body"]') as HTMLElement;
+    for (const name of ["min-h-0", "overflow-y-auto", "wrap-anywhere"]) {
+      expect(middle.className.split(" ")).toContain(name);
+    }
+    expect(middle.contains(passwordField())).toBe(true);
+    for (const slot of ["dialog-header", "dialog-footer"]) {
+      const part = dialog().querySelector(`[data-slot="${slot}"]`) as HTMLElement;
+      expect(part.parentElement).toBe(dialog());
+    }
+    expect(footer()).toEqual(["Keep v0.5.0", "Update now"]);
   });
 });
 

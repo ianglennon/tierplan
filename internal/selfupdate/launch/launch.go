@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -86,6 +87,11 @@ func removeLeft(ctx context.Context, engine *dockerx.Client, name string, self c
 	if !ok || data.Source == "" {
 		return
 	}
+	// What a helper of this data directory has mounted (helperMounts).
+	source := data.Source
+	if sub := within(data, path.Clean(dataDir)); sub != "" {
+		source = path.Join(source, sub)
+	}
 	rows, err := engine.ContainersWithLabel(ctx, scanwire.RoleLabel, updatehelper.Role)
 	if err != nil {
 		slog.Default().Warn("cannot look for update helpers that were left behind", "error", err)
@@ -96,7 +102,7 @@ func removeLeft(ctx context.Context, engine *dockerx.Client, name string, self c
 			continue
 		}
 		in, err := engine.ContainerInspectFull(ctx, row.ID)
-		if err == nil && !slices.ContainsFunc(in.Mounts, func(m container.MountPoint) bool { return m.Type == data.Type && m.Source == data.Source }) {
+		if err == nil && !slices.ContainsFunc(in.Mounts, func(m container.MountPoint) bool { return m.Type == data.Type && m.Source == source }) {
 			continue
 		}
 		if err == nil {

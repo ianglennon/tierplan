@@ -58,10 +58,15 @@ func (f failure) error() error {
 	return fmt.Errorf("the update failed at %s (%s): %w", f.step, f.reason, f.cause)
 }
 
-// passes says that cause is no failure of the update: a server has ended it, the helper is told to stop, or the engine
-// is away.
+// errTryLater is that a step of the update of a service did not work for a reason that may pass: the run ends with
+// nothing more decided, and the helper that is started again goes on.
+var errTryLater = errors.New("the update cannot go on yet")
+
+// passes says that cause is no failure of the update: a server has ended it, the helper is told to stop, the engine is
+// away, or a step is to be tried again later.
 func passes(ctx context.Context, cause error) bool {
-	return errors.Is(cause, errEnded) || errors.Is(cause, errEngineAway) || (ctx.Err() != nil && errors.Is(cause, ctx.Err()))
+	return errors.Is(cause, errEnded) || errors.Is(cause, errEngineAway) || errors.Is(cause, errTryLater) ||
+		(ctx.Err() != nil && errors.Is(cause, ctx.Err()))
 }
 
 // rollback puts the old server back after the failure f.
@@ -128,32 +133,56 @@ func (r *run) rollback(ctx context.Context, f failure) error {
 	return r.putBack(ctx, f, made.ID)
 }
 
-// putBack puts the snapshot back over the database and goes on to the old server. The database is touched only while
-// the engine says that neither server container runs and while the helper holds the data directory's lock (D-18).
+// putBack puts the snapshot back over the database and goes on to the old server's container.
 func (r *run) putBack(ctx context.Context, f failure, newID string) error {
-	// The journal has to say where the helper stands before a file is moved. The container that was removed has left
-	// room for it.
-	err := r.tries(ctx, func(ctx context.Context) error { return r.step(ctx, selfupdatewire.StepDBRestored) })
-	if err != nil {
-		return r.restoreFailed(ctx, f, err)
-	}
-	switch err := r.neitherRuns(ctx, newID); {
+	release, res, written, err := r.putFilesBack(ctx, f, func(ctx context.Context) error { return r.neitherRuns(ctx, newID) })
+	switch {
 	case errors.Is(err, errOldGone):
 		return r.oldGone(ctx, f, newID)
 	case err != nil:
 		return r.restoreFailed(ctx, f, err)
 	}
-
-	release, err := r.lock(ctx)
-	if err != nil {
-		return r.restoreFailed(ctx, f, err)
-	}
 	// Released again below, before the old server starts; release may be called twice.
 	defer func() { _ = release() }()
+	r.dataBack(release)
+	return r.bringBack(ctx, f, res, written)
+}
+
+// putFilesBack is the file part of the way back, which both shapes run through (D-57). The database is touched only
+// while stopped says that no server can run and while the helper holds the data directory's lock (D-18, D-50). stopped
+// is asked before the lock is taken and once more with the lock held, right before the first file is moved.
+//
+// On success the lock is still held, and release lets it go; res is the result rolled_back, and written says that it is
+// in the folder. On an error the lock is free and no result was written. No file has been moved then, unless the putting
+// back itself failed, or a server ended the update just as it was done.
+func (r *run) putFilesBack(ctx context.Context, f failure, stopped func(context.Context) error) (
+	release func() error, res selfupdatewire.Result, written bool, err error,
+) {
+	// The journal has to say where the helper stands before a file is moved. The container that was removed has left
+	// room for it.
+	if err := r.tries(ctx, func(ctx context.Context) error { return r.step(ctx, selfupdatewire.StepDBRestored) }); err != nil {
+		return nil, res, false, err
+	}
+	if err := stopped(ctx); err != nil {
+		return nil, res, false, err
+	}
+	unlock, err := r.lock(ctx)
+	if err != nil {
+		return nil, res, false, err
+	}
+	defer func() {
+		if release == nil {
+			_ = unlock()
+		}
+	}()
+	// Nothing can take the lock from here on. Whatever was started while the helper waited for it shows now.
+	if err := stopped(ctx); err != nil {
+		return nil, res, false, err
+	}
 
 	name, err := r.snapshotName()
 	if err != nil {
-		return r.restoreFailed(ctx, f, err)
+		return nil, res, false, err
 	}
 	// Right before the first file, the guard looks once more for a result that is not the helper's: no server runs
 	// and the lock is held, so none can be written from here on.
@@ -167,24 +196,29 @@ func (r *run) putBack(ctx context.Context, f failure, newID string) error {
 		})
 	})
 	if err != nil {
-		return r.restoreFailed(ctx, f, err)
+		return nil, res, false, err
 	}
 
 	// The old server reads the result when it starts, so it is written first, in the same step as the files.
-	res := r.result(selfupdatewire.OutcomeRolledBack, f.step, f.reason)
-	res.ExitCode, res.DataRestored = f.exitCode, true
-	written := r.writeRolledBack(ctx, res, f.reason)
-	if passes(ctx, written) {
-		return written
+	res = r.result(selfupdatewire.OutcomeRolledBack, f.step, f.reason)
+	res.ExitCode, res.DataRestored, res.TaskError = f.exitCode, true, r.taskError
+	switch werr := r.writeRolledBack(ctx, res, f.reason); {
+	case passes(ctx, werr):
+		return nil, res, false, werr
+	case werr != nil:
+		r.Log.Error("cannot write the result of the update; the old server is started all the same", "error", werr)
+	default:
+		written = true
 	}
-	if written != nil {
-		r.Log.Error("cannot write the result of the update; the old server is started all the same", "error", written)
-	}
+	return unlock, res, written, nil
+}
+
+// dataBack lets the lock go once the data is put back, and says so.
+func (r *run) dataBack(release func() error) {
 	if err := release(); err != nil {
 		r.Log.Warn("cannot release the lock of the data directory", "error", err)
 	}
 	r.Log.Info("the data is put back: it is as it was before the update, and is the live database", "version", r.plan.From.Version)
-	return r.bringBack(ctx, f, res, written == nil)
 }
 
 // neitherRuns asks the engine that no server container runs. An old one that somebody has started is stopped.
@@ -283,6 +317,7 @@ func (r *run) writeRolledBack(ctx context.Context, res selfupdatewire.Result, re
 		if _, err := r.Folder.WriteFirstResult(res); err != nil {
 			return err
 		}
+		r.point("result written")
 		stands, _, err := r.Folder.ReadResult()
 		if err == nil && stands.By == selfupdatewire.PartyServer {
 			return errEnded
@@ -361,7 +396,8 @@ func (r *run) bringBack(ctx context.Context, f failure, res selfupdatewire.Resul
 	}
 	if started == nil {
 		var err error
-		if good, err = r.watchOld(ctx); err != nil {
+		old := func(context.Context) (string, error) { return id, nil }
+		if good, err = r.watchOld(ctx, old); err != nil {
 			return err
 		}
 	} else {
@@ -459,9 +495,9 @@ func (r *run) startOld(ctx context.Context) error {
 }
 
 // watchOld says whether the old server answers within oldLimit. The health command or ready.json, either is enough
-// (D-37). The time the engine is away is added to the limit. The error is one that passes.
-func (r *run) watchOld(ctx context.Context) (bool, error) {
-	id := r.plan.Server.ContainerID
+// (D-37). container is asked at every look which one the old server is in, empty while there is none. The time the
+// engine is away is added to the limit. The error is one that passes.
+func (r *run) watchOld(ctx context.Context, container func(context.Context) (string, error)) (bool, error) {
 	next := r.now()
 	var gone time.Time
 	for deadline := next.Add(oldLimit); ; {
@@ -475,15 +511,22 @@ func (r *run) watchOld(ctx context.Context) (bool, error) {
 		if r.sinceBeat() >= r.Timing.BeatEvery {
 			r.beat()
 		}
-		if _, said := r.ready(id, r.plan.From.Version); said {
-			return true, nil
+		id, unfound := container(ctx)
+		if id != "" {
+			if _, said := r.ready(id, r.plan.From.Version); said {
+				return true, nil
+			}
 		}
 		if began := r.now(); !began.Before(next) {
-			res, err := r.healthCheck(ctx, id)
+			var res dockerx.ExecResult
+			err := unfound
+			if err == nil && id != "" {
+				res, err = r.healthCheck(ctx, id)
+			}
 			switch {
 			case passes(ctx, err):
 				return false, err
-			case err == nil && res.ExitCode == 0:
+			case err == nil && id != "" && res.ExitCode == 0:
 				return true, nil
 			}
 			since := gone
@@ -518,7 +561,11 @@ func (r *run) secondResult(ctx context.Context, reason selfupdatewire.Reason) er
 		}
 		res.Outcome, res.Step, res.Reason = selfupdatewire.OutcomeFailed, selfupdatewire.StepOldWatched, reason
 		res.FinishedAt, res.DeliveredAt = r.now(), time.Time{}
-		return r.Folder.WriteResult(res)
+		if err := r.Folder.WriteResult(res); err != nil {
+			return err
+		}
+		r.point("result replaced")
+		return nil
 	}
 	if err := r.tries(ctx, write); err != nil {
 		return err
@@ -607,13 +654,20 @@ func (r *run) restoreFailed(ctx context.Context, f failure, cause error) error {
 	}
 	said := "the data from before the update could not be put back: the old server is not started, and is not started again by itself. " +
 		"The snapshot is in backups/ of the data directory"
+	var about []any
+	if svc := r.plan.Server.Service; svc != nil {
+		// Swarm starts a server for every replica, whatever the data holds then.
+		said = "the data from before the update could not be put back: the old server is not started. Leave the service without " +
+			"a replica until the data is back. The snapshot is in backups/ of the data directory"
+		about = []any{"command", "docker service scale " + svc.Name + "=0"}
+	}
 	// The snapshot may have moved already, when only what came after the move failed.
 	if _, err := os.Stat(filepath.Join(r.dataDir(), selfupdatewire.BackupsDir, filepath.Base(r.plan.Snapshot))); errors.Is(err, fs.ErrNotExist) &&
 		r.restoreState() != "" {
 		said = "the putting back of the data did not finish: the old server is not started, and is not started again by itself. " +
 			"The snapshot has been moved from backups/ into the database's place"
 	}
-	r.Log.Error(said, "folder", selfupdatewire.BackupsDir+"/", "guide", guide)
+	r.Log.Error(said, append(about, "folder", selfupdatewire.BackupsDir+"/", "guide", guide)...)
 	return r.fail(ctx, selfupdatewire.StepDBRestored, selfupdatewire.ReasonRestoreFailed, f.exitCode, false, errors.Join(cause, f.error()))
 }
 

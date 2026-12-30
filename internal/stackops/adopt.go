@@ -394,7 +394,8 @@ type AdoptCheckResult struct {
 // mode. It writes nothing, to an engine or to the store, and a gap never refuses (D-20). The fingerprint it answers is
 // the one the adoption must be sent with: it names the state of the engine the check was made of. The rebuild is made
 // with the real values because equality is decided on them; for a caller without secrets.reveal (reveal false) every
-// environment value, command, argument, health check command and log option in the gaps is then withheld (D-47).
+// environment value, command, argument, health check command, log option and volume driver option in the gaps is then
+// withheld, and so is a volume driver option that a host-access setting would quote (D-47).
 //
 // The refusals are the commit's: ErrNameTaken, ErrUnmanagedGone, *NotAdoptableError and the rebuild's own errors.
 func (d Deps) AdoptCheck(ctx context.Context, in AdoptInput, reveal bool) (AdoptCheckResult, error) {
@@ -424,7 +425,7 @@ func (d Deps) AdoptCheck(ctx context.Context, in AdoptInput, reveal bool) (Adopt
 	if err != nil {
 		return AdoptCheckResult{}, err
 	}
-	pol, err := d.HostAccess(prep.copy, plan)
+	pol, err := d.hostAccess(prep.copy, plan, !reveal)
 	if err != nil {
 		return AdoptCheckResult{}, err
 	}

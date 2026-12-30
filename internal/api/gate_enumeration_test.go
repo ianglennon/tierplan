@@ -43,7 +43,7 @@ func TestGateEnumerationWiring(t *testing.T) {
 // gateWriteNames are the calls that write an image to an engine or hand a stack to a deploy path. A function of internal/
 // (the engine client in internal/dockerx aside) that makes one is listed below, either as gated or as exempt with its reason.
 var gateWriteNames = map[string]bool{
-	"ServiceUpdate": true, "ServiceCreate": true, "ContainerCreate": true, "ComposeUp": true,
+	"ServiceUpdate": true, "ServiceSpecUpdate": true, "ServiceCreate": true, "ContainerCreate": true, "ComposeUp": true,
 	"DeploySwarm": true, "DeployStandalone": true, "DeploySystem": true,
 }
 
@@ -65,6 +65,10 @@ var gatedSites = []gateSite{
 }
 
 // exemptSites are the functions that write to an engine and are not a gated deploy or update, each with the reason.
+// The list belongs to the image gate, the scan before a switch of a user's image (D-35): it names the writes that the
+// gate is not asked about, and says nothing about who may change TierPlan's own service. No refusal of a change of the
+// server's own service has an exception: the general paths are never called by the update helper, whose write is the
+// narrow one of D-35, one service by the ID in the plan, against the version just read, from the raw spec.
 var exemptSites = []gateSite{
 	{"internal/api/stackdeploy.go:rollbackStack", "a manual roll back restores a revision that ran, so no new image is switched to (D-21, GATE-05); it sets Rollback: true"},
 	{"internal/api/updates_stack.go:rollbackFailedUpdate", "the automatic roll back after a failed stack update restores the revision that ran (D-21, GATE-05); it sets Rollback: true"},
@@ -81,7 +85,9 @@ var exemptSites = []gateSite{
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.roll", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/ingressdeploy/vip_enable.go:vipRun.makeService", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/selfupdate/probes.go:askCreate", "the readiness check's question whether a create is let through: it names an image and a container that cannot exist, so nothing is made"},
+	{"internal/selfupdate/probes.go:askServiceUpdate", "the readiness check's question whether the update of a service is let through: it names a service and an image that cannot exist, so nothing is changed"},
 	{"internal/selfupdate/launch/launch.go:Start", "TierPlan's own update helper, not a compose stack: it runs the image of the server that is running"},
+	{"internal/selfupdate/helper/service.go:run.writeSpecUntil", "writes TierPlan's own service: the image of a release whose signature was verified before the update began, the image that ran before it, and its replica count and update settings"},
 	{"internal/selfupdate/helper/replace.go:run.create", "TierPlan's own server container, not a compose stack: its image is a TierPlan release whose signature was verified before the update began"},
 }
 

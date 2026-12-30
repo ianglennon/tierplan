@@ -214,11 +214,13 @@ export const downloadJobQuery = (jobId: string, live: boolean) =>
   });
 
 // The update a person started on this page and that the page waits for. With no answer to the start
-// it is not known that there is one.
-export type WatchedUpdate =
-  | { updateId: string; version: string; giveUpAfterSeconds: number }
+// it is not known that there is one. shape is how TierPlan was installed, as the readiness answer of
+// the start said it, which the waiting screen words itself by.
+export type WatchedUpdate = { version: string; shape?: ReadinessInfo["shape"] } & (
+  | { updateId: string; giveUpAfterSeconds: number }
   // previous is the last update the page knew of when it sent the start, if any.
-  | { unknown: true; version: string; previous?: string };
+  | { unknown: true; previous?: string }
+);
 
 let watched: WatchedUpdate | null = null;
 const watchers = new Set<() => void>();

@@ -14,7 +14,8 @@
 // found a break.
 //
 // No file holds the value of an environment variable, a password, a token or a key: the helper reads the old
-// container's settings from the engine.
+// container's settings from the engine. A plan names a plain container by Server alone, and a swarm service, of a stack
+// or made by hand, by the block Server.Service besides.
 //
 // The package is the standard library only, so that every part of TierPlan can use it.
 package selfupdatewire
@@ -161,6 +162,35 @@ type Server struct {
 	DataDir    string    `json:"dataDir"`
 	SocketPath string    `json:"socketPath"`
 	Networks   []Network `json:"networks"`
+	// Service is the swarm service whose task the server is, nil for a server that is not one.
+	Service *Service `json:"service,omitempty"`
+}
+
+// Service is the swarm service that runs the server. The helper updates the service and not the container, and the way
+// back writes the image and the update settings again (D-06, D-51). Of the service's spec nothing else is in the file,
+// and no other value of it may be added.
+type Service struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// NodeID is the swarm node the server ran on. The data is there.
+	NodeID string `json:"nodeId"`
+	// Image is the image of the spec, as it was written there, and Replicas the replica count of the spec.
+	Image    string `json:"image"`
+	Replicas uint64 `json:"replicas"`
+	// UpdateSettings are those of the spec, nil for a spec that had none.
+	UpdateSettings *UpdateSettings `json:"updateSettings,omitempty"`
+	// Fingerprint is a digest of the names that the rest of the spec is made of, by which a change of the service by
+	// someone else is told. It is made of no value. Empty when the server that wrote the plan made none.
+	Fingerprint string `json:"fingerprint,omitempty"`
+	// DataSource is the volume's name, or the path on the node, of what is mounted as the data directory.
+	DataSource string `json:"dataSource"`
+}
+
+// UpdateSettings are the three update settings of a service that a self-update writes.
+type UpdateSettings struct {
+	Parallelism   uint64 `json:"parallelism"`
+	FailureAction string `json:"failureAction"`
+	Order         string `json:"order"`
 }
 
 // Actor is who started the update.
@@ -250,6 +280,16 @@ type Result struct {
 	FinishedAt     time.Time `json:"finishedAt"`
 	// DeliveredAt is when a server wrote the outcome into its database; zero until then.
 	DeliveredAt time.Time `json:"deliveredAt,omitzero"`
+	// Service says that the update was of a swarm service. Without it the outcome is that of a plain container.
+	Service bool `json:"service,omitempty"`
+	// Snapshot is the file name, inside BackupsDir, of the database as it was before the update. The helper names it
+	// only when the outcome is failed, something was changed and the data was not put back. A reader takes the base name.
+	Snapshot string `json:"snapshot,omitempty"`
+	// SettingsNotRestored says that the update settings the way back wrote over could not be written again. It can turn
+	// true after the result was first written, since they are written after it.
+	SettingsNotRestored bool `json:"settingsNotRestored,omitempty"`
+	// TaskError is what swarm said of the task that failed, at most 1 KiB of it, with what is secret blotted out.
+	TaskError string `json:"taskError,omitempty"`
 }
 
 // RolledBackVersion is one version that was rolled back.

@@ -4,8 +4,11 @@
 package dockertest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -30,6 +33,8 @@ type FakeServiceUpdate struct {
 	Query     url.Values
 	Auth      string
 	Spec      swarm.ServiceSpec
+	// Raw is the body as it was sent, with what the decoding into Spec drops.
+	Raw []byte
 }
 
 // FakeServiceCreate is one service create the fake daemon accepted: the query and the
@@ -233,8 +238,12 @@ func (f *Fake) serveServiceUpdate(w http.ResponseWriter, r *http.Request, p stri
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "service " + m[1] + " not found"})
 		return true
 	}
+	raw, err := io.ReadAll(r.Body)
 	var spec swarm.ServiceSpec
-	if err := json.NewDecoder(r.Body).Decode(&spec); err != nil {
+	if err == nil {
+		err = json.NewDecoder(bytes.NewReader(raw)).Decode(&spec)
+	}
+	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"message": "invalid request body: " + err.Error()})
 		return true
 	}
@@ -286,9 +295,10 @@ func (f *Fake) serveServiceUpdate(w http.ResponseWriter, r *http.Request, p stri
 	}
 	f.svcState[fs.ID] = next
 	f.svcUpdates = append(f.svcUpdates, FakeServiceUpdate{
-		ServiceID: fs.ID, Version: q.Get("version"), Query: q, Auth: r.Header.Get("X-Registry-Auth"), Spec: spec,
+		ServiceID: fs.ID, Version: q.Get("version"), Query: q, Auth: r.Header.Get("X-Registry-Auth"), Spec: spec, Raw: raw,
 	})
 	f.mu.Unlock()
+	f.serviceWritten(fs.ID)
 	writeJSON(w, http.StatusOK, swarm.ServiceUpdateResponse{Warnings: fs.UpdateWarnings})
 	return true
 }
@@ -324,7 +334,6 @@ func (f *Fake) RollBackService(service string) bool {
 		return false
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.svcState == nil {
 		f.svcState = map[string]fakeServiceState{}
 	}
@@ -332,6 +341,8 @@ func (f *Fake) RollBackService(service string) bool {
 		version: max(fs.Version, 1) + 1, spec: *fs.PreviousSpec, noPrevious: true,
 		updateState: "rollback_completed", updateMessage: "rollback completed", updateAt: time.Now(),
 	}
+	f.mu.Unlock()
+	f.serviceWritten(fs.ID)
 	return true
 }
 
@@ -351,11 +362,12 @@ func (f *Fake) ReplaceServiceSpec(service string, spec swarm.ServiceSpec) bool {
 		}
 	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.svcState == nil {
 		f.svcState = map[string]fakeServiceState{}
 	}
 	f.svcState[fs.ID] = fakeServiceState{version: max(fs.Version, 1) + 1, spec: spec, previous: &now}
+	f.mu.Unlock()
+	f.serviceWritten(fs.ID)
 	return true
 }
 
@@ -402,13 +414,31 @@ func (c FakeConfig) withoutServices(gone map[string]bool) FakeConfig {
 		return c
 	}
 	kept := make([]FakeService, 0, len(c.ServiceRows))
+	c.removedServices = map[string]bool{}
 	for _, fs := range c.ServiceRows {
 		if !gone[fs.ID] {
 			kept = append(kept, fs)
+			continue
 		}
+		c.removedServices[fs.ID], c.removedServices[fs.Name] = true, true
 	}
 	c.ServiceRows = kept
 	return c
+}
+
+// removedService is a service that the filters of a task list name and that was removed through the daemon, with no
+// service of that ID or name since.
+func (c FakeConfig) removedService(rawFilters string) (string, bool) {
+	var f map[string]map[string]bool
+	if len(c.removedServices) == 0 || json.Unmarshal([]byte(rawFilters), &f) != nil {
+		return "", false
+	}
+	for _, ref := range slices.Sorted(maps.Keys(f["service"])) {
+		if _, there := c.resolveService(ref); !there && c.removedServices[ref] {
+			return ref, true
+		}
+	}
+	return "", false
 }
 
 // serveServiceRemove answers DELETE /services/{id}, by ID or by name. A service the swarm
@@ -455,6 +485,7 @@ func (f *Fake) serveServiceRemove(w http.ResponseWriter, r *http.Request, p stri
 	}
 	f.svcGone[fs.ID] = true
 	f.mu.Unlock()
+	f.followServices()
 	w.WriteHeader(http.StatusOK)
 	return true
 }

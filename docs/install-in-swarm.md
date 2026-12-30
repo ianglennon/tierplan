@@ -16,7 +16,7 @@ TierPlan can run as a service in a Docker Swarm, on a manager node or on a worke
 
 - **Run one replica, on one node.** TierPlan keeps its data in SQLite, which has one writer, and its data sits in a volume on one node.
 - **The socket mount is root-equivalent.** TierPlan, and every admin who signs in to it, gets the control of that node that root has. See [docs/threat-model.md](threat-model.md).
-- **TierPlan does not deploy itself.** You deploy the stack by hand, on a manager, with `docker stack deploy -c tierplan.yml tierplan`. TierPlan never deploys, drains or updates its own node or its own service.
+- **TierPlan does not deploy itself.** You deploy the stack by hand, on a manager, with `docker stack deploy -c tierplan.yml tierplan`. Of that stack it updates only its own service, and only when an instance admin clicks for it in **Settings > About**: see [One-click updates and readiness](upgrade.md#one-click-updates-and-readiness).
 
 ## The stack file
 
@@ -117,7 +117,7 @@ Then add the lines above, deploy again, and turn ingress on. TierPlan takes the 
 
 3. Open `https://NODE-HOSTNAME:7480` and claim the new instance, as in [First run](../README.md#first-run). The setup token is in the service log: `docker service logs tierplan_tierplan`.
 
-The stack is called `tierplan` here, so the service is `tierplan_tierplan`. To update TierPlan later, change the tag in the file and run the same `docker stack deploy` command again. The old task stops first, then the new one starts, on the same volume. Take a backup first: the steps are in [Upgrade a swarm stack](upgrade.md#upgrade-a-swarm-stack).
+The stack is called `tierplan` here, so the service is `tierplan_tierplan`. To update TierPlan later by hand, change the tag in the file and run the same `docker stack deploy` command again. The old task stops first, then the new one starts, on the same volume. Take a backup first: the steps are in [Upgrade a swarm stack](upgrade.md#upgrade-a-swarm-stack). On a manager you can also use the button, a [one-click update](upgrade.md#one-click-updates-and-readiness), which saves a copy of the database itself and goes back if the new version does not start properly.
 
 While TierPlan restarts it cannot answer, and the swarm holds traffic back from the new task until the task's health check passes. The TierPlan image asks its health check every second while it starts. On Docker Engine 25 and later, TierPlan's own route and the direct address answer again about a second after TierPlan is ready. Engine 24 ignores that setting of the image, so there the swarm can keep holding traffic back until the first health probe, which comes 30 seconds after the task starts. The stack file needs no setting for this.
 
@@ -163,11 +163,26 @@ Do it in this order:
 
 A promotion or a demotion of the node is picked up on the next probe. You do not fold again.
 
-TierPlan does not update itself with one click in a swarm: you upgrade it by hand. On a worker it cannot read its own service either, so **Settings > About** cannot say all of what it would need: see [One-click updates and readiness](upgrade.md#one-click-updates-and-readiness).
+On a manager the button in **Settings > About** updates TierPlan in one click, where its service has 1 replica, a placement constraint that keeps it on its node and its data on that node: see [What a one-click update needs](upgrade.md#what-a-one-click-update-needs). On a worker it does not, since only a manager can update a service: you upgrade it by hand. There TierPlan cannot read its own service either, so **Settings > About** cannot say all of what it would need.
 
 ## What not to do
 
-- **Never drain, update or remove TierPlan's own node, or its own service, from TierPlan.** Doing so stops the thing that is asking. Change the node and the service with `docker node` and `docker stack deploy`, by hand.
+TierPlan refuses some of this by itself, on its pages and in its API:
+
+- **Its own stack.** TierPlan refuses to deploy, roll back, start, stop or remove the stack it runs in, from a page, the API, a webhook or a git repository. It does not update the images of that stack as a whole either, and the stack can't be adopted.
+- **Its own service.** TierPlan refuses every change of its own service: edit, scale, force update, roll back, removal and image update, one by one or in bulk. The image updates on its other pages leave this service out by themselves. The button in **Settings > About** is the one way TierPlan changes it.
+- **A rotation.** A rotation of a secret or a config leaves TierPlan's own service out. The other services move to the new one, and the old one stays, since TierPlan still uses it: point it at the new one by hand, in your stack file or with `docker service update`.
+
+Reading is never refused: the logs, the details, the stack's draft and its git settings stay open. The other services of your stack can still be scaled, force updated and rolled back. A stop, restart or removal of TierPlan's container is not refused either: it asks you to type the container's name. Where TierPlan does not know its own container, it refuses none of this.
+
+**The `docker` command on a node refuses none of this.** Keep to these there, and in TierPlan where it does not refuse by itself:
+
+- **Never drain, update or remove TierPlan's own node from TierPlan.** TierPlan does not refuse this, and it stops the thing that is asking. Change the node with `docker node`, and the service with `docker stack deploy`, by hand.
+- **Do not deploy the stack while an update runs.** A change of the service in the middle ends the update as failed, and TierPlan does not write over what you deployed. See [While the update runs](upgrade.md#while-the-update-runs).
+- **After a one-click update, correct the image line before the next deploy.** TierPlan never changes `tierplan.yml`. Where the file names an older version, a later `docker stack deploy` starts that version, which refuses a database that the newer one has migrated. See [When your file names an older version](upgrade.md#when-your-file-names-an-older-version).
+- **Do not run `docker service rollback` for TierPlan**, during an update or after one. Swarm knows nothing of the database, and a rollback can start the older version on the new database. See [What it does not do](upgrade.md#what-it-does-not-do).
+- **Do not set `update_config.order: start-first`.** A deploy that changes the image then cannot take the data lock while the old task holds it. A `healthcheck:` of your own in the file is worth a look too: it wins over the image's, and a short start period there can end an update that needs longer. See [The health check and your file](upgrade.md#the-health-check-and-your-file).
+- **Keep the data on a volume of this node only.** The button is not offered for a network volume such as NFS or CIFS, or for a volume of another driver than `local`. See [What a one-click update needs](upgrade.md#what-a-one-click-update-needs).
 - **Never run more than one replica.** SQLite has one writer.
 - **Never point agents at an ingress hostname.** An agent connection that goes through the routing mesh or a router in front of TierPlan can be dropped or re-routed. Agents dial the address in `TIERPLAN_AGENT_URL`, which should name the node (or a name that goes straight to it), on the published port.
 - If the node leaves the swarm, TierPlan shows it as degraded with the reason. It does not unfold it for you.

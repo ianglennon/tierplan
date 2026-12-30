@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -631,6 +632,18 @@ func TestAutoDeployBellItems(t *testing.T) {
 		if items := a.autoBell(t, u); len(items) != 0 {
 			t.Errorf("%s was shown %v, want nothing", name, ids(items))
 		}
+	}
+
+	// With automatic deploys off nothing waits for them, so the notice goes; turned on again, the commit is still held.
+	if rec := a.put(t, operator, false); rec.Code != http.StatusOK {
+		t.Fatalf("turn off: %d %s", rec.Code, rec.Body)
+	}
+	if items := a.autoBell(t, envAdmin); len(items) != 0 {
+		t.Errorf("items with automatic deploys off = %v, want none", ids(items))
+	}
+	a.turnOn(t, operator)
+	if items := a.autoBell(t, operator); !slices.Equal(ids(items), []string{"git_autodeploy_skipped"}) {
+		t.Errorf("items with automatic deploys on again = %v, want the skipped notice", ids(items))
 	}
 
 	// A fix that deploys ends the wait, and the notice goes with it.

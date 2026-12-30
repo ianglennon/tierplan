@@ -224,6 +224,50 @@ func TestHelperSpec(t *testing.T) {
 				h.Mounts = []mount.Mount{{Type: mount.TypeVolume, Source: "git", Target: "/data/git"}}
 			},
 		},
+		// Of a bind mount further up only the folder that is the data directory goes to the helper: the rest of it, which
+		// can be a compose project with its files, does not (D-39).
+		"the data reached through a folder further up, as -v": {
+			change: func(d *container.InspectResponse, p *selfupdatewire.Plan) {
+				p.Server.DataDir = "/srv/app/data"
+				mounted(d, []string{"/opt/app/:/srv/app:ro,rslave", socket + ":" + socket}, nil,
+					bindAt("/opt/app", "/srv/app"), bindAt(socket, socket))
+			},
+			want: func(c *container.Config, h *container.HostConfig) {
+				c.Env[1] = "TIERPLAN_DATA_DIR=/srv/app/data"
+				h.Binds = []string{"/opt/app/data:/srv/app/data:ro,rslave", socket + ":" + socket}
+				h.Tmpfs = map[string]string{"/data": ""}
+			},
+		},
+		"the data reached through a folder further up, as --mount": {
+			change: func(d *container.InspectResponse, p *selfupdatewire.Plan) {
+				p.Server.DataDir = "/data/tp"
+				mounted(d, []string{socket + ":" + socket}, []mount.Mount{{Type: mount.TypeBind, Source: "/opt/app", Target: "/data"}},
+					bindAt("/opt/app", "/data"), bindAt(socket, socket))
+			},
+			want: func(c *container.Config, h *container.HostConfig) {
+				c.Env[1] = "TIERPLAN_DATA_DIR=/data/tp"
+				h.Binds = []string{socket + ":" + socket}
+				h.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: "/opt/app/tp", Target: "/data/tp"}}
+				// Under the data, so that the engine makes no new volume for the image's.
+				h.Tmpfs = map[string]string{"/data": ""}
+			},
+		},
+		"the data reached through a folder further up, with --volumes-from": {
+			change: func(d *container.InspectResponse, p *selfupdatewire.Plan) {
+				p.Server.DataDir = "/srv/app/data"
+				mounted(d, nil, nil, bindAt("/opt/app", "/srv/app"), bindAt(socket, socket))
+			},
+			want: func(c *container.Config, h *container.HostConfig) {
+				c.Env[1] = "TIERPLAN_DATA_DIR=/srv/app/data"
+				h.Binds = nil
+				private := &mount.BindOptions{Propagation: mount.PropagationRPrivate}
+				h.Mounts = []mount.Mount{
+					{Type: mount.TypeBind, Source: "/opt/app/data", Target: "/srv/app/data", BindOptions: private},
+					{Type: mount.TypeBind, Source: socket, Target: socket, BindOptions: private},
+				}
+				h.Tmpfs = map[string]string{"/data": ""}
+			},
+		},
 		"a socket in the data directory, on the data's own mount": {
 			change: func(d *container.InspectResponse, p *selfupdatewire.Plan) {
 				p.Server.SocketPath = "/data/engine.sock"
@@ -587,6 +631,25 @@ func TestStartRemovesHelpersOfOtherUpdates(t *testing.T) {
 		})
 		if id, err := Start(testsupport.Context(t), s.client, s.plan, s.self); err != nil || id == "" {
 			t.Errorf("id %q, error %v", id, err)
+		}
+	})
+	// Of a bind further up the helper has the data's folder alone, which is what one that was left has too. A helper of the
+	// folder further up is another TierPlan's.
+	t.Run("of the data's folder of a bind further up", func(t *testing.T) {
+		at := func(n, name string, m container.MountPoint) dockertest.FakeContainer {
+			c := other(n, name, helperLabels(), "unused")
+			c.Inspect.Document.Mounts = []container.MountPoint{m}
+			return c
+		}
+		s := newLaunchScene(t, nil,
+			at("1", updatehelper.NamePrefix+earlier, bindAt("/opt/app/data", "/srv/app/data")),
+			at("2", updatehelper.NamePrefix+"another-tierplan", bindAt("/opt/app", "/srv/app")))
+		s.plan.Server.DataDir = "/srv/app/data"
+		mounted(&s.self, nil, nil, bindAt("/opt/app", "/srv/app"), bindAt(s.plan.Server.SocketPath, s.plan.Server.SocketPath))
+		id, err := Start(testsupport.Context(t), s.client, s.plan, s.self)
+		want := []string{left, "POST /containers/create?name=" + helperName, "POST /containers/" + id + "/start"}
+		if err != nil || !slices.Equal(s.fake.Writes(), want) {
+			t.Errorf("%v, the writes are %q, want %q", err, s.fake.Writes(), want)
 		}
 	})
 }

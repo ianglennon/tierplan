@@ -154,9 +154,14 @@ func TestShape(t *testing.T) {
 			want := tc.want
 			want.SocketPath = fake.SocketPath()
 			plain := got
-			plain.doc, plain.raw, plain.serviceID, plain.configFiles = nil, nil, "", ""
-			// TestCapability is about the verdict and TestNoCommand about the steps.
+			plain.doc, plain.raw, plain.serviceID, plain.taskID, plain.configFiles = nil, nil, "", "", ""
+			// TestCapability is about the verdict, TestNoCommand about the steps and the tests of FileImage about what
+			// the file named, which only these two shapes have.
 			plain.Capability, plain.NoCommand, plain.data = Capability{}, "", dataMount{}
+			if (plain.FileImage != nil) != (tc.want.Shape == Compose || tc.want.Shape == SwarmStack) {
+				t.Errorf("file = %+v of a %s", plain.FileImage, tc.want.Shape)
+			}
+			plain.FileImage = nil
 			if !reflect.DeepEqual(plain, want) {
 				t.Errorf("Install = %#v (node %#v), want %#v (node %#v)", plain, plain.Node, want, want.Node)
 			}

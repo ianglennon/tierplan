@@ -6,21 +6,17 @@ import type { RefObject } from "react";
 
 import { type SelfUpdateInfo, selfUpdateQuery } from "@/api/selfupdate";
 import { Button } from "@/components/ui/button";
-import { rich } from "@/features/https/sentence";
-import { linkClass } from "@/features/settings/about-shared";
 import { buttonWord, showsUpdateButton } from "@/features/settings/readiness-status";
 import { useLeaving } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 
 // The button that updates TierPlan, in the action row of TierPlan updates, and the line that stands
-// under the row when there is none (SELF-03, SELF-09; D-01, D-04, D-09). It is never drawn disabled:
+// under the row while an update runs (SELF-03, SELF-09; D-01, D-04, D-09). It is never drawn disabled:
 // a disabled button cannot say why. Failed readiness checks do not take it away, since the dialog
 // shows them and offers no Update now.
 
 const KEY = "settings.about.update.button";
-// The heading of "How TierPlan was installed" and the section's id.
-const INSTALL = "install";
 
 export interface ButtonOffer {
   version: string;
@@ -30,8 +26,7 @@ export interface ButtonOffer {
 export type UpdateButtonView =
   | { kind: "none" }
   | { kind: "button"; version: string }
-  | { kind: "inProgress"; version: string }
-  | { kind: "unsupportedShape" };
+  | { kind: "inProgress"; version: string };
 
 // What is drawn, from the state of updates, the release on offer and whether this person may update
 // TierPlan. state is undefined while it is not read and after a read that failed. The first
@@ -50,7 +45,6 @@ export function updateButtonView({
   if (showsUpdateButton(buttonWord(state.button, mayUpdate), offer.skipped)) {
     return { kind: "button", version: offer.version };
   }
-  if (state.button === "unsupported_shape") return { kind: "unsupportedShape" };
   return { kind: "none" };
 }
 
@@ -90,27 +84,10 @@ export function UpdateButton({
 // The one muted line under the action row.
 export function UpdateLine({ view }: { view: UpdateButtonView }) {
   const t = useT();
-  if (view.kind === "inProgress") {
-    return (
-      <p className="text-muted-foreground wrap-anywhere">
-        {t(`${KEY}.inProgress`, { version: view.version })}
-      </p>
-    );
-  }
-  if (view.kind !== "unsupportedShape") return null;
+  if (view.kind !== "inProgress") return null;
   return (
     <p className="text-muted-foreground wrap-anywhere">
-      {rich(t, `${KEY}.unsupportedShape`, {
-        link: (
-          <a
-            href={`#${INSTALL}`}
-            className={linkClass}
-            onClick={() => document.getElementById(`${INSTALL}-heading`)?.focus()}
-          >
-            {t(`${KEY}.installLink`)}
-          </a>
-        ),
-      })}
+      {t(`${KEY}.inProgress`, { version: view.version })}
     </p>
   );
 }

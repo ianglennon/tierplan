@@ -4,6 +4,7 @@
 package helper
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -33,6 +34,11 @@ const (
 	updateID = "0199b7c2-2222-7000-8000-000000000002"
 	oldRef   = "registry.example/tierplan:0.5.0"
 	newRef   = "registry.example/tierplan:0.5.1"
+	// fileRef is what a compose file with the floating tag of the running minor names.
+	fileRef = "registry.example/tierplan:0.5"
+	// composeName is the name compose gives the server's container, and composeDB that of another service's.
+	composeName = "proj-tierplan-1"
+	composeDB   = "proj-db-1"
 	// testPoll is the helper's poll, which the scene's clock lets pass at once.
 	testPoll = time.Second
 	// testBeat is the helper's beat.
@@ -41,6 +47,7 @@ const (
 
 var (
 	oldID      = strings.Repeat("ab", 32)
+	dbID       = strings.Repeat("31", 32)
 	helperID   = strings.Repeat("cd", 32)
 	oldImageID = "sha256:" + strings.Repeat("1", 64)
 	newImageID = "sha256:" + strings.Repeat("2", 64)
@@ -55,6 +62,8 @@ type stepClock struct {
 	onPoll func()
 	// beats is told each time the helper arms the wait for its next beat, which is after it wrote one.
 	beats chan struct{}
+	// poll, when set, is the wait that is taken for the helper's poll instead of testPoll.
+	poll time.Duration
 }
 
 func (c *stepClock) After(d time.Duration) <-chan time.Time {
@@ -68,7 +77,7 @@ func (c *stepClock) After(d time.Duration) <-chan time.Time {
 	}
 	// Every other wait is one end of a call or another: nothing waits to be told that it is armed, and a long watch arms
 	// more of them than the clock can announce.
-	if d != testPoll {
+	if d != cmp.Or(c.poll, testPoll) {
 		return c.Quiet().After(d)
 	}
 	if c.onPoll != nil {
@@ -178,6 +187,35 @@ func sceneConfig() dockertest.FakeConfig {
 		},
 		RestartPolicies: map[string]string{oldID: "unless-stopped"},
 	}
+}
+
+// composeLabelsOf are the labels compose puts on the container of a service of the project proj.
+func composeLabelsOf(service string) map[string]string {
+	return map[string]string{
+		"com.docker.compose.project": "proj", "com.docker.compose.service": service,
+		"com.docker.compose.container-number": "1", "com.docker.compose.config-hash": strings.Repeat("7", 64),
+		"com.docker.compose.image": oldImageID, "com.docker.compose.oneoff": "False",
+		"com.docker.compose.depends_on": "db:service_started:false", "com.docker.compose.version": "2.40.3",
+		"com.docker.compose.project.working_dir": "/srv/proj", "com.docker.compose.project.config_files": "/srv/proj/compose.yaml",
+	}
+}
+
+// composed makes the server the container of a compose service, made from a file that names fileRef, with another
+// service of the same project beside it.
+func composed(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+	server := &cfg.Containers[0]
+	doc := server.Inspect.Document
+	for k, v := range composeLabelsOf("tierplan") {
+		doc.Config.Labels[k], server.Labels[k] = v, v
+	}
+	doc.Config.Image, server.Image = fileRef, fileRef
+	server.Names = []string{"/" + composeName}
+	plan.Server.Name = composeName
+	cfg.Images[0].RepoTags = append(cfg.Images[0].RepoTags, fileRef)
+	cfg.Containers = append(cfg.Containers, dockertest.FakeContainer{
+		ID: dbID, Names: []string{"/" + composeDB}, Image: oldRef, ImageID: oldImageID, State: "running",
+		Labels: composeLabelsOf("db"),
+	})
 }
 
 func scenePlan() selfupdatewire.Plan {

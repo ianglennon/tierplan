@@ -37,6 +37,7 @@ const check = (id: string, over: Partial<Check> = {}): Check => ({
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
   ...over,
@@ -49,6 +50,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   confirmation: "",
   checks: PASSED,
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 
 const NOT_PULLED = check("pulled", { state: "failed", reason: "not_pulled", command: PULL });
@@ -519,12 +522,42 @@ describe("Update readiness: the focus", () => {
   });
 });
 
+// Node and service names are chosen by users and can be 255 characters without a space (D-13).
+describe("Update readiness: the swarm check", () => {
+  const LONG = "n".repeat(255);
+  const SERVICE = "s".repeat(255);
+  const swarm = (over: Partial<Check>): ReadinessInfo => ({
+    ...READY,
+    shape: "swarm_stack",
+    checks: [...PASSED, check("swarm", { state: "failed", ...over })],
+  });
+
+  it("wraps a node's name, drawn as text, and sets the command as code", async () => {
+    const node = `<img src=x>${LONG}`;
+    await opened(swarm({ reason: "node_not_active", node }));
+    const [item] = items() as [HTMLLIElement];
+    expect(item.textContent).toContain(`${node} is paused or drained.`);
+    expect(item.querySelector("img")).toBeNull();
+    expect(item.querySelector("div")?.className).toContain("wrap-anywhere");
+    expect(item.querySelector("div")?.className).toContain("min-w-0");
+    expect(Array.from(item.querySelectorAll("code"), (c) => c.textContent)).toEqual([
+      "docker node update --availability active NODE-HOSTNAME",
+    ]);
+  });
+
+  it("lets a long service name break inside the command", async () => {
+    await opened(swarm({ reason: "update_running", service: SERVICE }));
+    const code = items()[0]?.querySelector("code");
+    expect(code?.textContent).toBe(`docker service ps ${SERVICE}`);
+    expect(code?.className).toContain("break-all");
+    expect(code?.className).toContain("min-w-0");
+  });
+});
+
 describe("Update readiness: with the state of an update", () => {
   const BUTTON_OR_HOST =
     "Choose Update to v0.5.0 under TierPlan updates to download it, or run this on the host where TierPlan runs, then choose Check again.";
   const HOST = "Run this on the host where TierPlan runs, then choose Check again.";
-  const NOT_YET =
-    "Every check passed, but TierPlan can't yet update this kind of install in one click.";
 
   it("names the button that downloads the image, to one who is shown it", async () => {
     await opened(withChecks(NOT_PULLED));
@@ -545,15 +578,5 @@ describe("Update readiness: with the state of an update", () => {
     await opened(withChecks(NOT_PULLED));
     expect(screen.getByText(HOST)).toBeTruthy();
     expect(screen.queryByText(BUTTON_OR_HOST)).toBeNull();
-  });
-
-  it("says and announces that this kind of install can't be updated yet", async () => {
-    stateAnswer = state("unsupported_shape");
-    await opened();
-    await screen.findByText(NOT_YET);
-    expect(screen.queryByText(READY_SENTENCE)).toBeNull();
-    await press();
-    await waitFor(() => expect(announced()).toBe(`Readiness checked. ${NOT_YET}`));
-    expect(stateReads()).toBe(2);
   });
 });

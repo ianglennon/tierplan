@@ -55,6 +55,8 @@ var (
 	// ErrIngressOwned means the service is TierPlan's ingress proxy (the component label and the reserved
 	// name), which is changed by switching ingress on or off and never by hand (D-29).
 	ErrIngressOwned = errors.New("swarmops: the service is TierPlan's ingress proxy")
+	// ErrOwnService means the service is the one TierPlan runs in, which is changed only by the self-update (D-55).
+	ErrOwnService = errors.New("swarmops: the service is the one TierPlan runs in")
 	// ErrRefused means the host-escalation policy refuses the spec for this caller. The error is
 	// a *RefusedError.
 	ErrRefused = errors.New("swarmops: the spec needs Admin")
@@ -146,6 +148,9 @@ type Deps struct {
 	// StackOwner says which stack owns a service from its labels. Nil reads the label
 	// docker stack deploy writes.
 	StackOwner func(labels map[string]string) (stack string, owned bool)
+	// OwnService says whether TierPlan runs in the service of that ID, which no edit and no rotation changes (D-55). Nil knows
+	// of no such service.
+	OwnService func(id string) bool
 	// Record takes the audit row of each object an apply makes and each it removes again. Nil
 	// records nothing.
 	Record Recorder
@@ -235,9 +240,12 @@ type common struct {
 // prepared is a spec after the steps Review and Apply share. Its fields are filled as far as the
 // work got, so a caller that fails can still audit what it learned.
 type prepared struct {
-	detail   dockerx.ServiceDetail
-	current  swarm.ServiceSpec
-	merged   swarm.ServiceSpec
+	detail  dockerx.ServiceDetail
+	current swarm.ServiceSpec
+	merged  swarm.ServiceSpec
+	// sent is the spec the caller submitted, before the hidden values were put back; zero for a rotate, which
+	// takes none.
+	sent     swarm.ServiceSpec
 	changed  bool
 	networks []dockerx.NetworkRow
 	resolver swarmspec.NetworkResolver
@@ -260,6 +268,10 @@ func prepare(ctx context.Context, deps Deps, c common) (*prepared, error) {
 	if detail.Ingress {
 		return p, ErrIngressOwned
 	}
+	// Before the stack's answer: this one says where TierPlan is changed.
+	if deps.ownService(detail.ID) {
+		return p, ErrOwnService
+	}
 	owner := deps.StackOwner
 	if owner == nil {
 		owner = func(labels map[string]string) (string, bool) {
@@ -280,6 +292,7 @@ func prepare(ctx context.Context, deps Deps, c common) (*prepared, error) {
 	if err != nil {
 		return p, err
 	}
+	p.sent = sub
 	if p.merged, err = redact.MergeMaskedSpec(p.current, sub, c.caller.Reveal); err != nil {
 		return p, err
 	}
@@ -600,7 +613,8 @@ func platformsOf(spec swarm.ServiceSpec) []swarm.Platform {
 	return nil
 }
 
-// judge runs the host-escalation policy on the spec exactly as it would be forwarded.
+// judge runs the host-escalation policy on the spec exactly as it would be forwarded. For a caller without
+// secrets.reveal, what it says holds no volume driver option the caller did not send (redact.ServiceDecision).
 func (p *prepared) judge(ctx context.Context, deps Deps, c common) (rbac.ServiceDecision, []byte, error) {
 	raw, err := json.Marshal(p.merged)
 	if err != nil {
@@ -610,5 +624,8 @@ func (p *prepared) judge(ctx context.Context, deps Deps, c common) (rbac.Service
 		return rbac.ServiceDecision{}, nil, errors.New("swarmops: no checker")
 	}
 	dec, err := deps.Checker.CheckServiceSpec(ctx, c.caller.Principal, c.envID, raw, p.resolver)
+	if !c.caller.Reveal {
+		dec = redact.ServiceDecision(dec, p.sent)
+	}
 	return dec, raw, err
 }

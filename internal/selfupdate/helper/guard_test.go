@@ -333,7 +333,7 @@ func TestGuardLimitsACall(t *testing.T) {
 
 // reads are the methods of the engine's client that change nothing. Every other method counts as a write, one that is
 // added later included.
-var reads = []string{"Close", "ContainerInspectFull", "ContainerLogs", "Snapshot", "ContainerOwnership", "ImageDetail", "Networks", "Probe"}
+var reads = []string{"Close", "ContainerInspectFull", "ContainersWithLabel", "ContainerLogs", "Snapshot", "ContainerOwnership", "ImageDetail", "Networks", "Probe", "ServiceInspect", "Tasks"}
 
 // outsideTheGuard lists, with file and line, what in src changes a container or the data without going through the
 // guard: a method of the engine's client that writes, backup.PutBack or backup.PrunePreUpdate outside a function that is
@@ -397,12 +397,13 @@ func (r *run) bad(ctx context.Context) {
 		return r.Engine.ContainerRemove(ctx, "x", dockerx.RemoveOptions{})
 	})
 	_ = r.change(ctx, time.Minute, other(r.Engine.ContainerRestartPolicy))
+	_ = r.Engine.ImageTag(ctx, "x", "y")
 }
 func (r *run) removeSelf(ctx context.Context) error { return r.Engine.ContainerRemove(ctx, "x", dockerx.RemoveOptions{}) }
 `
 	want := []string{
 		"bad.go:3: ContainerRemove", "bad.go:5: ContainerRename", "bad.go:6: PutBack", "bad.go:7: PrunePreUpdate",
-		"bad.go:8: ContainerAction", "bad.go:12: ContainerRestartPolicy",
+		"bad.go:8: ContainerAction", "bad.go:12: ContainerRestartPolicy", "bad.go:13: ImageTag",
 	}
 	if got := outsideTheGuard(t, "bad.go", bad); !slices.Equal(got, want) {
 		t.Errorf("of the source that is known to be bad: %q, want %q", got, want)

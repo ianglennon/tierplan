@@ -67,6 +67,7 @@ import {
   serviceStatusParam,
 } from "@/features/services/list-search";
 import { NotASwarm } from "@/features/services/not-a-swarm";
+import { ownNeeds } from "@/features/services/own-service";
 import {
   RemoveServiceDialog,
   RemoveServiceMenuItem,
@@ -85,7 +86,7 @@ import { UpdateConfirmDialog } from "@/features/updates/update-confirm-dialog";
 import { UpdateMenuItems } from "@/features/updates/update-menu-items";
 import { VulnRollupCell } from "@/features/vulns/vuln-cells";
 import { usePermission } from "@/hooks/use-me";
-import { type Needs, useNeeds } from "@/hooks/use-needs";
+import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -144,14 +145,12 @@ function RowActions({
   const t = useT();
   const controlNeeds = useNeeds("services.control", envId);
   const manageNeeds = useNeeds("services.manage", envId);
-  // TierPlan's ingress proxy is TierPlan's own: each write item is shown unavailable with the one
-  // reason, whatever the caller's role (D-29). The server refuses each write anyway.
-  const owned: Needs | undefined = service.ingress
-    ? { allowed: false, reason: t("ingress.owned.reason") }
-    : undefined;
+  // TierPlan's ingress proxy and the service TierPlan runs in are TierPlan's own: each write item is
+  // shown unavailable with the one reason, whatever the caller's role (D-29, D-55).
+  const owned = ownNeeds(t, service);
   const needs = owned ?? controlNeeds;
   const manage = owned ?? manageNeeds;
-  const canScale = service.mode === "replicated" || service.ingress;
+  const canScale = service.mode === "replicated" || owned !== undefined;
   // Set when an item was chosen, so the menu does not hand focus back to its button before
   // the dialog has opened.
   const chose = useRef(false);
@@ -256,10 +255,13 @@ function RowActions({
             }}
             onIgnore={() => setIgnoring(true)}
             onUpdate={service.agent || service.ingress ? undefined : () => setUpdating(true)}
+            blockedReason={service.own ? owned?.reason : undefined}
           />
           <DropdownMenuSeparator />
           <RemoveServiceMenuItem
+            envId={envId}
             stack={service.stack}
+            tierplanStackId={service.tierplanStackId}
             needs={manage}
             onSelect={() => {
               chose.current = true;
@@ -707,6 +709,7 @@ export function ServiceList({ envId, search, onSearchChange }: ServiceListProps)
           >
             <TruncatedText>{s.name}</TruncatedText>
           </Link>
+          {s.own ? <SelfContainerBadge kind="server" /> : null}
           {s.agent ? <SelfContainerBadge kind="agent-service" /> : null}
           {s.ingress ? <SelfContainerBadge kind="ingress" /> : null}
           {s.restartLoop ? <RestartLoopBadge loop={s.restartLoop} /> : null}

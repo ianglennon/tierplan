@@ -138,11 +138,11 @@ func TestStartRouteRefusals(t *testing.T) {
 		{ID: selfupdate.PulledCheck, State: selfupdate.Failed, Reason: selfupdate.CheckNotPulled, Command: "docker pull x"},
 	}
 	const wantChecks = `[
-		{"id":"socket","state":"passed","reason":"","free":0,"needed":0,"dir":"","path":"","node":"","command":"","busy":[]},
-		{"id":"space","state":"failed","reason":"not_enough_space","free":1,"needed":3,"dir":"/data","path":"","node":"","command":"","busy":[]},
-		{"id":"idle","state":"failed","reason":"busy","free":0,"needed":0,"dir":"","path":"","node":"","command":"","busy":[{"kind":"job","count":2}]},
-		{"id":"verified","state":"passed","reason":"","free":0,"needed":0,"dir":"","path":"","node":"","command":"","busy":[]},
-		{"id":"pulled","state":"failed","reason":"not_pulled","free":0,"needed":0,"dir":"","path":"","node":"","command":"docker pull x","busy":[]}
+		{"id":"socket","state":"passed","reason":"","free":0,"needed":0,"dir":"","path":"","node":"","service":"","command":"","busy":[]},
+		{"id":"space","state":"failed","reason":"not_enough_space","free":1,"needed":3,"dir":"/data","path":"","node":"","service":"","command":"","busy":[]},
+		{"id":"idle","state":"failed","reason":"busy","free":0,"needed":0,"dir":"","path":"","node":"","service":"","command":"","busy":[{"kind":"job","count":2}]},
+		{"id":"verified","state":"passed","reason":"","free":0,"needed":0,"dir":"","path":"","node":"","service":"","command":"","busy":[]},
+		{"id":"pulled","state":"failed","reason":"not_pulled","free":0,"needed":0,"dir":"","path":"","node":"","service":"","command":"docker pull x","busy":[]}
 	]`
 
 	refusals := []driver.Code{

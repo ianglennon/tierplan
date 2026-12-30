@@ -207,7 +207,7 @@ describe("the Adopt page: what it says", () => {
       ),
     ).toBeTruthy();
     const note = screen
-      .getByText("Environment values are copied in as they are")
+      .getByText("Environment values and volume driver options are copied in as they are")
       .closest("[data-slot=alert]");
     expect(note?.getAttribute("role")).toBe("status");
     expect(

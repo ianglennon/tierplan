@@ -35,6 +35,24 @@ type outage struct {
 	reason selfupdatewire.Reason
 	// more, when set, alters the scene.
 	more func(*dockertest.FakeConfig, *selfupdatewire.Plan)
+	// coarse says that the run has the timing of the matrices (matrixPoll). The tests of an engine that goes away and of a
+	// late helper time what they do by the helper's own intervals and do not have it.
+	coarse bool
+}
+
+// inMatrix is the outage as the matrices of this file run it.
+func (o outage) inMatrix() outage {
+	o.coarse = true
+	return o
+}
+
+// matrixOutages are the forward update and every way back, as the matrices run them.
+func matrixOutages() []outage {
+	all := allOutages()
+	for i := range all {
+		all[i] = all[i].inMatrix()
+	}
+	return all
 }
 
 var (
@@ -76,10 +94,19 @@ func (o outage) scene(t *testing.T, more func(*dockertest.FakeConfig, *selfupdat
 	}
 	if o.reason != "" {
 		// The new server changes the schema once there is room for it.
-		b := newBroken(t, o.reason, extra)
-		c.scene = b.scene
-		return c
+		c.scene = newBroken(t, o.reason, extra).scene
+	} else {
+		c.forward(t, extra)
 	}
+	if o.coarse {
+		c.clock.poll = matrixPoll
+	}
+	return c
+}
+
+// forward is the scene of an update that nothing fails.
+func (c *crashing) forward(t *testing.T, extra func(*dockertest.FakeConfig, *selfupdatewire.Plan)) {
+	t.Helper()
 	c.scene = newScene(t, func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
 		threeNetworks(cfg, plan)
 		extra(cfg, plan)
@@ -92,7 +119,6 @@ func (o outage) scene(t *testing.T, more func(*dockertest.FakeConfig, *selfupdat
 			c.wrote(true)
 		}
 	}
-	return c
 }
 
 // servers are the IDs of the containers that run, without the helper's.
@@ -137,6 +163,9 @@ func (c *crashing) check(at string) {
 // runTo runs the helper with after told of every place, and returns what the run returned.
 func (c *crashing) runTo(after func(at string) error) error {
 	o := c.options()
+	if c.o.coarse {
+		o.Timing = Timing{Poll: matrixPoll, CheckEvery: matrixCheck, BeatEvery: matrixBeat}
+	}
 	o.After = func(at string) error {
 		c.check(at)
 		if after != nil {
@@ -147,8 +176,20 @@ func (c *crashing) runTo(after func(at string) error) error {
 	return Run(testsupport.Context(c.t), o)
 }
 
+// cuttable is a scene of a matrix, of a server's own container (crashing) or of one that is a task of a service
+// (serviceCrash). The matrix asks it which containers run and whether the data is the old one or the new one, at every
+// place (check), and whether the update ended as it should (ended).
+type cuttable interface {
+	// runTo runs the helper, with check and then after told of every place, and returns what the run returned.
+	runTo(after func(at string) error) error
+	// check is what holds at every place of every run.
+	check(at string)
+	// ended asks that the update is in a state it may end in. err is what the last run returned.
+	ended(err error)
+}
+
 // dieAt cuts a run off at its nth place. died is false when the run ended before it, with err what it returned.
-func (c *crashing) dieAt(n int, meanwhile func()) (died bool, err error) {
+func dieAt(c cuttable, n int, meanwhile func()) (died bool, err error) {
 	seen := 0
 	err = c.runTo(func(string) error {
 		if seen++; seen != n {
@@ -162,10 +203,12 @@ func (c *crashing) dieAt(n int, meanwhile func()) (died bool, err error) {
 	return errors.Is(err, errDies), err
 }
 
-// places are the places of a run of the outage that nothing cuts off.
-func (o outage) places(t *testing.T) []string {
+// fresh is a new scene of the outage.
+func (o outage) fresh(t *testing.T) *crashing { return o.scene(t, nil) }
+
+// placesOf are the places of a run of the scene that nothing cuts off.
+func placesOf(t *testing.T, c cuttable) []string {
 	t.Helper()
-	c := o.scene(t, nil)
 	var places []string
 	err := c.runTo(func(at string) error {
 		places = append(places, at)
@@ -173,7 +216,7 @@ func (o outage) places(t *testing.T) []string {
 	})
 	c.ended(err)
 	if t.Failed() {
-		t.Fatalf("the run that nothing cuts off failed: %v\n%s", err, c.logs)
+		t.Fatalf("the run that nothing cuts off failed: %v", err)
 	}
 	return places
 }
@@ -236,21 +279,24 @@ func (c *crashing) ended(err error) {
 	}
 }
 
-// dieEverywhere cuts the outage off at each of its places, once, with meanwhile run at that moment, and then lets the
-// helper run again.
-func dieEverywhere(t *testing.T, o outage, meanwhile func(*crashing)) {
+// dieEverywhere cuts the run of a fresh scene off at each of its places, once, with meanwhile run at that moment, and
+// then lets the helper run again.
+func dieEverywhere[S cuttable](t *testing.T, fresh func(*testing.T) S, meanwhile func(S)) {
 	t.Helper()
-	places := o.places(t)
+	places := placesOf(t, fresh(t))
 	for i, place := range places {
+		if i%stride != 0 {
+			continue
+		}
 		t.Run(fmt.Sprintf("%03d %s", i+1, place), func(t *testing.T) {
 			t.Parallel()
-			c := o.scene(t, nil)
+			c := fresh(t)
 			var then func()
 			if meanwhile != nil {
 				then = func() { meanwhile(c) }
 			}
-			if died, err := c.dieAt(i+1, then); !died {
-				t.Fatalf("the run did not come to its place: %v\n%s", err, c.logs)
+			if died, err := dieAt(c, i+1, then); !died {
+				t.Fatalf("the run did not come to its place: %v", err)
 			}
 			c.check("the start again")
 			c.ended(c.runTo(nil))
@@ -259,14 +305,14 @@ func dieEverywhere(t *testing.T, o outage, meanwhile func(*crashing)) {
 }
 
 func TestCrashForward(t *testing.T) {
-	dieEverywhere(t, forwardOutage, nil)
+	dieEverywhere(t, forwardOutage.inMatrix().fresh, nil)
 }
 
 func TestCrashBackward(t *testing.T) {
-	for _, o := range backOutages {
+	for _, o := range matrixOutages()[1:] {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
-			dieEverywhere(t, o, nil)
+			dieEverywhere(t, o.fresh, nil)
 		})
 	}
 }
@@ -277,24 +323,27 @@ func TestCrashBackward(t *testing.T) {
 // at one of the next two places of the run that follows, its neighbours, or at a far one.
 func TestCrashTwice(t *testing.T) {
 	second := []int{1, 2, 12}
-	for _, o := range []outage{forwardOutage, backOutages[3]} {
+	for _, o := range []outage{forwardOutage.inMatrix(), backOutages[3].inMatrix()} {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
-			places := o.places(t)
+			places := placesOf(t, o.fresh(t))
 			seen := map[string]bool{}
 			for i, place := range places {
 				if seen[place] {
 					continue
 				}
 				seen[place] = true
+				if (len(seen)-1)%stride != 0 {
+					continue
+				}
 				for _, j := range second {
 					t.Run(fmt.Sprintf("%03d %s then %d", i+1, place, j), func(t *testing.T) {
 						t.Parallel()
 						c := o.scene(t, nil)
-						if died, err := c.dieAt(i+1, nil); !died {
+						if died, err := dieAt(c, i+1, nil); !died {
 							t.Fatalf("the run did not come to its place: %v", err)
 						}
-						died, err := c.dieAt(j, nil)
+						died, err := dieAt(c, j, nil)
 						if died {
 							err = c.runTo(nil)
 						}
@@ -310,11 +359,11 @@ func TestCrashTwice(t *testing.T) {
 // container is brought back even when it was stopped.
 func TestCrashWithEngineRestart(t *testing.T) {
 	for _, policy := range []string{"unless-stopped", "always"} {
-		for _, o := range allOutages() {
+		for _, o := range matrixOutages() {
 			o.more = withPolicy(policy)
 			t.Run(policy+", "+o.name, func(t *testing.T) {
 				t.Parallel()
-				dieEverywhere(t, o, func(c *crashing) {
+				dieEverywhere(t, o.fresh, func(c *crashing) {
 					c.fake.RestartEngine()
 					c.check("the engine's restart")
 				})
@@ -325,7 +374,7 @@ func TestCrashWithEngineRestart(t *testing.T) {
 
 // An engine that did a change and whose answer is lost with the helper: the journal cannot say so.
 func TestCrashInvariants(t *testing.T) {
-	for _, o := range allOutages() {
+	for _, o := range matrixOutages() {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
 			clean := o.scene(t, nil)
@@ -369,7 +418,7 @@ func TestCrashInvariants(t *testing.T) {
 }
 
 // serversResult is how a server ends an update whose helper it has given up.
-func (c *crashing) serversResult() {
+func (c *scene) serversResult() {
 	if _, err := c.folder.WriteFirstResult(selfupdatewire.Result{
 		UpdateID: updateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 		Step: selfupdatewire.StepObserving, Reason: selfupdatewire.ReasonStateChanged, From: c.plan.From, To: c.plan.To,
@@ -380,7 +429,7 @@ func (c *crashing) serversResult() {
 
 // folderFiles are the files of the folder that a helper which has seen a server's result leaves alone: all but the
 // journal, where its signs go, the room it held and its own lock.
-func (c *crashing) folderFiles() []string {
+func (c *scene) folderFiles() []string {
 	return slices.DeleteFunc(c.files(), func(f string) bool {
 		name, _, _ := strings.Cut(f, " ")
 		return name == selfupdatewire.JournalFile || name == "reserve" || name == ".tierplan.lock"
@@ -394,11 +443,11 @@ type frozen struct {
 	data   [3]string
 }
 
-func (c *crashing) freeze() frozen { return frozen{len(c.writes()), c.folderFiles(), c.dataFiles()} }
+func (c *scene) freeze() frozen { return frozen{len(c.writes()), c.folderFiles(), c.dataFiles()} }
 
 // unchanged asks that since then the engine was asked for nothing but the helper's own removal and, first, the start
 // that takes back a stop which was already on its way, and that no file of the folder or of the data was touched.
-func (c *crashing) unchanged(at frozen, stopped string) {
+func (c *scene) unchanged(at frozen, stopped string) {
 	c.t.Helper()
 	got := c.since(at.writes)
 	want := []string{"DELETE /containers/" + helperID}
@@ -421,10 +470,10 @@ func (c *crashing) unchanged(at frozen, stopped string) {
 // back of the data there is no such place to take, since a move that is out is not given up half-way: no server runs
 // then, so none can have ended the update.
 func TestCrashEndedByTheServer(t *testing.T) {
-	for _, o := range allOutages() {
+	for _, o := range matrixOutages() {
 		t.Run(o.name, func(t *testing.T) {
 			t.Parallel()
-			places := o.places(t)
+			places := placesOf(t, o.fresh(t))
 			moving, seen := false, map[string]bool{}
 			for i, place := range places {
 				inMove := moving
@@ -434,7 +483,7 @@ func TestCrashEndedByTheServer(t *testing.T) {
 				case "after db_restored":
 					moving, inMove = false, false
 				}
-				if inMove {
+				if inMove || i%stride != 0 {
 					continue
 				}
 				ways := []bool{false}

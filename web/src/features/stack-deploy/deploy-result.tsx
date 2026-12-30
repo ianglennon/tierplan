@@ -27,6 +27,7 @@ import {
   failureOf as failureWords,
   isStandalone,
 } from "@/features/stack-deploy/deploy-step-list";
+import { type OwnStackFacts, ownStackNeeds, ownStackWords } from "@/features/stacks/own-stack";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { formatRelative } from "@/lib/format";
@@ -145,8 +146,15 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 // rollbackRefusal words a roll back the server refused. The server decides every refusal; this only
 // says what it means in the page's words.
-function rollbackRefusal(t: Translate, err: DeployRequestError, envName: string): string {
+function rollbackRefusal(
+  t: Translate,
+  err: DeployRequestError,
+  envName: string,
+  stack: OwnStackFacts | undefined,
+): string {
   switch (err.type) {
+    case "own_stack":
+      return t("ownSelf.stack.refused", ownStackWords(stack));
     case "operation_locked":
       return t("stackConverge.lock.refused", { env: envName });
     case "no_previous_version":
@@ -185,7 +193,8 @@ function rollbackRefusal(t: Translate, err: DeployRequestError, envName: string)
 // click starts the roll back as a new job and the console is replaced by that job's. There is no
 // dialog: the button already says which version it restores. With no earlier version, or for a person
 // who may not deploy, it is off and says why. After a roll back that failed it reads Retry roll back.
-// Nothing here rolls back by itself, and a mutation is never retried.
+// Nothing here rolls back by itself, and a mutation is never retried. On the stack TierPlan runs in it is off for
+// everyone, with why (D-55).
 export function RollbackAction({
   envId,
   stackId,
@@ -223,12 +232,16 @@ export function RollbackAction({
   const back = stack.data?.rollback;
   // A chosen revision is known; the server says if retention deleted it since.
   const available = revision !== undefined || Boolean(back?.available);
-  // The permission is the first reason; a person who may not deploy is not told about versions.
-  const reason = !needs.allowed
-    ? needs.reason
-    : available
-      ? undefined
-      : t("stackDeploy.rollback.noPrevious");
+  // The own stack is the first reason and the permission the next; a person who may not deploy is not told about
+  // versions.
+  const own = ownStackNeeds(t, stack.data);
+  const reason = own
+    ? own.reason
+    : !needs.allowed
+      ? needs.reason
+      : available
+        ? undefined
+        : t("stackDeploy.rollback.noPrevious");
   const label = t(
     restore
       ? "stackRestore.console.retry"
@@ -254,7 +267,7 @@ export function RollbackAction({
           replace: true,
         }),
       onError: (err: DeployRequestError) => {
-        const message = rollbackRefusal(t, err, envName);
+        const message = rollbackRefusal(t, err, envName, stack.data);
         if (err.type === "no_previous_version") toastInfo(message);
         else toastError(message);
       },

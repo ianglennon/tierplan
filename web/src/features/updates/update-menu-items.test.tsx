@@ -620,6 +620,45 @@ describe("UpdateMenuItems: a container", () => {
   });
 });
 
+describe("UpdateMenuItems: the service TierPlan runs in (D-55)", () => {
+  const sentence =
+    "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About.";
+  const own = () => info({ refusal: "own_service" });
+
+  it("shows Update… off with the reason to an Admin", async () => {
+    await mount(own());
+    await disabledItem(sentence);
+  });
+
+  it("gives that reason before the role is asked, not the role it takes", async () => {
+    me = makeMe({ envs: { [ENV]: "viewer" } });
+    await mount(own());
+    await disabledItem(sentence);
+    const update = screen.getByRole("menuitem", { name: "Update…" });
+    const described = document.getElementById(update.getAttribute("aria-describedby") ?? "");
+    expect(described?.textContent).toBe(sentence);
+  });
+
+  it("gives it for a container of the project TierPlan runs in", async () => {
+    await mount(own(), "solo-web-1", { kind: "container", project: "solo", service: "" });
+    await disabledItem(sentence);
+    expect(screen.queryByRole("menuitem", { name: "Adopt to update…" })).toBeNull();
+  });
+
+  it("keeps Skip this version, Ignore updates and Check now", async () => {
+    await mount(own());
+    expect(
+      screen.getByRole("menuitem", { name: "Check now" }).getAttribute("aria-disabled"),
+    ).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Ignore updates…" }));
+    expect(onIgnore).toHaveBeenCalledTimes(1);
+    cleanup();
+    await mount(own());
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Skip this version" }));
+    await waitFor(() => expect(writes().map((w) => w.method)).toEqual(["POST"]));
+  });
+});
+
 describe("UpdateMenuItems: the fleet is read again", () => {
   // The Updates tab and the Overview tiles sit on the same page as the row menu. Nothing observes
   // the fleet key here, so a read that is marked invalid is a read the page would make again.

@@ -73,7 +73,7 @@ func prepareCreate(ctx context.Context, in CreateInput, staged []StagedObject) (
 	if err != nil {
 		return p, c, err
 	}
-	p.detail.Name = sub.Name
+	p.detail.Name, p.sent = sub.Name, sub
 	// Nothing is current, so a hidden placeholder stands for nothing, whoever sends it.
 	if p.merged, err = redact.MergeMaskedSpec(swarm.ServiceSpec{}, sub, false); err != nil {
 		return p, c, err

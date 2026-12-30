@@ -220,9 +220,10 @@ func RegisterEnvWarnings(r *httpx.Router, d EnvWarningsDeps) {
 			"only for callers who hold environments.manage) and a swarm service whose tasks keep failing (restart_loop, one item per service that is not muted, " +
 			"only for callers who hold services.read on that environment; with service, serviceId, count, windowMinutes, latestError and since) and a standalone container that keeps dying (restart_loop_container, one item per container that is not muted, " +
 			"only for callers who hold containers.read on that environment; with container, containerId, nodeId, count, windowMinutes, lastExitCode and since) and a git stack whose sync check is in error (git_sync_error, one item per stack, " +
-			"only for callers who hold git.manage on that environment; with stackId, stackName, reasonCode, reasonDetail and since; it goes when the stack is in sync again) and the automatic deploys of git stacks: a commit that was held back (git_autodeploy_skipped, with commit and reasonDetail; it goes when a deploy ends the wait), a deploy that put changes made outside the stack back " +
+			"only for callers who hold git.manage on that environment; with stackId, stackName, reasonCode, reasonDetail and since; it goes when the stack is in sync again) and the automatic deploys of git stacks: a commit that was held back (git_autodeploy_skipped, with commit and reasonDetail; it goes when a deploy ends the wait, and is not there while automatic deploys are off or paused), a deploy that put changes made outside the stack back " +
 			"(git_autodeploy_reverted, with count, example and revision; it goes with the next deploy of the stack) and an automation that is paused (git_autodeploy_paused, with reasonCode owner or rollback, revision and owner; it goes when it is resumed or turned off). " +
 			"These three go to the user the automation runs for and to callers who hold git.manage on the environment, and to no one else. " +
+			"A commit held back for the swarm stack or Compose project TierPlan itself runs in raises neither git_autodeploy_skipped nor git_sync_error: TierPlan never deploys that stack, and its page says so. " +
 			"An image update that failed is told too: one that was put back (update_rolled_back, with service or container, digest, reason and since) and one whose rollback failed as well, so the workload may be partly updated " +
 			"(update_rollback_failed, an error). They go while the tag still points at the digest that failed, which a newer digest or a good update ends, and are told only to callers who hold services.read (a service) or containers.read (a container) on the environment. " +
 			"More than five put-back updates of one environment are told as one item with count. " +
@@ -488,6 +489,20 @@ func restartLoopWarnings(d EnvWarningsDeps, perEnv map[string][]rbac.Perm, visib
 	return out
 }
 
+// heldForEver says whether the sync state is a commit held back for the stack TierPlan runs in. No deploy of that stack is run
+// from TierPlan (D-55), so no fix or review ends the wait: the stack's page says so, and the bell raises nothing. An
+// environment that cannot be read leaves the notice as for any other stack.
+func (d EnvWarningsDeps) heldForEver(ctx context.Context, envID, stack string, held bool) bool {
+	if !held || d.Updates == nil {
+		return false
+	}
+	own, err := d.Updates.RunsInStack(ctx, envID, stack)
+	if err != nil {
+		d.Log.Debug("could not ask whether a stack is the one TierPlan runs in", "environment", envID, "error", err)
+	}
+	return own
+}
+
 // gitSyncWarnings are the sync errors of the git stacks of the environments the caller manages git on: nothing is read
 // from a repository for the bell, only the states the checks stored. An environment whose stacks cannot be read fails the
 // whole answer, as the other reads of the bell do.
@@ -525,6 +540,9 @@ func gitSyncWarnings(ctx context.Context, d EnvWarningsDeps, perEnv map[string][
 		for i := range failing {
 			failing[i].StackName = names[failing[i].StackID]
 		}
+		failing = slices.DeleteFunc(failing, func(f envs.GitSyncError) bool {
+			return d.heldForEver(ctx, e.ID, f.StackName, f.ReasonCode == string(gitsync.ReasonAutoDeployBlocked))
+		})
 		out = append(out, envs.GitSyncWarnings(e, failing)...)
 	}
 	return out, nil
@@ -568,7 +586,8 @@ func gitAutoDeployWarnings(ctx context.Context, d EnvWarningsDeps, p *rbac.Princ
 		var notices []envs.GitAutoDeployNotice
 		for _, sg := range sgs {
 			st := states[sg.StackID]
-			wantSkipped := st.EventKind == stackops.GitEventSkipped
+			// A held commit waits for the automatic deploys: with them off or paused, nothing does.
+			wantSkipped := st.EventKind == stackops.GitEventSkipped && sg.AutoDeploy && sg.AutoDeployPausedReason == ""
 			wantReverted := st.EventKind == stackops.GitEventReverted
 			wantPaused := sg.AutoDeployPausedReason != ""
 			if !wantSkipped && !wantReverted && !wantPaused {
@@ -592,7 +611,7 @@ func gitAutoDeployWarnings(ctx context.Context, d EnvWarningsDeps, p *rbac.Princ
 				}
 			}
 			base := envs.GitAutoDeployNotice{StackID: sg.StackID, StackName: names[sg.StackID]}
-			if wantSkipped {
+			if wantSkipped && !d.heldForEver(ctx, e.ID, names[sg.StackID], true) {
 				n := base
 				n.Kind, n.Since, n.Detail, n.Commit = envs.WarnGitAutoDeploySkipped, eventAt(st), st.EventDetail, shortCommit(st.PendingCommit)
 				notices = append(notices, n)

@@ -48,8 +48,9 @@ type AcceptLiveResult struct {
 // AcceptLive turns what runs into the stack's next draft (D-23). The draft becomes the deployed revision's files and
 // variables with a compose.yaml rebuilt from the engine by the adoption rebuilder (D-12), made on top of that
 // revision (D-54): the stack's own secrets and configs stay the files they were, an image keeps the text it was
-// written with while it is the image that runs, and a value that is a secret variable's is written as ${NAME}, so
-// no secret's value is copied into the file. The person reviews the draft and deploys it, which records a revision.
+// written with while it is the image that runs, and a value that is or holds a secret variable's is written
+// with ${NAME} (rebuild.Base), so the secret variables' values are not copied into the file. Where that cannot be done
+// for certain the accept is refused. The person reviews the draft and deploys it, which records a revision.
 //
 // Nothing is written to any engine: the rebuild only reads. A rebuild that fails, or whose file does not pass the
 // check every stack passes against the revision's own variables and files, leaves the draft as it was. A draft that
@@ -77,8 +78,15 @@ func (d Deps) AcceptLive(ctx context.Context, repo Repo, in AcceptLiveInput) (Ac
 	if !ok {
 		return AcceptLiveResult{}, ErrNoDeployedRevision
 	}
+	if files := deployed.Copy.ComposeFiles; len(files) > 1 || len(files) == 1 && files[0] != stacks.ComposeFile {
+		// The rebuilt file is all of them merged, and the draft would merge them into it once more.
+		return AcceptLiveResult{}, &RebuildError{Reason: "the stack is made of several compose files, and what runs can't be written back into them. Change the files in the editor instead"}
+	}
 	base, err := baseOf(ctx, in.Stack, deployed.Copy)
 	if err != nil {
+		return AcceptLiveResult{}, err
+	}
+	if base.Others, err = otherSecrets(ctx, repo, in.Stack.ID, deployed); err != nil {
 		return AcceptLiveResult{}, err
 	}
 	res, err := d.RebuildLive(ctx, in.EnvID, in.Stack, RebuildOptions{Reveal: true, Base: base, Beside: deployed.Copy})
@@ -121,7 +129,7 @@ func baseOf(ctx context.Context, st Stack, copy stacks.WorkingCopy) (*rebuild.Ba
 	}
 	base := &rebuild.Base{
 		Project: loaded.Project, SecretValues: map[string]string{},
-		ImageText: imageTextOf(copy),
+		ImageText: imageTextOf(copy), FileEnv: secretFileEnv(copy),
 	}
 	// Two secret variables with one value are written as the one whose name sorts first, so the same input gives
 	// the same file.
@@ -134,6 +142,9 @@ func baseOf(ctx context.Context, st Stack, copy stacks.WorkingCopy) (*rebuild.Ba
 		if _, taken := base.SecretValues[v.Value]; !taken {
 			base.SecretValues[v.Value] = v.Name
 		}
+	}
+	if base.Marked, base.Marks, err = markSecrets(ctx, st, copy); err != nil {
+		return nil, err
 	}
 	return base, nil
 }

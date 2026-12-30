@@ -71,6 +71,19 @@ type MigrateOptions struct {
 	FreeBytes func(path string) (uint64, error)
 	// Now supplies the snapshot timestamp.
 	Now func() time.Time
+	// SourceURL is the address of TierPlan's source (buildinfo.Info.SourceURL), where the refusal of a newer database
+	// points to the guide. Empty means no link.
+	SourceURL string
+}
+
+// fileHint is how an older TierPlan most often comes to meet a newer database: a compose or stack file that was not
+// corrected after an update started the older version again (D-34). The heading it links to is in the upgrade guide.
+func fileHint(sourceURL string) string {
+	const hint = "If you start TierPlan from a compose or stack file, that file probably names an older version"
+	if sourceURL == "" {
+		return hint
+	}
+	return hint + ". See " + sourceURL + "/blob/main/docs/upgrade.md#when-your-file-names-an-older-version"
 }
 
 // MigrateResult describes what Migrate did.
@@ -167,7 +180,8 @@ func Migrate(ctx context.Context, s *Store, o MigrateOptions) (MigrateResult, er
 			newest = "none found in " + filepath.Join(o.DataDir, backupsDir)
 		}
 		return res, fmt.Errorf("%w: the database is at schema version %d but this binary only knows schema version %d; "+
-			"run a newer TierPlan, or restore the newest backup: %s", ErrDowngrade, current, target, newest)
+			"run a newer TierPlan, or restore the newest backup: %s. %s",
+			ErrDowngrade, current, target, newest, fileHint(o.SourceURL))
 	}
 
 	pending, err := p.HasPending(ctx)

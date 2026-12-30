@@ -42,6 +42,9 @@ const result = (over: object = {}) => ({
   finishedAt: FINISHED,
   exitCode: null,
   hasLog: false,
+  service: false,
+  snapshot: "",
+  settingsNotRestored: false,
   ...over,
 });
 const RUNNING = {
@@ -74,6 +77,8 @@ let me: typeof ADMIN;
 let calls: string[];
 let stateAnswer: () => Response | Promise<Response>;
 let warnings: unknown[];
+// The answer about the install: none unless a test says how TierPlan was installed.
+let installAnswer: () => Response | Promise<Response>;
 
 const answer =
   (body: unknown, status = 200) =>
@@ -112,6 +117,7 @@ async function serve(input: Request | string): Promise<Response> {
   calls.push(`${typeof input === "string" ? "GET" : input.method} ${path}`);
   if (path === "/api/me") return Response.json(me);
   if (path === "/api/settings/self-update") return stateAnswer();
+  if (path === "/api/settings/install") return installAnswer();
   if (path === "/api/version") {
     return Response.json({
       version: "v0.5.1",
@@ -136,6 +142,7 @@ beforeEach(() => {
   calls = [];
   warnings = [];
   stateAnswer = has(null);
+  installAnswer = answer({}, 404);
   setCsrfToken("csrf");
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   vi.stubGlobal("fetch", vi.fn(serve));
@@ -385,6 +392,129 @@ describe("LastUpdate", () => {
       "wrap-anywhere",
     );
     expect(section().getByText(OTHER)).toBeTruthy();
+  });
+
+  const SWARM_START = "Swarm couldn't start a task with the new version.";
+  const START = "Docker couldn't start the new container.";
+
+  it.each([
+    { of: "a swarm service", service: true, sentence: SWARM_START },
+    { of: "a plain container", service: false, sentence: START },
+    { of: "an update whose files do not say", service: undefined, sentence: START },
+  ])("words the reason of $of", async ({ service, sentence }) => {
+    await shows(has(result({ outcome: "rolled_back", reason: "start_failed", service })));
+    expect(section().getByText(sentence)).toBeTruthy();
+  });
+
+  const SNAPSHOT_NAME = "pre-update-v0.5.0-20261227T080000Z.db";
+  const snapshotLine = (name: string) =>
+    `The copy of the database from before the update is backups/${name}, in TierPlan's data directory. Read the upgrade guide before you use it.`;
+  const failed = (over: object = {}) =>
+    result({ outcome: "failed", reason: "restore_failed", snapshot: SNAPSHOT_NAME, ...over });
+  const KEPT =
+    "TierPlan couldn't put your service's update settings back. The service may still have the ones the update used: stop-first, parallelism 1, pause on failure.";
+  const ROLLBACK =
+    "Don't run docker service rollback on it: it can start the other version. Set your settings again on a manager, with docker service update";
+  const OF_STACK = `${ROLLBACK} or your next stack deploy (check its image line first).`;
+  const OF_SERVICE = `${ROLLBACK}.`;
+  const installed = (shape: string) => answer({ shape });
+  const installReads = () => calls.filter((c) => c === "GET /api/settings/install").length;
+
+  it.each([false, true])(
+    "names the snapshot of a failed update that left the data unsure, of a service: %s",
+    async (service) => {
+      await shows(has(failed({ service })));
+      expect(blocks().slice(3)).toEqual([UNSURE, snapshotLine(SNAPSHOT_NAME), GUIDE_TEXT]);
+      const name = section().getByText(`backups/${SNAPSHOT_NAME}`);
+      expect(name.tagName).toBe("CODE");
+      expect(name.className).toContain("font-mono");
+      expect(name.className).toContain("text-xs");
+    },
+  );
+
+  it("breaks a long snapshot name anywhere", async () => {
+    const long = `${"s".repeat(97)}.db`;
+    await shows(has(failed({ snapshot: long })));
+    expect(section().getByText(`backups/${long}`).className).toContain("break-all");
+  });
+
+  it.each([
+    ["an update that was rolled back", { outcome: "rolled_back" }],
+    ["an update that changed nothing", { nothingChanged: true }],
+    ["a failure that put the data back", { dataRestored: true }],
+    ["a good update", { outcome: "updated" }],
+    ["a failure without a name", { snapshot: "" }],
+    ["an answer without the field", { snapshot: undefined }],
+  ])("has no snapshot line for %s", async (_name, over) => {
+    await shows(has(failed(over)));
+    expect(region().textContent).not.toContain("The copy of the database");
+  });
+
+  it.each([
+    { shape: "swarm_stack", second: OF_STACK },
+    { shape: "swarm_service", second: OF_SERVICE },
+    { shape: "docker_run", second: OF_SERVICE },
+  ])("says that the settings were not put back, on $shape", async ({ shape, second }) => {
+    installAnswer = installed(shape);
+    await shows(has(result({ service: true, settingsNotRestored: true })));
+    expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts", KEPT, second]);
+    const box = section().getByText(KEPT).parentElement?.parentElement as HTMLElement;
+    expect(box.className).toContain("border");
+    expect(box.querySelector("svg.lucide-triangle-alert")?.getAttribute("aria-hidden")).toBe(
+      "true",
+    );
+    expect(installReads()).toBe(1);
+  });
+
+  it("speaks of a service while the install is not known", async () => {
+    const held = later();
+    installAnswer = held.answer;
+    stateAnswer = has(result({ service: true, settingsNotRestored: true }));
+    renderSection();
+    expect(await section().findByText(OF_SERVICE)).toBeTruthy();
+    await act(async () => held.give(Response.json({ shape: "swarm_stack" })));
+    expect(await section().findByText(OF_STACK)).toBeTruthy();
+    expect(section().queryByText(OF_SERVICE)).toBeNull();
+  });
+
+  it.each([
+    { outcome: "rolled_back", reason: "exited", dataRestored: true },
+    { outcome: "failed", reason: "old_unhealthy", dataRestored: true },
+    { outcome: "failed", reason: "restore_failed" },
+  ])("keeps the outcome sentence beside the settings box ($outcome, $reason)", async (over) => {
+    installAnswer = installed("swarm_stack");
+    await shows(has(result({ ...over, service: true })));
+    const without = blocks();
+    cleanup();
+    queryClient.clear();
+    await shows(has(result({ ...over, service: true, settingsNotRestored: true })));
+    const withBox = blocks();
+    expect(withBox.filter((block) => block !== KEPT && block !== OF_STACK)).toEqual(without);
+    expect(withBox).toContain(OF_STACK);
+  });
+
+  it("asks for no install where the settings are as they were", async () => {
+    await shows(has(failed({ service: true })));
+    expect(section().queryByText(KEPT)).toBeNull();
+    expect(installReads()).toBe(0);
+  });
+
+  it("stands in order: outcome, facts, reason, data, snapshot, settings, link, log", async () => {
+    installAnswer = installed("swarm_stack");
+    await shows(has(failed({ service: true, settingsNotRestored: true, hasLog: true })));
+    expect(blocks()).toEqual([
+      "The update to v0.5.1 failed.",
+      "facts",
+      "TierPlan couldn't put the database back the way it was.",
+      UNSURE,
+      snapshotLine(SNAPSHOT_NAME),
+      KEPT,
+      OF_STACK,
+      GUIDE_TEXT,
+    ]);
+    const link = section().getByRole("link", { name: GUIDE_TEXT });
+    const log = region().querySelector('[data-slot="update-log"]') as HTMLElement;
+    expect(link.compareDocumentPosition(log) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("reads an update in progress every 5 seconds until it ends, and not after", async () => {

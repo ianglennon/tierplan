@@ -62,10 +62,19 @@ const NO_COMMAND: readonly string[] = [
 // a list of its own.
 const BACK_SHAPES: readonly string[] = ["compose", "swarm_stack", "swarm_service"];
 
-const standalone = cn(linkClass, "inline-flex items-center self-start max-md:min-h-11");
+// A link that stands alone, not in a sentence.
+export const standalone = cn(linkClass, "inline-flex items-center self-start max-md:min-h-11");
 
 // A link to a page of the docs, in a new tab, which its name says.
-function DocsLink({ path, name, className }: { path: string; name: string; className: string }) {
+export function DocsLink({
+  path,
+  name,
+  className,
+}: {
+  path: string;
+  name: string;
+  className: string;
+}) {
   const t = useT();
   return (
     <a
@@ -107,7 +116,7 @@ const numberOf = (steps: readonly Step[], kind: string) =>
 
 // What stands around the command of one step: its caption, what has to be read before it is run,
 // what is said of what happens next, and what its copy button copies.
-interface Words {
+export interface Words {
   caption?: ReactNode;
   before?: ReactNode;
   after?: ReactNode;
@@ -251,7 +260,7 @@ function useWords(info: InstallInfo, manual: Manual, steps: readonly Step[]) {
   };
 }
 
-function Notes({ children }: { children: ReactNode }) {
+export function Notes({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 wrap-anywhere text-muted-foreground">
       {children}
@@ -259,14 +268,25 @@ function Notes({ children }: { children: ReactNode }) {
   );
 }
 
-function StepItem({ step, words }: { step: Step; words: Words }) {
+// One step of a list: its words around its command. children stand under them, for a step that has
+// more than one command.
+export function StepItem({
+  command,
+  words,
+  children,
+}: {
+  command: string;
+  words: Words;
+  children?: ReactNode;
+}) {
   return (
     <li className="min-w-0">
       <div className="flex min-w-0 flex-col gap-2">
         {words.caption ? <p className="font-semibold wrap-anywhere">{words.caption}</p> : null}
         {words.before ? <Notes>{words.before}</Notes> : null}
-        {step.command ? <CopyableCode code={step.command} label={words.label} /> : null}
+        {command ? <CopyableCode code={command} label={words.label} /> : null}
         {words.after ? <Notes>{words.after}</Notes> : null}
+        {children}
       </div>
     </li>
   );
@@ -328,19 +348,8 @@ function useWarnings(info: InstallInfo, manual: Manual, steps: readonly Step[]) 
   });
 }
 
-// The box before steps that can stop the server or lose data. It is no alert, so that it is not
-// announced on load. Only docker run has a run step to finish before its stop step (D-44).
-function Warning({
-  info,
-  manual,
-  steps,
-}: {
-  info: InstallInfo;
-  manual: Manual;
-  steps: readonly Step[];
-}) {
-  const lines = useWarnings(info, manual, steps);
-  if (lines.length === 0) return null;
+// A box of sentences to read before going on. It is no alert, so that it is not announced on load.
+export function WarningBox({ lines }: { lines: readonly string[] }) {
   return (
     <div className="flex gap-2 rounded-md border p-4">
       <TriangleAlert
@@ -354,6 +363,22 @@ function Warning({
       </div>
     </div>
   );
+}
+
+// The box before steps that can stop the server or lose data. Only docker run has a run step to
+// finish before its stop step (D-44).
+function Warning({
+  info,
+  manual,
+  steps,
+}: {
+  info: InstallInfo;
+  manual: Manual;
+  steps: readonly Step[];
+}) {
+  const lines = useWarnings(info, manual, steps);
+  if (lines.length === 0) return null;
+  return <WarningBox lines={lines} />;
 }
 
 // Inline code of a sentence about going back. It is prose with no copy button, so that the commands
@@ -419,7 +444,9 @@ function ManualSteps({ info, manual }: { info: InstallInfo; manual: Manual }) {
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-col gap-1">
-        <h3 className="font-semibold">{t(`${MANUAL}.heading`, { version: manual.version })}</h3>
+        <h3 className="font-semibold wrap-anywhere">
+          {t(`${MANUAL}.heading`, { version: manual.version })}
+        </h3>
         {manual.skipped ? <p className="text-muted-foreground">{t(`${MANUAL}.skipped`)}</p> : null}
       </div>
       <Intro info={info} manual={manual} />
@@ -427,7 +454,11 @@ function ManualSteps({ info, manual }: { info: InstallInfo; manual: Manual }) {
       <ol className="flex min-w-0 list-decimal flex-col gap-4 pl-5">
         {steps.map((step, i) => (
           // The key holds no command, so that the focus on a copy button survives a re-read.
-          <StepItem key={`${step.kind}/${step.network}`} step={step} words={words(step, i + 1)} />
+          <StepItem
+            key={`${step.kind}/${step.network}`}
+            command={step.command}
+            words={words(step, i + 1)}
+          />
         ))}
       </ol>
       <GoingBack info={info} manual={manual} />

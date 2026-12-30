@@ -51,6 +51,8 @@ import (
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
 	"github.com/ianglennon/tierplan/internal/release/releasetest"
+	"github.com/ianglennon/tierplan/internal/selfid"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/shells"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -131,6 +133,8 @@ type authFixture struct {
 	pwLimiter *auth.IPLimiter
 	// updateStarter is what the start of an update of TierPlan itself is made with; nil means none.
 	updateStarter api.UpdateStarter
+	// selfUpdate is what the server reads its own install and its readiness with; nil means none.
+	selfUpdate *selfupdate.Service
 	// updateDownloads is what downloads the image of a release of TierPlan; nil means none.
 	updateDownloads api.UpdateDownloader
 	// updateFiles is the folder that says how an update of TierPlan itself went; nil means none.
@@ -154,6 +158,9 @@ type authFixture struct {
 	// releaseNotice feeds the release_available item of GET /api/warnings (phase 50); nil means no notice. A test
 	// sets it before the request, and it is read through a closure.
 	releaseNotice func(context.Context) (string, error)
+	// fileFacts is what the bell and the install route share of the compose or stack file; nil means none. A test sets
+	// it and calls build again.
+	fileFacts *selfupdate.FileFacts
 	// registryEgress is the policy the credential tests dial through (plan 05-11); a test
 	// that talks to a registry of its own sets one that trusts that registry's certificate.
 	registryEgress registry.EgressPolicy
@@ -185,6 +192,8 @@ type authFixture struct {
 	// updateApplier, when set, changes the applier of image updates the routes are built with (plan 12-15): a test
 	// sets its clock, its convergence timeout or the stacks it reads as managed.
 	updateApplier func(*updates.Applier)
+	// self is what the server knows of its own container (D-55); nil knows nothing, so nothing is refused as its own.
+	self *selfid.Source
 	// stackEnvs, when set, wraps the environment lookup of the stack and update routes, so a test can hold one.
 	stackEnvs func(httpx.EnvResolver) httpx.EnvResolver
 	// fleetRunTimeout is how long a fleet update run may take, zero for the default.
@@ -530,6 +539,13 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			}
 			return f.releaseNotice(ctx)
 		},
+		FileOutdated: func(ctx context.Context) (*selfupdate.FileFact, bool) {
+			if f.fileFacts == nil {
+				return nil, false
+			}
+			return f.fileFacts.Outdated(ctx)
+		},
+		UpdateDriver: f.updateStarter, UpdateFiles: f.updateFiles,
 		// The manager is built later in the fixture, so the feed reads it when asked.
 		IngressCerts: func(ctx context.Context) ([]ingresscert.Alert, error) {
 			if f.ingressCerts == nil {
@@ -549,7 +565,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		Limiter: inviteLimiter, PasswordLimiter: f.pwLimiter, AnonAudit: f.inviteAudit, Now: f.clk.now, Log: log,
 	}
 	api.RegisterAccess(r, accessDeps)
-	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
+	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: accessDeps, SelfUpdate: f.selfUpdate, FileFacts: f.fileFacts, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), Log: log})
 	if f.vulndb != nil {
 		vd := *f.vulndb
 		if vd.Store == nil {
@@ -632,6 +648,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 			Checker: &updates.Checker{Heads: f.updateHeads, Store: store, Runs: runs, Now: f.clk.now, Log: log}, Now: f.clk.now,
 			ImageTexts: &updates.ImageTextCache{Inspect: updates.InspectImageTexts(f.agg), Now: f.clk.now},
 			Ignores:    &updates.IgnoreStore{Q: f.st.Q, W: f.st.Write},
+			Self:       f.self,
 		}
 		if f.updateInspect != nil {
 			updateSvc.ImageTexts.Inspect = f.updateInspect
@@ -713,7 +730,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		api.RegisterServices(r, api.ServicesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Resolver: registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now)),
 			AddressSpaces: addressSpaces, Audit: f.aud, Checker: checker, Store: f.st, AllocationWait: atOnceWait(), Updates: updateSvc,
-			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Inflight: f.inflight, Log: log,
+			Scan: f.scanGate, Locks: f.stackLocks, Jobs: f.jobHub, Starts: starts, Inflight: f.inflight, Self: f.self, Log: log,
 		})
 		// Schedules are read in UTC so that a test's expected time does not depend on the zone of the machine.
 		var applier *updates.Applier
@@ -734,8 +751,8 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		}
 		api.RegisterRestartLoop(r, api.RestartLoopDeps{Store: f.st, Clusters: f.clusters, Aggregator: f.agg, Audit: f.aud, Log: log})
 		rotateResolver := registry.NewResolver(registry.NewStore(f.st, f.v, f.clk.now))
-		api.RegisterSecrets(r, api.SecretsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
-		api.RegisterConfigs(r, api.ConfigsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Log: log})
+		api.RegisterSecrets(r, api.SecretsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Self: f.self, Log: log})
+		api.RegisterConfigs(r, api.ConfigsDeps{Inflight: f.inflight, Aggregator: f.agg, Clusters: f.clusters, Resolver: rotateResolver, Audit: f.aud, Checker: checker, Store: f.st, Self: f.self, Log: log})
 		api.RegisterNodes(r, api.NodesDeps{
 			Aggregator: f.agg, Clusters: f.clusters, Audit: f.aud, Checker: checker, Agents: agentSvc, Live: f.liveAgents,
 			SelfContainerID: f.envSvc.SelfContainerID(), VIP: f.nodeVIP, Inflight: f.inflight, Log: log,
@@ -800,6 +817,12 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 		stackDeps.Scan = f.scanGate
 		stackDeps.Starts = starts
 		stackDeps.ScanReview = f.scanReview
+		// As the server does: the stack routes are handed the identity, and the lists take the container and the namespace
+		// from the same read.
+		if f.self != nil {
+			id := f.self.Identity()
+			stackDeps.Self, stackDeps.SelfContainerID, stackDeps.SelfNamespace = f.self, id.ContainerID, id.StackNamespace
+		}
 		if f.stackBeforeLock != nil {
 			stackDeps.Locks = beforeLock{Locks: f.stackLocks, before: f.stackBeforeLock}
 		}

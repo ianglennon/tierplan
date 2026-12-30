@@ -101,6 +101,7 @@ const install = (more: Record<string, unknown>) => ({
   capability: { verdict: "yes", reasons: [] as ReturnType<typeof reason>[], partial: false },
   manual: null as null | ReturnType<typeof manual>,
   noCommand: "",
+  fileImage: null,
   ...more,
 });
 
@@ -235,6 +236,7 @@ const check = (id: string, state: string, more: Record<string, unknown> = {}) =>
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [] as { kind: string; count: number }[],
   ...more,
@@ -245,6 +247,8 @@ const readiness = (checks: ReturnType<typeof check>[]) => ({
   noTarget: "",
   checks,
   confirmation: "confirm-1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 });
 
 const PULL = `docker pull ${IMAGE}`;

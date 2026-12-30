@@ -32,6 +32,11 @@ interface EditRefusalContext {
   action?: "create" | "update";
 }
 
+// The path the server names for a volume driver option of a mount: the mount's destination and
+// the option.
+const DRIVER_OPTION_PATH =
+  /^TaskTemplate\.ContainerSpec\.Mounts\[(.*)\]\.VolumeOptions\.DriverConfig\.Options\[(.*)\]$/;
+
 // Docker's words arrive after this lead on a rejected spec; the page puts its own lead there.
 const REJECTED_LEAD = "Docker rejected these settings: ";
 
@@ -124,6 +129,9 @@ function refuse(t: Translate, e: ServiceActionError, ctx: EditRefusalContext): E
           ? t("specEditor.refusal.create_failed", { message: e.detail })
           : t("services.refusal.generic"),
       );
+    case "own_service":
+      // Before the stack's: the server answers this for TierPlan's service in a stack too (D-55).
+      return say(t("ownSelf.service.refused"));
     case "stack_owned":
     case "name_immutable":
     case "mode_immutable":
@@ -139,10 +147,13 @@ function refuse(t: Translate, e: ServiceActionError, ctx: EditRefusalContext): E
           : t("specEditor.refusal.spec_invalid_bare"),
       );
     }
-    case "placeholder_unmatched":
-      return say(
-        t("specEditor.refusal.placeholder_unmatched", { path: e.entries[0]?.location ?? "" }),
-      );
+    case "placeholder_unmatched": {
+      const path = e.entries[0]?.location ?? "";
+      const [, target, option] = DRIVER_OPTION_PATH.exec(path) ?? [];
+      if (option === undefined) return say(t("specEditor.refusal.placeholder_unmatched", { path }));
+      const key = ctx.action === "create" ? "driver_option_create" : "driver_option";
+      return say(t(`specEditor.refusal.${key}`, { target, option }));
+    }
     case "objects_missing": {
       const list = (["networks", "secrets", "configs"] as const)
         .map((kind) => ({ kind, names: listed(kind) }))

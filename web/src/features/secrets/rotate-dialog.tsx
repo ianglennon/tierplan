@@ -60,7 +60,10 @@ const TOUCH_HEIGHT = "h-11 md:h-8";
 
 type Templating = "none" | "golang";
 type Step = "form" | "review" | "run";
-type StepState = "waiting" | "working" | "done" | "failed" | "kept";
+type StepState = "waiting" | "working" | "done" | "failed" | "kept" | "skipped";
+
+// The code of the service TierPlan runs in, which a rotate leaves out and which names no stack (D-55).
+const OWN_SERVICE = "own_service";
 
 // The reasons a stopped run has words for; anything else is said generally.
 const STOPPED_TYPES = new Set([
@@ -89,6 +92,7 @@ interface Updated {
   serviceId: string;
   name: string;
   state: string;
+  code?: string;
 }
 
 export interface RotateTarget {
@@ -107,11 +111,12 @@ interface RotateDialogProps {
 
 // RotateDialog is "New version of {name}" (D-26, UI-SPEC "Secrets and configs"): step 1 asks for the
 // new name, the value and whether to remove the old object; step 2 lists every service that uses the
-// object with what would change in each, and the stack-owned ones as skipped; then the server creates
-// the new object, moves the services one at a time and removes the old one once nothing uses it, and
-// the dialog follows it step by step. The value lives in this component's state until it is sent,
-// once, as base64; it is cleared when the dialog closes and when the request is answered, and it is
-// in no toast, storage, address or cache. Nothing closes the dialog while the request is out.
+// object with what would change in each, and the stack-owned ones and TierPlan's own service as
+// skipped; then the server creates the new object, moves the services one at a time and removes the
+// old one once nothing uses it, and the dialog follows it step by step. The value lives in this
+// component's state until it is sent, once, as base64; it is cleared when the dialog closes and when
+// the request is answered, and it is in no toast, storage, address or cache. Nothing closes the
+// dialog while the request is out.
 export function RotateDialog({ kind, envId, object, onClose }: RotateDialogProps) {
   const busy = useRef(false);
   return (
@@ -121,7 +126,8 @@ export function RotateDialog({ kind, envId, object, onClose }: RotateDialogProps
         if (!open && !busy.current) onClose();
       }}
     >
-      <DialogContent className="max-h-[90svh] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-200">
+      {/* A secret's name has no place to break it in: the column takes the dialog's width and no more. */}
+      <DialogContent className="max-h-[90svh] grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-200">
         {object ? (
           <RotateBody
             key={object.id}
@@ -243,6 +249,7 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
           serviceId: s.serviceId,
           name: s.service,
           state: s.state,
+          code: s.code,
         })),
         skipped: result.skipped,
         updated: result.updated,
@@ -276,15 +283,18 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
   const pending = run.isPending;
   const users = preview.data?.users ?? [];
   const standalone = users.filter((u) => !u.skipped);
-  const stacked = users.length - standalone.length;
+  // What is left alone: a stack's services, and the one TierPlan runs in, which has words of its own.
+  const skipped = users.length - standalone.length;
+  const own = users.filter((u) => u.code === OWN_SERVICE);
+  const stacked = skipped - own.length;
   const title = t("secrets.rotate.title", { name: object.name });
   const stepNumber = step === "form" ? 1 : 2;
 
   return (
     <>
       <DialogHeader>
-        <DialogTitle className="break-words">{title}</DialogTitle>
-        <DialogDescription>
+        <DialogTitle className="wrap-anywhere">{title}</DialogTitle>
+        <DialogDescription className="wrap-anywhere">
           {t("secrets.rotate.body", { kind: kindWord, name: object.name })}
         </DialogDescription>
         {step !== "run" ? (
@@ -294,7 +304,7 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
         ) : null}
       </DialogHeader>
 
-      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto">
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto wrap-anywhere">
         {/* Step 1 stays mounted behind the later steps: the value field hands its owner an empty value when
             it goes away, and going back to step 1 keeps what was typed. */}
         <form
@@ -459,13 +469,16 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
                           const rows = [
                             <TableRow key={u.serviceId}>
                               <TableCell className="align-top font-mono break-all whitespace-normal">
-                                {u.service}
+                                {/* The words of the change would leave a short name a few letters a line. */}
+                                <div className="min-w-[15ch] sm:min-w-[24ch]">{u.service}</div>
                               </TableCell>
                               <TableCell className="align-top break-all whitespace-normal">
                                 {u.stack || t("secrets.rotate.table.none")}
                               </TableCell>
                               <TableCell className="align-top whitespace-normal">
-                                {u.skipped ? (
+                                {u.code === OWN_SERVICE ? (
+                                  t("ownSelf.service.rotateSkipped", { kind: kindWord })
+                                ) : u.skipped ? (
                                   t("secrets.rotate.table.skipped", { stack: u.stack })
                                 ) : (
                                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -512,10 +525,12 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
                     </Table>
                   </div>
                 )}
-                {stacked > 0 ? (
+                {skipped > 0 ? (
                   <Alert variant="default" role="status">
                     <AlertDescription>
-                      {t("secrets.rotate.stacks", { count: stacked, name: object.name })}
+                      {own.length > 0
+                        ? t("ownSelf.service.rotateLeft", { count: skipped, name: object.name })
+                        : t("secrets.rotate.stacks", { count: stacked, name: object.name })}
                     </AlertDescription>
                   </Alert>
                 ) : null}
@@ -534,6 +549,7 @@ function RotateBody({ kind, envId, object, busy, onClose }: BodyProps) {
             outcome={outcome}
             pending={pending}
             names={standalone.map((u) => ({ id: u.serviceId, name: u.service }))}
+            own={own.map((u) => u.service)}
             onService={service}
             envId={envId}
           />
@@ -633,6 +649,8 @@ interface RunViewProps {
   pending: boolean;
   // The standalone services the review listed, to put an ID to a name the server answered with.
   names: { id: string; name: string }[];
+  // The service TierPlan runs in, if the review listed it among the users.
+  own: string[];
   onService: (serviceId: string) => void;
 }
 
@@ -649,6 +667,7 @@ function RunView({
   outcome,
   pending,
   names,
+  own,
   onService,
 }: RunViewProps) {
   const idOf = (name: string) => names.find((n) => n.name === name)?.id ?? "";
@@ -658,6 +677,8 @@ function RunView({
     state: StepState;
     serviceId?: string;
     name?: string;
+    // Said under the step, for a service that was left out.
+    note?: string;
   }[] = [];
   let sentence: React.ReactNode = null;
   let reason: string | undefined;
@@ -684,6 +705,15 @@ function RunView({
       });
   };
 
+  // TierPlan's own service has a step of its own, before and after: its owner moves it by hand.
+  const leftOut = (name: string) =>
+    steps.push({
+      key: `own:${name}`,
+      label: t("secrets.rotate.run.update", { name }),
+      state: "skipped",
+      note: t("ownSelf.service.rotateSkipped", { kind: t(`secrets.rotate.kind.${kind}`) }),
+    });
+
   if (outcome === null || pending) {
     create("working");
     for (const n of names) update(n.name, n.id, "waiting");
@@ -691,13 +721,22 @@ function RunView({
   } else if (outcome.status === "done") {
     create("done");
     for (const s of outcome.services) {
-      if (s.state === "skipped") continue;
-      update(s.name, s.serviceId, "done");
+      if (s.code === OWN_SERVICE) leftOut(s.name);
+      else if (s.state !== "skipped") update(s.name, s.serviceId, "done");
     }
     remove(outcome.oldRemoved ? "done" : "kept");
+    const ownLeft = outcome.services.some((s) => s.code === OWN_SERVICE);
+    const stacksLeft = outcome.services.some(
+      (s) => s.state === "skipped" && s.code !== OWN_SERVICE,
+    );
     sentence =
       outcome.updated === 0 ? (
-        <p>{t("secrets.rotate.run.doneNone", { name: object.name, new: outcome.newName })}</p>
+        <p>
+          {t(ownLeft ? "ownSelf.service.rotateDoneNone" : "secrets.rotate.run.doneNone", {
+            name: object.name,
+            new: outcome.newName,
+          })}
+        </p>
       ) : (
         <p>
           {t("secrets.rotate.run.done", {
@@ -708,9 +747,14 @@ function RunView({
         </p>
       );
     if (!outcome.oldRemoved && asked.removeOld && outcome.removeCode !== "") {
+      const stays = !ownLeft
+        ? "secrets.rotate.run.stays"
+        : stacksLeft
+          ? "ownSelf.service.rotateStaysStacks"
+          : "ownSelf.service.rotateStays";
       reason =
         outcome.removeCode === "object_in_use"
-          ? t("secrets.rotate.run.stays", { name: object.name, new: outcome.newName })
+          ? t(stays, { name: object.name, new: outcome.newName })
           : t("secrets.rotate.run.removeFailed", {
               name: object.name,
               where: t(kind === "config" ? "configs.list.title" : "secrets.list.title"),
@@ -739,6 +783,7 @@ function RunView({
       for (const n of updated) update(n, idOf(n), "done");
       if (failed !== undefined) update(failed, idOf(failed), "failed");
       for (const n of pendingNames) update(n, idOf(n), "waiting");
+      for (const n of own) leftOut(n);
       remove("waiting");
       sentence = (
         <p>
@@ -766,6 +811,7 @@ function RunView({
                 {t(`secrets.rotate.run.status.${s.state}`)}
               </span>
             </div>
+            {s.note ? <p className="text-sm break-words">{s.note}</p> : null}
             {s.state === "done" && s.serviceId ? (
               <RolloutProgress
                 envId={envId}
@@ -831,6 +877,7 @@ function createReason(
 // stoppedReason words why a run stopped at a service.
 function stoppedReason(t: Translate, err: ServiceActionError, service: string): string {
   const type = err.type ?? "";
+  if (type === OWN_SERVICE) return t("ownSelf.service.rotateStopped", { service });
   if (type === "host_read_only" || type === "no_manager_connected") {
     return t(`secrets.errors.${type === "host_read_only" ? "hostReadOnly" : "noManager"}`);
   }

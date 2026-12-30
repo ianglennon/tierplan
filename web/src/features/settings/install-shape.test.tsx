@@ -63,15 +63,11 @@ const answer =
     Response.json(body, { status });
 
 let installAnswer: () => Response | Promise<Response>;
-let stateAnswer: () => Response;
-// The state of an update, of which the section reads only whether there is a button.
-const state = (button: string) => answer({ button, inProgress: null, download: null, last: null });
 let calls: { method: string; path: string }[];
 
 beforeEach(() => {
   calls = [];
   installAnswer = answer(DOCKER_RUN);
-  stateAnswer = state("show");
   queryClient.setDefaultOptions({ queries: { retry: false } });
   vi.stubGlobal(
     "fetch",
@@ -79,7 +75,6 @@ beforeEach(() => {
       const path = new URL(req.url).pathname;
       calls.push({ method: req.method, path });
       if (path === "/api/settings/install") return installAnswer();
-      if (path === "/api/settings/self-update") return stateAnswer();
       return Response.json({}, { status: 404 });
     }),
   );
@@ -652,6 +647,12 @@ const CAPABILITY_REASONS = [
     why: "The data directory /data is on an anonymous volume, which is easy to lose.",
     fix: RESTORE,
   },
+  {
+    code: "data_not_local",
+    extra: { dir: "/data" },
+    why: "The data directory /data is on a network volume, such as NFS, or on another volume driver. A one-click update on a swarm needs it to stay on one node.",
+    fix: "Update by hand. For one click, take a backup and restore it into a service whose data is on a plain local volume or a bind mount.",
+  },
 ];
 
 describe("How TierPlan was installed: one-click update", () => {
@@ -676,7 +677,7 @@ describe("How TierPlan was installed: one-click update", () => {
     },
   );
 
-  it("has words for each of the nine codes of the server", () => {
+  it("has words for each of the ten codes of the server", () => {
     expect(new Set(CAPABILITY_REASONS.map((c) => c.code))).toEqual(
       new Set([
         "unmanaged",
@@ -688,6 +689,7 @@ describe("How TierPlan was installed: one-click update", () => {
         "data_not_mounted",
         "data_tmpfs",
         "data_anonymous",
+        "data_not_local",
       ]),
     );
   });
@@ -714,6 +716,18 @@ describe("How TierPlan was installed: one-click update", () => {
     expect(within(section()).queryByRole("alert")).toBeNull();
     expect(list.querySelector("svg")).toBeNull();
     expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  it("says of data on a network volume why, what to do and that it can be done by hand", async () => {
+    const dir = `/${"d".repeat(255)}`;
+    const capability = refused([reason("data_not_local", { dir })]);
+    await drawn({ ...STACK, capability, manual: manualOf("update") }, NO);
+    const item = within(section()).getAllByRole("listitem")[0] as HTMLElement;
+    expect(item.className).toContain("wrap-anywhere");
+    const shown = within(item).getByText(dir);
+    expect(shown.tagName).toBe("CODE");
+    expect(shown.className).toContain("break-all");
+    expect(follows(item, screen.getByText(BY_HAND))).toBe(true);
   });
 
   it("says that there may be more reasons when part of the install could not be read", async () => {
@@ -785,44 +799,19 @@ describe("How TierPlan was installed: one-click update", () => {
   });
 });
 
-// An install that could be updated in one click, of a shape that this version does not update so
-// (D-73).
-describe("How TierPlan was installed: a shape this version can't update in one click", () => {
-  const YES_NOT_YET =
-    "This install can be updated in one click, but not yet by this version of TierPlan.";
-
+// The capability is about the install, and every shape that can be updated in one click is told the
+// same (D-02). Whether there is a button now is told where the button is.
+describe("How TierPlan was installed: the four shapes of one click", () => {
   it.each([
     ["a swarm stack", STACK, STACK_SENTENCE],
+    ["a swarm service", SERVICE, SERVICE_SENTENCE],
     ["a compose project", COMPOSE, COMPOSE_SENTENCE],
-  ])("says so of %s, in place of the plain yes", async (_what, body, sentence) => {
-    stateAnswer = state("unsupported_shape");
+    ["a single container", DOCKER_RUN, RUN_SENTENCE],
+  ])("says the plain yes of %s, without the state of an update", async (_what, body, sentence) => {
     await drawn(body, sentence);
-    const line = await screen.findByText(YES_NOT_YET);
-    expect(line.className).toContain("font-semibold");
-    expect(screen.queryByText(YES)).toBeNull();
+    await act(() => settled(queryClient));
+    expect(screen.getByText(YES).className).toContain("font-semibold");
+    expect(calls.map((c) => c.path)).toEqual(["/api/settings/install"]);
     expect(within(section()).queryByRole("button")).toBeNull();
-  });
-
-  it.each([
-    ["a button shows", state("show")],
-    ["the button is hidden", state("hidden")],
-    ["the state could not be read", answer({}, 500)],
-  ])("says the plain yes when %s", async (_what, given) => {
-    stateAnswer = given;
-    await drawn(DOCKER_RUN, RUN_SENTENCE);
-    await act(() => settled(queryClient));
-    expect(screen.getByText(YES)).toBeTruthy();
-    expect(screen.queryByText(YES_NOT_YET)).toBeNull();
-  });
-
-  it.each([
-    ["no", refused([reason("data_tmpfs", { dir: "/data" })]), NO],
-    ["unknown", UNKNOWN_VERDICT, UNKNOWN],
-  ])("leaves a verdict of %s as it is", async (_what, capability, sentence) => {
-    stateAnswer = state("unsupported_shape");
-    await drawn({ ...STACK, capability }, STACK_SENTENCE);
-    await act(() => settled(queryClient));
-    expect(screen.getByText(sentence)).toBeTruthy();
-    expect(screen.queryByText(YES_NOT_YET)).toBeNull();
   });
 });

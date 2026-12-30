@@ -47,6 +47,8 @@ var apiErrorCodes = []struct {
 	{problemConcurrentUnacknowledged, http.StatusConflict},
 	{problemOperationLocked, http.StatusConflict},
 	{problemJobRunning, http.StatusConflict},
+	{problemOwnService, http.StatusConflict},
+	{problemOwnStack, http.StatusConflict},
 	{problemKeyMismatch, http.StatusUnprocessableEntity},
 	{auth.ReasonRateLimited, http.StatusTooManyRequests},
 	{problemTooManyDeploys, http.StatusTooManyRequests},

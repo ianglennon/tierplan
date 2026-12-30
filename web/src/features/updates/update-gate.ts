@@ -55,11 +55,12 @@ export interface ContainerGateTarget {
 
 // useUpdateGate decides what an Update control for a service or a container does, from the permission
 // the caller holds (services.control, Operator, and containers.control for a container), whether the
-// environment is reporting, and the state the server reports for the image. A container the server
-// refuses (UpdateInfo.refusal) is never updated here: a task container says to update its service,
-// and one of a Compose project TierPlan does not manage is sent to the adopt flow (Env Admin). It only decides what to show; the server enforces every one of these
-// (it refuses a moved digest, a held lock, a pinned image and the rest). Ignore under a lock is not
-// refused by the server; it is the control's to disable.
+// environment is reporting, and the state the server reports for the image. What the server refuses
+// (UpdateInfo.refusal) is never updated here: TierPlan's own service says where TierPlan is updated,
+// a task container says to update its service, and a container of a Compose project TierPlan does not
+// manage is sent to the adopt flow (Env Admin). It only decides what to show; the server enforces
+// every one of these (it refuses a moved digest, a held lock, a pinned image and the rest). Ignore
+// under a lock is not refused by the server; it is the control's to disable.
 export function useUpdateGate(
   envId: string,
   update: UpdateInfo | undefined,
@@ -77,6 +78,12 @@ export function useUpdateGate(
   const status = environments.data?.items?.find((e) => e.id === envId)?.status?.state;
   const state = update?.state;
   if (!state || !OFFERED.has(state)) return { shown: false, unavailable: false };
+
+  // TierPlan's own service, stack or project is not updated from here by anyone (D-55), so this comes
+  // before the question of the role.
+  if (update.refusal === "own_service") {
+    return { shown: true, reason: t("updates.menu.disabled.own_service"), unavailable: false };
+  }
 
   if (container && update.refusal === "compose_unmanaged") {
     if (adoptNeeds.allowed) return { shown: true, adopt: true, unavailable: false };

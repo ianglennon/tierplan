@@ -160,14 +160,14 @@ func (d *Driver) startDownload(ctx context.Context, req DownloadRequest) (string
 	return job.ID, started, nil
 }
 
-// supported is nil for an install that TierPlan updates in one click, and the refusal of any other. What could not be
-// read is told apart from what is not supported; a socket that is refused stays refused, so it is the latter.
+// supported is nil for an install that TierPlan updates in one click, and the refusal of any other: the capability's
+// verdict says which, whatever the shape. What could not be read is told apart from what is not supported; a socket that
+// is refused stays refused, so it is the latter.
 func supported(in selfupdate.Install) error {
 	switch {
-	case in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Yes:
+	case in.Capability.Verdict == selfupdate.Yes:
 		return nil
-	case in.Shape == selfupdate.Unreadable && in.Reason != selfupdate.SocketRefused,
-		in.Shape == selfupdate.DockerRun && in.Capability.Verdict == selfupdate.Unknown:
+	case in.Capability.Verdict == selfupdate.Unknown && in.Reason != selfupdate.SocketRefused:
 		return refuse(CodeInstallUnreadable)
 	default:
 		return refuse(CodeShapeUnsupported)

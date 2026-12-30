@@ -804,3 +804,64 @@ func TestImageIdentityUnknown(t *testing.T) {
 		t.Fatalf("ImageIdentity(unknown) = %v, want the engine's not-found error wrapped", err)
 	}
 }
+
+// A local tag moves to the image given by its ID, and the image that had it keeps its other names (D-25).
+func TestImageTag(t *testing.T) {
+	const floating = "registry.test/tierplan:0.5"
+	images := []dockertest.FakeImage{
+		{ID: imgA, RepoTags: []string{floating, "registry.test/tierplan:0.5.0"}},
+		{ID: imgB, RepoTags: []string{"registry.test/tierplan:0.5.1"}},
+	}
+
+	t.Run("moves the name", func(t *testing.T) {
+		fake, c := removeFake(t, dockertest.FakeConfig{Images: images})
+		ctx := context.Background()
+		if err := c.ImageTag(ctx, imgB, floating); err != nil {
+			t.Fatalf("ImageTag: %v", err)
+		}
+		for id, want := range map[string][]string{
+			imgA: {"registry.test/tierplan:0.5.0"},
+			imgB: {"registry.test/tierplan:0.5.1", floating},
+		} {
+			d, _, err := c.ImageDetail(ctx, id)
+			if err != nil || !slices.Equal(d.RepoTags, want) {
+				t.Errorf("tags of %.19s = %v, %v, want %v", id, d.RepoTags, err, want)
+			}
+		}
+		if w := fake.Writes(); len(w) != 1 || !strings.HasPrefix(w[0], "POST /images/"+imgB+"/tag?") {
+			t.Errorf("writes %q, want the one tag", w)
+		}
+	})
+
+	t.Run("an image that is not there", func(t *testing.T) {
+		_, c := removeFake(t, dockertest.FakeConfig{Images: images})
+		err := c.ImageTag(context.Background(), "sha256:"+strings.Repeat("0", 64), floating)
+		if !dockerx.IsNotFound(err) {
+			t.Errorf("err = %v, want not found", err)
+		}
+	})
+
+	// Nothing that is not an image ID goes into the request's path, and only a repository with a tag can be given.
+	t.Run("refused before anything is sent", func(t *testing.T) {
+		fake, c := removeFake(t, dockertest.FakeConfig{Images: images})
+		for name, tc := range map[string]struct{ id, ref string }{
+			"a reference with a digest":   {imgB, "registry.test/tierplan:0.5@sha256:" + strings.Repeat("c", 64)},
+			"a digest without a tag":      {imgB, "registry.test/tierplan@sha256:" + strings.Repeat("c", 64)},
+			"a repository without a tag":  {imgB, "registry.test/tierplan"},
+			"not a reference":             {imgB, "Not A Reference"},
+			"an image ID for a name":      {imgB, imgA},
+			"a name for the image":        {"registry.test/tierplan:0.5.1", floating},
+			"an ID without its algorithm": {strings.Repeat("b", 64), floating},
+			"an ID that leaves the route": {"sha256:" + strings.Repeat("b", 60) + "/../x", floating},
+			"no image":                    {"", floating},
+			"a short ID":                  {"sha256:bbbbbbbbbbbb", floating},
+		} {
+			if err := c.ImageTag(context.Background(), tc.id, tc.ref); err == nil || dockerx.IsNotFound(err) {
+				t.Errorf("%s: err = %v, want a refusal of our own", name, err)
+			}
+		}
+		if w := fake.Requests(); len(w) != 0 {
+			t.Errorf("requests %q, want none", w)
+		}
+	})
+}

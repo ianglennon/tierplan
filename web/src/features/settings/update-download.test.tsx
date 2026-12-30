@@ -53,6 +53,7 @@ const passed = (id: Id): Check => ({
   dir: "",
   path: "",
   node: "",
+  service: "",
   command: "",
   busy: [],
 });
@@ -79,6 +80,8 @@ const READY: ReadinessInfo = {
   noTarget: "",
   checks: checks(),
   confirmation: "confirm-v0.5.1",
+  shape: "docker_run",
+  fileAfter: { state: "none", tag: "" },
 };
 const MISSING: ReadinessInfo = { ...READY, checks: checks(NOT_PULLED) };
 
@@ -691,7 +694,7 @@ describe("a failed download", () => {
   });
 
   it.each([
-    [409, "shape_unsupported", "TierPlan can't update this kind of install in one click."],
+    [409, "shape_unsupported", "This install can't be updated in one click."],
     [409, "offer_changed", "It's no longer the release on offer."],
     [409, "update_in_progress", "An update is running."],
     [409, "self_update_unavailable", "This server can't update itself."],

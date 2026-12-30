@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { historyRepoOf } from "@/features/stack-history/revision-commit";
 import { RevisionDetail, RevisionGone } from "@/features/stack-history/revision-detail";
 import { RevisionTable } from "@/features/stack-history/revision-table";
+import { ownStackNeeds } from "@/features/stacks/own-stack";
 import { usePermission } from "@/hooks/use-me";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
@@ -177,6 +178,7 @@ export function HistoryPage({ envId, stackId, rev }: HistoryPageProps) {
           selected={selected?.seq}
           fresh={fresh}
           repo={historyRepoOf(stack.data)}
+          blocked={ownStackNeeds(t, stack.data)?.reason}
         />
         <p className="text-sm text-muted-foreground">
           {t("stackRetention.note", { count: history.data?.kept })}

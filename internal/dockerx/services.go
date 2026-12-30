@@ -97,7 +97,7 @@ func (c *Client) ServiceInspect(ctx context.Context, id string) (ServiceDetail, 
 		if cerrdefs.IsNotFound(err) {
 			return ServiceDetail{}, nil, fmt.Errorf("inspect service on %s: %w", c.t.Describe(), ErrServiceNotFound)
 		}
-		return ServiceDetail{}, nil, fmt.Errorf("inspect service on %s: %w", c.t.Describe(), err)
+		return ServiceDetail{}, nil, fmt.Errorf("inspect service on %s: %w", c.t.Describe(), ofCluster(err))
 	}
 	d, err := serviceDetail(res.Service)
 	if err != nil {

@@ -10,12 +10,14 @@ import (
 	"strings"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/swarm"
 )
 
 // A swarm service's spec carries the same secrets a container does (D-39, AUTH-07): the values
-// of its environment, its command line (Command and Args), the command of its health check and
-// the values of its log driver's options. MaskServiceSpec masks the typed spec and
+// of its environment, its command line (Command and Args), the command of its health check, the
+// values of its log driver's options and the values of the volume driver options of its mounts,
+// which for a remote share can hold its password. MaskServiceSpec masks the typed spec and
 // MaskServiceInspect the raw document, wherever the service is read, with Placeholder
 // ("<hidden>") as the one sentinel, exactly as the container's inspect does.
 
@@ -23,9 +25,9 @@ import (
 // is and masked is false. Otherwise the value of every Env entry ("NAME=value" becomes
 // "NAME=<hidden>", an entry with no "=" has nothing to hide), the Command and the Args (one
 // Placeholder each when they are not empty), the command of Healthcheck.Test (the mode, CMD,
-// CMD-SHELL or NONE, stays) and every value of the log driver's options are replaced. masked is
-// true when something was replaced. The slices and maps it changes are copied; spec is not
-// modified.
+// CMD-SHELL or NONE, stays), every value of the log driver's options and every value of the
+// volume driver options of the mounts are replaced; the option names stay. masked is true when
+// something was replaced. The slices and maps it changes are copied; spec is not modified.
 func MaskServiceSpec(spec swarm.ServiceSpec, reveal bool) (out swarm.ServiceSpec, masked bool) {
 	if reveal {
 		return spec, false
@@ -72,6 +74,9 @@ func maskContainerSpec(out *swarm.ServiceSpec, cs *swarm.ContainerSpec) (masked 
 		c.Healthcheck = &h
 		masked = true
 	}
+	if c.Mounts, m = maskMounts(c.Mounts); m {
+		masked = true
+	}
 	if masked {
 		out.TaskTemplate.ContainerSpec = &c
 	}
@@ -83,8 +88,9 @@ func maskContainerSpec(out *swarm.ServiceSpec, cs *swarm.ContainerSpec) (masked 
 // MaskServiceSpec withholds are replaced under Spec and under PreviousSpec (the spec before the
 // last update, which holds the same kinds of secret), and the rest of the document is kept as it
 // was, re-encoded with two-space indentation; numbers keep their exact digits. A spec, a
-// container spec, an environment, a command or a set of log options of a shape the engine does
-// not send is withheld whole rather than passed through. masked is true when anything was
+// container spec, an environment, a command, a set of log options, or a mount or its volume
+// driver options of a shape the engine does not send is withheld whole rather than passed
+// through. masked is true when anything was
 // replaced. A document that is not a JSON object is an error, never passed through, so a
 // malformed answer cannot carry a value past the mask.
 func MaskServiceInspect(raw []byte, reveal bool) (out []byte, masked bool, err error) {
@@ -147,6 +153,9 @@ func maskServiceSpecDoc(spec map[string]any) (masked bool) {
 				masked = true
 			}
 		}
+		if maskMountsDoc(cs, "Mounts") {
+			masked = true
+		}
 	}
 	if ld, withheld := objectAt(tt, "LogDriver"); withheld {
 		masked = true
@@ -161,6 +170,86 @@ func maskServiceSpecDoc(spec map[string]any) (masked bool) {
 		default:
 			ld["Options"] = Placeholder
 			masked = true
+		}
+	}
+	return masked
+}
+
+// driverOptions are the options of a mount's volume driver, nil when it names none.
+func driverOptions(m mount.Mount) map[string]string {
+	if m.VolumeOptions == nil || m.VolumeOptions.DriverConfig == nil {
+		return nil
+	}
+	return m.VolumeOptions.DriverConfig.Options
+}
+
+// withDriverOptions is m with opts for the options of its volume driver. m has a volume driver;
+// it is copied, not written into.
+func withDriverOptions(m mount.Mount, opts map[string]string) mount.Mount {
+	volume, driver := *m.VolumeOptions, *m.VolumeOptions.DriverConfig
+	driver.Options = opts
+	volume.DriverConfig = &driver
+	m.VolumeOptions = &volume
+	return m
+}
+
+// maskMounts returns mounts with every value of their volume driver options replaced by
+// Placeholder, and whether it replaced something. The mounts it changes are copied.
+func maskMounts(mounts []mount.Mount) (out []mount.Mount, masked bool) {
+	out = mounts
+	for i, m := range mounts {
+		opts := driverOptions(m)
+		if len(opts) == 0 {
+			continue
+		}
+		hidden := make(map[string]string, len(opts))
+		for name := range opts {
+			hidden[name] = Placeholder
+		}
+		if !masked {
+			out, masked = slices.Clone(mounts), true
+		}
+		out[i] = withDriverOptions(m, hidden)
+	}
+	return out, masked
+}
+
+// maskMountsDoc is maskMounts for the list of mounts at obj[key] of an inspect document, in
+// place. A list, a mount, its volume options, its driver or the driver's options of a shape the
+// engine does not send is withheld whole.
+func maskMountsDoc(obj map[string]any, key string) (masked bool) {
+	var mounts []any
+	switch v := obj[key].(type) {
+	case []any:
+		mounts = v
+	case nil:
+		return false
+	default:
+		obj[key] = Placeholder
+		return true
+	}
+	for i, e := range mounts {
+		m, ok := e.(map[string]any)
+		if !ok {
+			if e != nil {
+				mounts[i], masked = Placeholder, true
+			}
+			continue
+		}
+		volume, withheld := objectAt(m, "VolumeOptions")
+		masked = masked || withheld
+		if volume == nil {
+			continue
+		}
+		driver, withheld := objectAt(volume, "DriverConfig")
+		masked = masked || withheld
+		if driver == nil {
+			continue
+		}
+		opts, withheld := objectAt(driver, "Options")
+		masked = masked || withheld
+		for name := range opts {
+			opts[name], masked = Placeholder, true
 		}
 	}
 	return masked
@@ -184,7 +273,8 @@ func objectAt(m map[string]any, key string) (obj map[string]any, withheld bool) 
 var (
 	// ErrPlaceholderUnmatched means the submitted spec holds a Placeholder that stands for no
 	// current value: a variable, argv, health check command or log option the service does not
-	// have. The error is a *PlaceholderError naming the field.
+	// have, or a volume driver option that no mount of the service gives it (MergeMaskedSpec).
+	// The error is a *PlaceholderError naming the field.
 	ErrPlaceholderUnmatched = errors.New("redact: a hidden value has nothing to stand for")
 	// ErrPlaceholderReserved means a caller who may reveal secrets sent Placeholder, which is
 	// reserved for the masked form and cannot be a real value. The error is a *PlaceholderError
@@ -210,9 +300,12 @@ func (e *PlaceholderError) Unwrap() error { return e.Err }
 // current, the nth entry of a name taking the nth of current so duplicate names stay
 // positional; Command or Args equal to [<hidden>] keep the current argv; a health check test of
 // [mode, <hidden>] keeps the current command under the submitted mode; a log option whose value
-// is <hidden> keeps the current value, while the driver is the one current has. An entry the
-// caller removed is gone, and a value they typed replaces the old one. A Placeholder with
-// nothing to stand for is ErrPlaceholderUnmatched.
+// is <hidden> keeps the current value, while the driver is the one current has; a volume driver
+// option that is <hidden> keeps the value of the same option of the mount with the same target,
+// while the volume driver is the one that mount has and each spec has one mount at that target.
+// An entry the caller removed is gone, and a value they typed replaces the old one. A
+// Placeholder with nothing to stand for is ErrPlaceholderUnmatched, and a volume driver option
+// that holds Placeholder among other text is ErrPlaceholderReserved.
 //
 // With reveal true the caller saw every value, so Placeholder in those fields can only be a
 // real value typed by mistake: it is ErrPlaceholderReserved and nothing is merged.
@@ -242,6 +335,9 @@ func MergeMaskedSpec(current, submitted swarm.ServiceSpec, reveal bool) (swarm.S
 			return swarm.ServiceSpec{}, err
 		}
 		if c.Healthcheck, err = mergeHealthcheck(cur.Healthcheck, c.Healthcheck); err != nil {
+			return swarm.ServiceSpec{}, err
+		}
+		if c.Mounts, err = mergeMounts(cur.Mounts, c.Mounts); err != nil {
 			return swarm.ServiceSpec{}, err
 		}
 		out.TaskTemplate.ContainerSpec = &c
@@ -283,6 +379,14 @@ func reservedIn(spec swarm.ServiceSpec) error {
 		if hc := cs.Healthcheck; hc != nil && len(hc.Test) > 1 && slices.Contains(hc.Test[1:], Placeholder) {
 			return reserved(containerSpecPath + "Healthcheck.Test")
 		}
+		for _, m := range cs.Mounts {
+			opts := driverOptions(m)
+			for _, name := range slices.Sorted(maps.Keys(opts)) {
+				if strings.Contains(opts[name], Placeholder) {
+					return reserved(driverOptionPath(m.Target, name))
+				}
+			}
+		}
 	}
 	if ld := spec.TaskTemplate.LogDriver; ld != nil {
 		for _, name := range slices.Sorted(maps.Keys(ld.Options)) {
@@ -292,6 +396,73 @@ func reservedIn(spec swarm.ServiceSpec) error {
 		}
 	}
 	return nil
+}
+
+// driverOptionPath is the spec path of one volume driver option, its mount named by its target.
+func driverOptionPath(target, name string) string {
+	return containerSpecPath + "Mounts[" + target + "].VolumeOptions.DriverConfig.Options[" + name + "]"
+}
+
+// onlyMountAt is the one mount of mounts at target; no mount or more than one is not ok.
+func onlyMountAt(mounts []mount.Mount, target string) (found mount.Mount, ok bool) {
+	for _, m := range mounts {
+		if m.Target != target {
+			continue
+		}
+		if ok {
+			return mount.Mount{}, false
+		}
+		found, ok = m, true
+	}
+	return found, ok
+}
+
+// mounted says whether one of mounts is of source.
+func mounted(mounts []mount.Mount, source string) bool {
+	return slices.ContainsFunc(mounts, func(m mount.Mount) bool { return m.Source == source })
+}
+
+// mergeMounts puts back each volume driver option submitted as Placeholder: the value of the same
+// option of the mount of cur at the same target, while the volume driver is the one that mount
+// has. A target that either list has twice names no mount, so nothing is taken for it, nor for a
+// volume that cur mounts elsewhere: it would be made with the options of another one.
+func mergeMounts(cur, sub []mount.Mount) ([]mount.Mount, error) {
+	out := sub
+	copied := false
+	for i, m := range sub {
+		opts := driverOptions(m)
+		var merged map[string]string
+		for _, name := range slices.Sorted(maps.Keys(opts)) {
+			if opts[name] != Placeholder {
+				if strings.Contains(opts[name], Placeholder) {
+					return nil, &PlaceholderError{Err: ErrPlaceholderReserved, Path: driverOptionPath(m.Target, name)}
+				}
+				continue
+			}
+			v, ok := "", false
+			_, one := onlyMountAt(sub, m.Target)
+			if was, found := onlyMountAt(cur, m.Target); one && found && driverOptions(was) != nil &&
+				was.VolumeOptions.DriverConfig.Name == m.VolumeOptions.DriverConfig.Name &&
+				(m.Source == "" || m.Source == was.Source || !mounted(cur, m.Source)) {
+				v, ok = was.VolumeOptions.DriverConfig.Options[name]
+			}
+			if !ok {
+				return nil, &PlaceholderError{Err: ErrPlaceholderUnmatched, Path: driverOptionPath(m.Target, name)}
+			}
+			if merged == nil {
+				merged = maps.Clone(opts)
+			}
+			merged[name] = v
+		}
+		if merged == nil {
+			continue
+		}
+		if !copied {
+			out, copied = slices.Clone(sub), true
+		}
+		out[i] = withDriverOptions(m, merged)
+	}
+	return out, nil
 }
 
 // mergeEnv replaces each NAME=<hidden> by the entry of the same name and position in cur.
@@ -386,7 +557,8 @@ const minScrub = 4
 
 // ScrubServiceText returns text with every secret-bearing value of spec replaced by Placeholder:
 // the values of its environment, each element of its Command and Args, the command of its health
-// check and the values of its log options. Docker echoes parts of a spec in some of its error
+// check, the values of its log options and what is secret in the options of its mounts' volume drivers
+// (driverSecrets). Docker echoes parts of a spec in some of its error
 // messages, and a caller who may not reveal secrets must not read them there (Pitfall 7). A value
 // shorter than four characters is left alone, since it cannot be told from the prose around it.
 func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
@@ -413,6 +585,14 @@ func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
 				add(v)
 			}
 		}
+		for _, m := range cs.Mounts {
+			if m.VolumeOptions == nil || m.VolumeOptions.DriverConfig == nil {
+				continue
+			}
+			for name, v := range m.VolumeOptions.DriverConfig.Options {
+				driverSecrets(name, v, add)
+			}
+		}
 	}
 	if ld := spec.TaskTemplate.LogDriver; ld != nil {
 		for _, v := range ld.Options {
@@ -429,4 +609,49 @@ func ScrubServiceText(text string, spec swarm.ServiceSpec) string {
 		pairs = append(pairs, v, Placeholder)
 	}
 	return strings.NewReplacer(pairs...).Replace(text)
+}
+
+// driverSecrets gives add what is secret in one option of a volume driver, by the rules that the mask has: the value of
+// an option whose name is a secret's, the value of a part of a list whose name is one, as the password of a CIFS share's
+// "o", and the user and password of a share path. A path, an address and a plain flag are left, since they are what an
+// error is about (A2-WR-01).
+func driverSecrets(name, value string, add func(string)) {
+	for _, m := range userInfo.FindAllString(value, -1) {
+		info := strings.TrimSuffix(strings.TrimPrefix(m, "//"), "@")
+		add(info)
+		if _, password, has := strings.Cut(info, ":"); has {
+			add(password)
+		}
+	}
+	parts := strings.Split(value, ",")
+	if secretName(name) {
+		add(value)
+		for _, part := range parts {
+			add(part)
+		}
+		return
+	}
+	for i, part := range parts {
+		of, secret, has := strings.Cut(part, "=")
+		if !has || !secretName(of) || secret == "" {
+			continue
+		}
+		// The pieces with no "=" that follow may be the rest of a password that holds a comma, which cifs writes
+		// doubled, or plain flags. They are replaced together with what is before them, never on their own.
+		// An empty piece is a doubled comma, and what comes after it is of the password also where it holds a "=".
+		for j, next := range append([]string{""}, parts[i+1:]...) {
+			if strings.Contains(next, "=") && (j < 2 || parts[i+j-1] != "") {
+				break
+			}
+			if j > 0 {
+				secret += "," + next
+			}
+			add(secret)
+			add(strings.ReplaceAll(secret, ",,", ","))
+			// A password too short to be replaced on its own goes with its name.
+			if first, _, _ := strings.Cut(secret, ","); len(first) < minScrub {
+				add(of + "=" + secret)
+			}
+		}
+	}
 }

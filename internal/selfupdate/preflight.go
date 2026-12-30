@@ -8,8 +8,10 @@ import (
 	"errors"
 	"io/fs"
 	"slices"
+	"strings"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"golang.org/x/mod/semver"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
@@ -37,10 +39,27 @@ const (
 	VerifiedCheck CheckID = "verified"
 	// PulledCheck is that the engine holds the server image under exactly the verified digest.
 	PulledCheck CheckID = "pulled"
+	// SwarmCheck is that the swarm can carry an update of TierPlan's service out now (D-13).
+	SwarmCheck CheckID = "swarm"
 )
 
-// CheckIDs are all the checks, in the order in which they are made and listed.
-var CheckIDs = []CheckID{SocketCheck, SpaceCheck, IdleCheck, VerifiedCheck, PulledCheck}
+// CheckIDs are all the checks, in the order in which they are listed. An install has those that checksOf gives.
+var CheckIDs = []CheckID{SocketCheck, SwarmCheck, SpaceCheck, IdleCheck, VerifiedCheck, PulledCheck}
+
+// checksOf are the checks of the install in, in the order of CheckIDs. The swarm's is for a swarm service (D-13), and
+// not for one on a worker, which cannot be asked about the swarm and is not updated from here anyway (D-14).
+func checksOf(in Install) []CheckID {
+	if (in.Shape == SwarmStack || in.Shape == SwarmService) && !onWorker(in.Capability) {
+		return slices.Clone(CheckIDs)
+	}
+	return slices.DeleteFunc(slices.Clone(CheckIDs), func(id CheckID) bool { return id == SwarmCheck })
+}
+
+// onWorker reports whether c says that the server is on a swarm worker, which cannot be asked about the swarm or about
+// a service.
+func onWorker(c Capability) bool {
+	return slices.ContainsFunc(c.Reasons, func(r CapabilityReason) bool { return r.Code == CodeSwarmWorker })
+}
 
 // State is how a check came out.
 type State string
@@ -70,6 +89,14 @@ const (
 	CheckNoRelease         CheckReason = "no_release"
 	CheckReleaseUnreadable CheckReason = "release_unreadable"
 	CheckNotPulled         CheckReason = "not_pulled"
+	// CheckNoQuorum is that the swarm has no leader, CheckNodeNotReady and CheckNodeNotActive that swarm would not place
+	// a new task on this node, CheckUpdateRunning that it is still updating the service, and CheckSpecNotRunning that
+	// the server's task does not run what the service now names, so that going back would not start this server again.
+	CheckNoQuorum       CheckReason = "no_quorum"
+	CheckNodeNotReady   CheckReason = "node_not_ready"
+	CheckNodeNotActive  CheckReason = "node_not_active"
+	CheckUpdateRunning  CheckReason = "update_running"
+	CheckSpecNotRunning CheckReason = "spec_not_running"
 	// CheckEngineNoAnswer is that the engine did not answer as expected, and CheckUnreadable that something of the
 	// server's own could not be read. The log says more.
 	CheckEngineNoAnswer CheckReason = "engine_no_answer"
@@ -107,9 +134,11 @@ type Check struct {
 	Dir          string
 	// Path is where a missing socket was looked for.
 	Path string
-	// Node is the swarm node on which an image that is not pulled has to be pulled, and Command the docker pull
-	// command. There is a command for a verified release only.
+	// Node is the swarm node on which an image that is not pulled has to be pulled, or the one that would not take the
+	// new task of a swarm service. Command is the docker pull command, which there is for a verified release only.
 	Node, Command string
+	// Service is the swarm service that swarm is still updating, or whose spec the server does not run.
+	Service string
 	// Busy is what is in progress.
 	Busy []Busy
 }
@@ -126,22 +155,48 @@ type Preflight struct {
 	// Capability is whether this install can be updated in one click at all, so that Ready cannot disagree with a
 	// refusal (D-52).
 	Capability Capability
+	// Shape is how TierPlan was installed, which says which checks there are.
+	Shape Shape
 	// Target is the release there is to move to, nil when there is none or it could not be read. NoTarget says why
 	// there is none, and is empty when it could not be read.
 	Target   *OfferedRelease
 	NoTarget release.NoTarget
-	// Checks has every check of CheckIDs, in that order, passes included (D-16).
+	// FileAfter is what the compose or stack file will name once the server runs Target (D-33).
+	FileAfter Afterwards
+	// Checks has every check of the install's shape, in the order of CheckIDs, passes included (D-16).
 	Checks []Check
 }
 
-// Ready reports whether an update could start. It is the one place that decides (D-16): all five checks passed, there
-// is a release to move to and the install is known to be capable.
+// Afterwards is what a compose or stack file will name once the server runs another version.
+type Afterwards struct {
+	State FileAfterState
+	// Tag is the X.Y of that version without a v, which the file names or has to be changed to. It is empty for
+	// AfterUnknown and AfterNone.
+	Tag string
+}
+
+// afterwards is what the file of file will name once the server runs version. An install without a file has nothing to
+// say, and a file that could not be read is one of which it is not known.
+func afterwards(file *FileImage, version string) Afterwards {
+	if file == nil {
+		return Afterwards{State: AfterNone}
+	}
+	out := Afterwards{State: FileAfter(file.Image, version)}
+	if out.State == AfterOlder || out.State == AfterStays {
+		out.Tag = strings.TrimPrefix(semver.MajorMinor(version), "v")
+	}
+	return out
+}
+
+// Ready reports whether an update could start. It is the one place that decides (D-16): every check of the shape is
+// there and passed, there is a release to move to and the install is known to be capable.
 func (p Preflight) Ready() bool {
-	if p.Target == nil || p.Capability.Verdict != Yes || len(p.Checks) != len(CheckIDs) {
+	want := checksOf(Install{Shape: p.Shape, Capability: p.Capability})
+	if p.Target == nil || p.Capability.Verdict != Yes || len(p.Checks) != len(want) {
 		return false
 	}
 	for i, c := range p.Checks {
-		if c.ID != CheckIDs[i] || c.State != Passed {
+		if c.ID != want[i] || c.State != Passed {
 			return false
 		}
 	}
@@ -162,7 +217,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	engineCtx, cancel := context.WithTimeout(ctx, s.o.Timeout)
 	defer cancel()
 	in := s.identify(engineCtx)
-	p := Preflight{Capability: in.Capability}
+	p := Preflight{Capability: in.Capability, Shape: in.Shape, FileAfter: Afterwards{State: AfterNone}}
 
 	// The client makes no request until it is used.
 	cli, err := dockerx.New(engine.LocalSocketTransport{Path: s.o.SocketPath})
@@ -172,7 +227,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	} else {
 		defer func() { _ = cli.Close() }()
 	}
-	socket := s.checkSocket(engineCtx, cli)
+	socket := s.checkSocket(engineCtx, cli, in)
 
 	// The server's own reads have a time of their own, so that an engine that used all of the first does not hide them.
 	ownCtx, cancelOwn := context.WithTimeout(ctx, s.o.Timeout)
@@ -196,7 +251,14 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 		if !target.Verified {
 			verified.State, verified.Reason = Failed, CheckNotVerified
 		}
+		p.FileAfter = afterwards(in.FileImage, target.Version)
 		pulled = s.checkPulled(engineCtx, cli, target, in.Node, socket.Reason == CheckSocketMissing)
+	}
+
+	// The swarm is asked after the image, so that a read of it that does not come back costs no other check its time.
+	var ofSwarm []Check
+	if slices.Contains(checksOf(in), SwarmCheck) {
+		ofSwarm = []Check{s.checkSwarm(engineCtx, cli, in, socket.Reason == CheckSocketMissing)}
 	}
 
 	// Work is asked for last, so that what started while the engine was asked above is seen. The answer keeps the order
@@ -205,7 +267,7 @@ func (s *Service) Preflight(ctx context.Context) Preflight {
 	defer cancelIdle()
 	idle := s.checkIdle(idleCtx)
 
-	p.Checks = []Check{socket, space, idle, verified, pulled}
+	p.Checks = append(append([]Check{socket}, ofSwarm...), space, idle, verified, pulled)
 	return p
 }
 
@@ -215,9 +277,9 @@ func (s *Service) warnCheck(id CheckID, step string, err error) {
 }
 
 // checkSocket asks whether this process may write to the socket and whether what answers on it lets through every kind
-// of change an update makes (D-17, D-41, D-59). The mount's read-only flag is not looked at, since it does not stop
+// of change an update of the install in makes (D-17, D-41, D-56, D-59). The mount's read-only flag is not looked at, since it does not stop
 // writes to a socket.
-func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
+func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client, in Install) Check {
 	c := Check{ID: SocketCheck, State: NotChecked, Reason: CheckEngineNoAnswer}
 	missing := Check{ID: SocketCheck, State: Failed, Reason: CheckSocketMissing, Path: s.o.SocketPath}
 	if s.o.SocketPath == "" {
@@ -246,11 +308,14 @@ func (s *Service) checkSocket(ctx context.Context, cli *dockerx.Client) Check {
 	// The worst answer counts. A refusal ends the questions at once. An answer that says neither is kept, and warned of
 	// once, while the others are still asked, since one of them may be refused.
 	unknown := false
-	for _, call := range helperCalls {
+	changes := helperCalls(in.Shape, onWorker(in.Capability))
+	for i, call := range append(changes, helperReads(in)...) {
 		err := call.ask(ctx, cli)
-		step := "probe the socket with " + call.name
+		step, read := "probe the socket with "+call.name, i >= len(changes)
 		switch {
-		case dockerx.IsNotFound(err) || cerrdefs.IsInvalidArgument(err):
+		case read && err == nil:
+			continue
+		case !read && (dockerx.IsNotFound(err) || cerrdefs.IsInvalidArgument(err)):
 			// The engine read the request and found nothing to do it with: it is let through.
 			continue
 		case cerrdefs.IsPermissionDenied(err) || dockerx.IsMethodNotAllowed(err):

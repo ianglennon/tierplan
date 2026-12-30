@@ -1540,6 +1540,23 @@ describe("UpdateConsole: a bulk update", () => {
     expect(rows.textContent).not.toContain("Failed");
   });
 
+  it("lists TierPlan's own service as skipped with its sentence, and counts it", async () => {
+    // With no result on the summary, the counts are those of the items.
+    bulk(
+      [top("i0", "Update web", "failed", { code: "own_service" }), top("i1", "Update api", "done")],
+      "done",
+    );
+    mount();
+    const title = await screen.findByText("Partly done", { selector: "[data-slot=alert-title]" });
+    expect(title.closest("[role=status]")?.textContent).toContain("Updated 1 of 2. 1 was skipped.");
+    const rows = screen.getByRole("list", { name: "Items of the update" });
+    expect(rows.textContent).toContain(
+      "TierPlan runs in web or in its stack, so it was skipped. Update TierPlan in Settings > About.",
+    );
+    expect(rows.textContent).toContain("Skipped");
+    expect(rows.textContent).not.toContain("Failed");
+  });
+
   it("counts a failure that was not rolled back and names the one that was cancelled", async () => {
     bulk(
       [

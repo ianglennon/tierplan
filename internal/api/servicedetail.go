@@ -123,6 +123,7 @@ type ServiceDetailBody struct {
 	TierPlanStackID string `json:"tierplanStackId" doc:"The ID of the TierPlan stack the service belongs to: set only when this environment holds a stack with that ID under the stack name above (tierplan.stack.id). Empty for a stack TierPlan does not manage"`
 	Agent           bool   `json:"agent" doc:"True for a TierPlan agent service"`
 	Ingress         bool   `json:"ingress" doc:"True for TierPlan's ingress proxy service (the tierplan-ingress service with TierPlan's component label): read-only here; switch ingress off to remove it"`
+	Own             bool   `json:"own" doc:"True for the service TierPlan itself runs in: its reads stay open and every change is refused as own_service"`
 	CreatedAt       string `json:"createdAt" format:"date-time" doc:"When the service was created"`
 	UpdatedAt       string `json:"updatedAt" format:"date-time" doc:"When the service's spec last changed"`
 
@@ -161,7 +162,7 @@ type ServiceDetailOutput struct {
 // ServiceInspectBody is the raw inspect document of one service.
 type ServiceInspectBody struct {
 	Masked   bool           `json:"masked" doc:"True when a value was replaced by the placeholder <hidden> because the caller may not reveal secrets on this environment"`
-	Document map[string]any `json:"document" doc:"The manager's inspect document of the service, with the values of the environment variables, the command line, the health check command and the log driver's options replaced by <hidden>, in Spec and in PreviousSpec, unless the caller holds secrets.reveal"`
+	Document map[string]any `json:"document" doc:"The manager's inspect document of the service, with the values of the environment variables, the command line, the health check command, the log driver's options and the volume driver options of the mounts replaced by <hidden>, in Spec and in PreviousSpec, unless the caller holds secrets.reveal"`
 }
 
 // ServiceInspectOutput wraps ServiceInspectBody for huma.
@@ -198,7 +199,7 @@ func registerServiceDetail(r *httpx.Router, d ServicesDeps) {
 		OperationID: "inspectService", Method: http.MethodGet, Path: "/api/env/{envId}/services/{serviceId}/inspect",
 		Summary: "One swarm service's raw inspect document",
 		Description: "The manager's inspect document of the service, for the Inspect tab. " +
-			"The environment variables' values, the command line (Command and Args), the command of the health check and the log driver's option values, in Spec and in PreviousSpec, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
+			"The environment variables' values, the command line (Command and Args), the command of the health check, the log driver's option values and the volume driver option values of the mounts, in Spec and in PreviousSpec, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
 			"The same problems as the service detail route (404 service_not_found, 409 not_a_swarm, 503 no_manager_connected). " +
 			"Needs services.read (Viewer) on the environment.",
 		Tags: []string{"environments"},
@@ -219,7 +220,7 @@ func registerServiceDetail(r *httpx.Router, d ServicesDeps) {
 		OperationID: "getServiceSpec", Method: http.MethodGet, Path: "/api/env/{envId}/services/{serviceId}/spec",
 		Summary: "One swarm service's spec and its previous spec",
 		Description: "The spec the manager holds for the service and the spec before its last update, with the version a write must send back. " +
-			"The values of the environment variables, the command line (Command and Args), the command of the health check and the log driver's option values, in both specs, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
+			"The values of the environment variables, the command line (Command and Args), the command of the health check, the log driver's option values and the volume driver option values of the mounts, in both specs, can be credentials: for a caller without secrets.reveal on the environment each is replaced by the placeholder <hidden> on the server, and masked says something was. " +
 			"previousSpec is absent when the service was never updated. " +
 			"The same problems as the service detail route (404 service_not_found, 409 not_a_swarm, 503 no_manager_connected). " +
 			"Needs services.read (Viewer) on the environment.",
@@ -264,7 +265,7 @@ func getServiceSpec(ctx context.Context, d ServicesDeps, p *rbac.Principal, envI
 	return ServiceSpecBody{
 		Version: detail.Version, Name: detail.Name, Mode: detail.Mode, Stack: detail.Stack,
 		TierPlanStackID: loadStackIDs(ctx, d.Store, envID, d.Log).confirmedFor(detail.Stack, detail.Labels), Agent: detail.Agent, Ingress: detail.Ingress,
-		Masked: masked, Spec: spec, PreviousSpec: previous,
+		Own: d.Self.OwnsService(detail.ID), Masked: masked, Spec: spec, PreviousSpec: previous,
 	}, nil
 }
 
@@ -309,15 +310,20 @@ func getService(ctx context.Context, d ServicesDeps, p *rbac.Principal, envID, s
 
 	row, loop, muted, haveRow := serviceRow(ctx, d, envID, detail.ID)
 	body := serviceDetailBody(detail, shown, nets, row, haveRow, reveal)
-	body.TierPlanStackID = loadStackIDs(ctx, d.Store, envID, d.Log).confirmedFor(detail.Stack, detail.Labels)
+	known := loadStackIDs(ctx, d.Store, envID, d.Log)
+	body.TierPlanStackID = known.confirmedFor(detail.Stack, detail.Labels)
+	body.Own = d.Self.OwnsService(detail.ID)
 	if loop != nil {
 		body.RestartLoop = restartLoopBody(*loop)
 	}
 	body.Muted = muted
 	if haveRow {
-		if verdicts, workloads, err := serviceUpdates(ctx, d, envID, []dockerx.ServiceRow{row}); err == nil {
+		// The read the row came from: it is there, since the row is.
+		st, _ := d.Clusters.State(ctx, envID)
+		if verdicts, workloads, err := serviceUpdates(ctx, d, envID, st.Read.Services, []dockerx.ServiceRow{row}); err == nil {
 			if v, ok := verdicts[row.ID]; ok {
 				body.Update = updateInfoOf(v, workloads[row.ID])
+				markOwnStack(body.Update, workloads[row.ID], known)
 			}
 		}
 	}

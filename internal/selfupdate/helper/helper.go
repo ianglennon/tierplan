@@ -12,6 +12,7 @@ package helper
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,10 +23,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/moby/moby/api/types/swarm"
+
+	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/datadir"
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
+	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -49,8 +54,8 @@ type Options struct {
 	beforeLook func()
 	// beforeResult, when set, runs between that question and the writing of the result updated. It is for the tests.
 	beforeResult func()
-	// After, when set, is called after each write of the journal and before and after each change of a container or of
-	// the data. An error from it ends the run there, with nothing more done or written, as a crash would. It is for the
+	// After, when set, is called after each write of the journal and of the result, and before and after each change of a
+	// container or of the data. An error from it ends the run there, with nothing more done or written, as a crash would. It is for the
 	// tests, and for a test build (faults.HelperStop).
 	After func(step string) error
 	// BootID names the run of the host that the helper is in. Empty means the kernel's own.
@@ -102,6 +107,29 @@ type run struct {
 	plan selfupdatewire.Plan
 	// again says that the watch over the new server is one that was taken up again (takeUp).
 	again bool
+	// sight, set for a server that is a task of a service, is what the service's tasks say at one look of the watch over
+	// the container watched: whether swarm has made another since, and a verdict of their own. Nil for a container.
+	sight func(ctx context.Context, watched string) (newer bool, v *Verdict, err error)
+	// pending is the place the last write of the service is to bring it to, until a look shows it there, and left the
+	// spec that look read. Both are of this start of the helper only.
+	pending places
+	left    json.RawMessage
+	// heldBoot is the boot the journal names when the host has started again since the helper was at work on a service,
+	// and empty otherwise. The journal goes on naming it until the watch is on a container of this boot, so that a
+	// helper that is cut off before then knows it too.
+	heldBoot string
+	// serviceSpec is the service's spec as last read, for what of it no text kept may hold, taskError swarm's last word
+	// on a new task, without that, and swarmUpdate the state of the service's update that was last logged.
+	serviceSpec swarm.ServiceSpec
+	taskError   string
+	// before is what the service had before the helper's first write of it, nil when nothing was written down, and
+	// beforeRead says that this run knows which: it has read it, or written it (recorded).
+	before     *tasksBefore
+	beforeRead bool
+	// final says that a swarm service's update is final, so that the new image with the owner's update settings is a
+	// place of it.
+	final       bool
+	swarmUpdate string
 	// unheard says that this run took up an update and has not heard from the engine yet (sign).
 	unheard atomic.Bool
 	// mu guards journal, which only record writes.
@@ -173,10 +201,66 @@ func Run(ctx context.Context, o Options) (err error) {
 		r.Log.Info("a server ended this update; the helper removes itself and changes nothing more")
 		return r.removeSelf(ctx)
 	}
-	if errors.Is(err, errEngineAway) {
-		r.Log.Warn("the engine is away: the helper ends, and goes on when it is started again", "step", r.standsAt(), "error", err)
+	if errors.Is(err, errEngineAway) || errors.Is(err, errTryLater) {
+		r.givenUp(err)
 	}
 	return err
+}
+
+// givenUp logs a run that ends with nothing more decided, to be taken up by the helper that is started again. One that
+// never gets through has to be finished by a person, so for a service the log says each time where things stand
+// (A2-IN-02).
+func (r *run) givenUp(err error) {
+	said := "the update cannot go on yet: the helper ends, and goes on when it is started again"
+	if errors.Is(err, errEngineAway) {
+		said = "the engine is away: the helper ends, and goes on when it is started again"
+	}
+	about := []any{"step", r.standsAt()}
+	if r.plan.Server.Service != nil {
+		about = append(about, r.serviceStandsSo()...)
+	}
+	r.Log.Warn(said, append(about, "error", err, "guide", guide)...)
+}
+
+// serviceStandsSo is where the update of a service stands, as far as this run knows, in a log's pairs: the data, the
+// snapshot, the service as it was last read, and, once the data is back, the command that starts the old server.
+func (r *run) serviceStandsSo() []any {
+	state := r.restoreState()
+	back := state == backup.MarkerRolledBack || state == backup.MarkerRollingBack && r.allMoved()
+	data := "the data from before the update is not put back"
+	switch {
+	case back:
+		data = "the data from before the update is put back and is the live database"
+	case state == backup.MarkerRollingBack:
+		data = "the data from before the update is half put back"
+	}
+	about := []any{"data", data}
+	if r.plan.Snapshot != "" {
+		snapshot := selfupdatewire.BackupsDir + "/" + filepath.Base(r.plan.Snapshot)
+		switch {
+		case r.snapshotThere():
+		case state != "":
+			snapshot += " has been moved into the database's place"
+		default:
+			snapshot += " is not there"
+		}
+		about = append(about, "snapshot", snapshot)
+	}
+	svc := r.plan.Server.Service
+	old, oldErr := svcspec.RollbackImage(svc.Image, r.plan.From.ImageID)
+	runs := false
+	if c := r.serviceSpec.TaskTemplate.ContainerSpec; c != nil {
+		replicas := uint64(1)
+		if m := r.serviceSpec.Mode.Replicated; m != nil && m.Replicas != nil {
+			replicas = *m.Replicas
+		}
+		about = append(about, "service", fmt.Sprintf("%s, last read with %d replicas of %s", svc.Name, replicas, c.Image))
+		runs = c.Image == old && replicas > 0
+	}
+	if back && !runs && oldErr == nil {
+		about = append(about, "command", "docker service update --replicas 1 --image "+old+" "+svc.Name)
+	}
+	return about
 }
 
 // bootID names the run of the host's kernel, which is another one after every reboot. It is empty when the kernel does
@@ -207,6 +291,7 @@ func (r *run) result(outcome selfupdatewire.Outcome, step selfupdatewire.Step, r
 		UpdateID: r.plan.UpdateID, Outcome: outcome, By: selfupdatewire.PartyHelper, Step: step, Reason: reason,
 		From: r.plan.From, To: r.plan.To, JobID: r.plan.JobID, Actor: r.plan.Actor,
 		StartedAt: r.plan.CreatedAt, FinishedAt: r.now(),
+		Service: r.plan.Server.Service != nil,
 	}
 }
 
@@ -228,11 +313,28 @@ func (r *run) fail(ctx context.Context, step selfupdatewire.Step, reason selfupd
 		r.Log.Warn("cannot write why the update failed into the journal", "error", err)
 	}
 	res := r.result(selfupdatewire.OutcomeFailed, step, reason)
-	res.ExitCode, res.NothingChanged = exitCode, nothingChanged
+	res.ExitCode, res.NothingChanged, res.TaskError = exitCode, nothingChanged, r.taskError
+	// A service that somebody else has changed is left as it is, with nothing put back: whoever reads this needs the
+	// snapshot's name (D-07). So does whoever reads that the data of a service was not put back, while the snapshot is
+	// still where it was.
+	foreign := errors.Is(cause, errForeign)
+	if !nothingChanged && r.plan.Snapshot != "" && (foreign || r.plan.Server.Service != nil && r.snapshotThere()) {
+		res.Snapshot = filepath.Base(r.plan.Snapshot)
+		if foreign {
+			r.Log.Error("the service is left as the other change made it. The data from before the update is in the snapshot",
+				"snapshot", selfupdatewire.BackupsDir+"/"+res.Snapshot, "guide", guide)
+		}
+	}
 	if _, err := r.Folder.WriteFirstResult(res); err != nil {
 		return fmt.Errorf("write the result of the failed update: %w", err)
 	}
 	return errors.Join(fmt.Errorf("the update failed at %s (%s): %w", step, reason, cause), r.removeSelf(ctx))
+}
+
+// snapshotThere says whether the plan's snapshot is still among the backups.
+func (r *run) snapshotThere() bool {
+	info, err := os.Stat(filepath.Join(r.dataDir(), selfupdatewire.BackupsDir, filepath.Base(r.plan.Snapshot)))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func (r *run) now() time.Time { return r.Clock.Now().UTC() }

@@ -468,6 +468,23 @@ func checkReasonTables(doc string, codes, checks []string) []string {
 	return bad
 }
 
+// checkSaysWhatShapesAsk reports a one-click section that does not say what the checks ask more of a swarm and of
+// compose: how many there are, what a socket proxy has to let through, and which volumes are not the node's own.
+func checkSaysWhatShapesAsk(doc string, checks int) []string {
+	words := docWords(guideSection(doc, upgradeOneClickSection))
+	number := map[int][2]string{5: {"five", "sixth"}, 6: {"six", "seventh"}}[checks-1]
+	return docLacks(upgradeOneClickSection, words, []string{
+		"makes " + number[0] + " checks",
+		"it makes a " + number[1] + ", `swarm`",
+		"updating a service on a swarm", "listing the service's tasks and containers",
+		"tagging an image with compose",
+		// The types of a local volume that every node can reach (internal/selfupdate/datamount.go).
+		"`nfs`, `nfs4`, `cifs`, `smb3`, `ceph`, `glusterfs` or `9p`",
+		"`addr=`",
+		"A bind mount counts as local",
+	})
+}
+
 // TestDocsUpgradeReasons: every reason against a one-click update and every readiness check has its row.
 func TestDocsUpgradeReasons(t *testing.T) {
 	t.Parallel()
@@ -487,6 +504,12 @@ func TestDocsUpgradeReasons(t *testing.T) {
 	}
 	if len(checkReasonTables(doc, codes, append(slices.Clone(checks), "weather"))) == 0 {
 		t.Error("known bad: a check without a row was accepted")
+	}
+	for _, p := range checkSaysWhatShapesAsk(doc, len(checks)) {
+		t.Error(p)
+	}
+	if len(checkSaysWhatShapesAsk(strings.ReplaceAll(doc, "`glusterfs`", ""), len(checks))) == 0 {
+		t.Error("known bad: a page that leaves a type of network volume out was accepted")
 	}
 }
 
@@ -893,5 +916,61 @@ func TestDocsThreatModelOwnContainer(t *testing.T) {
 	}
 	if len(checkSaysHowTierPlanFindsItself(strings.Replace(doc, "`<name>/_data`", "", 1))) == 0 {
 		t.Error("known bad: a page that does not name the volume's folder was accepted")
+	}
+}
+
+// checkSaysEveryShapeUpdates reports a README that does not give the one-click update to each of the four installs that
+// have it, or still gives it to docker run alone (D-41).
+func checkSaysEveryShapeUpdates(readme string) []string {
+	section := docWords(guideSection(readme, "Data and backups"))
+	var bad []string
+	for _, want := range []string{
+		"update itself with one click", "`docker run`", "Docker Compose project", "swarm stack or service on a manager",
+		"A TierPlan on a swarm worker",
+	} {
+		if !strings.Contains(section, want) {
+			bad = append(bad, "the README does not say "+want)
+		}
+	}
+	if strings.Contains(section, "Compose and swarm installs, and every install before 0.5.0") {
+		bad = append(bad, "the README still says that compose and swarm installs are upgraded by hand")
+	}
+	return bad
+}
+
+// checkAsksForBothTrials reports a release checklist that does not ask for one update by the button on a container and
+// one on a swarm, with the warning about the stack file after it.
+func checkAsksForBothTrials(checklist string) []string {
+	words := docWords(checklist)
+	var bad []string
+	for _, want := range []string{
+		"one update by the button on `docker run` and one on a one-node swarm",
+		"(install-in-swarm.md#the-stack-file)",
+		"the stack file names an older version",
+		"Swarm shows no update status",
+	} {
+		if !strings.Contains(words, want) {
+			bad = append(bad, "the release checklist does not say "+want)
+		}
+	}
+	return bad
+}
+
+// TestDocsOneClickForEveryShape: the README and the release checklist speak of the button for more than docker run.
+func TestDocsOneClickForEveryShape(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, checklist := string(raw), docText(t, "release-checklist.md")
+	for _, p := range append(checkSaysEveryShapeUpdates(readme), checkAsksForBothTrials(checklist)...) {
+		t.Error(p)
+	}
+	if len(checkSaysEveryShapeUpdates(strings.ReplaceAll(readme, "swarm stack or service", "stack"))) == 0 {
+		t.Error("known bad: a README without the swarm installs was accepted")
+	}
+	if len(checkAsksForBothTrials(strings.ReplaceAll(checklist, "one on a one-node swarm", "no other"))) == 0 {
+		t.Error("known bad: a checklist with one trial was accepted")
 	}
 }

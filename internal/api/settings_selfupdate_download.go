@@ -101,6 +101,7 @@ func RegisterSelfUpdateDownload(r *httpx.Router, d SettingsDeps) {
 			"The job is read at GET /api/jobs/{jobId} by a signed-in instance admin only. Its one item says in result.phase whether the signature is checked or the image is downloaded, and counts the bytes. " +
 			"A job that fails has a code on its item: not_verified, signature_unavailable, offer_changed, no_space, engine_unreachable or the code of a pull, such as image_not_found, rate_limited or registry_unreachable. " +
 			"409 shape_unsupported, install_unreadable (Docker did not answer; try again), offer_changed (nothing is on offer), update_in_progress or " + problemSelfUpdateUnavailable + ". 422 validation_failed for a request with a body. " +
+			"shape_unsupported means that this install cannot be updated in one click, as capability of GET /api/settings/install says, a swarm node demoted meanwhile included. " +
 			"429 " + problemTooManyDownloads + " with a Retry-After header while you already have the most jobs running. 503 updating while changes are held for an update. " +
 			"Needs self_update.manage, an instance admin's permission. No API token can call it.",
 		Tags:          []string{"settings"},

@@ -116,6 +116,8 @@ type FakeConfig struct {
 	SwarmState string
 	// SwarmControl is Info.Swarm.ControlAvailable.
 	SwarmControl bool
+	// SwarmError is Info.Swarm.Error, which a manager of a swarm without a leader reports beside ControlAvailable.
+	SwarmError string
 	// EngineID is Info.ID. Default "FAKE:ID".
 	EngineID string
 	// SwarmNodeID is Info.Swarm.NodeID.
@@ -291,6 +293,10 @@ type FakeConfig struct {
 	ServiceVIPNetworks map[string][]string
 	// taskStates are the states SetTaskState gave those tasks, by service name.
 	taskStates map[string]fakeTaskState
+	// removedServices are the IDs and names of the services removed through the daemon (withoutServices).
+	removedServices map[string]bool
+	// followed is what the reads show of the services RunServiceContainers follows, by service ID.
+	followed map[string]fakeServiceView
 	// OnWrite, when set, is called with each write as Writes lists it ("METHOD path?query") the
 	// moment the daemon receives it, before it answers, from the goroutine that serves the request. A
 	// test uses it to do something at an exact point of a deploy, like cancelling it while its first
@@ -791,6 +797,8 @@ type Fake struct {
 	// (normalised) taken off an image, by its ID.
 	imgGone     map[string]bool
 	imgUntagged map[string]map[string]bool
+	// imgTagged is, by name, the ID of the image a tag through the fake gave it.
+	imgTagged map[string]string
 	// svcState is what the updates the fake accepted left each service with, by ID, and
 	// svcUpdates the updates themselves (fake_services.go).
 	svcState   map[string]fakeServiceState
@@ -819,6 +827,8 @@ type Fake struct {
 	taskStates map[string]fakeTaskState
 	// quorumLost is set by LoseQuorum.
 	quorumLost bool
+	// followed are the services whose tasks and containers follow their specs (fake_service_containers.go).
+	followed []*fakeFollowed
 	// updateStates are the update statuses SetUpdateState gave services, by service name.
 	updateStates map[string]fakeTaskState
 	// secrets are the secrets created through the fake, secretCreates the requests that made
@@ -1055,7 +1065,7 @@ func (f *Fake) config() FakeConfig {
 
 // configLocked is config with f.mu held.
 func (f *Fake) configLocked() FakeConfig {
-	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
+	return f.cfg.withContainerWrites(&f.ctr).withStates(f.states).withNetworks(f.nets).withoutNetworks(f.netGone).withUnallocatedNetworks(f.netUnalloc).withEndpoints(f.epChanges).withVolumes(f.vols).withoutVolumes(f.volGone).withImages(f.pulled, f.imgGone, f.imgUntagged, f.imgTagged).withCreatedServices(f.svcCreated).withServices(f.svcState).withoutServices(f.svcGone).withFollowedServices(f.followed).withNodes(f.nodeState).withSwarm(f.swarmState).withoutNodes(f.nodeGone).withSecrets(f.secrets).withoutSecrets(f.secretGone).withConfigs(f.configs).withoutConfigs(f.configGone).withTaskStates(f.taskStates).withUpdateStates(f.updateStates).withQuorum(f.quorumLost).withLifecycle(&f.life, f.states)
 }
 
 func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
@@ -1265,6 +1275,11 @@ func (f *Fake) serveCluster(w http.ResponseWriter, r *http.Request, p string, cf
 	case "/services":
 		writeJSON(w, http.StatusOK, filterServicesByLabel(cfg.serviceList(r.URL.Query().Get("status") == "true"), r.URL.Query().Get("filters")))
 	case "/tasks":
+		// A real manager refuses a list that names a service it has removed (measured, Engines 24 and 29).
+		if ref, gone := cfg.removedService(r.URL.Query().Get("filters")); gone {
+			writeJSON(w, http.StatusNotFound, map[string]string{"message": "service " + ref + " not found"})
+			return
+		}
 		writeJSON(w, http.StatusOK, cfg.taskList(r.URL.Query().Get("filters")))
 	default:
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "page not found"})
@@ -1313,6 +1328,7 @@ func (c FakeConfig) swarmInfo() swarm.Info {
 		NodeID:           c.SwarmNodeID,
 		LocalNodeState:   swarm.LocalNodeState(c.SwarmState),
 		ControlAvailable: c.SwarmControl,
+		Error:            c.SwarmError,
 	}
 	for i, id := range c.SwarmRemoteManagers {
 		addr := fmt.Sprintf("10.0.0.%d:2377", i+1)

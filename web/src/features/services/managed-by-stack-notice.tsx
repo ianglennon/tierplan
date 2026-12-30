@@ -6,6 +6,7 @@ import { Info } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { useInOwnStack } from "@/features/stacks/own-stack";
 import { useT } from "@/i18n/use-t";
 
 interface ManagedByStackNoticeProps {
@@ -21,14 +22,21 @@ interface ManagedByStackNoticeProps {
 // overwritten by the next deploy (D-05, UI-SPEC default 10). It is information, not a warning:
 // scaling, forcing an update and rolling back stay possible. For a stack TierPlan manages it offers
 // Open stack (the Overview) and Edit in stack (the Editor), where the change is made (UI-SPEC "Links on
-// other pages"); a foreign stack has no page here and gets no link.
+// other pages"); a foreign stack has no page here and gets no link. The stack TierPlan runs in isn't deployed from
+// here (D-55), so for its other services the notice says that instead, and offers no Edit in stack.
 export function ManagedByStackNotice({ envId, stack, tierplanStackId }: ManagedByStackNoticeProps) {
   const t = useT();
+  const own = useInOwnStack(envId, tierplanStackId);
   return (
     <Alert>
       <Info aria-hidden="true" />
-      <AlertTitle>{t("servicedetail.stackOwned.title", { stack })}</AlertTitle>
-      <AlertDescription>{t("servicedetail.stackOwned.body")}</AlertDescription>
+      {/* A stack's name has no place to break it in, and a title that only breaks words would widen the notice. */}
+      <AlertTitle className="wrap-anywhere">
+        {t("servicedetail.stackOwned.title", { stack })}
+      </AlertTitle>
+      <AlertDescription>
+        {t(own ? "ownSelf.stack.neighbour" : "servicedetail.stackOwned.body")}
+      </AlertDescription>
       {tierplanStackId ? (
         <div className="col-start-2 mt-2 flex flex-wrap gap-2">
           <Button asChild variant="outline" size="sm" className="max-md:h-11">
@@ -36,14 +44,16 @@ export function ManagedByStackNotice({ envId, stack, tierplanStackId }: ManagedB
               {t("stackLinks.open")}
             </Link>
           </Button>
-          <Button asChild variant="outline" size="sm" className="max-md:h-11">
-            <Link
-              to="/env/$envId/stacks/$stackId/editor"
-              params={{ envId, stackId: tierplanStackId }}
-            >
-              {t("stackLinks.edit")}
-            </Link>
-          </Button>
+          {own ? null : (
+            <Button asChild variant="outline" size="sm" className="max-md:h-11">
+              <Link
+                to="/env/$envId/stacks/$stackId/editor"
+                params={{ envId, stackId: tierplanStackId }}
+              >
+                {t("stackLinks.edit")}
+              </Link>
+            </Button>
+          )}
         </div>
       ) : null}
     </Alert>

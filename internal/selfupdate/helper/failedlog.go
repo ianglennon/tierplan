@@ -31,7 +31,9 @@ const (
 )
 
 // saveFailedLog writes failed.log from the log of the container id, whose inspect in is. A log that cannot be read or
-// written is logged and nothing more: it never stops the way back. The error is errEnded or the end of ctx.
+// written is logged and nothing more: it never stops the way back. A container that is gone, as swarm removes that of a
+// task of a service scaled to zero, has no log, and a failed.log that was written before stays. The error is errEnded or
+// the end of ctx.
 func (r *run) saveFailedLog(ctx context.Context, id string, in container.InspectResponse) error {
 	var raw logTail
 	err := r.wait(ctx, callTimeout, func(ctx context.Context) error {
@@ -48,10 +50,12 @@ func (r *run) saveFailedLog(ctx context.Context, id string, in container.Inspect
 		}
 		return err
 	})
-	if ctx.Err() != nil {
+	switch {
+	case ctx.Err() != nil:
 		return ctx.Err()
-	}
-	if err != nil {
+	case dockerx.IsNotFound(err):
+		r.Log.Info("the container of the version that failed is gone, and its log with it")
+	case err != nil:
 		r.Log.Warn("cannot read the log of the version that failed", "error", err)
 	}
 	var env []string

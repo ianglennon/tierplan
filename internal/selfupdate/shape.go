@@ -85,13 +85,15 @@ type Install struct {
 	Image string
 	// Capability says whether this install can be updated in one click, or why not.
 	Capability Capability
+	// FileImage is what the compose or stack file named when it was last applied, nil for an install that has none.
+	FileImage *FileImage
 	// Manual is how to update this install by hand. While no release can be named it is nil and NoCommand says why:
 	// one of the two is set, never both (D-10).
 	Manual    *Manual
 	NoCommand NoCommand
 
-	// serviceID is the ID of the swarm service, to read it by.
-	serviceID string
+	// serviceID is the ID of the swarm service, to read it by, and taskID that of the task the server's container is.
+	serviceID, taskID string
 	// configFiles is what compose says it read the project from: paths on the host it was started on, comma-separated.
 	configFiles string
 	// doc is the container's inspect document, for what else is read from it. It holds the values of the environment
@@ -124,6 +126,7 @@ func (in Install) LogValue() slog.Value {
 const (
 	labelSwarmServiceName     = "com.docker.swarm.service.name"
 	labelSwarmServiceID       = "com.docker.swarm.service.id"
+	labelSwarmTaskID          = "com.docker.swarm.task.id"
 	labelComposeProject       = "com.docker.compose.project"
 	labelComposeService       = "com.docker.compose.service"
 	labelComposeNumber        = "com.docker.compose.container-number"
@@ -196,8 +199,25 @@ func (s *Service) read(ctx context.Context) Install {
 	}
 	in.data = data
 	in.data.Inside = match.inside
-	in.Capability = s.capability(ctx, cli, in)
+	service := s.ownService(ctx, cli, in)
+	in.Capability = s.capability(ctx, cli, in, service)
+	in.FileImage = s.fileImage(in, service)
 	return in
+}
+
+// ownService is the server's swarm service, which what the install can do and what its stack file named are both read
+// from. It is nil outside a swarm, and when it cannot be read: only a manager is asked, since a worker cannot read it
+// (D-50).
+func (s *Service) ownService(ctx context.Context, cli *dockerx.Client, in Install) *dockerx.ServiceDetail {
+	if in.Node == nil || in.Node.Role != RoleManager {
+		return nil
+	}
+	service, _, err := cli.ServiceInspect(ctx, in.serviceID)
+	if err != nil {
+		s.warn("the swarm service could not be read", err, "step", "read the service")
+		return nil
+	}
+	return &service
 }
 
 // inspectFailed is the answer for an inspect of the own container that the engine did not answer with a document.
@@ -241,6 +261,7 @@ func shapeOf(doc container.InspectResponse) (Install, error) {
 	case labels[labelSwarmServiceName] != "" || labels[labelSwarmServiceID] != "":
 		in.Shape = SwarmService
 		in.Service, in.serviceID = labels[labelSwarmServiceName], labels[labelSwarmServiceID]
+		in.taskID = labels[labelSwarmTaskID]
 		if stack := labels[stacks.LabelSwarmNamespace]; stack != "" {
 			in.Shape, in.Stack = SwarmStack, stack
 		}

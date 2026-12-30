@@ -41,6 +41,13 @@ const KEY = "settings.about.update.waiting";
 
 const LAST_UPDATE = "/settings/about#last-update";
 
+// The late words of the installs where more than a removed container can end the way back (D-07,
+// D-24). Every other shape, and one that is not known, has late.body.
+const OWN_LATE_BODY: ReadonlySet<string> = new Set(["compose", "swarm_stack", "swarm_service"]);
+
+const lateBody = (shape: string | undefined) =>
+  shape && OWN_LATE_BODY.has(shape) ? `${KEY}.late.byShape.${shape}` : `${KEY}.late.body`;
+
 // focusUpdatingCard puts the focus on the waiting screen, if it is drawn, and says whether it did.
 // The dialog that closes as the screen appears gives the focus to it. Something in the screen that
 // has the focus by then, such as the button of an end that came at once, keeps it.
@@ -110,7 +117,7 @@ function useWords(watch: Watch): Words {
   const { end } = watch;
   if (end?.kind === "outcome") {
     const { last } = end;
-    const reason = t(reasonKey(last.reason));
+    const reason = t(reasonKey(last.reason, last.service));
     const kind = outcomeKind(last);
     const data = dataKey(last);
     const said = data ? [t(data)] : [];
@@ -143,7 +150,7 @@ function useWords(watch: Watch): Words {
   if (!end && watch.late) {
     return {
       title: t(`${KEY}.late.${watch.answering ? "answering" : "silent"}`),
-      lines: [t(`${KEY}.late.body`)],
+      lines: [t(lateBody(watch.shape))],
       guide: true,
     };
   }

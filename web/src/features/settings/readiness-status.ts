@@ -5,17 +5,18 @@ import type { ReadinessInfo, SelfUpdateInfo } from "@/api/selfupdate";
 import { formatBytes } from "@/lib/format";
 
 // The state table of Settings > About, "Update readiness" (51-UI-SPEC, "Update readiness": the
-// summary table, the list and "The five checks in three states"; D-16, D-22, D-25). The summary, the
-// order of the checks and every word of them are chosen here and nowhere else: the section draws what
-// readinessStatus returns. Rows 1 and 2 of the table, loading and a failed read, have no answer to
+// summary table, the list and "The five checks in three states"; D-16, D-22, D-25) and the swarm check
+// of 53-UI-SPEC (D-13). The summary, the order of the checks and every word of them are chosen here and
+// nowhere else: the section draws what readinessStatus returns. Rows 1 and 2 of the table, loading and a failed read, have no answer to
 // choose from.
 //
 // A wrong Ready leads to an update that fails half way. So ready is the last row and needs every
-// fact: five checks the page knows, all passed, a release with its version and the capability yes.
+// fact: five checks the page knows and each other one the answer has, all passed, a release with its
+// version and the capability yes.
 // Whatever is missing or not understood is not ready.
 //
-// What the state of an update says of the button changes two sentences (52-UI-SPEC, "Changes to the
-// sections of Phases 50 and 51"; D-73). Until it is read, neither names a button or a shape.
+// What the state of an update says of the button changes one sentence (52-UI-SPEC, "Changes to the
+// sections of Phases 50 and 51"; D-73). Until it is read, that sentence names no button.
 
 const KEY = "settings.about.readiness";
 
@@ -24,7 +25,6 @@ export type ReadinessRow =
   | "notReady" // row 4
   | "notCapable" // row 5
   | "capabilityUnknown" // row 6
-  | "unsupportedShape" // row 7, of an install that this version does not update in one click
   | "ready"; // row 7
 
 export interface Line {
@@ -51,20 +51,32 @@ export interface ReadinessStatus {
   row: ReadinessRow;
   summary: Line;
   muted: Line | null;
-  // The five checks, each always listed: failed first, then unknown, then passed.
+  // The five checks, each always listed, and the swarm check when the answer has it: failed first,
+  // then unknown, then passed.
   checks: CheckLine[];
 }
 
 type Check = ReadinessInfo["checks"][number];
 
-// The checks, in the fixed order inside a group.
+// The checks that every answer has.
 export const CHECK_IDS = ["socket", "space", "idle", "verified", "pulled"] as const;
-type Id = (typeof CHECK_IDS)[number];
+// Every check the page has words for, in the fixed order inside a group. The server sends swarm for a
+// swarm service on a manager, and the page never adds it itself.
+const ORDER = ["socket", "swarm", "space", "idle", "verified", "pulled"] as const;
+type Id = (typeof ORDER)[number];
 
 const GROUPS: readonly State[] = ["failed", "unknown", "passed"];
 
 // The reasons of a failed socket check that have words of their own.
 const SOCKET_REASONS: readonly string[] = ["socket_denied", "changes_refused", "socket_missing"];
+// And those of a failed swarm check.
+const SWARM_REASONS: readonly string[] = [
+  "no_quorum",
+  "node_not_ready",
+  "node_not_active",
+  "update_running",
+  "spec_not_running",
+];
 
 const BUSY_KINDS: readonly string[] = [
   "job",
@@ -100,6 +112,7 @@ const notMade = (sentence: Line, ...details: Line[]): Words => ({
 // What each row says when nothing more exact can be said of it.
 const GENERAL: Record<Id, () => Words> = {
   socket: () => notMade(line("checks.socket.unknown"), line("checks.socket.unknownFix")),
+  swarm: () => notMade(line("checks.swarm.unknown"), line("checks.swarm.unknownFix")),
   space: () => notMade(line("checks.space.unknown"), line("checks.space.unknownFix")),
   idle: () => notMade(line("checks.idle.unknown"), line("checks.idle.unknownFix")),
   verified: () =>
@@ -122,6 +135,34 @@ function socketWords(check: Check): Words {
     line(`checks.socket.failed.${check.reason}`, undefined, at),
     line(`checks.socket.fix.${check.reason}`),
   );
+}
+
+// What a person runs on a manager about a failed swarm check, drawn as code.
+function swarmCommand(check: Check): string {
+  if (check.reason === "node_not_ready") return "docker node ls";
+  if (check.reason === "node_not_active") {
+    // A node reports its own name, so one that a shell would read as more than a name is not put in.
+    const node = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(check.node) ? check.node : "NODE-HOSTNAME";
+    return `docker node update --availability active ${node}`;
+  }
+  if (check.reason === "spec_not_running") return `docker service rollback ${check.service}`;
+  return `docker service ps ${check.service}`;
+}
+
+function swarmWords(check: Check): Words {
+  if (check.state === "passed") return passed(line("checks.swarm.passed"));
+  if (check.state !== "failed") return GENERAL.swarm();
+  if (!SWARM_REASONS.includes(check.reason)) {
+    return failed(line("checks.swarm.failed.other"), line("checks.swarm.unknownFix"));
+  }
+  const sentence = line(
+    `checks.swarm.failed.${check.reason}`,
+    check.node ? { node: check.node } : undefined,
+  );
+  const fix = `checks.swarm.fix.${check.reason}`;
+  // Without a leader there is no command that would say more.
+  if (check.reason === "no_quorum") return failed(sentence, line(fix));
+  return failed(sentence, line(fix, undefined, { command: swarmCommand(check) }));
 }
 
 // The two sizes of a failed space check, with one decimal, or with as many more as it takes for
@@ -231,6 +272,7 @@ function pulledWords(check: Check, version: string, button: boolean): Words {
 
 const WORDS: Record<Id, (check: Check, version: string, button: boolean) => Words> = {
   socket: socketWords,
+  swarm: swarmWords,
   space: spaceWords,
   idle: idleWords,
   verified: verifiedWords,
@@ -256,22 +298,23 @@ function extraLine(check: Check, index: number): CheckLine {
   });
 }
 
-// The lines of every check: the five the page knows, whether the answer has them or not, then what
-// else did not pass.
+// The lines of every check: the five the page always lists, whether the answer has them or not, the
+// swarm check when it has it, then what else did not pass.
 function checkLines(checks: readonly Check[], version: string, button: boolean): CheckLine[] {
   const known = new Map<string, Check>();
   const extra: Check[] = [];
   for (const check of checks) {
-    if ((CHECK_IDS as readonly string[]).includes(check.id) && !known.has(check.id)) {
+    if ((ORDER as readonly string[]).includes(check.id) && !known.has(check.id)) {
       known.set(check.id, check);
     } else if (check.state !== "passed") {
       extra.push(check);
     }
   }
   const lines = [
-    ...CHECK_IDS.map((id) => {
+    ...ORDER.flatMap((id) => {
       const check = known.get(id);
-      return checkLine(id, check ? WORDS[id](check, version, button) : GENERAL[id]());
+      if (check) return [checkLine(id, WORDS[id](check, version, button))];
+      return id === "swarm" ? [] : [checkLine(id, GENERAL[id]())];
     }),
     ...extra.map(extraLine),
   ];
@@ -321,7 +364,7 @@ export function readinessStatus(
   // gives none, and is not called nothing to update to (D-22).
   if (answer.noTarget) {
     const others = checks.some(
-      (c) => ["socket", "space", "idle"].includes(c.id) && c.state !== "passed",
+      (c) => ["socket", "swarm", "space", "idle"].includes(c.id) && c.state !== "passed",
     );
     return {
       row: "noTarget",
@@ -351,8 +394,5 @@ export function readinessStatus(
     };
   }
   const muted = answer.target?.skipped ? line("note.skipped") : null;
-  if (button === "unsupported_shape") {
-    return { row: "unsupportedShape", summary: line("summary.unsupportedShape"), muted, checks };
-  }
   return { row: "ready", summary: line("summary.ready", { version }), muted, checks };
 }

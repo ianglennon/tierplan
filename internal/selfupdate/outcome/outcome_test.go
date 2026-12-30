@@ -602,6 +602,23 @@ func TestDeliverTwoOutcomes(t *testing.T) {
 	f.verify(t)
 }
 
+// The result that ends an update which never had a plan says by the note whether it was of a service.
+func TestSettleUnfinishedOfAService(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	s := start("up-1")
+	s.Service = true
+	if err := outcome.Begin(context.Background(), f.deps, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := outcome.SettleUnfinished(context.Background(), f.deps); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.file(t); !got.Service || got.Reason != selfupdatewire.ReasonServerStopped {
+		t.Errorf("result = %+v, want one of a service", got)
+	}
+}
+
 func TestSettleUnfinished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

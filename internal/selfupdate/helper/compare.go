@@ -412,11 +412,26 @@ func (c *comparison) labels(field string, old, created map[string]string) {
 			want[k] = v
 		}
 	}
+	maps.Copy(want, composeLabels(c.old))
 	for k := range union(want, created) {
 		a, aok := want[k]
 		b, bok := created[k]
 		c.check(field+"["+k+"]", aok == bok && a == b)
 	}
+}
+
+// composeLabels are the labels that the new container of a compose project carries whatever the two images have:
+// compose's own, unchanged, so that compose goes on seeing its container (D-22), and selfupdate.FileImageLabel with
+// what the compose file said (D-26). There are none for a container that compose did not make.
+func composeLabels(old container.InspectResponse) map[string]string {
+	if old.Config == nil {
+		return nil
+	}
+	out := selfupdate.ComposeLabels(old.Config.Labels)
+	if file := selfupdate.FileImageOf(old.Config.Labels, old.Config.Image); file != "" {
+		out[selfupdate.FileImageLabel] = file
+	}
+	return out
 }
 
 // healthcheck compares setting by setting, those a later version adds included (D-58). A setting that is empty was not

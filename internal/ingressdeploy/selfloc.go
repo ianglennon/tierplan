@@ -28,6 +28,8 @@ type SelfFacts struct {
 	// ServiceName, ServiceID and StackNamespace are the swarm task labels of the container; they are empty for a
 	// container that is not a swarm task, and the namespace for a service that is in no stack.
 	ServiceName, ServiceID, StackNamespace string
+	// ComposeProject and ComposeService are the Compose labels of the container; they are empty for one Compose did not make.
+	ComposeProject, ComposeService string
 	// Networks are the names of the networks the container is attached to.
 	Networks []string
 	// Swarm is true when the container carries swarm task labels, so it is one task of a swarm service.

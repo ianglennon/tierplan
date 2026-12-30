@@ -94,7 +94,7 @@ func Swarm(in SwarmInput) (Result, error) {
 	if len(b.configs) > 0 {
 		project.Configs = b.configs
 	}
-	yml, err := marshal(project, &b.subs)
+	yml, err := marshal(project, b.in.Base, &b.subs)
 	if err != nil {
 		return Result{}, err
 	}
@@ -342,7 +342,6 @@ func (b *builder) service(svc SwarmService) (string, types.ServiceConfig, error)
 	out.Command = types.ShellCommand(slices.Clone(cs.Args))
 	out.Environment = environment(cs.Env)
 	b.in.Base.keepImage(short, &out, &b.subs)
-	b.in.Base.hideSecrets(&out, &b.subs)
 	out.Labels = userLabels(cs.Labels)
 
 	d, err := b.deploy(short, spec)

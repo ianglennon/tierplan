@@ -56,20 +56,25 @@ type acceptRig struct {
 
 func newAcceptRig(t *testing.T) *acceptRig {
 	t.Helper()
-	rig := newSwarmRig(t, nil)
-	v, err := vault.New(bytes.Repeat([]byte{9}, 32), "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	repo := stackops.Repo{Store: rig.store, Vault: v, Now: time.Now}
-	copy := stacks.WorkingCopy{
+	return newAcceptRigOf(t, stacks.WorkingCopy{
 		Files: []stacks.File{
 			{Path: stacks.ComposeFile, Content: []byte(acceptCompose)},
 			{Path: "secrets/db_password", Content: []byte("hunter2"), Secret: true},
 			{Path: "site.conf", Content: []byte("hello\n")},
 		},
 		Vars: []stacks.Var{{Name: "TAG", Value: "1.27-alpine"}, {Name: "DB_PASSWORD", Value: "s3cr3t", Secret: true}},
+	})
+}
+
+// newAcceptRigOf is newAcceptRig for a stack of the files and variables given.
+func newAcceptRigOf(t *testing.T, copy stacks.WorkingCopy) *acceptRig {
+	t.Helper()
+	rig := newSwarmRig(t, nil)
+	v, err := vault.New(bytes.Repeat([]byte{9}, 32), "test")
+	if err != nil {
+		t.Fatal(err)
 	}
+	repo := stackops.Repo{Store: rig.store, Vault: v, Now: time.Now}
 	ctx := testsupport.Context(t)
 	st, _, err := repo.CreateStack(ctx, rig.envID, "shop", stacks.TargetSwarm, "ada", copy)
 	if err != nil {

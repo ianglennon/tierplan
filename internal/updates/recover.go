@@ -311,6 +311,14 @@ func (r *Recovery) auditStack(ctx context.Context, req Request, run Run, st RunS
 	}
 }
 
+// leaveOwn ends an interrupted update of what TierPlan runs in without a write (D-55). A build without the refusal could start
+// one, and putting it back now would replace the server from inside. The run ends failed: no rollback was tried, so none is on
+// record as failed, and the version it moved to, which is often the one that writes this, is not remembered as a bad one.
+func (r *Recovery) leaveOwn(ctx context.Context, run Run) {
+	r.log().Warn("an interrupted image update of what TierPlan runs in is left as it is", "environment", run.EnvID, "workload", run.Workload, "run", run.ID)
+	r.finish(ctx, run, RunFailed, NotUpdatableOwn, ReasonServerRestarted)
+}
+
 // begin takes the environment's lock for the rollback of a run and starts the job that does it. It answers triedLocked when the
 // lock is held, the owner has no job slot left or job starts are held, and triedDone otherwise (the job has ended by then). The job's body gets the
 // function that ends the run, which also frees the lock.
@@ -381,7 +389,8 @@ func restartedEnd(end endFunc) endFunc {
 // recoverService puts a plain service back to the digest it ran before the update. It reads the service first: one that is gone is
 // ended, one that cannot be read is tried again later, and the rest is the rollback of a failed update (rollbackService), which
 // writes only when the service runs the new digest, waits when the service runs the old one again after the run wrote it, ends the run
-// failed when the run did not write the service (the restart came before the write) and leaves a third image alone.
+// failed when the run did not write the service (the restart came before the write) and leaves a third image alone. The service
+// TierPlan runs in is left as it is (leaveOwn).
 func (r *Recovery) recoverService(ctx context.Context, run Run) tried {
 	a := r.Applier
 	t, ok := targetOf(run)
@@ -409,6 +418,9 @@ func (r *Recovery) recoverService(ctx context.Context, run Run) tried {
 		return triedDone
 	case err != nil:
 		return triedOffline
+	case a.Service.Self.OwnsService(run.WorkloadID):
+		r.leaveOwn(ctx, run)
+		return triedDone
 	}
 	// The image the service had is the one it has now with the previous digest: the same text the update wrote its digest into.
 	previous := t.ref
@@ -428,7 +440,8 @@ func (r *Recovery) recoverService(ctx context.Context, run Run) tried {
 }
 
 // recoverStack rolls an interrupted update of a stack back through the seam of the api package, which holds the stack's own
-// machinery. Whatever the seam leaves open is ended here.
+// machinery. Whatever the seam leaves open is ended here. A stack TierPlan runs in is left as it is (leaveOwn), and the seam is
+// not called for it.
 func (r *Recovery) recoverStack(ctx context.Context, run Run) tried {
 	if r.Stack == nil {
 		r.log().Error("an interrupted stack update cannot be rolled back: recovery has no stack seam", "run", run.ID)
@@ -443,7 +456,17 @@ func (r *Recovery) recoverStack(ctx context.Context, run Run) tried {
 			return triedOffline
 		}
 	}
-	err := r.Stack(ctx, run)
+	own, err := r.Applier.ownStack(ctx, run.EnvID, run.Workload)
+	switch {
+	case ctx.Err() != nil:
+		return triedDone
+	case err != nil:
+		return triedOffline
+	case own:
+		r.leaveOwn(ctx, run)
+		return triedDone
+	}
+	err = r.Stack(ctx, run)
 	var locked *LockedError
 	switch {
 	case ctx.Err() != nil:

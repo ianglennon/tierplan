@@ -8,6 +8,7 @@ import { useId, useMemo, useState } from "react";
 import { environmentsQuery } from "@/api/environments";
 import type { OwnedItem } from "@/api/owned";
 import { type StackGit, stackGitKey, useSetStackGitAutoDeploy } from "@/api/stack-git";
+import { stackQuery } from "@/api/stacks";
 import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +17,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { TransferOwnershipDialog } from "@/features/access/transfer-ownership-dialog";
 import { AutoDeployConfirmDialog } from "@/features/stack-git/auto-deploy-confirm-dialog";
+import { ownStackNeeds, ownStackWords } from "@/features/stacks/own-stack";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 import { toastError, toastSuccess } from "@/lib/toast";
@@ -36,7 +38,8 @@ interface AutoDeployCardProps {
 // off needs no confirm. While it is on the card names the person it runs for, with Transfer… for an instance Admin (the
 // access service's transfer needs the users.manage permission); while it is paused it says so, with Resume…, which turns it
 // on again for the person pressing it after the same confirm. A stack that follows a fixed commit has nothing to deploy,
-// so the switch is not drawn at all.
+// so the switch is not drawn at all. Nothing deploys the stack TierPlan runs in by itself (D-55): the card says so, turning
+// the switch on and Resume… are off with why, and turning it off still works.
 export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCardProps) {
   const t = useT();
   const queryClient = useQueryClient();
@@ -47,6 +50,8 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
   const canTransfer = useNeeds("users.manage").allowed;
   const environments = useQuery(environmentsQuery);
   const set = useSetStackGitAutoDeploy(envId, stackId);
+  const stack = useQuery(stackQuery(envId, stackId));
+  const own = ownStackNeeds(t, stack.data);
   const [confirming, setConfirming] = useState(false);
   const [transferring, setTransferring] = useState(false);
 
@@ -63,6 +68,8 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
   const folder = git.folder || t("stackGit.autoDeploy.folderRoot");
   const owner = git.autoDeployOwner;
   const ownerName = owner?.name || t("stackGit.autoDeploy.ownerFallback");
+  // Turning it on is what the own stack refuses; a switch that is on can still be turned off.
+  const onRefused = own && !git.autoDeploy ? own.reason : undefined;
 
   // What the Transfer… dialog names and hands over: the access service knows the automation by its kind and the stack's ID.
   const transferItem: OwnedItem | null = useMemo(
@@ -84,6 +91,7 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
 
   function change(next: boolean) {
     if (next) {
+      if (own) return;
       // Not applied until the confirm says so: the switch keeps reading the saved state.
       setConfirming(true);
       return;
@@ -101,7 +109,7 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
       variant="outline"
       size="sm"
       className="max-md:h-11"
-      disabled={unknown}
+      disabled={!own && unknown}
       onClick={() => setConfirming(true)}
     >
       {t("stackGit.autoDeploy.resume")}
@@ -112,7 +120,7 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
       id={switchId}
       checked={git.autoDeploy}
       onCheckedChange={change}
-      disabled={unknown || (canChange && set.isPending)}
+      disabled={!onRefused && (unknown || (canChange && set.isPending))}
       aria-describedby={helperId}
     />
   );
@@ -134,7 +142,9 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
           ) : (
             <>
               <div className="flex items-center gap-2 max-md:min-h-11">
-                {canChange || unknown ? (
+                {onRefused ? (
+                  <NeedsTooltip reason={onRefused}>{toggle}</NeedsTooltip>
+                ) : canChange || unknown ? (
                   toggle
                 ) : (
                   <NeedsTooltip reason={reason}>{toggle}</NeedsTooltip>
@@ -142,9 +152,11 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
                 <Label htmlFor={switchId}>{t("stackGit.autoDeploy.switch")}</Label>
               </div>
               <p id={helperId} className="text-sm text-muted-foreground break-words">
-                {git.autoDeploy
-                  ? t("stackGit.autoDeploy.helperOn", { folder, user: ownerName })
-                  : t("stackGit.autoDeploy.helperOff", { folder, name: stackName })}
+                {own
+                  ? t("ownSelf.stack.git", ownStackWords(stack.data))
+                  : git.autoDeploy
+                    ? t("stackGit.autoDeploy.helperOn", { folder, user: ownerName })
+                    : t("stackGit.autoDeploy.helperOff", { folder, name: stackName })}
               </p>
               {git.autoDeploy ? (
                 <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm">
@@ -168,7 +180,9 @@ export function AutoDeployCard({ envId, stackId, stackName, git }: AutoDeployCar
                         <CirclePause aria-hidden="true" className="text-status-warning-text" />
                         {t("stackGit.autoDeploy.paused")}
                       </Badge>
-                      {canChange || unknown ? (
+                      {own ? (
+                        <NeedsTooltip reason={own.reason}>{resume}</NeedsTooltip>
+                      ) : canChange || unknown ? (
                         resume
                       ) : (
                         <NeedsTooltip reason={reason}>{resume}</NeedsTooltip>

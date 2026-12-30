@@ -32,11 +32,14 @@ let reads: number;
 // What the page sent to the mute route, as "METHOD path".
 let muteCalls: string[];
 let me = makeMe({ envs: { [SERVICE_ENV]: "operator" } });
+// Whether the stack the service belongs to is the one TierPlan runs in.
+let ownStack: boolean;
 
 beforeEach(() => {
   answer = rollout();
   reads = 0;
   muteCalls = [];
+  ownStack = false;
   me = makeMe({ envs: { [SERVICE_ENV]: "operator" } });
   setCsrfToken("csrf-1");
   serviceRetry.attempts = 0;
@@ -49,6 +52,9 @@ beforeEach(() => {
         return Response.json(answer);
       }
       if (path === "/api/me") return Response.json(me);
+      if (path === `/api/env/${SERVICE_ENV}/stacks/stk-1`) {
+        return Response.json({ id: "stk-1", name: "shop", target: "swarm", own: ownStack });
+      }
       if (path === `/api/env/${SERVICE_ENV}/services/${SERVICE_ID}/restart-loop-mute`) {
         muteCalls.push(`${req.method} ${path}`);
         return Response.json({ serviceId: SERVICE_ID, muted: req.method === "PUT", changed: true });
@@ -270,6 +276,19 @@ describe("the stack-owned notice", () => {
     expect(screen.getByRole("link", { name: "Edit in stack" }).getAttribute("href")).toBe(
       `/env/${SERVICE_ENV}/stacks/stk-1/editor`,
     );
+  });
+
+  it("offers no Edit in stack for a neighbour in the stack TierPlan runs in", async () => {
+    ownStack = true;
+    await mount(bareServiceDetail({ stack: "shop", tierplanStackId: "stk-1" }));
+    expect(
+      await screen.findByText(
+        "TierPlan runs in this stack, so it isn't deployed from here. You can still scale, force update and roll back here, until your own file sets those again.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open stack" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Edit in stack" })).toBeNull();
+    expect(screen.queryByText(/Change its settings through the stack/)).toBeNull();
   });
 
   it("keeps a stack TierPlan does not manage as text, with no link", async () => {

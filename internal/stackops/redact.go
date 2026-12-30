@@ -17,10 +17,12 @@ import (
 
 // RedactChanges returns copies of changes for a reader who may not reveal secrets (D-47, AUTH-07). The spec of a
 // change holds the values of a running service, which the secret masker of the stack does not know: the values of
-// its environment, its command line, the command of its health check and the values of its log options. They are
-// the fields redact.MaskServiceSpec withholds, and each is replaced here by redact.Placeholder in Current and in
-// Next: an environment entry keeps its NAME, a command or arguments list becomes one Placeholder, a health check
-// keeps its mode (CMD, CMD-SHELL, NONE) and a log option keeps its key.
+// its environment, its command line, the command of its health check, the values of its log options and the values
+// of the volume driver options of its mounts. They are the fields redact.MaskServiceSpec withholds, and each is
+// replaced here by redact.Placeholder in Current and in Next: an environment entry keeps its NAME, a command or
+// arguments list becomes one Placeholder, a health check keeps its mode (CMD, CMD-SHELL, NONE) and a log option or
+// a volume driver option keeps its key. A compose service of a standalone stack holds no volume driver options:
+// those belong to the file's volumes, which no change lists the settings of.
 //
 // Whether two sides differ was decided before the values were withheld, so a setting that differed only in such a
 // value reads alike on both sides now; its path is added to HiddenChanges (sorted, once), the way the review lists a
@@ -50,8 +52,8 @@ var withheldPaths = map[stacks.Target][]string{
 }
 
 // RedactReverts withholds the values of the rows of a review's "reverts drift" part that sit at a path RedactChanges
-// withholds (an environment value, a command line, a health check command, a log option): Live and Desired are
-// replaced by redact.Placeholder, a side that is empty (one the deploy or the engine does not have) stays empty, and the
+// withholds (an environment value, a command line, a health check command, a log option, a volume driver option):
+// Live and Desired are replaced by redact.Placeholder, a side that is empty (one the deploy or the engine does not have) stays empty, and the
 // path, the service and the cause stay. It is for a caller who may not reveal secrets (D-47). The input is not modified.
 func RedactReverts(rows []DriftRevert, target stacks.Target) []DriftRevert {
 	prefixes := withheldPaths[stacks.TargetSwarm]
@@ -60,7 +62,8 @@ func RedactReverts(rows []DriftRevert, target stacks.Target) []DriftRevert {
 	}
 	out := slices.Clone(rows)
 	for i, r := range out {
-		if r.Change != RevertChanged || !underAny(r.Path, prefixes) {
+		driverOption := target != stacks.TargetStandalone && underDriverOptions(r.Path)
+		if r.Change != RevertChanged || !underAny(r.Path, prefixes) && !driverOption {
 			continue
 		}
 		if r.Live != "" {
@@ -78,6 +81,24 @@ func underAny(path string, prefixes []string) bool {
 	return slices.ContainsFunc(prefixes, func(p string) bool {
 		return path == p || strings.HasPrefix(path, p+".") || strings.HasPrefix(path, p+"[")
 	})
+}
+
+// mountsOfSpec and driverOptionsOfMount bound the path of a volume driver option of a swarm service: the mounts are a
+// list, so the path reads TaskTemplate.ContainerSpec.Mounts[<target>].VolumeOptions.DriverConfig.Options.<name>, which
+// no prefix of withheldPaths reaches.
+const (
+	mountsOfSpec         = "TaskTemplate.ContainerSpec.Mounts"
+	driverOptionsOfMount = ".VolumeOptions.DriverConfig.Options"
+)
+
+// underDriverOptions reports whether path is the driver options of some mount, or a leaf below them.
+func underDriverOptions(path string) bool {
+	rest, ok := strings.CutPrefix(path, mountsOfSpec+"[")
+	if !ok {
+		return false
+	}
+	_, below, found := strings.Cut(rest, "]"+driverOptionsOfMount)
+	return found && (below == "" || below[0] == '.' || below[0] == '[')
 }
 
 // withheldSlot is one value of a spec that was replaced: the JSON it held and the JSON that replaced it.
@@ -138,6 +159,7 @@ func (w *withholder) swarm(spec map[string]any) {
 		if hc, ok := cs["Healthcheck"].(map[string]any); ok {
 			w.healthcheck(hc, base+".Healthcheck.Test", "Test")
 		}
+		w.mounts(cs)
 	}
 	if ld, ok := tt["LogDriver"].(map[string]any); ok {
 		w.options(ld, "Options", "TaskTemplate.LogDriver.Options")
@@ -224,7 +246,7 @@ func (w *withholder) healthcheck(hc map[string]any, path, key string) {
 	}
 }
 
-// options withholds every value of the options of a log driver; the keys stay.
+// options withholds every value of the options of a driver; the keys stay.
 func (w *withholder) options(parent map[string]any, key, path string) {
 	switch opts := parent[key].(type) {
 	case nil:
@@ -237,6 +259,71 @@ func (w *withholder) options(parent map[string]any, key, path string) {
 		parent[key] = redact.Placeholder
 		w.record(path, opts, redact.Placeholder)
 	}
+}
+
+// mounts withholds every value of the volume driver options of the mounts; the keys stay.
+func (w *withholder) mounts(cs map[string]any) {
+	var mounts []any
+	switch v := cs["Mounts"].(type) {
+	case nil:
+		return
+	case []any:
+		mounts = v
+	default:
+		cs["Mounts"] = redact.Placeholder
+		w.record(mountsOfSpec, v, redact.Placeholder)
+		return
+	}
+	names := mountNames(mounts)
+	for i, entry := range mounts {
+		path := mountsOfSpec + "[" + names[i] + "]"
+		mount, ok := entry.(map[string]any)
+		if !ok {
+			if entry != nil {
+				mounts[i] = redact.Placeholder
+				w.record(path, entry, redact.Placeholder)
+			}
+			continue
+		}
+		volume := w.object(mount, "VolumeOptions", path+".VolumeOptions")
+		driver := w.object(volume, "DriverConfig", path+".VolumeOptions.DriverConfig")
+		if driver != nil {
+			w.options(driver, "Options", path+driverOptionsOfMount)
+		}
+	}
+}
+
+// object is parent[key] as an object, nil when parent has none. A value that is not an object is not a shape the
+// engine sends, so it is withheld whole.
+func (w *withholder) object(parent map[string]any, key, path string) map[string]any {
+	switch v := parent[key].(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		return v
+	default:
+		parent[key] = redact.Placeholder
+		w.record(path, v, redact.Placeholder)
+		return nil
+	}
+}
+
+// mountNames is how the review's diff names each mount of a list: by its target while every mount has one of its own,
+// else by its place.
+func mountNames(mounts []any) []string {
+	names, seen := make([]string, len(mounts)), map[string]bool{}
+	for i, entry := range mounts {
+		mount, _ := entry.(map[string]any)
+		target, _ := mount["Target"].(string)
+		if target == "" || seen[target] {
+			for i := range names {
+				names[i] = strconv.Itoa(i)
+			}
+			return names
+		}
+		names[i], seen[target] = target, true
+	}
+	return names
 }
 
 // differingSlots are the paths replaced on both sides whose values differed and now read alike.

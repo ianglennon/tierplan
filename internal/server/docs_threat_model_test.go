@@ -40,10 +40,10 @@ const (
 	tmOverviewSection = "API tokens and service accounts at a glance"
 
 	// tmLastRisk is the highest number the page must reach. A later phase adds its own and the test follows.
-	tmLastRisk = 123
+	tmLastRisk = 132
 )
 
-// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45 and 48 to 52 wrote (D-33). Text under a heading
+// tmPinnedHeadings are the bold headings of the risks that Phases 40, 41, 45 and 48 to 53 wrote (D-33). Text under a heading
 // may be corrected when a later phase makes it stale; the heading and the number stay, so a link, an audit note or a
 // review comment that says "risk 94" keeps meaning the same thing.
 var tmPinnedHeadings = map[int]string{
@@ -79,6 +79,15 @@ var tmPinnedHeadings = map[int]string{
 	121: "**A request that is refused during an update is not kept (accepted).**",
 	122: "**The kept log of a failed version can hold a secret that no rule recognises (accepted).**",
 	123: "**Not everything was tried (accepted).**",
+	124: "**A change that a person makes to the service during an update ends it, and can leave the service without a replica (accepted; D-07).**",
+	125: "**A change of values only is not seen after a restart of the helper (accepted; D-06, D-51).**",
+	126: "**A helper of a service's update that is lost while the service has no replica leaves TierPlan down (accepted; D-07, D-15).**",
+	127: "**A `docker compose up` during the watch can take away the way back (accepted; D-52).**",
+	128: "**A TierPlan that hangs at its start is replaced by swarm only after 35 minutes (accepted; D-45).**",
+	129: "**A manager of the swarm can always change TierPlan's service with Docker (accepted; D-55).**",
+	130: "**A socket proxy that begins to refuse a list while a swarm update runs leaves it to be finished by hand (accepted).**",
+	131: "**The kept log of a failed version can hold what the server printed of a mounted secret (accepted; T-53-33).**",
+	132: "**A rotation of a secret or a config leaves TierPlan's own service on the old one (accepted; D-55).**",
 }
 
 // tmCorrected are the corrections that Phase 44 made necessary, kept under their old numbers (D-33): since
@@ -182,8 +191,8 @@ func hasItem(items []tmRisk, n int, letter string) bool {
 }
 
 // TestDocsThreatModelRisks: the numbered items of "Residual risks" are one sequence from 1 with no gap and no
-// repeat (68a after 68 the one exception), risks 92 to 123 keep the headings written here, and the last number is
-// 123 or more. Each way of breaking it is tried on a copy of the page and must be seen.
+// repeat (68a after 68 the one exception), risks 92 to 132 keep the headings written here, and the last number is
+// 132 or more. Each way of breaking it is tried on a copy of the page and must be seen.
 func TestDocsThreatModelRisks(t *testing.T) {
 	t.Parallel()
 	doc := docText(t, threatModelDoc)
@@ -465,10 +474,10 @@ func tmPhaseSection(n int) string { return "What Phase " + strconv.Itoa(n) + " a
 const tmBoundaryRow = "| A script or a dashboard with an API token to the API |"
 
 // tmPhases are the phases whose sections the page must have, in the order they stand in it.
-var tmPhases = []int{40, 41, 42, 43, 44, 45, 48, 49, 50, 51, 52}
+var tmPhases = []int{40, 41, 42, 43, 44, 45, 48, 49, 50, 51, 52, 53}
 
 // checkThreatPhases reports what is missing from the way the page tells its reader about Phases 40 to 45 and
-// 48 to 52: a "What Phase N adds" heading for each, in order and before the overview and the residual risks, the range of
+// 48 to 53: a "What Phase N adds" heading for each, in order and before the overview and the residual risks, the range of
 // risks that Phase 45 added (101) in the sentence that opens the residual risks, one sentence for each phase in
 // the introduction and the title (Phases 40 to 45 as one range), a row for a script or a dashboard with a token in the trust-boundary table, an
 // in-page link that has no heading, and anything on the page that is shaped like a token. It is empty when the
@@ -500,7 +509,7 @@ func checkThreatPhases(doc string) []string {
 	if !strings.Contains(title, "Phases 40 to 45") {
 		bad = append(bad, `the title does not name "Phases 40 to 45"`)
 	}
-	for _, n := range []int{48, 49, 50, 51, 52} {
+	for _, n := range []int{48, 49, 50, 51, 52, 53} {
 		if !strings.Contains(title, fmt.Sprintf("Phase %d:", n)) {
 			bad = append(bad, fmt.Sprintf(`the title does not name "Phase %d"`, n))
 		}
@@ -532,7 +541,7 @@ func checkThreatPhases(doc string) []string {
 	return bad
 }
 
-// TestDocsThreatModelPhases: the page has a "What Phase N adds" section for each of Phases 40 to 45 and 48 to 52 in order,
+// TestDocsThreatModelPhases: the page has a "What Phase N adds" section for each of Phases 40 to 45 and 48 to 53 in order,
 // says in the sentence that opens the residual risks that 101 and later are new in Phase 45, names each phase in
 // the title and the introduction, has the trust-boundary row for a token, links only to headings it has, and
 // shows nothing shaped like a token. Each way of failing is tried on a copy and must be seen.
@@ -562,7 +571,10 @@ func TestDocsThreatModelPhases(t *testing.T) {
 		"title without Phase 51":     {"Phase 51: ", "", `does not name "Phase 51"`},
 		"no sentence for Phase 52":   {"Phase 52 is described in", "Phase 52 is in", "has no sentence that starts"},
 		"Phase 52 section missing":   {"## What Phase 52 adds", "## The update", `no "## What Phase 52 adds" heading`},
-		"title without Phase 52":     {"and Phase 52: ", "and ", `does not name "Phase 52"`},
+		"title without Phase 52":     {"Phase 52: ", "", `does not name "Phase 52"`},
+		"no sentence for Phase 53":   {"Phase 53 is described in", "Phase 53 is in", "has no sentence that starts"},
+		"Phase 53 section missing":   {"## What Phase 53 adds", "## Compose and swarm", `no "## What Phase 53 adds" heading`},
+		"title without Phase 53":     {"and Phase 53: ", "and ", `does not name "Phase 53"`},
 		"range sentence without 101": {"101 to 106 are new in Phase 45", "100 to 106 are new in Phase 45", "does not say that 101"},
 		"no boundary row":            {tmBoundaryRow, "| A script |", "no row for a script or a dashboard"},
 		"a link to no heading":       {"](#api-tokens-and-service-accounts-at-a-glance)", "](#api-tokens-at-a-glance)", "which has no such heading"},
@@ -610,6 +622,7 @@ func tmNumberRows(t *testing.T) []guidePhrase {
 		p50 = "What Phase 50 adds: a check for new releases"
 		p51 = "What Phase 51 adds: the install shape and update readiness"
 		p52 = "What Phase 52 adds: the one-click update"
+		p53 = "What Phase 53 adds: one-click updates for compose and swarm"
 	)
 	retention := int(auth.TokenRetention.Hours() / 24)
 	return []guidePhrase{
@@ -639,10 +652,13 @@ func tmNumberRows(t *testing.T) []guidePhrase {
 		{p52, fmt.Sprintf("at most %d lines and %d KiB", exchange.FailedLogLines, exchange.FailedLogBytes>>10)},
 		{p52, fmt.Sprintf("larger than %d MiB", exchange.MaxFileSize>>20)},
 		{tmRisksSection, "whose helper is lost for " + guideWords(launch.LostAfter)},
+		{p53, "lost for " + guideWords(launch.LostAfter)},
+		{p53, "only after " + guideWords(docImageStartPeriod(t))},
+		{tmRisksSection, "replaced by swarm only after " + guideWords(docImageStartPeriod(t))},
 	}
 }
 
-// TestDocsThreatModelNumbers: the numbers of the Phase 43, 44, 49, 50, 51 and 52 sections and of risks 104, 105, 108 and 120 are
+// TestDocsThreatModelNumbers: the numbers of the Phase 43, 44, 49, 50, 51, 52 and 53 sections and of risks 104, 105, 108, 120 and 128 are
 // the constants of the code, so a limit that moves is seen here and not left in a page that decides whether a
 // token is safe to hand out. Each row is changed in a copy of the page and must be seen.
 func TestDocsThreatModelNumbers(t *testing.T) {
@@ -700,4 +716,29 @@ func TestDocsThreatModelNamedTests(t *testing.T) {
 			t.Fatal("a test that does not exist was accepted")
 		}
 	})
+}
+
+// TestDocsThreatModelOwnRefusals: the Phase 53 section says what the general ways refuse of TierPlan's own service, stack
+// and project, which path is not one of them, and names the tests that show it (D-35, D-55).
+func TestDocsThreatModelOwnRefusals(t *testing.T) {
+	t.Parallel()
+	const p53 = "What Phase 53 adds: one-click updates for compose and swarm"
+	rows := []guidePhrase{
+		{p53, "**TierPlan's own service, stack and project.**"},
+		{p53, "No refusal has an exception for anything"},
+		{p53, "the narrow path"},
+		{tmRisksSection, "A rotation skips TierPlan's own service and says so"},
+	}
+	for _, name := range []string{
+		"TestOwnServicePathsAreListed", "TestOwnServiceIdentityIsHandedOver", "TestOwnServiceWritesRefused",
+		"TestOwnServiceReadsAllowed", "TestOwnStackRefused", "TestOwnStackReadsAllowed", "TestOwnStackAutomationRefused",
+		"TestOwnStackNotAdoptableOnAnyEnvironment", "TestRotateSkipsTheOwnService",
+	} {
+		rows = append(rows, guidePhrase{p53, "`" + name + "`"})
+	}
+	doc := docText(t, threatModelDoc)
+	for _, p := range checkGuidePhrases(doc, rows) {
+		t.Error(p)
+	}
+	guidePhrasesBite(t, doc, rows)
 }

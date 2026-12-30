@@ -13,6 +13,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
@@ -28,6 +29,23 @@ func withPolicy(name string) func(*dockertest.FakeConfig, *selfupdatewire.Plan) 
 		cfg.RestartPolicies = map[string]string{oldID: name}
 		cfg.Containers[0].Inspect.Document.HostConfig.RestartPolicy = container.RestartPolicy{Name: container.RestartPolicyMode(name)}
 		plan.Server.RestartPolicy = selfupdatewire.RestartPolicy{Name: name}
+	}
+}
+
+// What a swarm that can decide nothing answers is no refusal, and what a manager refuses is one (D-50).
+func TestSilentSwarm(t *testing.T) {
+	for name, c := range map[string]struct {
+		err    error
+		silent bool
+	}{
+		"no leader":                   {fmt.Errorf("read the service: %w", dockerx.ErrNoLeader), true},
+		"a list that ran out of time": {errors.New("rpc error: code = DeadlineExceeded desc = context deadline exceeded"), true},
+		"not a manager":               {dockerx.ErrNotManager, false},
+		"another version":             {dockerx.ErrServiceChanged, false},
+	} {
+		if got := silent(c.err); got != c.silent {
+			t.Errorf("%s: silent %t", name, got)
+		}
 	}
 }
 
@@ -89,7 +107,7 @@ func TestEngineAwayAnywhere(t *testing.T) {
 			t.Run(policy+", "+o.name, func(t *testing.T) {
 				t.Parallel()
 				seen, touched := map[string]bool{}, false
-				for i, place := range o.places(t) {
+				for i, place := range placesOf(t, o.fresh(t)) {
 					// Before its first change the helper may give an update up: nothing was touched, and it says so.
 					touched = touched || place == "journal restart_off"
 					ends := touched
@@ -97,6 +115,9 @@ func TestEngineAwayAnywhere(t *testing.T) {
 						continue
 					}
 					seen[place] = true
+					if (len(seen)-1)%stride != 0 {
+						continue
+					}
 					for _, d := range []time.Duration{40 * time.Second, 6 * time.Minute, noReturn} {
 						t.Run(fmt.Sprintf("%03d %s for %s", i+1, place, d), func(t *testing.T) {
 							t.Parallel()

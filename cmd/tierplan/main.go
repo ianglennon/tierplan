@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 	// The time zone database is embedded so that TZ works where the image has none (distroless): the
 	// janitor reads its schedules in the server's time zone.
 	_ "time/tzdata"
@@ -77,14 +78,10 @@ func newRoot() *cobra.Command {
 		newUpdateHelperCmd(),
 		&cobra.Command{
 			Use:   "healthcheck",
-			Short: "Exit 0 if the local server answers /healthz, else 1 (for the container HEALTHCHECK)",
+			Short: "Exit 0 if the local server answers /healthz or has stopped serving to update itself, else 1 (for the container HEALTHCHECK)",
 			Args:  cobra.NoArgs,
 			RunE: func(cmd *cobra.Command, _ []string) error {
-				cfg, err := loadConfig(cmd)
-				if err != nil {
-					return err
-				}
-				return server.Healthcheck(cmd.Context(), cfg.Listen, server.HealthcheckCertFile(cfg))
+				return runHealthcheck(cmd, self)
 			},
 		},
 		&cobra.Command{
@@ -111,6 +108,17 @@ func loadConfig(cmd *cobra.Command) (config.Config, error) {
 	return config.Load(cmd.Flags(), os.Getenv, os.ReadFile)
 }
 
+// runHealthcheck asks the server of this container whether it is healthy. A server that has stopped serving to update
+// TierPlan counts as healthy by the note it keeps, which names its container, so self says which one this is (D-46).
+func runHealthcheck(cmd *cobra.Command, self envs.SelfProcess) error {
+	cfg, err := loadConfig(cmd)
+	if err != nil {
+		return err
+	}
+	return server.HealthcheckOrQuiesced(cmd.Context(), cfg.Listen, server.HealthcheckCertFile(cfg), cfg.DataDir,
+		self.ContainerID, time.Now())
+}
+
 // writeOpenAPI needs no configuration, data directory or socket: it builds the
 // router with no dependencies.
 func writeOpenAPI(w io.Writer) error {
@@ -122,10 +130,11 @@ func writeOpenAPI(w io.Writer) error {
 	return err
 }
 
-// noDataDir lists the commands that never read the data directory. They still
-// drop privileges, but Drop neither creates nor chowns /data for them. The
-// healthcheck is among them: the image runs it as root every 30 seconds, and
-// it only probes /healthz (WR-08).
+// noDataDir lists the commands for which the data directory is not prepared.
+// They still drop privileges, but Drop neither creates nor chowns /data for
+// them. The healthcheck is among them: the image runs it as root every 30
+// seconds, it writes nothing, and it reads one small file of /data only when
+// the server does not answer (WR-08, D-46).
 var noDataDir = map[string]bool{"version": true, "openapi": true, "permissions": true, "help": true, "completion": true, "healthcheck": true}
 
 // dropPrivileges reads what the process knows of itself, its own container ID

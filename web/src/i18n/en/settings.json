@@ -224,9 +224,7 @@
       "update": {
         "button": {
           "label": "Update to {{version}}",
-          "inProgress": "An update to {{version}} is in progress.",
-          "unsupportedShape": "TierPlan can't yet update this kind of install in one click. Update it by hand, with the steps under {{link}}.",
-          "installLink": "How TierPlan was installed"
+          "inProgress": "An update to {{version}} is in progress."
         },
         "dialog": {
           "title": "Update TierPlan to {{version}}",
@@ -245,11 +243,31 @@
           "wrongHeading": "If it goes wrong",
           "wrong": {
             "back": "If {{version}} doesn't start and pass its checks, TierPlan goes back to {{from}}, with your data as it was just before the update.",
-            "refused": "Nothing is accepted while changes are paused, so nothing is accepted and then lost. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time."
+            "refused": "No change is accepted meanwhile, so going back loses none. It can lose the record of something you only viewed meanwhile, such as the audit entry of an opened log. Refused requests aren't kept: send a webhook or script again if you need it. A scheduled task that falls due meanwhile may wait until its next time."
+          },
+          "fileAfter": {
+            "compose": {
+              "heading": "Afterwards: your compose file",
+              "older": "Your file, as last applied, will then name an older TierPlan, and compose could start that again. After the update, change the tag on its image line to {{tag}}, remove any digest after it, and apply it. About shows the line and the commands.",
+              "stays": "Your file named {{tag}} when it was last applied, so it stays right. The next docker compose up -d restarts TierPlan once more, on {{version}}.",
+              "unknown": "TierPlan can't tell which version your file named. If it's an older one, change it after the update."
+            },
+            "swarm_stack": {
+              "heading": "Afterwards: your stack file",
+              "older": "Your file, as last applied, will then name an older TierPlan, and your next stack deploy could start it. After the update, change the tag on its image line to {{tag}}, remove any digest after it, and deploy. About shows the line and the command.",
+              "stays": "Your file named {{tag}} when it was last applied, so it stays right. The next docker stack deploy restarts TierPlan once, on {{version}} or a newer patch release.",
+              "unknown": "TierPlan can't tell which version your file named. If it's an older one, change it after the update."
+            }
           },
           "oneWay": {
             "final": "Once {{version}} has passed its checks, there's no one-click way back.",
-            "containers": "Don't remove or prune containers on this host until the update is done. The old TierPlan container is the way back."
+            "containers": {
+              "docker_run": "Don't remove or prune containers on this host until the update is done. The old TierPlan container is the way back.",
+              "compose": "Don't run docker compose for this project until the update is done. docker compose up can delete the old TierPlan container, and then there's no way back. Don't remove or prune containers either.",
+              "swarm_stack": "Until the update is done, don't deploy this stack, change TierPlan's service or prune this node. If something else changes the service, TierPlan stops the update and doesn't go back by itself.",
+              "swarm_service": "Until the update is done, don't change TierPlan's service or prune this node. If something else changes the service, TierPlan stops the update and doesn't go back by itself.",
+              "unknown": "Don't remove or prune anything on this host until the update is done."
+            }
           },
           "checksHeading": "Before it starts",
           "allPassed": "All checks passed.",
@@ -289,7 +307,7 @@
             "no_space": "The host doesn't have enough free space for the image.",
             "engine_unreachable": "Docker didn't answer.",
             "interrupted": "TierPlan restarted during the download.",
-            "shape_unsupported": "TierPlan can't update this kind of install in one click.",
+            "shape_unsupported": "This install can't be updated in one click.",
             "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Try again.",
             "update_running": "An update is running.",
             "unavailable": "This server can't update itself.",
@@ -326,6 +344,13 @@
           "state_changed": "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed the containers.",
           "other": "TierPlan has no description for what went wrong. The server log has more."
         },
+        "reasonService": {
+          "stop_failed": "Swarm couldn't stop the running TierPlan.",
+          "create_failed": "TierPlan couldn't change its swarm service.",
+          "start_failed": "Swarm couldn't start a task with the new version.",
+          "config_differs": "The new TierPlan didn't run on this node with the same data directory, so it wasn't kept.",
+          "state_changed": "The update stopped partway: its helper was lost, Docker didn't answer, or something else changed TierPlan's service, such as a stack deploy."
+        },
         "refusal": {
           "password_empty": "Enter your password.",
           "password_wrong": "That password isn't right.",
@@ -335,7 +360,7 @@
           "not_ready": "TierPlan isn't ready to update. Nothing was started.",
           "busy": "Some work didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
           "not_verified": "TierPlan couldn't verify the signature of {{version}}, so it won't install it. Nothing was started.",
-          "shape_unsupported": "TierPlan can't update this kind of install in one click. Nothing was started.",
+          "shape_unsupported": "This install can't be updated in one click. Nothing was started. How TierPlan was installed says why.",
           "install_unreadable": "Docker didn't answer, so TierPlan couldn't read how it's installed. Nothing was started. Try again.",
           "image_settings_unreadable": "TierPlan couldn't read the settings of the image it runs from, so it can't copy your container safely. Nothing was started. Update by hand with the steps in About.",
           "data_volume_unsupported": "The volume that holds TierPlan's data doesn't support something a one-click update needs. Nothing was started. Update by hand with the steps in About.",
@@ -376,7 +401,12 @@
           "late": {
             "silent": "TierPlan hasn't come back",
             "answering": "The update is taking too long",
-            "body": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers first. This page keeps checking."
+            "body": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers first. This page keeps checking.",
+            "byShape": {
+              "compose": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers or run docker compose for this project first. This page keeps checking.",
+              "swarm_stack": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers, deploy the stack or change TierPlan's service first. This page keeps checking.",
+              "swarm_service": "This is longer than an update should take. Check the host where TierPlan runs, using the upgrade guide. Don't remove any containers or change TierPlan's service first. This page keeps checking."
+            }
           },
           "see": "See what happened",
           "signIn": "Sign in",
@@ -397,6 +427,12 @@
         "started": "Started",
         "finished": "Finished",
         "exitCode": "Exit code",
+        "snapshot": "The copy of the database from before the update is {{path}}, in TierPlan's data directory. Read the upgrade guide before you use it.",
+        "settingsLeft": {
+          "kept": "TierPlan couldn't put your service's update settings back. The service may still have the ones the update used: stop-first, parallelism 1, pause on failure.",
+          "stack": "Don't run docker service rollback on it: it can start the other version. Set your settings again on a manager, with docker service update or your next stack deploy (check its image line first).",
+          "service": "Don't run docker service rollback on it: it can start the other version. Set your settings again on a manager, with docker service update."
+        },
         "log": {
           "heading": "Log of the version that failed",
           "note": "Kept until the next update starts. TierPlan hides the secrets it recognises, but read the lines before you share them.",
@@ -407,11 +443,93 @@
           "retry": "Try again",
           "truncated": "Only the last part of the log is shown.",
           "none": "No log lines were kept.",
+          "taskError": "Swarm's error",
           "adminsOnly": "Only instance admins can see the log.",
           "copy": "Copy log",
           "copied": "Copied",
           "announce": "Log copied",
           "region": "Log of {{to}}"
+        }
+      },
+      "fileImage": {
+        "description": "What it named when it was last applied. TierPlan never opens the file.",
+        "matches": "That matches the TierPlan that's running.",
+        "cannotCompare": "TierPlan can't tell how that compares with the version that's running.",
+        "checkAgain": "Choose Check again under Update readiness.",
+        "runs": "TierPlan now runs {{running}}.",
+        "newerDatabase": "An older TierPlan won't start on a database that a newer one has changed.",
+        "ifOlder": "If it's an older TierPlan, it won't start on a database that a newer one has changed.",
+        "fact": {
+          "image": "Image applied",
+          "running": "Running now",
+          "startedFrom": "Started from"
+        },
+        "noFile": "TierPlan can't name the file this was started from.",
+        "stepsHeading": "Change the file, then apply it",
+        "changeOnly": "Change only the image line of the {{service}} service.",
+        "variable": "If the file takes the version from a variable, such as ${TIERPLAN_VERSION}, change the variable instead.",
+        "orExact": "Or, to stay on exactly {{running}}, use this line:",
+        "step": {
+          "compose_pull": {
+            "caption": "Pull the image",
+            "label": "the pull command for the corrected file"
+          },
+          "compose_up": {
+            "caption": "Apply the file",
+            "restarts": "TierPlan restarts, so this page is unavailable for a short time.",
+            "label": "the up command for the corrected file"
+          },
+          "stack_deploy": {
+            "caption": "Deploy the stack",
+            "replace": "Replace STACK_FILE with the path of your stack file.",
+            "stopFirst": "Keep the update order at stop-first, so two TierPlans never share the database.",
+            "label": "the deploy command for the corrected file"
+          },
+          "other": {
+            "caption": "Run this command",
+            "label": "the command of step {{number}} for the corrected file"
+          }
+        },
+        "proposedLabel": "the corrected image line",
+        "exactLabel": "the exact image line",
+        "noCommands": "TierPlan can't write the commands for this install. Use the ones in the upgrade guide.",
+        "restartsOnce": "With the {{minor}} line, this restarts TierPlan once, on {{running}} or a newer {{minor}} patch release.",
+        "warningGoes": "This warning goes once the corrected file has been applied.",
+        "reload": "Reload this page to check.",
+        "link": "When your file names an older version",
+        "compose": {
+          "heading": "Your compose file",
+          "withheldDataLost": "TierPlan writes no command here, because a new container would not have the data. Don't apply the file as it is: see the upgrade guide first.",
+          "withheldDataUnknown": "TierPlan writes no command here, because it couldn't read the volume that holds the data. Before you apply the file, check that a new container would have the data: see the upgrade guide.",
+          "intro": "Run these where you run Docker Compose for this project.",
+          "imageCaption": "Set this image in your compose file",
+          "exactToo": "With the exact line it restarts once too, on {{running}}.",
+          "named": "When it was last applied, your compose file named {{image}}.",
+          "newer": "When it was last applied, your compose file named {{image}}, which is newer than the TierPlan that's running.",
+          "noImage": "TierPlan can't tell which version your compose file named.",
+          "notRead": "TierPlan couldn't read which image your compose file last named.",
+          "older": "When it was last applied, your compose file named TierPlan {{named}}.",
+          "olderRisk": "Compose can start {{named}} again, for example after any change to the service.",
+          "otherImage": "When it was last applied, your compose file named another image than the one TierPlan runs.",
+          "otherImageRisk": "Compose can start that image again."
+        },
+        "stack": {
+          "heading": "Your stack file",
+          "withheldDataLost": "TierPlan writes no command here, because a new task would not have the data. Don't deploy the file as it is: see the upgrade guide first.",
+          "withheldDataUnknown": "TierPlan writes no command here, because it couldn't read the volume that holds the data. Before you deploy the file, check that a new task would have the data: see the upgrade guide.",
+          "intro": "Run the deploy on a manager.",
+          "imageCaption": "Set this image in your stack file",
+          "exactToo": "With the exact line it stays on {{running}}.",
+          "named": "When it was last applied, your stack file named {{image}}.",
+          "newer": "When it was last applied, your stack file named {{image}}, which is newer than the TierPlan that's running.",
+          "noImage": "TierPlan can't tell which version your stack file named.",
+          "notRead": "TierPlan couldn't read which image your stack file last named.",
+          "worker": "TierPlan runs on a swarm worker, so it can't read which image your stack file last named.",
+          "workerCheck": "Check its image line before your next deploy.",
+          "older": "When it was last applied, your stack file named TierPlan {{named}}.",
+          "olderRisk": "The next docker stack deploy of that file can start {{named}} again.",
+          "otherImage": "When it was last applied, your stack file named another image than the one TierPlan runs.",
+          "otherImageRisk": "The next docker stack deploy of that file can start that image again."
         }
       },
       "install": {
@@ -458,7 +576,6 @@
         "capability": {
           "heading": "One-click update",
           "yes": "This install supports one-click updates.",
-          "unsupportedShape": "This install can be updated in one click, but not yet by this version of TierPlan.",
           "no": "This install doesn't support one-click updates.",
           "unknown": "TierPlan can't tell whether this install supports one-click updates.",
           "notRead": "Part of the install couldn't be read.",
@@ -478,6 +595,7 @@
             "data_not_mounted": "The data directory {{dir}} isn't on a volume or a bind mount. A new container would start empty.",
             "data_tmpfs": "The data directory {{dir}} is in memory (tmpfs or ramfs). A new container would start empty.",
             "data_anonymous": "The data directory {{dir}} is on an anonymous volume, which is easy to lose.",
+            "data_not_local": "The data directory {{dir}} is on a network volume, such as NFS, or on another volume driver. A one-click update on a swarm needs it to stay on one node.",
             "other": "TierPlan found a reason it has no words for ({{code}})."
           }
         },
@@ -493,6 +611,7 @@
           "data_not_mounted": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "data_tmpfs": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
           "data_anonymous": "Take a backup, then restore it into an install with a named volume at {{dir}}.",
+          "data_not_local": "Update by hand. For one click, take a backup and restore it into a service whose data is on a plain local volume or a bind mount.",
           "other": "See the upgrade guide."
         },
         "manual": {
@@ -679,7 +798,6 @@
           "both": "Not ready. {{failed}} failed, {{unknown}} couldn't be checked.",
           "notCapable": "Every check passed, but this install doesn't support one-click updates.",
           "capabilityUnknown": "Every check passed, but TierPlan can't tell whether this install supports one-click updates.",
-          "unsupportedShape": "Every check passed, but TierPlan can't yet update this kind of install in one click.",
           "ready": "Ready to update to {{version}}."
         },
         "note": {
@@ -692,13 +810,13 @@
             "passed": "TierPlan can write to the Docker socket.",
             "failed": {
               "socket_denied": "TierPlan isn't allowed to write to the Docker socket.",
-              "changes_refused": "The Docker socket refuses changes.",
+              "changes_refused": "The Docker socket refuses calls that an update needs.",
               "socket_missing": "There's no Docker socket at {{path}}.",
               "other": "The Docker socket check failed."
             },
             "fix": {
               "socket_denied": "Give TierPlan's user the socket's group, for example with TIERPLAN_DOCKER_GID, and restart TierPlan.",
-              "changes_refused": "A socket proxy is blocking write requests. Allow them in the proxy, or mount the engine's own socket.",
+              "changes_refused": "A socket proxy is blocking requests. TierPlan's log names the one it blocked. Allow it in the proxy, or mount the engine's own socket.",
               "socket_missing": "Mount the Docker socket, or set DOCKER_HOST to where it is."
             },
             "unknown": "TierPlan couldn't check the Docker socket.",
@@ -779,6 +897,26 @@
               "other": "Choose Check again. If it keeps failing, see the server log."
             },
             "copyLabel": "the download command"
+          },
+          "swarm": {
+            "passed": "The swarm can carry out an update now.",
+            "failed": {
+              "no_quorum": "The swarm has no leader, so no service can be changed.",
+              "node_not_ready": "{{node}} isn't ready in the swarm.",
+              "node_not_active": "{{node}} is paused or drained.",
+              "update_running": "Swarm is still updating TierPlan's service.",
+              "spec_not_running": "TierPlan's service is no longer set to what TierPlan runs.",
+              "other": "The swarm check failed."
+            },
+            "fix": {
+              "no_quorum": "Check that enough managers are running and can reach each other, then choose Check again.",
+              "node_not_ready": "Swarm wouldn't start the new TierPlan on it. Check it with {{command}} on a manager, then choose Check again.",
+              "node_not_active": "Swarm wouldn't start the new TierPlan on it. Make it active with {{command}} on a manager, then choose Check again.",
+              "update_running": "Wait for it to finish, then choose Check again. If it doesn't finish, run {{command}} on a manager.",
+              "spec_not_running": "An update that failed would go back to what the service says, not to this TierPlan. Deploy the version and settings that run now, then choose Check again. Where a deploy that failed was the last change to the service, {{command}} on a manager takes it back instead."
+            },
+            "unknown": "TierPlan couldn't check the swarm.",
+            "unknownFix": "Choose Check again. If it keeps failing, see the server log."
           },
           "extra": {
             "failed": "Another check failed.",

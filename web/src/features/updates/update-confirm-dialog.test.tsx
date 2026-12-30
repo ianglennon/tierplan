@@ -752,6 +752,43 @@ describe("UpdateConfirmDialog: the container scope", () => {
   });
 });
 
+describe("UpdateConfirmDialog: the service TierPlan runs in (D-55)", () => {
+  const sentence =
+    "TierPlan runs in this service or in its stack. Update TierPlan in Settings > About.";
+  const refused = () =>
+    preview({ items: [], warnings: [], offered: false, refusal: "own_service" });
+
+  it("shows the refusal's sentence when the answer changes under an open confirm, and offers no Update", async () => {
+    mount();
+    await commit();
+    answerPreview = () => Response.json(refused());
+    await act(() => client.invalidateQueries());
+    expect(await screen.findByText(sentence)).toBeTruthy();
+    const button = screen.getByRole("button", { name: "Update web" });
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(button);
+    expect(runs()).toEqual([]);
+  });
+
+  it("words a press refused 409 not_updatable own_service the same way", async () => {
+    answerRun = () =>
+      Response.json(
+        {
+          type: "not_updatable",
+          title: "Conflict",
+          status: 409,
+          detail: "the server's own words",
+          errors: [{ location: "code", message: "own_service" }],
+        },
+        { status: 409 },
+      );
+    mount();
+    fireEvent.click(await commit());
+    expect(await screen.findByText(sentence)).toBeTruthy();
+    expect(screen.queryByText("the server's own words")).toBeNull();
+  });
+});
+
 // Update anyway (plan 12-25, D-14): a version whose update failed before is tried again on purpose.
 describe("UpdateConfirmDialog: Update anyway", () => {
   const failedBefore = (reason: string, extra: Record<string, unknown> = {}) => ({

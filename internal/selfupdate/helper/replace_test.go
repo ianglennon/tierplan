@@ -16,6 +16,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -517,6 +518,117 @@ func TestReplaceRemovesNoVolume(t *testing.T) {
 			}
 			if removals != c.removals {
 				t.Errorf("%d removals, want %d: %q\n%s", removals, c.removals, s.writes(), s.logs)
+			}
+		})
+	}
+}
+
+// madeLabels are the labels a container of a compose project is made with: what compose and the person put on the old
+// one, and what the image in the file was.
+func madeLabels(file string) map[string]string {
+	want := composeLabelsOf("tierplan")
+	want["com.example.mine"] = "yes"
+	want[selfupdate.FileImageLabel] = file
+	return want
+}
+
+// A compose project updates by the same path as docker run: every label compose wrote stays, the name stays, one label
+// comes, and the project's other services are not so much as looked at (D-21 to D-23, D-26).
+func TestReplaceCompose(t *testing.T) {
+	for name, change := range map[string]func(*dockertest.FakeConfig, *selfupdatewire.Plan){
+		"an image with labels": composed,
+		// Nothing of the old image's is taken off the labels then, and the new container's could be the old one's own.
+		"an image without labels": func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+			composed(cfg, plan)
+			cfg.Images[0].Labels, cfg.Images[1].Labels = nil, nil
+			delete(cfg.Containers[0].Inspect.Document.Config.Labels, "org.opencontainers.image.version")
+			delete(cfg.Containers[0].Labels, "org.opencontainers.image.version")
+		},
+		// An image that compose built carries compose's labels itself, and the release's image does not.
+		"an image that compose built": func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+			composed(cfg, plan)
+			for _, k := range []string{"com.docker.compose.project", "com.docker.compose.service", "com.docker.compose.version"} {
+				cfg.Images[0].Labels[k] = composeLabelsOf("tierplan")[k]
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t, change)
+			var before map[string]string
+			var during map[string]string
+			s.onWrite = func(write string) {
+				if isNewStart(write) {
+					during = s.inspect(oldID).Config.Labels
+				}
+			}
+			before = s.inspect(oldID).Config.Labels
+			s.updated()
+			made := s.newContainer()
+			if made.Name != composeName {
+				t.Errorf("the name is %q", made.Name)
+			}
+			if want := madeLabels(fileRef); !maps.Equal(made.Config.Labels, want) {
+				t.Errorf("labels %v, want %v", made.Config.Labels, want)
+			}
+			if !maps.Equal(during, before) {
+				t.Errorf("the old container's labels became %v", during)
+			}
+			for _, line := range s.fake.RequestLines() {
+				if strings.Contains(line, dbID[:12]) || strings.Contains(line, composeDB) || strings.Contains(line, "/containers/json") {
+					t.Errorf("a request beyond the server's container: %s", line)
+				}
+			}
+			if s.state(dbID) != "running" {
+				t.Errorf("the other service is %s", s.state(dbID))
+			}
+		})
+	}
+	t.Run("the old container in memory", func(t *testing.T) {
+		old := container.InspectResponse{Config: &container.Config{Image: fileRef, Labels: composeLabelsOf("tierplan")}}
+		cfg := &container.Config{Labels: old.Config.Labels}
+		keepForCompose(cfg, old)
+		if _, there := old.Config.Labels[selfupdate.FileImageLabel]; there || len(cfg.Labels) != len(old.Config.Labels)+1 {
+			t.Errorf("old %v, new %v", old.Config.Labels, cfg.Labels)
+		}
+	})
+}
+
+// The label holds what the file said, not what the last update wrote: at a second update it is carried over.
+func TestReplaceComposeTwice(t *testing.T) {
+	first := newScene(t, composed)
+	first.updated()
+	made := first.newContainer()
+	if made.Config.Image != newRef {
+		t.Fatalf("image %q", made.Config.Image)
+	}
+	second := newScene(t, func(cfg *dockertest.FakeConfig, plan *selfupdatewire.Plan) {
+		composed(cfg, plan)
+		doc := cfg.Containers[0].Inspect.Document
+		doc.Config.Image, cfg.Containers[0].Image = made.Config.Image, made.Config.Image
+		doc.Config.Labels = maps.Clone(made.Config.Labels)
+		cfg.Containers[0].Labels = maps.Clone(made.Config.Labels)
+	})
+	second.updated()
+	if got := second.newContainer().Config.Labels[selfupdate.FileImageLabel]; got != fileRef {
+		t.Errorf("%s is %q, want %q", selfupdate.FileImageLabel, got, fileRef)
+	}
+}
+
+func TestReplaceRunHasNoLabel(t *testing.T) {
+	for name, change := range map[string]func(*dockertest.FakeConfig, *selfupdatewire.Plan){
+		"docker run": nil,
+		// An image that compose built gives every container made from it the project's and the service's name.
+		"docker run of an image that compose built": func(cfg *dockertest.FakeConfig, _ *selfupdatewire.Plan) {
+			for _, labels := range []map[string]string{cfg.Images[0].Labels, cfg.Containers[0].Inspect.Document.Config.Labels} {
+				labels["com.docker.compose.project"], labels["com.docker.compose.service"] = "proj", "tierplan"
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newScene(t, change)
+			s.updated()
+			if got, there := s.newContainer().Config.Labels[selfupdate.FileImageLabel]; there {
+				t.Errorf("%s is %q", selfupdate.FileImageLabel, got)
 			}
 		})
 	}

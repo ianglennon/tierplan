@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
+	"github.com/ianglennon/tierplan/internal/selfupdate/quiesce"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
@@ -123,9 +124,13 @@ type Driver struct {
 
 	// link makes the hard link of the check of the data volume.
 	link func(oldname, newname string) error
-	// beforePlan and beforeWithdraw, when set by a test, run between the snapshot and the plan, and before the
-	// update is taken back from the helper.
-	beforePlan, beforeWithdraw func()
+	// noteClock dates and renews the note that the server is alive while Drive runs. It is the wall clock and not
+	// Options.Clock, since `tierplan healthcheck`, a process of its own, holds the note against the wall clock. Only a test
+	// replaces it.
+	noteClock quiesce.Clock
+	// beforeSnapshot, beforePlan and beforeWithdraw, when set by a test, run before the snapshot, between the snapshot
+	// and the plan, and before the update is taken back from the helper.
+	beforeSnapshot, beforePlan, beforeWithdraw func()
 }
 
 // New makes a Driver. It makes no request and writes nothing.
@@ -136,7 +141,9 @@ func New(o Options) *Driver {
 	if o.ClaimLimit <= 0 {
 		o.ClaimLimit = ClaimLimit
 	}
-	d := &Driver{o: o, folder: exchange.Open(o.DataDir), clock: o.Clock, log: o.Log, link: os.Link}
+	d := &Driver{
+		o: o, folder: exchange.Open(o.DataDir), clock: o.Clock, log: o.Log, link: os.Link, noteClock: stackops.RealClock(),
+	}
 	if d.clock == nil {
 		d.clock = stackops.RealClock()
 	}

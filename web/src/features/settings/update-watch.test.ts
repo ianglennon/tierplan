@@ -48,6 +48,9 @@ function last(over: Partial<LastUpdate> = {}): LastUpdate {
     finishedAt: "2026-12-27T08:02:00Z",
     exitCode: null,
     hasLog: false,
+    service: false,
+    snapshot: "",
+    settingsNotRestored: false,
     ...over,
   };
 }
@@ -95,6 +98,36 @@ const stages = (from: Watch, ...seen: Observation[]) => feed(from, seen).map((w)
 // The same observation over and again for a while, two seconds apart.
 const during = (seen: Observation, ms: number): Observation[] =>
   Array.from({ length: ms / (2 * SECOND) + 1 }, () => seen);
+
+describe("the shape of the install", () => {
+  const watched = { updateId: "up-1", version: "v0.5.1", giveUpAfterSeconds: 900 };
+
+  it("is kept from the start on, whatever is heard after it", () => {
+    const from = startWatch({ ...watched, shape: "swarm_stack" }, PAGE, T0);
+    expect(from.shape).toBe("swarm_stack");
+    const later = feed(from, [oldHeld, silent, newHeld, answer("new", nothing)]);
+    expect(later.map((w) => w.shape)).toEqual(Array(4).fill("swarm_stack"));
+  });
+
+  it("is kept for a start that got no answer", () => {
+    const from = startWatch({ unknown: true, version: "v0.5.1", shape: "compose" }, PAGE, T0);
+    expect(run(from, answer("old", running)).shape).toBe("compose");
+  });
+
+  it("is not known where the start did not give it", () => {
+    expect(started().shape).toBeUndefined();
+    expect(unknown().shape).toBeUndefined();
+  });
+
+  it("changes neither a stage nor a limit", () => {
+    const seen = [oldHeld, silent, newHeld];
+    const plain = feed(started(), seen);
+    const stacked = feed(startWatch({ ...watched, shape: "swarm_stack" }, PAGE, T0), seen);
+    expect(stacked.map(({ shape: _, ...rest }) => rest)).toEqual(
+      plain.map(({ shape: _, ...rest }) => rest),
+    );
+  });
+});
 
 describe("nextWatch: the stage", () => {
   it("begins with the saving of the copy, and with the check for a start that got no answer", () => {

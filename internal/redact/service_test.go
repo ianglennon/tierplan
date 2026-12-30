@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/api/types/swarm"
 
 	"github.com/ianglennon/tierplan/internal/redact"
@@ -515,5 +516,72 @@ func TestScrubServiceTextReplacesEverySecretBearingValueOfTheSpec(t *testing.T) 
 	// Values too short to be told from prose are not scrubbed, so an ordinary word survives.
 	if got := redact.ScrubServiceText("a bad value: ab", spec); got != "a bad value: ab" {
 		t.Errorf("a two-character value was scrubbed: %q", got)
+	}
+}
+
+// driverOptions is a spec with one volume mount per set of driver options.
+func driverOptions(sets ...map[string]string) swarm.ServiceSpec {
+	return specWith(func(cs *swarm.ContainerSpec, _ *swarm.TaskSpec) {
+		cs.Mounts = []mount.Mount{{Type: mount.TypeBind, Source: "/a", Target: "/a"}}
+		for _, options := range sets {
+			cs.Mounts = append(cs.Mounts, mount.Mount{Type: mount.TypeVolume, Source: "v", Target: "/v",
+				VolumeOptions: &mount.VolumeOptions{DriverConfig: &mount.Driver{Name: "local", Options: options}}})
+		}
+	})
+}
+
+// The options of a mount's volume driver can carry a password, as those of a CIFS share do, and swarm's errors can
+// quote them: what a secret's name says is secret is replaced wherever it appears, and the address, the other parts of
+// the list and the path stay.
+func TestScrubServiceTextReplacesMountDriverOptions(t *testing.T) {
+	const cifs = "addr=10.0.0.1,username=share-user,password=share-pass,vers=3.0"
+	for _, tc := range []struct {
+		name    string
+		options map[string]string
+		text    string
+		want    string
+	}{
+		{name: "a password in a list", options: map[string]string{"type": "cifs", "o": cifs, "device": "//10.0.0.1/share"},
+			text: "mount //10.0.0.1/share failed, data: " + cifs + ": permission denied; bad share-pass",
+			want: "mount //10.0.0.1/share failed, data: addr=10.0.0.1,username=share-user,password=<hidden>,vers=3.0: " +
+				"permission denied; bad <hidden>"},
+		{name: "the part of the list alone", options: map[string]string{"o": cifs},
+			text: "bad option password=share-pass", want: "bad option password=<hidden>"},
+		{name: "a password with a comma", options: map[string]string{"o": "addr=h,password=first-half,second-half,soft"},
+			text: "data: addr=h,password=first-half,second-half,soft; tried first-half,second-half and first-half; " +
+				"a software fault",
+			want: "data: addr=h,password=<hidden>; tried <hidden> and <hidden>; a software fault"},
+		{name: "a short password", options: map[string]string{"o": "addr=h,password=ab,rw"},
+			text: "data: addr=h,password=ab,rw: refused, about rw",
+			want: "data: addr=h,<hidden>: refused, about rw"},
+		{name: "an option with a secret's name", options: map[string]string{"encryption-key": "0123-abcd", "size": "10G"},
+			text: "bad key 0123-abcd for size 10G", want: "bad key <hidden> for size 10G"},
+		{name: "user-info in a share path", options: map[string]string{"device": "//share-user:share-pass@10.0.0.1/media"},
+			text: "cannot mount //share-user:share-pass@10.0.0.1/media: share-pass refused",
+			want: "cannot mount //<hidden>@10.0.0.1/media: <hidden> refused"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := redact.ScrubServiceText(tc.text, driverOptions(tc.options)); got != tc.want {
+				t.Errorf("ScrubServiceText(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// Options with nothing secret leave an error as it was: its path, its server's address and its reason are what it is
+// for (A2-WR-01).
+func TestScrubServiceTextLeavesPlainDriverOptions(t *testing.T) {
+	spec := driverOptions(
+		map[string]string{"type": "none", "o": "bind", "device": "/srv/app/data"},
+		map[string]string{"type": "nfs", "o": "addr=10.0.0.5,rw,soft,nfsvers=4.1", "device": ":/export/media"},
+	)
+	for _, text := range []string{
+		`invalid mount config for type "bind": bind source path does not exist: /srv/app/data`,
+		"mount :/export/media:/var/lib/docker/volumes/v/_data, data: addr=10.0.0.5,nfsvers=4.1: connection timed out to 10.0.0.5",
+		"network s_default not found: none of the nodes can bind the port",
+	} {
+		if got := redact.ScrubServiceText(text, spec); got != text {
+			t.Errorf("ScrubServiceText(%q) = %q, want it as it was", text, got)
+		}
 	}
 }

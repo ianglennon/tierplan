@@ -264,7 +264,7 @@ func getStackRevision(ctx context.Context, d StacksDeps, in *StackRevisionInput)
 // StackRevisionChangesBody is what rolling back to a revision would change against what is running.
 type StackRevisionChangesBody struct {
 	DeployedSeq  int64                    `json:"deployedSeq" doc:"The number of the deployed revision (the newest good one) the revision is compared with; 0 when the stack has none"`
-	Services     []StackReviewServiceBody `json:"services" doc:"The services a roll back would add, change or remove, by name, as the roll back review lists them. For a caller without secrets.reveal every environment value, command, argument, health check command and log option reads <hidden>"`
+	Services     []StackReviewServiceBody `json:"services" doc:"The services a roll back would add, change or remove, by name, as the roll back review lists them. For a caller without secrets.reveal every environment value, command, argument, health check command, log option and volume driver option reads <hidden>"`
 	Summary      StackReviewCountsBody    `json:"summary" doc:"How many services the roll back would add, change and remove"`
 	Identical    bool                     `json:"identical" doc:"True when rolling back would change no service: the revision has the same content as what runs, or is the deployed revision"`
 	DriftedPaths map[string][]string      `json:"driftedPaths" doc:"For each service of the roll back that the stack's newest drift check found drifted, by swarm service name (the name on a standalone host), the paths of the settings that check found to differ from the deployed revision, so the tab can say a setting differs because it was changed outside the stack and not because of the revision. Empty when the stack has not been checked since its newest deploy, start or stop. No value is sent"`
@@ -291,7 +291,7 @@ func registerStackRevisionChanges(r *httpx.Router, d StacksDeps, lim *streamLimi
 		Description: "The services a roll back to the revision would add, change or remove against what is running now, the same comparison the roll back review makes (the revision converted with the digests it stored, no registry asked). " +
 			"Only a revision that ended good qualifies: a pending or failed one is 409 revision_not_good, a number the stack does not hold is 404 revision_not_found, and a stack ID of another environment is 404 stack_not_found. " +
 			"A revision that can no longer be redeployed is 409 revision_not_deployable. " +
-			"The answer holds the live settings of running services, so for a caller without secrets.reveal on the environment every environment value, command, argument, health check command and log option is <hidden>, " +
+			"The answer holds the live settings of running services, so for a caller without secrets.reveal on the environment every environment value, command, argument, health check command, log option and volume driver option is <hidden>, " +
 			"and a setting that differs only in such a value is listed by its path in hiddenChanges, with no value. " +
 			"One user may have two of these reads running; a third is 429 check_busy. Needs stacks.read (Viewer).",
 		Tags: []string{"stacks"},

@@ -94,7 +94,7 @@ type FleetBulkRefused struct {
 	Kind   string `json:"kind" enum:"service,container" doc:"service or container"`
 	Name   string `json:"name" doc:"The workload's name"`
 	Reason string `json:"reason" enum:"no_permission,not_selectable,offline,locked,moved,not_updatable,too_many_jobs,jobs_unavailable" doc:"Why it was not taken"`
-	Code   string `json:"code,omitempty" doc:"For not_updatable, why in TierPlan's words (agent, job_mode, managed_by_stack, pinned_in_file, compose_unmanaged, task_container, ambiguous_name, workload_gone and the like)"`
+	Code   string `json:"code,omitempty" doc:"For not_updatable, why in TierPlan's words (agent, job_mode, managed_by_stack, pinned_in_file, compose_unmanaged, task_container, ambiguous_name, own_service, workload_gone and the like)"`
 }
 
 // FleetBulkRunBody is the answer of POST /api/fleet/updates/run.
@@ -549,6 +549,8 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 			taken = append(taken, updates.BulkItem{Kind: it.Kind, Name: it.Name, Expect: it.Expect})
 		case bulkHeldBack:
 			refuse(it, bulkLocked, "")
+		case bulkOwn:
+			refuse(it, bulkNotUpdatable, updates.NotUpdatableOwn)
 		default:
 			refuse(it, bulkNotSelectable, "")
 		}
@@ -631,11 +633,12 @@ func runFleetEnv(ctx context.Context, d UpdatesDeps, p *rbac.Principal, perEnv m
 const (
 	bulkTakeable = "takeable"
 	bulkHeldBack = "held_back"
+	bulkOwn      = "own"
 )
 
 // bulkSelectable reads the environment's workloads as the fleet's Updates tab does and says, for each (kind and name), whether it
-// can be updated now: bulkTakeable when an update is available and nothing is wrong with it, bulkHeldBack when another operation
-// holds the environment, and nothing else. It is the same rule as FleetUpdateItem.Selectable, which the server applies itself here.
+// can be updated now: bulkTakeable when an update is available and nothing is wrong with it, bulkOwn when TierPlan runs in it,
+// bulkHeldBack when another operation holds the environment, and nothing else. It is the same rule as FleetUpdateItem.Selectable, which the server applies itself here.
 func bulkSelectable(ctx context.Context, d UpdatesDeps, envID string) (map[string]string, error) {
 	list, _, err := d.Updates.EnvVerdicts(ctx, envID)
 	if err != nil {
@@ -651,6 +654,9 @@ func bulkSelectable(ctx context.Context, d UpdatesDeps, envID string) (map[strin
 		item := fleetUpdateItem(wv, known)
 		key := bulkKey(item.Kind, item.Name)
 		switch {
+		case item.Update.Refusal == updates.NotUpdatableOwn:
+			// Named with its reason rather than as not selectable: the person wants to update TierPlan.
+			out[key] = bulkOwn
 		case item.Selectable:
 			out[key] = bulkTakeable
 		case wv.Verdict.State == updates.StateBusy:

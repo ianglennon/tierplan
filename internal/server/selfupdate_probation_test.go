@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
 	"github.com/ianglennon/tierplan/proto/scanwire"
 	"github.com/ianglennon/tierplan/proto/updatehelper"
+	"github.com/moby/moby/api/types/container"
 	"log/slog"
 	"net/http"
 	"os"
@@ -275,7 +277,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	check(t, f.WriteResult(res))
 	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"updated","nothingChanged":false,"dataRestored":false,"reason":"",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
-		"exitCode":null,"hasLog":false}}`)
+		"exitCode":null,"hasLog":false,"service":false,"snapshot":"","settingsNotRestored":false}}`)
 
 	code := 137
 	res.Outcome, res.Reason, res.DataRestored, res.ExitCode = selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited, true, &code
@@ -283,7 +285,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	check(t, f.WriteFailedLog([]byte("canary-52-log-line\n")))
 	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"rolled_back","nothingChanged":false,"dataRestored":true,"reason":"exited",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
-		"exitCode":137,"hasLog":true}}`)
+		"exitCode":137,"hasLog":true,"service":false,"snapshot":"","settingsNotRestored":false}}`)
 	if _, _, body := installGet(t, ts, selfUpdatePath, admin, ""); strings.Contains(string(body), "canary-52-log-line") {
 		t.Errorf("the state holds log text: %s", body)
 	}
@@ -294,7 +296,7 @@ func TestSelfUpdateStateTellsTheLastOutcome(t *testing.T) {
 	check(t, f.WriteFailedLog(nil))
 	want(`{"button":"hidden","download":null,"inProgress":null,"last":{"updateId":"` + probationID + `","outcome":"failed","nothingChanged":true,"dataRestored":false,"reason":"unknown",
 		"from":"v0.5.0","to":"v0.5.1","startedBy":"admin","startedAt":"2027-01-02T10:00:00Z","finishedAt":"2027-01-02T10:02:00Z",
-		"exitCode":null,"hasLog":false}}`)
+		"exitCode":null,"hasLog":false,"service":false,"snapshot":"","settingsNotRestored":false}}`)
 
 	// What cannot be read is never "no update".
 	for _, broken := range []string{`{`, `{"v":2}`} {
@@ -712,6 +714,170 @@ func TestServerFollowsARollback(t *testing.T) {
 		testsupport.Await(t, "the end of the following", srv.update.followed)
 		if got := updateRows(t, srv); !slices.Equal(got, want) {
 			t.Errorf("the audit log holds %q, want %q", got, want)
+		}
+	})
+}
+
+// taskID is the container of a task that swarm made after the plan was written.
+var taskID = strings.Repeat("7a", 32)
+
+// ofAService makes the plan of the scene one of a service: the server it names is the task that ran when the plan was
+// written.
+func ofAService(s *heldScene) {
+	s.plan.Server.Service = &selfupdatewire.Service{
+		ID: "svc1abcdefghijklmnopqrstu", Name: "tp_tierplan", NodeID: "node-a", Image: "registry.example/tierplan:0.5.0",
+		Replicas: 1, DataSource: "tierplan-data",
+	}
+}
+
+// asReplacedTask puts a new task of the old image in the place of the server's container.
+func asReplacedTask(s *heldScene) {
+	ofAService(s)
+	s.selfID = taskID
+	s.cfg.Containers[0] = dockertest.FakeContainer{
+		ID: taskID, Names: []string{"/tp_tierplan.1.new"}, Image: "registry.example/tierplan:0.5.0", ImageID: oldImage,
+		State: "running", Inspect: dockertest.FakeInspect{
+			ImageID: oldImage, Document: ownDocument(taskID, "tp_tierplan.1.new", oldImage, s.dir, s.fake.SocketPath()),
+		},
+	}
+}
+
+// restartPolicies are the writes that set a restart policy.
+func restartPolicies(writes []string) []string {
+	return slices.DeleteFunc(slices.Clone(writes), func(w string) bool {
+		return !strings.HasPrefix(w, "POST /containers/") || !strings.HasSuffix(w, "/update")
+	})
+}
+
+// A task's container has no restart policy of the server's to give back: swarm starts tasks (D-15). Not even the
+// container the plan names gets one.
+func TestNoPolicyOnATask(t *testing.T) {
+	t.Run("the start of a server", func(t *testing.T) {
+		s := newScene(t, "v0.5.0", ofAService)
+		res := helperResult(selfupdatewire.OutcomeFailed, selfupdatewire.ReasonStartFailed)
+		res.Service = true
+		writeResult(t, s.folder, res)
+		srv := s.start(t)
+		if got, want := updateRows(t, srv), []string{audit.ActionUpdateStarted, audit.ActionUpdateFailed}; !slices.Equal(got, want) {
+			t.Fatalf("the audit log holds %q, want %q", got, want)
+		}
+		if got := restartPolicies(s.writes()); len(got) != 0 {
+			t.Errorf("the server set a restart policy on a task: %q", got)
+		}
+	})
+	t.Run("GivePolicyBack", func(t *testing.T) {
+		s := newScene(t, "v0.5.0", ofAService)
+		client, err := dockerx.New(s.fake)
+		check(t, err)
+		t.Cleanup(func() { _ = client.Close() })
+		sup := &launch.Supervisor{
+			Engine: client, Folder: s.folder, Plan: s.plan, Self: container.InspectResponse{ID: oldServerID},
+			Log: slog.New(slog.DiscardHandler),
+		}
+		sup.GivePolicyBack(testsupport.Context(t))
+		if got := restartPolicies(s.writes()); len(got) != 0 {
+			t.Errorf("GivePolicyBack set a restart policy on a task: %q", got)
+		}
+	})
+}
+
+// Under swarm the server that says it is ready is a task whose container the plan does not name, the new one and, after
+// a rollback, the old one too (D-48).
+func TestServerReportsReadyAsATask(t *testing.T) {
+	report := func(t *testing.T, s *heldScene, version, containerID string) {
+		t.Helper()
+		srv := s.start(t)
+		if srv.probation == nil {
+			t.Fatal("the server does not know that it is being watched")
+		}
+		ctx, cancel := context.WithCancel(testsupport.Context(t))
+		done := make(chan error, 1)
+		go func() { done <- srv.Run(ctx) }()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		testsupport.Await(t, "ready.json", srv.probation.reported)
+		got, there, err := s.folder.ReadReady()
+		check(t, err)
+		if !there || got.UpdateID != probationID || got.ContainerID != containerID || got.Version != version {
+			t.Fatalf("ready.json: %v %+v, want version %s of container %s", there, got, version, containerID)
+		}
+	}
+	t.Run("the new server", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", ofAService)
+		report(t, s, "v0.5.1", newServerID)
+	})
+	t.Run("the old one after a rollback", func(t *testing.T) {
+		s := newScene(t, "v0.5.0", asReplacedTask)
+		res := helperResult(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
+		res.Service, res.DataRestored = true, true
+		writeResult(t, s.folder, res)
+		report(t, s, "v0.5.0", taskID)
+	})
+}
+
+// A task of the old version that swarm starts while the helper holds the claim, before the switch, is a held server
+// like any other: it starts no second update and changes nothing until the end.
+func TestOldTaskReplacedBeforeTheSwitch(t *testing.T) {
+	s := newScene(t, "v0.5.0", func(s *heldScene) {
+		asReplacedTask(s)
+		s.cfg.Containers = append(s.cfg.Containers, dockertest.FakeContainer{
+			ID: strings.Repeat("cd", 32), Names: []string{"/" + helperName}, Image: oldImage, ImageID: oldImage, State: "running",
+			Labels: map[string]string{scanwire.RoleLabel: updatehelper.Role}, Inspect: dockertest.FakeInspect{ImageID: oldImage},
+		})
+	})
+	check(t, s.folder.WriteJournal(selfupdatewire.Journal{UpdateID: probationID, Step: selfupdatewire.StepClaim}))
+	srv := s.start(t)
+	ts := serve(t, srv)
+	s.clock.AwaitTimer(t, updatePass)
+	if !srv.hold.Held() || s.workersStarted() {
+		t.Fatalf("held %v, workers %v, want a held server", srv.hold.Held(), s.workersStarted())
+	}
+	for _, path := range []string{selfUpdatePath + "/start", "/api/env/" + s.envID + "/containers/c-web/stop"} {
+		if code, header := s.ask(t, ts, http.MethodPost, path, nil); code != http.StatusServiceUnavailable || header.Get(httpx.UpdatingHeader) != "1" {
+			t.Errorf("POST %s: %d, %s %q, want 503 updating", path, code, httpx.UpdatingHeader, header.Get(httpx.UpdatingHeader))
+		}
+	}
+	// No second helper, no write of the service and no policy.
+	if writes := s.writes(); len(writes) != 0 {
+		t.Errorf("the held task sent %q", writes)
+	}
+
+	res := helperResult(selfupdatewire.OutcomeUpdated, "")
+	res.Service = true
+	writeResult(t, s.folder, res)
+	s.clock.Advance(updatePass)
+	testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+	if got := restartPolicies(s.writes()); len(got) != 0 {
+		t.Errorf("the server set a restart policy on a task: %q", got)
+	}
+}
+
+// What a server ends itself says whether it was of a service: a plan that no helper claimed by the plan, and an update
+// whose plan cannot be read by the note of the unfinished update.
+func TestServerEndsAServiceUpdate(t *testing.T) {
+	t.Run("no helper claimed it", func(t *testing.T) {
+		s := newScene(t, "v0.5.0", ofAService)
+		check(t, os.Remove(s.folder.Path(selfupdatewire.ClaimFile)))
+		s.start(t)
+		res, there := readResult(t, s.folder)
+		if !there || res.Reason != selfupdatewire.ReasonHelperUnclaimed || !res.Service {
+			t.Errorf("result = %+v, %t, want one of a service", res, there)
+		}
+	})
+	t.Run("the plan cannot be read", func(t *testing.T) {
+		s := newScene(t, "v0.5.1", ofAService)
+		damage(t, s.folder, selfupdatewire.PlanFile)
+		srv := s.start(t)
+		for range looksUntilLost {
+			s.next(t, launch.SuperviseEvery)
+		}
+		s.next(t, updatePass)
+		testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
+		res, there := readResult(t, s.folder)
+		if !there || res.Reason != selfupdatewire.ReasonStateChanged || !res.Service {
+			t.Errorf("result = %+v, %t, want one of a service", res, there)
 		}
 	})
 }

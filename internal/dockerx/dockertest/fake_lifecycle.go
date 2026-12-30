@@ -26,6 +26,8 @@ import (
 type Fault struct {
 	status int
 	cut    faultCut
+	// held, when set, is called right before the connection is closed. A pointer, so that a Fault can be compared.
+	held *func()
 }
 
 // faultCut is when a Fault closes the connection.
@@ -46,6 +48,14 @@ var (
 	FaultAfter = Fault{cut: cutAfter}
 )
 
+// FaultBeforeHeld is FaultBefore with a call of hold before the connection is closed: hold returns when the test lets
+// the write go, so that the caller never hears of it. The write does not take effect.
+func FaultBeforeHeld(hold func()) Fault { return Fault{cut: cutBefore, held: &hold} }
+
+// FaultAfterHeld is FaultAfter with a call of hold once the write has taken effect, and before the connection is closed:
+// the engine has done it and never answers.
+func FaultAfterHeld(hold func()) Fault { return Fault{cut: cutAfter, held: &hold} }
+
 // FaultStatus answers the write with that status and leaves it without effect.
 func FaultStatus(code int) Fault { return Fault{status: code} }
 
@@ -60,10 +70,18 @@ func (f *Fake) playFault(w http.ResponseWriter, r *http.Request, fault Fault) (h
 		return nil, nil
 	case fault.cut == cutBefore:
 		f.recordWrite(r)
+		if fault.held != nil {
+			(*fault.held)()
+		}
 		cutConnection(w)
 		return nil, nil
 	case fault.cut == cutAfter:
-		return &lostAnswer{header: http.Header{}}, func() { cutConnection(w) }
+		return &lostAnswer{header: http.Header{}}, func() {
+			if fault.held != nil {
+				(*fault.held)()
+			}
+			cutConnection(w)
+		}
 	}
 	return w, nil
 }
@@ -200,14 +218,17 @@ func alive(state string) bool {
 // does not have, since a test that names one would otherwise prove nothing.
 func (f *Fake) change(ref string, act func(cfg FakeConfig, c FakeContainer)) {
 	defer f.await.notify()
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	cfg := f.configLocked()
-	c, ok := cfg.resolveContainer(ref)
-	if !ok {
-		panic("dockertest: no such container: " + ref)
-	}
-	act(cfg, c)
+	func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		cfg := f.configLocked()
+		c, ok := cfg.resolveContainer(ref)
+		if !ok {
+			panic("dockertest: no such container: " + ref)
+		}
+		act(cfg, c)
+	}()
+	f.followServices()
 }
 
 // Exit ends the process of the running container with code, as a crash does. The restart policy then decides as the
@@ -272,11 +293,17 @@ func (f *Fake) Remove(name string) {
 //   - one that never ran stays created, whatever its policy.
 //
 // An exited container the fake did not end itself counts as stopped by hand. The socket stays; a test that wants the
-// engine away for a while calls Stop before and Restart after.
+// engine away for a while calls Stop before and Restart after. The task containers of a followed service have no policy
+// of their own; swarm's part is in fake_service_containers.go.
 func (f *Fake) RestartEngine() {
+	var events []fakeEvent
 	f.mu.Lock()
 	cfg := f.configLocked()
+	followed := f.restartFollowed(cfg, &events)
 	for _, c := range cfg.Containers {
+		if followed[c.ID] {
+			continue
+		}
 		policy, retries := restartPolicyOf(cfg, c.ID)
 		var start bool
 		switch {
@@ -298,6 +325,8 @@ func (f *Fake) RestartEngine() {
 		}
 	}
 	f.mu.Unlock()
+	tell(events)
+	f.followServices()
 	f.execs.mu.Lock()
 	clear(f.execs.byID)
 	f.execs.mu.Unlock()

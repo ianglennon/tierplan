@@ -742,6 +742,7 @@ const SKIP_CODES: ReadonlySet<string> = new Set([
   "ambiguous_name",
   "pinned_in_file",
   "not_checked",
+  "own_service",
 ]);
 
 const BULK_TONE: Record<BulkItemOutcome, HealthState> = {

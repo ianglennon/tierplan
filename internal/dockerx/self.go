@@ -137,6 +137,9 @@ type SelfHost struct {
 	SwarmState string
 	// Control is true when the node serves the swarm's management API: an active manager.
 	Control bool
+	// SwarmError is what the engine says is wrong with its swarm, empty when nothing is. A manager that controls its
+	// swarm has one when the swarm has no leader.
+	SwarmError string
 }
 
 // SelfHost reads /info of the server's own host, and nothing else. Probe reads the same and more, but it also asks for
@@ -147,5 +150,5 @@ func (c *Client) SelfHost(ctx context.Context) (SelfHost, error) {
 		return SelfHost{}, fmt.Errorf("read the engine info from %s: %w", c.t.Describe(), err)
 	}
 	sw := res.Info.Swarm
-	return SelfHost{Name: res.Info.Name, NodeID: sw.NodeID, SwarmState: string(sw.LocalNodeState), Control: sw.ControlAvailable}, nil
+	return SelfHost{Name: res.Info.Name, NodeID: sw.NodeID, SwarmState: string(sw.LocalNodeState), Control: sw.ControlAvailable, SwarmError: sw.Error}, nil
 }

@@ -30,6 +30,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/auth"
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/engine"
@@ -348,7 +349,9 @@ func TestBuildRefusesADatabaseNewerThanTheBinary(t *testing.T) {
 	if !errors.Is(err, store.ErrDowngrade) {
 		t.Fatalf("Build = %v, want ErrDowngrade", err)
 	}
-	for _, want := range []string{"migration failed", "version 999"} {
+	// The server's start gives the address of its own source, so that the refusal links to the guide.
+	guide := buildinfo.Get().SourceURL + "/blob/main/docs/upgrade.md#when-your-file-names-an-older-version"
+	for _, want := range []string{"migration failed", "version 999", guide} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/ianglennon/tierplan/internal/config"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
@@ -367,4 +368,170 @@ func TestSelfUpdateLastHasLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("while the next update runs", false)
+}
+
+// last is the state route's account of how the last update ended, as it is on the wire.
+func (f *logFix) last(t *testing.T) map[string]any {
+	t.Helper()
+	rec := f.call(t, authReq{method: http.MethodGet, path: "/api/settings/self-update", cookie: f.cookie})
+	var body struct {
+		Last map[string]any `json:"last"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Last == nil {
+		t.Fatalf("the state: %d %s", rec.Code, rec.Body)
+	}
+	return body.Last
+}
+
+// What the state route tells of an update of a swarm service (Phase 53).
+func TestLastOfAService(t *testing.T) {
+	t.Parallel()
+	const snapshot = "preupdate-v0.5.0-20270102T100000Z.db"
+	for _, c := range []struct {
+		name    string
+		outcome selfupdatewire.Outcome
+		change  func(*selfupdatewire.Result)
+		service bool
+		snap    string
+		left    bool
+	}{
+		{"a result of Phase 52", selfupdatewire.OutcomeFailed, func(*selfupdatewire.Result) {}, false, "", false},
+		{"a container", selfupdatewire.OutcomeRolledBack, func(r *selfupdatewire.Result) { r.DataRestored = true }, false, "", false},
+		{
+			"a service that was rolled back without its update settings", selfupdatewire.OutcomeRolledBack,
+			func(r *selfupdatewire.Result) { r.Service, r.DataRestored, r.SettingsNotRestored = true, true, true }, true, "", true,
+		},
+		{
+			"failed with the data not put back", selfupdatewire.OutcomeFailed,
+			func(r *selfupdatewire.Result) { r.Service, r.Snapshot = true, snapshot }, true, snapshot, false,
+		},
+		{
+			"a snapshot with a path", selfupdatewire.OutcomeFailed,
+			func(r *selfupdatewire.Result) { r.Snapshot = "../../etc/" + snapshot }, false, snapshot, false,
+		},
+		{"a snapshot that is no name", selfupdatewire.OutcomeFailed, func(r *selfupdatewire.Result) { r.Snapshot = "a/.." }, false, "", false},
+		{
+			"failed with the data put back", selfupdatewire.OutcomeFailed,
+			func(r *selfupdatewire.Result) { r.DataRestored, r.Snapshot = true, snapshot }, false, "", false,
+		},
+		{
+			"failed with nothing changed", selfupdatewire.OutcomeFailed,
+			func(r *selfupdatewire.Result) { r.NothingChanged, r.Snapshot = true, snapshot }, false, "", false,
+		},
+		{"rolled back", selfupdatewire.OutcomeRolledBack, func(r *selfupdatewire.Result) { r.Snapshot = snapshot }, false, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			f := newLogFix(t)
+			res := updateResult("up-1", c.outcome)
+			c.change(&res)
+			if err := f.folder.WriteResult(res); err != nil {
+				t.Fatal(err)
+			}
+			last := f.last(t)
+			want := map[string]any{"service": c.service, "snapshot": c.snap, "settingsNotRestored": c.left}
+			for field, value := range want {
+				if got, there := last[field]; !there || got != value {
+					t.Errorf("%s = %v (there: %v), want %v", field, got, there, value)
+				}
+			}
+		})
+	}
+}
+
+// What swarm said of the task that failed comes with the log, to an instance admin alone (T-53-44).
+func TestUpdateLogTaskError(t *testing.T) {
+	t.Parallel()
+	const said = "canary-53-task: starting container failed: password=canary-53-secret"
+	ended := func(t *testing.T, f *logFix, o selfupdatewire.Outcome, taskError string) {
+		t.Helper()
+		res := updateResult("up-1", o)
+		res.Service, res.TaskError = true, taskError
+		if err := f.folder.WriteResult(res); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(t *testing.T, f *logFix) (int, string, string) {
+		t.Helper()
+		rec := f.call(t, authReq{method: http.MethodGet, path: logPath, cookie: f.cookie})
+		var body struct {
+			Text      string  `json:"text"`
+			TaskError *string `json:"taskError"`
+		}
+		if rec.Code != http.StatusOK {
+			return rec.Code, "", ""
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.TaskError == nil {
+			t.Fatalf("the answer has no taskError: %v", err)
+		}
+		return rec.Code, body.Text, *body.TaskError
+	}
+
+	t.Run("beside a log and without one, masked again", func(t *testing.T) {
+		t.Parallel()
+		f := newLogFix(t)
+		ended(t, f, selfupdatewire.OutcomeRolledBack, said)
+		for _, log := range []string{"", "a line\n"} {
+			if log != "" {
+				f.write(t, log)
+			}
+			code, text, taskError := read(t, f)
+			if code != http.StatusOK || text != log || !strings.HasPrefix(taskError, "canary-53-task") {
+				t.Errorf("with the log %q: %d, text %q", log, code, text)
+			}
+			if strings.Contains(taskError, "canary-53-secret") || !strings.Contains(taskError, "<hidden>") {
+				t.Errorf("with the log %q: the error is not masked", log)
+			}
+			if f.last(t)["hasLog"] != true {
+				t.Errorf("with the log %q: hasLog is not true", log)
+			}
+		}
+		var details string
+		if err := f.st.Read.QueryRow(`SELECT group_concat(details) FROM audit_log WHERE action = 'logs.viewed'`).Scan(&details); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.audits(t, "logs.viewed")) != 2 || strings.Contains(details, "canary-53") {
+			t.Errorf("the audit rows of two reads: %s", details)
+		}
+	})
+
+	t.Run("at most 1 KiB", func(t *testing.T) {
+		t.Parallel()
+		f := newLogFix(t)
+		for name, long := range map[string]string{
+			"one line": "x" + strings.Repeat("é", 2000), "many lines": strings.Repeat("token=ab\n", 500),
+		} {
+			ended(t, f, selfupdatewire.OutcomeFailed, long)
+			_, _, taskError := read(t, f)
+			if len(taskError) > 1024 || len(taskError) < 1000 || !utf8.ValidString(taskError) || strings.Contains(taskError, "�") {
+				t.Errorf("%s: %d bytes", name, len(taskError))
+			}
+		}
+	})
+
+	t.Run("none after an update that worked", func(t *testing.T) {
+		t.Parallel()
+		f := newLogFix(t)
+		ended(t, f, selfupdatewire.OutcomeUpdated, said)
+		if code, _, _ := read(t, f); code != http.StatusNotFound || f.last(t)["hasLog"] != false {
+			t.Errorf("%d", code)
+		}
+	})
+
+	t.Run("an instance admin and nobody else", func(t *testing.T) {
+		t.Parallel()
+		f := newLogFix(t)
+		ended(t, f, selfupdatewire.OutcomeRolledBack, said)
+		f.addEnvironmentRow(t, "env-a")
+		cookie := f.asRoleOn(t, "task-envadmin", "env-a", "admin").cookie
+		rec := f.call(t, authReq{method: http.MethodGet, path: logPath, cookie: cookie})
+		if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "canary-53") {
+			t.Errorf("an environment admin: %d", rec.Code)
+		}
+		// The state route, which more people can read, holds none of it.
+		state := f.call(t, authReq{method: http.MethodGet, path: "/api/settings/self-update", cookie: f.cookie})
+		if strings.Contains(state.Body.String(), "canary-53") {
+			t.Error("the state holds what swarm said of the task")
+		}
+	})
 }

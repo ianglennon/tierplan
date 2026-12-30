@@ -11,6 +11,7 @@ import { NeedsTooltip } from "@/components/needs-tooltip";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { ManagedByStackNotice } from "@/features/services/managed-by-stack-notice";
+import { OwnServiceNotice } from "@/features/services/own-service";
 import { useNeeds } from "@/hooks/use-needs";
 import { useT } from "@/i18n/use-t";
 
@@ -86,7 +87,7 @@ function RestartLoopAlert({ envId, detail }: { envId: string; detail: ServiceDet
 
 // ServiceAlerts are the alerts under a service's header, after the update-state region
 // (RolloutProgress) that sits above them: the restart-loop alert, the replicas-short alert, the
-// stack-owned notice, the ingress notice and the agent-service warning, in that order. The replicas-short alert is
+// stack-owned notice, the ingress notice or that of TierPlan's own service, and the agent-service warning, in that order. The replicas-short alert is
 // suppressed while an update-state alert or the restart-loop alert is shown, so a user sees at
 // most the update-state and restart-loop alerts together (D-12). Docker's task error is text.
 export function ServiceAlerts({ envId, detail }: ServiceAlertsProps) {
@@ -121,7 +122,8 @@ export function ServiceAlerts({ envId, detail }: ServiceAlertsProps) {
           </AlertDescription>
         </Alert>
       ) : null}
-      {detail.stack ? (
+      {/* Its words say the service can still be scaled and rolled back here: not of TierPlan's own. */}
+      {detail.stack && !detail.own ? (
         <ManagedByStackNotice
           envId={envId}
           stack={detail.stack}
@@ -137,6 +139,7 @@ export function ServiceAlerts({ envId, detail }: ServiceAlertsProps) {
           <AlertDescription>{t("ingress.owned.serviceBody")}</AlertDescription>
         </Alert>
       ) : null}
+      {detail.own ? <OwnServiceNotice /> : null}
       {detail.agent ? (
         <Alert variant="warning">
           <TriangleAlert aria-hidden="true" />

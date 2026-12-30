@@ -273,7 +273,8 @@ func (s *Supervisor) Lost() bool {
 // restored. A result the helper wrote first stands. In both cases the result that stands is returned, and the caller
 // tells it and accepts changes only after EndLost has returned: a helper that gave a sign at the same moment is waited
 // for. The server's container gets its restart policy back. Nothing is stopped, removed or restored,
-// and the log names what is left.
+// and the log names what is left: of a container's update the containers, of a service's the service and its newest
+// task.
 func (s *Supervisor) EndLost(ctx context.Context) (selfupdatewire.Result, error) {
 	var none selfupdatewire.Result
 	j, _ := s.journal()
@@ -285,6 +286,7 @@ func (s *Supervisor) EndLost(ctx context.Context) (selfupdatewire.Result, error)
 		UpdateID: s.Plan.UpdateID, Outcome: selfupdatewire.OutcomeFailed, By: selfupdatewire.PartyServer,
 		Step: step, Reason: selfupdatewire.ReasonStateChanged, From: s.Plan.From, To: s.Plan.To,
 		JobID: s.Plan.JobID, Actor: s.Plan.Actor, StartedAt: s.Plan.CreatedAt, FinishedAt: s.clock().Now().UTC(),
+		Service: s.Plan.Server.Service != nil,
 	}); err != nil {
 		return none, fmt.Errorf("end the update without its helper: %w", err)
 	}
@@ -351,8 +353,12 @@ func (s *Supervisor) awaitQuiet(ctx context.Context) error {
 
 // GivePolicyBack gives the server's container its restart policy again when this server runs in the old one or in the
 // one the helper made: the helper takes it before it stops either, and a server without one stays down after a reboot.
-// When the engine refuses, the log has the command that does it. It is not for an update that ended as updated.
+// When the engine refuses, the log has the command that does it. It is not for an update that ended as updated. The
+// server of a service gets none: it is a task, which swarm starts, and the helper took no policy from it (D-15).
 func (s *Supervisor) GivePolicyBack(ctx context.Context) {
+	if s.Plan.Server.Service != nil {
+		return
+	}
 	p := s.Plan.Server.RestartPolicy
 	j, _ := s.journal()
 	if s.Self.ID == "" || (s.Self.ID != s.Plan.Server.ContainerID && s.Self.ID != j.NewContainerID) || p.Name == "" || p.Name == string(container.RestartPolicyDisabled) {
@@ -419,28 +425,16 @@ func (s *Supervisor) namesAt(step selfupdatewire.Step) (old, made string) {
 	return marked, name
 }
 
-// tellLeft logs what a lost helper left behind, in one entry: the three containers and the snapshot. The old and the new
-// container are looked up by their IDs and never by their names, since the helper renames the old one and gives its name
-// to the new one: a person can act on what is written here. No value of an environment is logged.
+// tellLeft logs what a lost helper left behind, in one entry: the server as it is found, the helper and the snapshot.
+// A person can act on what is written here. No value of an environment is logged.
 func (s *Supervisor) tellLeft(ctx context.Context, step selfupdatewire.Step, newID string) {
 	cctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	oldName, newName := s.namesAt(step)
-	old := s.find(cctx, s.Plan.Server.ContainerID, s.Plan.Server.ContainerID, oldName)
-
-	made := leftover{state: "not there"}
-	if newID != "" {
-		made = s.find(cctx, newID, newID, newName)
+	said := []any{"update", s.Plan.UpdateID, "step", string(step)}
+	if svc := s.Plan.Server.Service; svc != nil {
+		said = append(said, s.serviceLeft(cctx, svc)...)
 	} else {
-		// The helper may have been lost before it wrote the new container's ID down. Only a container of the new image
-		// that is not the old one is it.
-		in, err := s.Engine.ContainerInspectFull(cctx, s.Plan.Server.Name)
-		switch {
-		case err != nil && !dockerx.IsNotFound(err):
-			made = leftover{name: newName, state: unseen}
-		case err == nil && in.ID != s.Plan.Server.ContainerID && in.Image == s.Plan.To.ImageID:
-			made = found(in)
-		}
+		said = append(said, s.containersLeft(cctx, step, newID)...)
 	}
 	// The helper's name is its own and is never changed.
 	helper := s.find(cctx, s.helperName(), "", s.helperName())
@@ -450,7 +444,57 @@ func (s *Supervisor) tellLeft(ctx context.Context, step selfupdatewire.Step, new
 		snapshot = path.Join(selfupdatewire.BackupsDir, path.Base(s.Plan.Snapshot))
 	}
 	s.log().Error("the update helper is lost: the update ended and nothing was put back",
-		"update", s.Plan.UpdateID, "step", string(step),
-		old.attr("old_container"), made.attr("new_container"), helper.attr("helper_container"),
-		"snapshot", snapshot, "guide", guide)
+		append(said, helper.attr("helper_container"), "snapshot", snapshot, "guide", guide)...)
+}
+
+// containersLeft are the old and the new container. They are looked up by their IDs and never by their names, since the
+// helper renames the old one and gives its name to the new one.
+func (s *Supervisor) containersLeft(ctx context.Context, step selfupdatewire.Step, newID string) []any {
+	oldName, newName := s.namesAt(step)
+	old := s.find(ctx, s.Plan.Server.ContainerID, s.Plan.Server.ContainerID, oldName)
+
+	made := leftover{state: "not there"}
+	if newID != "" {
+		made = s.find(ctx, newID, newID, newName)
+	} else {
+		// The helper may have been lost before it wrote the new container's ID down. Only a container of the new image
+		// that is not the old one is it.
+		in, err := s.Engine.ContainerInspectFull(ctx, s.Plan.Server.Name)
+		switch {
+		case err != nil && !dockerx.IsNotFound(err):
+			made = leftover{name: newName, state: unseen}
+		case err == nil && in.ID != s.Plan.Server.ContainerID && in.Image == s.Plan.To.ImageID:
+			made = found(in)
+		}
+	}
+	return []any{old.attr("old_container"), made.attr("new_container")}
+}
+
+// serviceLeft are the service as it is now and its newest task. A service's update renames and keeps no container, so
+// there are no two to name (D-07). Of the service's spec only the image and the replica count are told, and of the task
+// not swarm's text, which can hold what a server printed.
+func (s *Supervisor) serviceLeft(ctx context.Context, svc *selfupdatewire.Service) []any {
+	service := []any{"id", svc.ID, "name", svc.Name}
+	now, _, err := s.Engine.ServiceInspect(ctx, svc.ID)
+	switch {
+	case errors.Is(err, dockerx.ErrServiceNotFound):
+		service = append(service, "state", "not there")
+	case err != nil:
+		service = append(service, "state", unseen)
+	default:
+		service = append(service, "image", now.Image, "replicas", now.Replicas)
+	}
+
+	var task []any
+	// Newest first. Swarm answers a service that is gone with "not found".
+	tasks, err := s.Engine.Tasks(ctx, dockerx.TaskFilter{ServiceIDs: []string{svc.ID}})
+	switch {
+	case err != nil && !dockerx.IsNotFound(err):
+		task = []any{"state", unseen}
+	case len(tasks) == 0:
+		task = []any{"state", "none"}
+	default:
+		task = []any{"id", tasks[0].ID, "state", tasks[0].State, "container", tasks[0].ContainerID}
+	}
+	return []any{slog.Group("service", service...), slog.Group("newest_task", task...)}
 }

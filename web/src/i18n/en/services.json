@@ -199,6 +199,7 @@
       "done": "Removed {{name}}.",
       "gone": "{{name}} is already gone.",
       "stackOwned": "Managed by stack {{stack}}. Change it through the stack.",
+      "stackOwnedRefused": "Managed by stack {{stack}}. Change it where the stack is defined.",
       "confirmRequired": "Type {{name}} to remove TierPlan's agent service."
     },
     "refusal": {

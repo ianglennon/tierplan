@@ -54,7 +54,7 @@ type UnmanagedStackBody struct {
 	State           string               `json:"state" enum:"not_running,degraded,running" doc:"How many of its services run: running, degraded (some do) or not_running (none do)"`
 	ServicesRunning int                  `json:"servicesRunning" minimum:"0" doc:"Services that run now"`
 	ServicesTotal   int                  `json:"servicesTotal" minimum:"0" doc:"Services the stack has on the engine"`
-	Services        []StackServiceBody   `json:"services" doc:"The services found by the label, by name. Their environment values, commands and log options are never part of the answer"`
+	Services        []StackServiceBody   `json:"services" doc:"The services found by the label, by name. Their environment values, commands, log options and volume driver options are never part of the answer"`
 	FoundBy         UnmanagedFoundByBody `json:"foundBy" doc:"The label the stack was found by"`
 	Orphan          bool                 `json:"orphan" doc:"True when an object of the stack carries a tierplan.stack.id: TierPlan made it once, for a record this instance does not hold (another instance or a lost record). The ID is never sent or linked"`
 	Portainer       bool                 `json:"portainer" doc:"True when the stack carries a Portainer marker: a label key starting io.portainer., or a Compose working directory under /data/compose/"`
@@ -80,7 +80,7 @@ type GeneratedNoteBody struct {
 
 // GeneratedComposeBody is the compose file TierPlan would start from if the stack were adopted (plan 08-11).
 type GeneratedComposeBody struct {
-	YAML            string              `json:"yaml" doc:"The compose file rebuilt from the running services. For a caller without secrets.reveal every environment value, command, health check command and log option reads <hidden>"`
+	YAML            string              `json:"yaml" doc:"The compose file rebuilt from the running services. For a caller without secrets.reveal every environment value, command, health check command, log option and volume driver option reads <hidden>"`
 	Notes           []GeneratedNoteBody `json:"notes" doc:"What the rebuild could not say plainly, by service then code"`
 	ExternalSecrets int                 `json:"externalSecrets" minimum:"0" doc:"Secrets the file references as external. TierPlan reads their names, never their values"`
 	ExternalConfigs int                 `json:"externalConfigs" minimum:"0" doc:"Configs the file references as external. TierPlan reads their names, never their contents"`
@@ -103,7 +103,7 @@ func registerUnmanagedStacks(r *httpx.Router, d StacksDeps, logs *stackLogMount)
 		Summary: "A stack TierPlan did not make",
 		Description: "The services of a swarm namespace or a Compose project that TierPlan does not manage, found by that label and read now, with what its labels say about it: " +
 			"an orphan TierPlan ID (it carries a tierplan.stack.id, which is never sent), a Portainer marker, whether it is TierPlan's own stack or its agent's. " +
-			"Only names, states, images and published ports are part of the answer: no environment value, command or log option. Nothing is stored and no engine is written to. " +
+			"Only names, states, images and published ports are part of the answer: no environment value, command, log option or volume driver option. Nothing is stored and no engine is written to. " +
 			"A name no labelled service or container carries is 404 unmanaged_stack_not_found; so is a name one of TierPlan's stacks holds now, with that stack's ID in errors as managedStackId. Needs stacks.read (Viewer).",
 		Tags: []string{"stacks"},
 	}, rbac.Requirement{Perm: rbac.PermStacksRead, Scope: rbac.ScopeEnvironment},
@@ -117,7 +117,7 @@ func registerUnmanagedStacks(r *httpx.Router, d StacksDeps, logs *stackLogMount)
 		Description: "The compose file rebuilt from the running services of a swarm stack, or from the containers of a docker compose project, that TierPlan does not manage, read now. It is a preview: nothing is stored and no engine is written to. " +
 			"Environment values are written as literals, with every $ doubled so the file loads back as it reads. Existing swarm secrets and configs are external, by name: their values are never read. " +
 			"Networks and volumes that carry the stack's label are the stack's own, written under their existing names; the others are external. " +
-			"The services pass through the same mask as the service detail and the container inspect: without secrets.reveal on the environment every environment value, command, argument, health check command and log option reads <hidden>. " +
+			"The services pass through the same mask as the service detail and the container inspect: without secrets.reveal on the environment every environment value, command, argument, health check command, log option and volume driver option reads <hidden>. " +
 			"A stack whose services cannot be written as a compose file that passes the check is 422 rebuild_failed with the reason. " +
 			"A name no labelled service or container carries, or one a stack of TierPlan's holds, is 404 unmanaged_stack_not_found. Needs stacks.read (Viewer).",
 		Tags: []string{"stacks"},
@@ -246,12 +246,12 @@ func getUnmanagedStack(ctx context.Context, d StacksDeps, in *UnmanagedStackPath
 	if err != nil {
 		return nil, err
 	}
-	u := f.found
 	reads := newStackReads(ctx, d, in.EnvID)
+	u := reads.markOwn(f.found)
 	body := UnmanagedStackBody{
 		Update: reads.stackUpdate(u.Name),
 		Name:   u.Name, Target: string(u.Target), State: string(u.State),
-		ServicesRunning: u.Running, ServicesTotal: u.Total, Services: stackServiceBodies(u.Rows, reads.updates().services[u.Name]),
+		ServicesRunning: u.Running, ServicesTotal: u.Total, Services: stackServiceBodies(u.Rows, reads.updates().services[u.Name], false),
 		FoundBy: UnmanagedFoundByBody{Label: stacks.LabelComposeProject, Value: u.Name},
 		Orphan:  u.OrphanID != "", Portainer: u.Portainer, Owner: u.Owner, Adoptable: u.Adoptable(), Reason: notAdoptableReason(u),
 	}

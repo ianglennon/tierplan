@@ -5,6 +5,8 @@ package selfupdate
 
 import (
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -41,6 +43,10 @@ type dataMount struct {
 	// Inside is that the server's own mount shows a folder inside the plain volume, not the volume itself. read sets it,
 	// from the mount table.
 	Inside bool
+	// NotLocal and LocalKnown are set for a volume only. NotLocal is that it is not the node's own: it is of another
+	// driver than local, or a local one that mounts from another machine (D-12). LocalKnown is false for a volume that
+	// could not be read.
+	NotLocal, LocalKnown bool
 }
 
 // dataMountOf says what the data directory dataDir is mounted from, by the inspect document of the server's container:
@@ -78,8 +84,24 @@ func (s *Service) dataMountOf(ctx context.Context, client *dockerx.Client, docum
 		_, d.Anonymous = volume.Labels[labelAnonymousVolume]
 		d.AnonymousKnown = true
 		d.Plain = volume.Driver == dockerx.DriverLocal && len(volume.Options) == 0
+		d.NotLocal, d.LocalKnown = !staysOnNode(volume.Driver, volume.Options), true
 	default:
 		return none
 	}
 	return d
+}
+
+// networkTypes are the types of a volume of the local driver that mounts from another machine.
+var networkTypes = []string{"nfs", "nfs4", "cifs", "smb3", "ceph", "glusterfs", "9p"}
+
+// staysOnNode reports whether a volume of driver with options is the node's own: of the local driver, of no network
+// type and with no address among its mount options. The options can hold a password, and no part of them leaves this
+// function: neither they nor the driver's name are logged or returned (D-12).
+func staysOnNode(driver string, options map[string]string) bool {
+	if driver != dockerx.DriverLocal || slices.Contains(networkTypes, options["type"]) {
+		return false
+	}
+	return !slices.ContainsFunc(strings.Split(options["o"], ","), func(option string) bool {
+		return strings.HasPrefix(option, "addr=")
+	})
 }

@@ -116,7 +116,7 @@ func registerStackRemove(r *httpx.Router, d StacksDeps) {
 		Description: "Removes everything the stack owns as a job, answering, without wait, 202 with the job ID at once: its services or containers, then a bounded wait until its tasks or containers are gone, then its networks, then its own secrets and configs, then the volumes the request names, then the definition. " +
 			"External networks, secrets, configs and volumes are never touched, and a volume is deleted only when the request names it and it carries this stack's labels on that node. " +
 			"The name must be typed exactly (422 confirm_mismatch). With keepDefinition the files, variables and revisions stay and the stack reads Not deployed. A failure part-way leaves what was removed removed and keeps the definition. " +
-			"Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked and nothing is stored. A stack that is gone is 404. " +
+			"Only one stack operation at a time runs on an environment: while one does, the answer is 409 operation_locked and nothing is stored. A stack that is gone is 404. " + ownStackNotice +
 			stackJobLimits +
 			"503 jobs_unavailable with Retry-After when the job cannot be recorded, and nothing is removed. " +
 			"Writes one stack.removed audit row when the job ends. Needs stacks.delete (Env Admin).",
@@ -223,6 +223,9 @@ func removeStack(ctx context.Context, d StacksDeps, in *RemoveStackInput) (*Remo
 	}
 	if err := d.ops().CheckTarget(ctx, env.ID, st); err != nil {
 		return nil, targetProblem(d, env.ID, err)
+	}
+	if err := refuseOwnStack(ctx, d, env, st); err != nil {
+		return nil, err
 	}
 	node := ""
 	if st.Target == stacks.TargetStandalone {

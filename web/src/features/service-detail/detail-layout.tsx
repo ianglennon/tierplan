@@ -28,6 +28,7 @@ import { ServiceAlerts } from "@/features/service-detail/alerts";
 import { itemOf, ServiceHeaderActions } from "@/features/service-detail/header-actions";
 import { SERVICE_TABS } from "@/features/service-detail/tabs";
 import { ForceUpdateDialog } from "@/features/services/force-update-dialog";
+import { ownNeeds } from "@/features/services/own-service";
 import { RollbackDialog } from "@/features/services/rollback-dialog";
 import { RolloutProgress } from "@/features/services/rollout-progress";
 import { ServiceStateCell } from "@/features/services/service-state-cell";
@@ -142,6 +143,7 @@ function Header({ envId, data }: { envId: string; data: ServiceDetail }) {
               {t("servicedetail.header.stack", { stack: data.stack })}
             </Badge>
           ) : null}
+          {data.own ? <SelfContainerBadge kind="server" /> : null}
           {data.agent ? <SelfContainerBadge kind="agent-service" /> : null}
           {data.ingress ? <SelfContainerBadge kind="ingress" /> : null}
           <RestartLoopBadge loop={data.restartLoop} muted={data.muted} />
@@ -165,7 +167,11 @@ function Header({ envId, data }: { envId: string; data: ServiceDetail }) {
 // or was rolled back, then the other alerts. Roll back and Retry update, which the update-state
 // alert offers, open their dialogs from here, so the dialogs are the same ones the header opens.
 function Alerts({ envId, data }: { envId: string; data: ServiceDetail }) {
-  const needs = useNeeds("services.control", envId);
+  const t = useT();
+  const controlNeeds = useNeeds("services.control", envId);
+  // The same rule as the header: a service that is TierPlan's own is not rolled back or retried.
+  const owned = ownNeeds(t, data);
+  const needs = owned ?? controlNeeds;
   const [dialog, setDialog] = useState<"rollback" | "retry" | null>(null);
   return (
     <>
@@ -173,6 +179,7 @@ function Alerts({ envId, data }: { envId: string; data: ServiceDetail }) {
         envId={envId}
         serviceId={data.id}
         name={data.name}
+        blocked={owned}
         onRollback={() => setDialog("rollback")}
         onRetry={() => setDialog("retry")}
       />

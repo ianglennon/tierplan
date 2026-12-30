@@ -8,6 +8,7 @@ import type { StackGit, StackGitReason } from "@/api/stack-git";
 import { StatusDot } from "@/components/status-dot";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { shortSha } from "@/features/stack-git/sha-link";
+import { type OwnStackFacts, ownStackWords } from "@/features/stacks/own-stack";
 import { useT } from "@/i18n/use-t";
 
 type T = ReturnType<typeof useT>;
@@ -107,8 +108,12 @@ export function reasonSentence(
 }
 
 // reasonOf is the sentence for a git summary's own reason: the strip's reason line and the sync error alert say it.
-// The commit it names is the head the last check saw.
-export function reasonOfGit(t: T, git: StackGit): string | null {
+// The commit it names is the head the last check saw. Every automatic deploy of the stack TierPlan runs in is held back
+// (D-55), so there the card's note stands in the place of the server's refusal of a deploy.
+export function reasonOfGit(t: T, git: StackGit, stack?: OwnStackFacts): string | null {
+  if (stack?.own && git.reasonCode === "auto_deploy_blocked") {
+    return t("ownSelf.stack.git", ownStackWords(stack));
+  }
   return reasonSentence(t, git.reasonCode, {
     host: git.repoHost,
     ref: git.ref,
@@ -184,20 +189,22 @@ interface SyncStatusProps {
   git: StackGit;
   // True while a check runs: the summary says so, or Check now was just pressed.
   checking: boolean;
+  // The stack the summary is of, for the one whose reason is worded differently.
+  stack?: OwnStackFacts;
 }
 
 // SyncStatus is the status of a git stack against its repository (UI-SPEC "Color"): "In sync" and "Behind by n
 // commits" and "Error" each with a dot, "Checking…" with a spinner, "Fixed commit" in muted text with no dot. The
 // word is always there, so colour is never the only sign. An error has its reason under it in muted text; a stack that
 // is behind because its source changed says so. A Tooltip on "In sync" and on "Behind" says what the head did.
-export function SyncStatus({ git, checking }: SyncStatusProps) {
+export function SyncStatus({ git, checking, stack }: SyncStatusProps) {
   const t = useT();
   const state = syncStateOf(git, checking);
   const word = syncWord(t, git, state);
   const tip = tipOf(t, git, state);
   const reason =
     state === "error"
-      ? (reasonOfGit(t, git) ?? git.reasonDetail ?? null)
+      ? (reasonOfGit(t, git, stack) ?? git.reasonDetail ?? null)
       : state === "source_changed"
         ? t("stackGit.status.sourceChangedNote")
         : null;

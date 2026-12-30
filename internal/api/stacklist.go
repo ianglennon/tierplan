@@ -523,8 +523,10 @@ func (d StacksDeps) stackRowsOf(ctx context.Context, envID, envName string, self
 	found, target, ok := d.discover(ctx, reads, list, selfHost)
 	out.target, out.discoveryFailed = string(target), !ok
 	for _, u := range found {
+		u = reads.markOwn(u)
 		row := unmanagedRow(u, envID, envName)
 		row.item.Update = reads.stackUpdate(u.Name)
+		row.item.Own = reads.own(u.Target, u.Name)
 		out.rows = append(out.rows, row)
 	}
 	return out, nil

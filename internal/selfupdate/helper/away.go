@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
@@ -24,8 +25,13 @@ import (
 // errEngineAway is that the engine has given no answer for answerLimit. It is no failure of the update (passes).
 var errEngineAway = errors.New("the engine does not answer")
 
-// silent says that err is no word of the engine's.
-func silent(err error) bool { return errors.Is(err, errNoAnswer) || dockerx.IsUnreachable(err) }
+// silent says that err is no word of the engine's: it gave none, or it is a manager of a swarm that can decide nothing
+// meanwhile (D-50). Such a manager answers some lists only once its own time has run out, and then with the last of
+// these (measured, Engines 24 and 29).
+func silent(err error) bool {
+	return errors.Is(err, errNoAnswer) || dockerx.IsUnreachable(err) || errors.Is(err, dockerx.ErrNoLeader) ||
+		err != nil && strings.Contains(err.Error(), "code = DeadlineExceeded")
+}
 
 // away says that a change ended with err because the engine is away. One change that does not return is not that yet:
 // the engine is asked for something else.

@@ -50,8 +50,8 @@ host did not answer, and you look at the host before you try again.
 
 The page has five tabs: **Overview** (state, health, image, command, ports, mounts, networks,
 restart policy, labels and environment variables), **Logs**, **Stats**, **Shell** and **Inspect** (the
-engine's JSON). The values of environment variables, and of the options of the container's
-log driver, are hidden for everyone who does not hold the **Reveal secrets** extra
+engine's JSON). The values of environment variables, of the options of the container's
+log driver and of the volume driver options of its mounts, are hidden for everyone who does not hold the **Reveal secrets** extra
 permission, in the Overview and in the Inspect JSON alike. Labels are shown as they are.
 Do not put a secret in a label.
 
