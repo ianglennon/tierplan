@@ -12,6 +12,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
+	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -365,6 +366,141 @@ func TestHoldStandaloneOpens(t *testing.T) {
 		o.wantDeploy("the access log", server)
 		if claimed, _ := o.claim(); claimed {
 			t.Error("a write that keeps the image took the claim")
+		}
+	})
+}
+
+// refusingHold is a gate whose one write was taken between the question and the claim.
+type refusingHold struct{ *laterHold }
+
+func (refusingHold) Claim(context.Context, rollout.Verdict, uint64) (bool, error) { return false, nil }
+
+// enableByHand takes the preview and then the enable, which has to end done. It returns the image the preview names.
+func (r *standaloneRig) enableByHand() string {
+	r.t.Helper()
+	res := previewStandalone(r.t, r, ingressdeploy.EnableRequest{})
+	wantStandaloneDone(r.t, r.enable(ingressdeploy.EnableRequest{}))
+	return res.Plan.Service.Image
+}
+
+// wantEnable enables by hand and fails unless the preview names image and, when up, the project is brought up once with
+// it, and the loop brings up nothing after it.
+func (r *standaloneRig) wantEnable(what, image string) {
+	r.t.Helper()
+	before := r.sys.deployCount()
+	if got := r.enableByHand(); got != image {
+		r.t.Errorf("%s: the preview names %q, want %q", what, got, image)
+	}
+	if got := r.sys.deployCount(); got != before+1 {
+		r.t.Fatalf("%s: deploys = %d, want one", what, got-before)
+	}
+	if got := r.lastImage(); got != image {
+		r.t.Errorf("%s: the project names %q, want %q", what, got, image)
+	}
+	r.wantNoDeploy(what + ", then the loop")
+}
+
+// switchOff stores the switch as off and leaves the host as it is, so that the next enable records a switch of its own.
+func (r *standaloneRig) switchOff() {
+	r.t.Helper()
+	if _, err := r.istore.SetEnabled(testsupport.Context(r.t), r.envID, false, "u-admin", nil); err != nil {
+		r.t.Fatalf("SetEnabled: %v", err)
+	}
+}
+
+// auditsNaming counts the audit rows of ingress being switched on that name image.
+func (r *standaloneRig) auditsNaming(image string) int {
+	r.t.Helper()
+	var n int
+	if err := r.st.Read.QueryRow(`SELECT count(*) FROM audit_log WHERE action = 'ingress.enabled' AND details LIKE ?`,
+		`%"image":"`+image+`"%`).Scan(&n); err != nil {
+		r.t.Fatal(err)
+	}
+	return n
+}
+
+// TestHoldStandaloneEnable: an enable by hand and its preview keep the image of a held standalone proxy, make a missing
+// one at the server's version and, on an opened part, take the attempt's one write.
+func TestHoldStandaloneEnable(t *testing.T) {
+	server := ingressdeploy.IngressImage(testServerVersion)
+
+	t.Run("a held proxy with a changed access log", func(t *testing.T) {
+		h := newHeldStandaloneRig(t)
+		h.switchOff()
+		h.change(func(f *hostFixture) { f.Proxy.AccessLog = true })
+		h.wantEnable("a held proxy", olderImage)
+		if got := h.auditsNaming(olderImage); got != 1 {
+			t.Errorf("audit rows that name the kept image = %d, want 1", got)
+		}
+	})
+
+	t.Run("a held proxy with nothing changed", func(t *testing.T) {
+		h := newHeldStandaloneRig(t)
+		h.switchOff()
+		before := h.sys.deployCount()
+		if got := h.enableByHand(); got != olderImage {
+			t.Errorf("the preview names %q, want %q", got, olderImage)
+		}
+		if got := h.sys.deployCount(); got != before {
+			t.Errorf("deploys = %d, want none", got-before)
+		}
+		if got := h.auditsNaming(olderImage); got != 1 {
+			t.Errorf("audit rows that name the running image = %d, want 1", got)
+		}
+	})
+
+	t.Run("no container", func(t *testing.T) {
+		h := newHeldStandaloneRig(t)
+		h.change(func(f *hostFixture) { f.Proxy = nil })
+		h.wantEnable("a missing container", server)
+	})
+
+	t.Run("the way back under way", func(t *testing.T) {
+		h := newHeldStandaloneRig(t)
+		h.gate.goBack(rollout.KindProxy)
+		h.change(func(f *hostFixture) { f.Proxy.AccessLog = true })
+		h.wantEnable("a live proxy", olderImage)
+		h.change(func(f *hostFixture) { f.Proxy = nil })
+		h.wantEnable("a missing container", server)
+	})
+
+	t.Run("an opened part", func(t *testing.T) {
+		o := newOpenedStandaloneRig(t)
+		o.wantEnable("an opened part", server)
+		if claimed, _ := o.claim(); !claimed {
+			t.Error("the write of the new image was not claimed")
+		}
+		// The attempt's one write was made: an enable after a way back keeps the older image.
+		o.ageProxy()
+		o.change(func(f *hostFixture) { f.Proxy.AccessLog = true })
+		o.wantEnable("a claimed part", olderImage)
+	})
+
+	t.Run("a claim that is not given", func(t *testing.T) {
+		o := newOpenedStandaloneRig(t)
+		deps := o.deps
+		deps.Hold = refusingHold{o.gate}
+		o.svc = ingressdeploy.New(deps)
+		o.change(func(f *hostFixture) { f.Proxy.AccessLog = true })
+		before := o.sys.deployCount()
+		wantStandaloneDone(t, o.enable(ingressdeploy.EnableRequest{}))
+		if got := o.sys.deployCount(); got != before+1 || o.lastImage() != olderImage {
+			t.Errorf("deploys = %d with %q, want one with the image the container has", got-before, o.lastImage())
+		}
+	})
+
+	t.Run("switching off", func(t *testing.T) {
+		h := newHeldStandaloneRig(t)
+		ctx := testsupport.Context(t)
+		id, err := h.svc.Disable(ctx, testActor, testOwner, h.envID, seesAll)
+		if err != nil {
+			t.Fatalf("Disable: %v", err)
+		}
+		if job := h.wait(id); job.State != jobs.JobDone {
+			t.Fatalf("job = %+v, want done", job)
+		}
+		if len(h.sys.downs) != 1 {
+			t.Errorf("downs = %v, want the project taken down", h.sys.downs)
 		}
 	})
 }
