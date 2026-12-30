@@ -4,10 +4,15 @@
 package tunnel
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/ianglennon/tierplan/proto/wire"
 )
+
+// ErrNotWritten is what an error of SendUpdate satisfies, beside ErrAgentGone, when
+// certainly nothing was written to the agent. Without it the message may have left.
+var ErrNotWritten = errors.New("tunnel: nothing was written to the agent")
 
 // maxUpdateError caps the error code an agent reports in an update_result. The
 // agent is authenticated but not trusted, and the text ends up in the audit log
