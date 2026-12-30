@@ -152,7 +152,6 @@ func (h *heldVIPRig) wantChangeKept(req ingressdeploy.VIPRequest, strategy strin
 	if req.RouterID != nil && row.RouterID != *req.RouterID {
 		h.t.Errorf("the router ID stored = %d, want %d", row.RouterID, *req.RouterID)
 	}
-	h.wantQuiet("after the change")
 }
 
 // TestHoldKeepalived: while the gate holds keepalived, every writer keeps its image and its template and writes TierPlan's
@@ -175,11 +174,13 @@ func TestHoldKeepalived(t *testing.T) {
 	t.Run("an address, by a roll", func(t *testing.T) {
 		h := newHeldVIPRig(t)
 		h.wantChangeKept(ingressdeploy.VIPRequest{Address: heldNewAddress}, ingressdeploy.VIPChangeRoll)
+		h.wantQuiet("after the change")
 	})
 
 	t.Run("an address and a router ID, by a replace", func(t *testing.T) {
 		h := newHeldVIPRig(t)
 		h.wantChangeKept(ingressdeploy.VIPRequest{Address: heldNewAddress, RouterID: intp(77)}, ingressdeploy.VIPChangeReplace)
+		h.wantQuiet("after the change")
 	})
 
 	t.Run("the leftover of a failed switch-on", func(t *testing.T) {
@@ -262,10 +263,14 @@ func TestHoldKeepalivedUnread(t *testing.T) {
 		h.wantSecretMoved()
 	})
 	t.Run("an address, by a roll", func(t *testing.T) {
-		unread(t).wantChangeKept(ingressdeploy.VIPRequest{Address: heldNewAddress}, ingressdeploy.VIPChangeRoll)
+		h := unread(t)
+		h.wantChangeKept(ingressdeploy.VIPRequest{Address: heldNewAddress}, ingressdeploy.VIPChangeRoll)
+		h.wantQuiet("after the change")
 	})
 	t.Run("a router ID, by a replace", func(t *testing.T) {
-		unread(t).wantChangeKept(ingressdeploy.VIPRequest{Address: vipTestAddress, RouterID: intp(77)}, ingressdeploy.VIPChangeReplace)
+		h := unread(t)
+		h.wantChangeKept(ingressdeploy.VIPRequest{Address: vipTestAddress, RouterID: intp(77)}, ingressdeploy.VIPChangeReplace)
+		h.wantQuiet("after the change")
 	})
 }
 
@@ -282,7 +287,7 @@ func TestHoldKeepalivedApart(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHeldVIPRig(t)
-			if !h.fake.ReplaceServiceSpec(ingress.ServiceName, olderProxy(h.rig.liveSpec())) {
+			if !h.fake.ReplaceServiceSpec(ingress.ServiceName, olderProxy(h.liveSpec())) {
 				t.Fatal("could not change the live proxy service")
 			}
 			h.gate.hold(tc.held)
@@ -304,7 +309,7 @@ func TestHoldKeepalivedApart(t *testing.T) {
 // a switch made by hand is written onto the image the service has.
 func TestHoldGoingBack(t *testing.T) {
 	h := newHeldVIPRig(t)
-	if !h.fake.ReplaceServiceSpec(ingress.ServiceName, olderProxy(h.rig.liveSpec())) {
+	if !h.fake.ReplaceServiceSpec(ingress.ServiceName, olderProxy(h.liveSpec())) {
 		t.Fatal("could not change the live proxy service")
 	}
 	h.gate.goBack(rollout.KindProxy, rollout.KindKeepalived)
@@ -312,10 +317,19 @@ func TestHoldGoingBack(t *testing.T) {
 	h.wantQuiet("while the way back is under way")
 
 	wantAllDone(t, h.enable(ingressdeploy.EnableRequest{}))
-	if got := h.rig.liveSpec().TaskTemplate.ContainerSpec.Image; got != olderImage {
+	if got := h.liveSpec().TaskTemplate.ContainerSpec.Image; got != olderImage {
 		t.Errorf("the enable wrote the proxy image %q, want the live %q kept", got, olderImage)
 	}
 	h.wantChangeKept(ingressdeploy.VIPRequest{Address: heldNewAddress}, ingressdeploy.VIPChangeRoll)
+	// The change moved the service to the row's key, so the other one is stale: it goes, and neither service is written.
+	before := len(h.fake.ServiceUpdates())
+	h.round()
+	if got := h.keepalivedSecrets(); !slices.Equal(got, []string{ingressdeploy.KeepalivedSecretName(h.envID, 1)}) {
+		t.Errorf("secrets = %v, want only the row's", got)
+	}
+	if n := len(h.fake.ServiceUpdates()); n != before {
+		t.Errorf("the loop wrote a service %d times while the way back is under way", n-before)
+	}
 
 	d, ok := h.keepalivedService()
 	if !ok {

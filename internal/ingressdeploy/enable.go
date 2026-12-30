@@ -560,18 +560,6 @@ func (s *Service) authFor(ctx context.Context, envID, image string) (string, err
 	return header, err
 }
 
-// liveForceUpdate is the force-update counter of a service's spec as the swarm holds it, zero when the spec
-// does not say.
-func liveForceUpdate(spec json.RawMessage) uint64 {
-	var s struct {
-		TaskTemplate struct{ ForceUpdate uint64 }
-	}
-	if json.Unmarshal(spec, &s) != nil {
-		return 0
-	}
-	return s.TaskTemplate.ForceUpdate
-}
-
 // ensureSecret makes sure the swarm holds the secret of the current join token and returns its ID and name. It is the
 // token step of the enable job and of the ensure loop; c is a manager's client, inside one write. A current, enabled
 // token whose secret is there is reused; a token that is missing, or whose secret is gone, is replaced by the next

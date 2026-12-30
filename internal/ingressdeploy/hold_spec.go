@@ -53,6 +53,11 @@ func (s *Service) wantedProxy(ctx context.Context, in serviceInput, cur *dockerx
 	return s.wanted(ctx, in.envID, rollout.KindProxy, s.desiredService(in), cur, nets, heldProxySpec)
 }
 
+// wantedKeepalived is wantedProxy for keepalived, whose wanted spec the caller builds from the virtual IP it is to carry.
+func (s *Service) wantedKeepalived(ctx context.Context, envID string, desired swarm.ServiceSpec, cur *dockerx.ServiceDetail, nets []dockerx.NetworkRow) (wantedSpec, error) {
+	return s.wanted(ctx, envID, rollout.KindKeepalived, desired, cur, nets, heldKeepalivedSpec)
+}
+
 // wanted asks the gate about a service and answers with desired, or, while a live service is held, with what hold writes
 // onto its spec. A live service keeps its force-update counter, which the swarm owns, so that a write does not restart its
 // tasks by itself.
@@ -105,6 +110,70 @@ func heldProxySpec(live, desired swarm.ServiceSpec) swarm.ServiceSpec {
 	c.Secrets = withSecret(c.Secrets, want.Secrets[0], ingress.SecretPrefix)
 	live.TaskTemplate.Networks = withSelfNetwork(live.TaskTemplate.Networks, desired.TaskTemplate.Networks)
 	return live
+}
+
+// heldKeepalivedSpec is the live keepalived spec with only TierPlan's settings taken from the desired one: the virtual IP,
+// the router ID and the key secret.
+func heldKeepalivedSpec(live, desired swarm.ServiceSpec) swarm.ServiceSpec {
+	c, want := live.TaskTemplate.ContainerSpec, desired.TaskTemplate.ContainerSpec
+	c.Env = withSettings(c.Env, want.Env, ingressbundle.EnvVIPAddress, ingressbundle.EnvVIPRouterID, ingressbundle.EnvVIPKeyFile)
+	c.Secrets = withSecret(c.Secrets, want.Secrets[0], ingress.SecretPrefixKeepalived)
+	return live
+}
+
+// keepalivedWrite is one write of the keepalived service made by hand: the spec, what is sent with it, and the way to give
+// back the claim it took when the write fails.
+type keepalivedWrite struct {
+	spec     swarm.ServiceSpec
+	raw      json.RawMessage
+	auth     string
+	giveBack func()
+}
+
+// prepareKeepalived makes ready a write of the keepalived service for a switch or a change made by hand. cur is the live
+// service, nil for one that is missing, which is made at the server's version. Such a write is made also while the way
+// back of a failure is under way (D-04), onto the image the service has. A write that changes the image of a part that is
+// open once claims it; where the claim is not given, the image stays and the settings are written all the same. code is the
+// job's code for a registry credential that cannot be chosen, whose words stay out of the job. c is a manager's client.
+func (s *Service) prepareKeepalived(ctx context.Context, c *dockerx.Client, code, envID string, desired swarm.ServiceSpec, cur *dockerx.ServiceDetail) (keepalivedWrite, error) {
+	var nets []dockerx.NetworkRow
+	if cur != nil {
+		var err error
+		if nets, err = keepalivedNetworks(ctx, c, cur.Spec); err != nil {
+			return keepalivedWrite{}, err
+		}
+	}
+	w, err := s.wantedKeepalived(ctx, envID, desired, cur, nets)
+	if err != nil {
+		return keepalivedWrite{}, err
+	}
+	out := keepalivedWrite{spec: w.spec, giveBack: func() {}}
+	if cur != nil {
+		giveBack, ok, err := s.claimWrite(ctx, w.verdict, cur.Version, cur.Image, w.image())
+		switch {
+		case err == nil && ok:
+			out.giveBack = giveBack
+		default:
+			if err != nil {
+				s.log().Warn("could not claim the write of a new image, so the image stays", "environment", envID, "error", err)
+			}
+			live, err := liveServiceSpec(cur.Spec, nets)
+			if err != nil {
+				return keepalivedWrite{}, err
+			}
+			out.spec = heldKeepalivedSpec(live, desired)
+		}
+	}
+	out.auth, err = s.authFor(ctx, envID, out.spec.TaskTemplate.ContainerSpec.Image)
+	if err != nil {
+		out.giveBack()
+		return keepalivedWrite{}, &stepError{code: code, err: err}
+	}
+	if out.raw, err = json.Marshal(out.spec); err != nil {
+		out.giveBack()
+		return keepalivedWrite{}, err
+	}
+	return out, nil
 }
 
 // withSettings is env with the variables of names as desired has them: set, added at the end, or taken away. The order of

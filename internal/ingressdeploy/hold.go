@@ -5,9 +5,13 @@ package ingressdeploy
 
 import (
 	"context"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/rollout"
 )
+
+// claimReleaseTimeout bounds the giving back of a claim.
+const claimReleaseTimeout = 10 * time.Second
 
 // held asks the gate of a rollout about one part of an environment. It is the one way the plan of a pass and the write
 // both ask, so that the gate never stands beside the write. live is the image the live service names, empty when there is
@@ -39,6 +43,9 @@ func (s *Service) claimWrite(ctx context.Context, v rollout.Verdict, version uin
 		return nil, false, err
 	}
 	return func() {
+		// Also after a cancel: a claim that stayed would hold the part for a write that was not made.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+		defer cancel()
 		if err := s.d.Hold.Release(ctx, v); err != nil {
 			s.log().Warn("could not give back the claim of a write that failed", "error", err)
 		}
