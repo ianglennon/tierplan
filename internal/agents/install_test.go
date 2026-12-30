@@ -1185,3 +1185,42 @@ func TestReleaseTag(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviousImageCommand(t *testing.T) {
+	const digest = "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const image = "ghcr.io/ianglennon/tierplan-agent:0.2.0" + digest
+
+	for _, c := range []struct{ image, service string }{
+		{image, "tierplan-agent"},
+		{"ghcr.io/ianglennon/tierplan-agent" + digest, "my.stack_tierplan-agent"},
+		{"registry.example:5000/tierplan-agent:0.2.0", "tierplan-ingress"}, // an image loaded by hand has no digest
+	} {
+		want := "docker service update --image '" + c.image + "' '" + c.service + "'"
+		if got := agents.PreviousImageCommand(c.image, c.service); got != want {
+			t.Errorf("PreviousImageCommand(%q, %q) = %q, want %q", c.image, c.service, got, want)
+		}
+	}
+
+	for name, c := range map[string]struct{ image, service string }{
+		"no image":                        {"", "tierplan-agent"},
+		"no service":                      {image, ""},
+		"image that is an ID":             {"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "tierplan-agent"},
+		"image with an upper-case name":   {"ghcr.io/IanGlennon/tierplan-agent:0.2.0", "tierplan-agent"},
+		"image with a short digest":       {"ghcr.io/ianglennon/tierplan-agent@sha256:0123", "tierplan-agent"},
+		"image that is a flag":            {"--force", "tierplan-agent"},
+		"image with a quote":              {image + "'; touch /tmp/x; '", "tierplan-agent"},
+		"image with a space":              {image + " --force", "tierplan-agent"},
+		"image with a newline":            {image + "\nrm", "tierplan-agent"},
+		"image with a substitution":       {"ghcr.io/a/b:$(id)", "tierplan-agent"},
+		"service with a quote":            {image, "a'; touch /tmp/x; '"},
+		"service with a space":            {image, "tierplan agent"},
+		"service with a newline":          {image, "tierplan-agent\n"},
+		"service that is a flag":          {image, "--force"},
+		"service with a substitution":     {image, "a$(id)"},
+		"service that starts with a mark": {image, "_agent"},
+	} {
+		if got := agents.PreviousImageCommand(c.image, c.service); got != "" {
+			t.Errorf("%s: a command was built:\n%s", name, got)
+		}
+	}
+}

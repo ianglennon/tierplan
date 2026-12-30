@@ -351,6 +351,12 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 	return ""
 }
 
+// PreviousImageCommand is the command that puts a swarm service back on the image it had before an update (D-40, D-41):
+// an agent service that no connected manager can write, or a proxy or keepalived whose way back did not finish. image and
+// service are what the rollout recorded before the change, and nothing else goes in. A reference that does not parse, a
+// name Docker would not have given a service and an empty one answer "".
+func PreviousImageCommand(image, service string) string { return "" }
+
 // standaloneRecreate pulls image, removes the standalone agent's container and runs it again
 // with the install's flags and more, which starts with a space when it is not empty. Without
 // an address to dial the recreated container would never connect, so it answers "".
