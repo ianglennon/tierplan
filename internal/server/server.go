@@ -42,6 +42,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
 	"github.com/ianglennon/tierplan/internal/ingresscert"
+	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/ingresshub"
 	"github.com/ianglennon/tierplan/internal/ingressrecon"
 	"github.com/ianglennon/tierplan/internal/instance"
@@ -198,6 +199,8 @@ type Server struct {
 	ingressRecon *ingressrecon.Reconciler
 	// ingressHub holds the live ingress node sessions and serves /ingress/connect (Phase 22).
 	ingressHub *ingresshub.Hub
+	// ingressGate is the rollout's gate as the ingress deployer was given it (Phase 54).
+	ingressGate ingressdeploy.Hold
 
 	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
 	probation *probation

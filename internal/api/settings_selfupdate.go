@@ -383,6 +383,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		d.Log = slog.Default()
 	}
 	registerSelfUpdateNotice(r, d)
+	registerSelfUpdateRollout(r, d)
 	unavailable := func() error {
 		return httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
 	}

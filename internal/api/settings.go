@@ -110,6 +110,9 @@ type SettingsDeps struct {
 	// UpdateFiles is the folder of the data directory that says how an update of TierPlan itself went. Nil means none:
 	// its route answers 409.
 	UpdateFiles *exchange.Folder
+	// TLSPin gives the pin of the server's certificate, which the command for an agent that is updated by hand carries.
+	// Nil means none.
+	TLSPin func() string
 	// Log receives server-side failures. Nil means slog.Default().
 	Log *slog.Logger
 }
