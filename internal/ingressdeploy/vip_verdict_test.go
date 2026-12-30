@@ -76,8 +76,12 @@ func newVerdictRig(t *testing.T) *verdictRig {
 		t.Fatalf("dockerx.New: %v", err)
 	}
 	t.Cleanup(func() { _ = cli.Close() })
+	nodes, ok := v.deps.Engine.(*vipNodeEngine)
+	if !ok {
+		t.Fatalf("the reader's engine is a %T", v.deps.Engine)
+	}
 	r := &verdictRig{
-		vipRig: v, cluster: cluster, engine: &verdictEngine{vipNodeEngine: v.deps.Engine.(*vipNodeEngine), manager: cli},
+		vipRig: v, cluster: cluster, engine: &verdictEngine{vipNodeEngine: nodes, manager: cli},
 		proxies: &factNodes{rows: []ingresshub.Node{
 			factNode("proxy-a", vipNodeA, "node-a", "v1.2.3"), factNode("proxy-b", vipNodeB, "node-b", "v1.2.3"),
 		}},
