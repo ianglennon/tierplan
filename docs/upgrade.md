@@ -379,6 +379,9 @@ options it can read.
    image: ghcr.io/ianglennon/tierplan:0.4
    ```
 
+   If the file has a `/proc/1/net/route` line, delete it too: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
+
 3. Pull the new image:
 
    ```sh
@@ -434,6 +437,9 @@ The names are those of the stack file in [install-in-swarm.md](install-in-swarm.
    ```yaml
    image: ghcr.io/ianglennon/tierplan:0.4
    ```
+
+   If the file has a `/proc/1/net/route` entry, delete it too: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
 3. Deploy the stack, on a manager, with the path of your stack file in place of `STACK_FILE`.
    Before you run step 3, check that a placement constraint keeps the service on TierPlan's node,
@@ -627,7 +633,8 @@ A one-click update leaves out a mount of `/proc/1/net/route`, which newer kernel
 [The host route mount](#the-host-route-mount-remove-it-before-you-reboot)). A compose or stack file
 that still has the line puts it back at the next deploy, so delete it there. Going back with
 `docker run` or compose starts your old container with the mount, as it was; on a swarm the old
-version runs without it.
+version runs without it. After a reboot into such a kernel that old container no longer starts, and
+you have to make it again without the mount, as that section shows.
 
 And it ends the same way:
 
@@ -822,6 +829,8 @@ or to the exact version that runs with its digest, `X.Y.Z@sha256:DIGEST`, which 
 Keep your own repository if you use a mirror. If the line has a digest after the tag, replace the whole
 reference: a new tag alone doesn't mend it, since Docker runs the digest and ignores the tag. If the
 file takes the version from a variable, such as `${TIERPLAN_VERSION}`, change the variable instead.
+If the file has a `/proc/1/net/route` line, delete it too: see
+[The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
 Applying the file makes a new container, or on a swarm a new task. About writes no commands where a
 new container or task would not have the data, or where it could not read the volume that holds it.
