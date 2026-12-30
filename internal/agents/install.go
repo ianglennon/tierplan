@@ -221,7 +221,7 @@ func BuildInstall(p InstallParams) (Install, error) {
 		" --mount type=volume,src=" + VolumeName + ",dst=" + stateDir +
 		" --mount type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + ",ro" +
 		" --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID" +
-		" --update-parallelism 1 --update-delay 10s" +
+		" --update-parallelism 1 --update-delay 10s --update-failure-action rollback" +
 		" --label " + labelPair + " --container-label " + labelPair +
 		envFlag("--env", "TIERPLAN_AGENT_URL", p.Endpoint) +
 		optionalEnvFlag("--env", "TIERPLAN_AGENT_PIN", p.Pin) +
@@ -459,7 +459,7 @@ func swarmStack(p InstallParams, image, secret string) string {
 	b.WriteString("    deploy:\n")
 	b.WriteString("      mode: global\n")
 	b.WriteString("      placement:\n        constraints:\n          - node.platform.os == linux\n")
-	b.WriteString("      update_config:\n        parallelism: 1\n        delay: 10s\n")
+	b.WriteString("      update_config:\n        parallelism: 1\n        delay: 10s\n        failure_action: rollback\n")
 	b.WriteString("      labels:\n        tierplan.agent: \"true\"\n")
 	b.WriteString("volumes:\n  " + VolumeName + ":\n    name: " + VolumeName + "\n")
 	b.WriteString("secrets:\n  " + secret + ":\n    external: true\n")

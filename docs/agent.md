@@ -189,7 +189,7 @@ Run the command on **any manager** node. It creates the join token as a Docker s
    --mount type=volume,src=tierplan-agent,dst=/var/lib/tierplan-agent \
    --mount type=bind,src=/proc/1/net/route,dst=/host/route,ro \
    --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID \
-   --update-parallelism 1 --update-delay 10s \
+   --update-parallelism 1 --update-delay 10s --update-failure-action rollback \
    --label tierplan.agent=true --container-label tierplan.agent=true \
    --env 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' \
    [--env 'TIERPLAN_AGENT_PIN=sha256/...'] \
@@ -210,6 +210,7 @@ Run the command on **any manager** node. It creates the join token as a Docker s
 | `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro` | The host's IPv4 route table, one read-only file, so the subnet picker can warn about a LAN or VPN overlap (see [Host routes](#host-routes)). |
 | `--read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID` | The agent's root file system is read-only and it has no Linux capabilities except the two it needs to drop from root to an unprivileged user at start. |
 | `--update-parallelism 1 --update-delay 10s` | A rolling update changes one node at a time with a ten-second pause. |
+| `--update-failure-action rollback` | When a new agent fails during an update (it stops, or it has not connected to TierPlan on its new version within about three minutes), swarm puts the service back on the image it ran before. Docker's default is to pause the update and leave it half done. |
 | `--label` and `--container-label tierplan.agent=true` | How TierPlan finds the agent's service and containers, whatever the service is called. |
 | `TIERPLAN_AGENT_URL` | Where to dial. |
 | `TIERPLAN_AGENT_PIN` | Present only when TierPlan serves its own self-signed certificate: the pin that certificate is checked against. |
@@ -341,7 +342,7 @@ docker pull ghcr.io/ianglennon/tierplan-agent:<version> && docker rm -f tierplan
   -e 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' ghcr.io/ianglennon/tierplan-agent:<version>
 ```
 
-A swarm update rolls through the nodes one at a time, with the ten-second pause the install set (`--update-parallelism 1 --update-delay 10s`), so the agents reconnect one by one. The standalone agent keeps its identity in its state volume, so it needs no join token and reconnects as the same agent.
+A swarm update rolls through the nodes one at a time, with the ten-second pause the install set (`--update-parallelism 1 --update-delay 10s`), so the agents reconnect one by one. If a new agent fails, swarm puts the service back on the old image. A service made before 0.5.0 pauses the update instead, until its first update by a 0.5.0 agent (see [Updates](#updates)). The standalone agent keeps its identity in its state volume, so it needs no join token and reconnects as the same agent.
 
 **TierPlan's own host has no agent.** It reads the same file from its own container: add `-v /proc/1/net/route:/host/route:ro` to the `docker run` (or the same bind in a compose file) of TierPlan. Set `TIERPLAN_HOST_ROUTE_FILE` to read it from another path. Without the mount the subnet picker says it can't read this host's routes and skips that one check.
 
@@ -667,9 +668,10 @@ Docker refuses to remove a secret a service still uses and prints an error for i
 
 TierPlan updates agents itself after a server upgrade, within a compatibility window (the agent's minor version is the server's or the one before), unless you switch it off for the environment or the host sets `TIERPLAN_AGENT_SELF_UPDATE=false`. A swarm updates one node at a time through a manager; a standalone host updates through a short-lived helper container and keeps its identity. The whole story, including what to do when an update does not finish, is in [Updating and removing agents by hand](agent-updates.md).
 
-Two things to know about a swarm update:
+Good to know about an update:
 
-- A swarm rolls with Docker's own rolling update, and Docker's default when a task fails is to **pause**, not to roll back. If an agent image is broken, the first node's agent stops, the update pauses, and the other nodes keep the old agent. Put the service back with `docker service rollback tierplan-agent` (or `<stack>_tierplan-agent`). TierPlan shows the node as disconnected until you do, and after fifteen minutes lists "the agent never came back on the new version".
+- A swarm rolls with Docker's own rolling update, and the service says what happens when a new agent fails: it stops, or it has not connected to TierPlan on its new version within about three minutes (the image's health check). A new install sets the failure action to `rollback`, and the agent's own update sets it too: swarm then puts the service back on the image it ran before, and there is nothing to type.
+- A service made before 0.5.0 has Docker's default, which is to **pause**, not to roll back. This holds until its first update by a 0.5.0 agent, so the update to 0.5.0 itself can still pause: if that image is broken, the first node's agent stops, the update pauses, and the other nodes keep the old agent. Put the service back with `docker service rollback tierplan-agent` (or `<stack>_tierplan-agent`). TierPlan shows the node as disconnected until you do, and after fifteen minutes lists "the agent never came back on the new version". You can give an existing service the same as a new install by hand, on a manager: `docker service update --update-failure-action rollback <service>`.
 - A standalone update that cannot start the new agent leaves the old one running. The node list says "Docker refused the update" and the agent's log says why.
 
 **Changing the swarm's task history limit needs an up-to-date agent on a manager.** The janitor's Janitor page can read and change how many finished tasks per slot the swarm keeps (its task history limit, [janitor.md](janitor.md#the-swarm-task-history-limit)). Reading it works through any agent. Changing it is a `POST /swarm/update`, a call an agent forwards only from the version that introduced it, so an agent from before that answers that its policy does not allow it, and the page says "Update the agent on a manager to change this limit." Update the agents (above) and try again. The agent still never lets the server rotate a join token or the unlock key, or change anything about the swarm except that one number.
