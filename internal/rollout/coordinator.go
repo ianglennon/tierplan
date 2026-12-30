@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 )
 
@@ -18,7 +17,8 @@ const CoordinatorPoll = 5 * time.Second
 
 // Options are what a coordinator is made of.
 type Options struct {
-	Store   *Store
+	Store *Store
+	// Ingress is what the proxies' driver asks. The drivers are made from the ports that are handed in here.
 	Ingress IngressPort
 	// Clock dates the transitions; nil is the time as it is.
 	Clock  Clock
@@ -28,15 +28,17 @@ type Options struct {
 	drivers map[Kind]driver
 }
 
-// Coordinator carries the open rollout out. It opens one part after the other for the loops, which do the updating
-// (D-02), watches what they did and records it. Everything it goes by is in the database or comes from a port, so a
-// restart changes nothing (D-29).
+// Coordinator carries the open rollout out. It opens the parts in their order for the loops, which do the updating
+// (D-02), watches what they did and records it. What it goes by is in the database or comes from a port, so a restart
+// changes nothing (D-29); only how long a part has been told to wait is in memory, and begins again after a restart.
 type Coordinator struct {
 	store   *Store
-	ingress IngressPort
 	clock   Clock
+	limits  Limits
 	log     *slog.Logger
 	drivers map[Kind]driver
+	// waiting is since when a queued part has been told to wait. Step, which is not for concurrent use, keeps it.
+	waiting map[PartKey]time.Time
 	// wake asks Run for a pass soon; it holds at most one.
 	wake chan struct{}
 }
@@ -49,7 +51,15 @@ func NewCoordinator(o Options) *Coordinator {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Coordinator{store: o.Store, ingress: o.Ingress, clock: o.Clock, log: o.Log, drivers: o.drivers, wake: make(chan struct{}, 1)}
+	if o.drivers == nil {
+		o.drivers = map[Kind]driver{}
+		if o.Ingress != nil {
+			o.drivers[KindProxy] = proxyDriver{o.Ingress}
+		}
+	}
+	return &Coordinator{
+		store: o.Store, clock: o.Clock, limits: o.Limits, log: o.Log, drivers: o.drivers, wake: make(chan struct{}, 1),
+	}
 }
 
 // Wake asks Run for a pass soon. It never blocks, and a wake that is already waiting absorbs another.
@@ -97,44 +107,104 @@ func (c *Coordinator) Run(ctx context.Context) {
 // next pass looks again.
 var errMoved = errors.New("rollout: the run has moved on")
 
-// Step is one pass: it reads the open run, its rows and the facts of the parts it waits on, decides, commits every
-// transition in one transaction and only then asks the ports for anything.
+// Step is one pass: it reads the open run and its rows, looks at the parts under way and asks about those that may be
+// opened, decides, commits every change in one transaction and only then asks the drivers to act. A part that cannot be
+// read is left as it is and reported, and the others go on.
 func (c *Coordinator) Step(ctx context.Context) error {
 	run, found, err := c.store.OpenRun(ctx, nil)
-	if err != nil || !found || run.State != RunRunning || c.drivers != nil {
+	if err != nil || !found || (run.State != RunRunning && run.State != RunHalted) {
 		return err
 	}
 	rows, err := c.store.Rows(ctx, nil, run.ID)
 	if err != nil {
 		return err
 	}
-	facts := map[string]ServiceFacts{}
-	for _, envID := range waitingOn(rows) {
-		f, err := c.ingress.Facts(ctx, envID, KindProxy)
+	now := c.clock.Now()
+	seen, errs := c.observe(ctx, run, rows, now)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	d := decide(run, rows, seen, now, c.limits)
+	if d.writes() {
+		if err := c.commit(ctx, run, d, now); err != nil {
+			if errors.Is(err, errMoved) {
+				err = nil
+			}
+			return errors.Join(append(errs, err)...)
+		}
+	}
+	for _, p := range d.opened {
+		if drv, ok := c.drivers[p.Key.Kind]; ok {
+			errs = append(errs, drv.Open(ctx, p))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// observe reads what a decision goes by beside the rows, and returns what could not be read.
+func (c *Coordinator) observe(ctx context.Context, run Run, rows []Row, now time.Time) (observations, []error) {
+	seen := observations{
+		perHost: map[string]bool{}, ready: map[PartKey]readiness{}, looks: map[PartKey][]observation{},
+		waiting: map[PartKey]time.Time{},
+	}
+	if agents, ok := c.drivers[KindAgent]; ok {
+		asked := map[string]bool{}
+		for _, r := range rows {
+			if r.Kind != KindAgent || asked[r.EnvID] {
+				continue
+			}
+			asked[r.EnvID] = true
+			perHost, err := agents.PerHost(ctx, r.EnvID)
+			if err != nil {
+				// Parts that cannot be told apart are not worked on: two hosts must not be opened as one.
+				return seen, []error{fmt.Errorf("rollout: read the hosts of environment %s: %w", r.EnvID, err)}
+			}
+			seen.perHost[r.EnvID] = perHost
+		}
+	}
+	parts := partsOf(run, rows, seen.perHost)
+	var errs []error
+	for _, p := range parts {
+		drv, ok := c.drivers[p.Key.Kind]
+		if !ok || !p.underWay() {
+			continue
+		}
+		looked, err := drv.Look(ctx, p)
 		if err != nil {
-			return fmt.Errorf("rollout: read the proxy of environment %s: %w", envID, err)
+			errs = append(errs, err)
+			continue
 		}
-		facts[envID] = f
+		seen.looks[p.Key] = looked
 	}
-	d := decideStep(run, rows, facts)
-	if len(d.moves) == 0 && !d.done {
-		return nil
-	}
-	if err := c.commit(ctx, run, d); err != nil {
-		if errors.Is(err, errMoved) {
-			return nil
+	for _, p := range openable(run, parts) {
+		drv, ok := c.drivers[p.Key.Kind]
+		if !ok {
+			continue
 		}
-		return err
+		since, waited := c.waiting[p.Key]
+		p.Since = since
+		answer, err := drv.Before(ctx, p)
+		if err != nil {
+			errs = append(errs, err)
+		} else {
+			seen.ready[p.Key] = answer
+		}
+		switch {
+		case err != nil && waited:
+			seen.waiting[p.Key] = since
+		case err == nil && answer.say == sayWait:
+			if !waited {
+				since = now
+			}
+			seen.waiting[p.Key] = since
+		}
 	}
-	for _, envID := range d.wake {
-		c.ingress.Wake(envID)
-	}
-	return nil
+	c.waiting = seen.waiting
+	return seen, errs
 }
 
 // commit writes what was decided, in one transaction.
-func (c *Coordinator) commit(ctx context.Context, run Run, d pathDecision) error {
-	now := c.clock.Now()
+func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.Time) error {
 	return c.store.InTx(ctx, func(tx *sql.Tx) error {
 		cur, open, err := c.store.OpenRun(ctx, tx)
 		if err != nil {
@@ -143,136 +213,31 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d pathDecision) error
 		if !open || cur.ID != run.ID || cur.State != run.State {
 			return errMoved
 		}
-		for _, m := range d.moves {
-			moved, err := c.store.MoveRow(ctx, tx, m.row.ID, m.row.State, RowMove{To: m.to, At: now})
-			if err != nil {
-				return err
+		for _, ch := range d.rows {
+			if ch.moved {
+				moved, err := c.store.MoveRow(ctx, tx, ch.row.ID, ch.from, RowMove{
+					To: ch.row.State, Reason: ch.row.Reason, Note: ch.row.Note, Rollback: ch.row.Rollback, At: now,
+				})
+				if err != nil {
+					return err
+				}
+				if !moved {
+					return errMoved
+				}
 			}
-			if !moved {
-				return errMoved
+			if ch.recorded {
+				if _, err := c.store.RecordRow(ctx, tx, ch.row); err != nil {
+					return err
+				}
 			}
 		}
-		if !d.done {
+		if d.run == "" {
 			return nil
 		}
-		moved, err := c.store.MoveRun(ctx, tx, run.ID, run.State, RunMove{To: RunDone, At: now})
+		moved, err := c.store.MoveRun(ctx, tx, run.ID, run.State, RunMove{To: d.run, At: now})
 		if err == nil && !moved {
 			return errMoved
 		}
 		return err
-	})
-}
-
-// move is one row's transition.
-type move struct {
-	row Row
-	to  RowState
-}
-
-// pathDecision is what one pass changes, and whom it wakes once that is written.
-type pathDecision struct {
-	moves []move
-	// done says that no row is left to do, so the run is finished.
-	done bool
-	// wake are the environments whose part was opened.
-	wake []string
-}
-
-// waitingOn are the environments whose proxy a pass has to read: those with a proxy part under way, and else the one
-// that is next, unless a row has failed, after which nothing new starts (D-13). One environment at a time is opened
-// (D-11). The rows are in their order.
-func waitingOn(rows []Row) []string {
-	var under []string
-	next, failed := "", false
-	for _, r := range rows {
-		failed = failed || r.State == StateFailed
-		if r.Kind != KindProxy {
-			continue
-		}
-		switch r.State {
-		case StateUpdating, StateVerifying:
-			if !slices.Contains(under, r.EnvID) {
-				under = append(under, r.EnvID)
-			}
-		case StateQueued:
-			if next == "" {
-				next = r.EnvID
-			}
-		}
-	}
-	if len(under) == 0 && next != "" && !failed {
-		return []string{next}
-	}
-	return under
-}
-
-// decideStep is what one pass changes, a plain function of the run, its rows and the facts of the parts that are waited on.
-// It knows the proxies of a swarm on their good path; every other row stays as it is.
-func decideStep(run Run, rows []Row, facts map[string]ServiceFacts) pathDecision {
-	var d pathDecision
-	failed := slices.ContainsFunc(rows, func(r Row) bool { return r.State == StateFailed })
-	open := waitingOn(rows)
-	left := 0
-	for _, r := range rows {
-		to := r.State
-		if r.Kind == KindProxy && slices.Contains(open, r.EnvID) {
-			to = proxyNext(run, r, facts[r.EnvID], failed)
-		}
-		if to != r.State {
-			d.moves = append(d.moves, move{row: r, to: to})
-			if to == StateUpdating && !slices.Contains(d.wake, r.EnvID) {
-				d.wake = append(d.wake, r.EnvID)
-			}
-		}
-		if to == StateQueued || to == StateUpdating || to == StateVerifying {
-			left++
-		}
-	}
-	d.done = left == 0 && !failed
-	return d
-}
-
-// proxyNext is the state the facts put the row of a swarm's proxy in.
-func proxyNext(run Run, r Row, f ServiceFacts, failed bool) RowState {
-	switch r.State {
-	case StateQueued:
-		if !failed {
-			return StateUpdating
-		}
-	case StateUpdating:
-		if rolledOut(f, r.ToImage) && runsOn(f, r.NodeID) {
-			return StateVerifying
-		}
-	case StateVerifying:
-		if rolledOut(f, r.ToImage) && runsOn(f, r.NodeID) && isBack(f, r.NodeID, run.ToVersion) {
-			return StateDone
-		}
-	}
-	return r.State
-}
-
-// rolledOut reports whether the service names image, the swarm is done with its update and every task that should run
-// does, on that image. The swarm's word alone is not enough: right after a write it can be missing or the one before.
-func rolledOut(f ServiceFacts, image string) bool {
-	if !SameImage(f.Image, image) || (f.Update != UpdateNone && f.Update != UpdateCompleted) {
-		return false
-	}
-	for _, t := range f.Tasks {
-		if t.WantedRunning && (!t.Running || !SameImage(t.Image, image)) {
-			return false
-		}
-	}
-	return true
-}
-
-// runsOn reports whether the node has a task that should run. After rolledOut it does, on the new image.
-func runsOn(f ServiceFacts, swarmNodeID string) bool {
-	return slices.ContainsFunc(f.Tasks, func(t TaskFact) bool { return t.NodeID == swarmNodeID && t.WantedRunning })
-}
-
-// isBack reports whether TierPlan sees the node again, on version and ready.
-func isBack(f ServiceFacts, swarmNodeID, version string) bool {
-	return slices.ContainsFunc(f.Nodes, func(n NodeFact) bool {
-		return n.SwarmNodeID == swarmNodeID && n.Connected && n.Version == version && n.Ready
 	})
 }
