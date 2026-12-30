@@ -36,13 +36,20 @@ const (
 	tokenFilePath = "/run/secrets/" + secretTarget
 	labelPair     = "tierplan.agent=true"
 
-	// hostRouteSrc and hostRouteDst are the one host file every install mounts, read-only: the
-	// host's IPv4 route table, which the agent reads for the subnet picker's host-route check
-	// (D-17). It is one file because mounting /proc/1/net fails (a bind mount of a directory
-	// under /proc is refused) and mounting /proc would show the agent every process of the host
-	// (RESEARCH F7). hostRouteDst is agent/internal/hostnet.DefaultRouteFile.
-	hostRouteSrc = "/proc/1/net/route"
-	hostRouteDst = "/host/route"
+	// The subnet picker's host-route check is opt-in: no install mounts anything of /proc
+	// (NET-05). hostNetSrc is the directory the opt-in mounts read-only at hostNetDst, and
+	// hostRouteFile is the file in it the agent is told to read. It is the directory because a
+	// kernel with the fix for CVE-2026-99841 refuses a bind mount of anything below
+	// /proc/<pid>/net, a single file included, with "no such file or directory". The directory
+	// shows the host's sockets, ARP table and interface counters too, not only its routes,
+	// which is why an install does not carry it.
+	hostNetSrc       = "/proc/1/net"
+	hostNetDst       = "/host/net"
+	hostRouteFile    = hostNetDst + "/route"
+	hostRouteFileEnv = "TIERPLAN_AGENT_HOST_ROUTE_FILE"
+	// oldHostRouteDst is where installs up to 0.4.0 mounted the route file alone. The opt-in
+	// for a swarm takes that mount away in the same service update.
+	oldHostRouteDst = "/host/route"
 )
 
 // InstallParams are the values an install is built from.
@@ -219,7 +226,6 @@ func BuildInstall(p InstallParams) (Install, error) {
 		" --secret " + secretFlag +
 		" --mount type=bind,src=" + dockerSock + ",dst=" + dockerSock +
 		" --mount type=volume,src=" + VolumeName + ",dst=" + stateDir +
-		" --mount type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + ",ro" +
 		" --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID" +
 		" --update-parallelism 1 --update-delay 10s" +
 		" --label " + labelPair + " --container-label " + labelPair +
@@ -231,7 +237,6 @@ func BuildInstall(p InstallParams) (Install, error) {
 	in.StandaloneCommand = " docker run -d --name " + ServiceName + " --restart unless-stopped" +
 		hardening() +
 		" -v " + dockerSock + ":" + dockerSock + " -v " + VolumeName + ":" + stateDir +
-		" -v " + hostRouteSrc + ":" + hostRouteDst + ":ro" +
 		" --label " + labelPair +
 		envFlag("-e", "TIERPLAN_AGENT_URL", p.Endpoint) +
 		optionalEnvFlag("-e", "TIERPLAN_AGENT_PIN", p.Pin) +
@@ -341,34 +346,51 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 	case "swarm":
 		return agentServiceScript("docker service update --image " + image + ` "$A"`)
 	case "standalone":
-		if p.Endpoint == "" {
-			return "" // a recreated container with no address to dial would never connect
-		}
-		return " docker pull " + image + " && docker rm -f " + ServiceName +
-			" && docker run -d --name " + ServiceName + " --restart unless-stopped" +
-			hardening() +
-			" -v " + dockerSock + ":" + dockerSock + " -v " + VolumeName + ":" + stateDir +
-			" -v " + hostRouteSrc + ":" + hostRouteDst + ":ro" +
-			" --label " + labelPair +
-			envFlag("-e", "TIERPLAN_AGENT_URL", p.Endpoint) +
-			optionalEnvFlag("-e", "TIERPLAN_AGENT_PIN", p.Pin) +
-			" " + image
+		return standaloneRecreate(image, p, "")
 	}
 	return ""
 }
 
-// HostRouteMountCommand is the command that gives an agent installed before the host-route check
-// the one mount it needs (hostRouteSrc read-only), for the picker to show (D-17). An agent
-// cannot get a mount by self-update (RESEARCH F7), so an admin runs this: a swarm adds the mount
-// to the service, which rolls through the nodes one at a time with the install's update delay;
-// a standalone host recreates the container, which is the manual update command and carries the
-// mount. An unknown type, or a standalone host whose command cannot be built, answers "".
+// standaloneRecreate pulls image, removes the standalone agent's container and runs it again
+// with the install's flags and more, which starts with a space when it is not empty. Without
+// an address to dial the recreated container would never connect, so it answers "".
+func standaloneRecreate(image string, p InstallParams, more string) string {
+	if p.Endpoint == "" {
+		return ""
+	}
+	return " docker pull " + image + " && docker rm -f " + ServiceName +
+		" && docker run -d --name " + ServiceName + " --restart unless-stopped" +
+		hardening() +
+		" -v " + dockerSock + ":" + dockerSock + " -v " + VolumeName + ":" + stateDir +
+		more +
+		" --label " + labelPair +
+		envFlag("-e", "TIERPLAN_AGENT_URL", p.Endpoint) +
+		optionalEnvFlag("-e", "TIERPLAN_AGENT_PIN", p.Pin) +
+		" " + image
+}
+
+// HostRouteMountCommand is the command that turns the host-route check on for an agent, for
+// the picker to show (NET-05): the directory /proc/1/net read-only at /host/net and the
+// variable that names the route file in it. An agent cannot get a mount by self-update
+// (RESEARCH F7), so an admin runs this. A swarm changes the service in one update, which
+// rolls through the nodes one at a time with the install's update delay, and takes away the
+// mount at /host/route that an install up to 0.4.0 made (docker ignores a --mount-rm of a
+// mount that is not there). A standalone host recreates the container, which is the manual
+// update command with the opt-in added. An unknown type, or a standalone host whose command
+// cannot be built, answers "".
 func HostRouteMountCommand(envType string, p InstallParams) string {
 	switch envType {
 	case "swarm":
-		return agentServiceScript("docker service update --mount-add type=bind,src=" + hostRouteSrc + ",dst=" + hostRouteDst + `,ro "$A"`)
+		return agentServiceScript("docker service update --mount-rm " + oldHostRouteDst +
+			" --mount-add type=bind,src=" + hostNetSrc + ",dst=" + hostNetDst + ",ro" +
+			" --env-add " + hostRouteFileEnv + "=" + hostRouteFile + ` "$A"`)
 	case "standalone":
-		return ManualUpdateCommand("standalone", AgentImage(p.ServerVersion), p)
+		image := AgentImage(p.ServerVersion)
+		if ManualUpdateCommand(envType, image, p) == "" {
+			return "" // the same values are refused: one of them could escape its quotes
+		}
+		return standaloneRecreate(image, p, " -v "+hostNetSrc+":"+hostNetDst+":ro"+
+			envFlag("-e", hostRouteFileEnv, hostRouteFile))
 	}
 	return ""
 }
@@ -453,7 +475,6 @@ func swarmStack(p InstallParams, image, secret string) string {
 	b.WriteString("    volumes:\n")
 	b.WriteString("      - " + dockerSock + ":" + dockerSock + "\n")
 	b.WriteString("      - " + VolumeName + ":" + stateDir + "\n")
-	b.WriteString("      - type: bind\n        source: " + hostRouteSrc + "\n        target: " + hostRouteDst + "\n        read_only: true\n")
 	b.WriteString("    secrets:\n")
 	b.WriteString("      - source: " + secret + "\n        target: " + secretTarget + "\n        mode: 0400\n")
 	b.WriteString("    deploy:\n")
@@ -488,7 +509,6 @@ func standaloneCompose(p InstallParams, image string) string {
 	b.WriteString("    volumes:\n")
 	b.WriteString("      - " + dockerSock + ":" + dockerSock + "\n")
 	b.WriteString("      - " + VolumeName + ":" + stateDir + "\n")
-	b.WriteString("      - " + hostRouteSrc + ":" + hostRouteDst + ":ro\n")
 	b.WriteString("volumes:\n  " + VolumeName + ":\n    name: " + VolumeName + "\n")
 	return b.String()
 }

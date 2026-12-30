@@ -22,10 +22,11 @@ const maxServiceJSON = 8 << 20
 
 // updateSwarm rolls the agent's own service to image. The service ID is the one
 // swarm put on the agent's own container (com.docker.swarm.service.id), never one the
-// server named. The spec is patched as raw JSON, the image field only, and posted with
-// the version it was inspected at, so swarm performs its rolling update (with the
-// parallelism and delay the install set) and no field this client has no type for is
-// dropped (RESEARCH Pitfall 19, A14). It returns an update_result error code, or "".
+// server named. The spec is patched as raw JSON, the image field (and the mount of
+// routeMountSource, if the service has it), and posted with the version it was inspected
+// at, so swarm performs its rolling update (with the parallelism and delay the install
+// set) and no field this client has no type for is dropped (RESEARCH Pitfall 19, A14).
+// It returns an update_result error code, or "".
 func (m *Maint) updateSwarm(ctx context.Context, cli *client.Client, serviceID, image string) string {
 	info, err := cli.Info(ctx, client.InfoOptions{})
 	if err != nil {
@@ -52,10 +53,18 @@ func (m *Maint) updateSwarm(ctx context.Context, cli *client.Client, serviceID, 
 		m.log.Error("self-update: cannot patch the service spec", "service", serviceID, "error", err)
 		return wire.UpdateErrFailed
 	}
+	spec, dropped, err := dropServiceRouteMount(spec)
+	if err != nil {
+		m.log.Error("self-update: cannot patch the service spec", "service", serviceID, "error", err)
+		return wire.UpdateErrFailed
+	}
 	path := "/services/" + url.PathEscape(serviceID) + "/update?version=" + url.QueryEscape(version)
 	if _, err := httpDo(ctx, hc, http.MethodPost, path, spec); err != nil {
 		m.log.Error("self-update: the service update failed", "service", serviceID, "error", err)
 		return wire.UpdateErrFailed
+	}
+	if dropped {
+		m.log.Warn(routeMountDropped, "service", serviceID)
 	}
 	m.log.Info("self-update: the service was updated; swarm is rolling the agents", "service", serviceID, "image", image)
 	return ""

@@ -45,7 +45,7 @@ The node list shows this as one line. It finds the agent service by its `tierpla
 
 On a standalone host, the node list gives the full command. It pulls the image, removes the
 old container and starts a new one with the same flags. The agent's state volume holds its
-identity, so no join token is needed.
+identity, so no join token is needed. If you turned on the [host route check](agent.md#host-routes), add its mount and variable to that command. TierPlan 0.4.0 and earlier put `-v /proc/1/net/route:/host/route:ro` in the command: [delete it](upgrade.md#the-host-route-mount-remove-it-before-you-reboot).
 
 A standalone self-update pulls the new image anonymously, so an agent image in a private
 registry has to be pulled by hand first.
