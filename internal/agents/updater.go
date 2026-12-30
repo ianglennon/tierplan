@@ -181,7 +181,8 @@ type pendingUpdate struct {
 // A swarm gets one message through one connected manager agent, because the agent
 // updates its own service and the service rolls every node. A standalone agent is
 // sent its own. A dev or edge server never updates anybody on its own (RESEARCH
-// Pitfall 23). It is safe for concurrent use.
+// Pitfall 23). While a rollout runs, its gate says which agents may be sent one, and
+// when (updater_hold.go). It is safe for concurrent use.
 type Updater struct {
 	svc     *Service
 	hub     UpdateHub
@@ -203,9 +204,9 @@ type Updater struct {
 	// failed is why the last update of each agent failed, until it is resolved: the
 	// agent runs the server's version, or an admin starts another update.
 	failed map[string]string
-	// tried is the image an automatic update was last started for, by key, so that
-	// a release that breaks does not loop: it is not started again by itself.
-	tried map[string]string
+	// tried is the automatic update that was last started, by key, so that a release
+	// that breaks does not loop: it is not started again by itself.
+	tried map[string]attempt
 	// un is the uninstalls that were sent and not yet answered.
 	un map[uninstallKey]*uninstallWait
 }
@@ -226,7 +227,7 @@ func NewUpdater(svc *Service, hub UpdateHub, clusterManager func(envID string) (
 		svc: svc, hub: hub, manager: clusterManager, version: serverVersion, now: now, log: slog.Default(),
 		answerFor: defaultAnswerTimeout, standaloneFor: defaultStandaloneConfirm, swarmFor: defaultSwarmConfirm,
 		pend: map[string]*pendingUpdate{}, member: map[string]*pendingUpdate{},
-		failed: map[string]string{}, tried: map[string]string{}, un: map[uninstallKey]*uninstallWait{},
+		failed: map[string]string{}, tried: map[string]attempt{}, un: map[uninstallKey]*uninstallWait{},
 	}
 }
 
@@ -637,15 +638,23 @@ func isSwarm(connected []Agent) bool {
 // agents eligible without one, such as an admin switching auto-update on.
 func (u *Updater) Sweep(envID string) { u.autoUpdate(envID) }
 
+// attempt is an automatic update that was started: the image it was for, and whether
+// a rollout opened it. The rollout records what it opened in the database, which is
+// what counts while it runs.
+type attempt struct {
+	image  string
+	opened bool
+}
+
 // claim records that an automatic update to image is being started under key, and
 // reports false when one already was: an automatic update is tried once per image.
 func (u *Updater) claim(key, image string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.tried[key] == image || u.pend[key] != nil {
+	if u.tried[key].image == image || u.pend[key] != nil {
 		return false
 	}
-	u.tried[key] = image
+	u.tried[key] = attempt{image: image}
 	return true
 }
 
@@ -691,28 +700,47 @@ func (u *Updater) autoUpdate(envID string) {
 		if !ok || !via.SelfUpdate {
 			return
 		}
-		key := "env:" + envID
-		if !u.claim(key, image) {
-			return
-		}
-		if err := u.start(actor, "", "", "auto", via, behind, true); err != nil {
-			u.unclaim(key)
-			u.logSkipped(envID, via.ID, err)
-		}
+		u.autoSend(ctx, actor, image, via, behind, true)
 		return
 	}
 	for _, a := range behind {
 		if !a.SelfUpdate {
 			continue
 		}
-		key := "agent:" + a.ID
-		if !u.claim(key, image) {
-			continue
+		u.autoSend(ctx, actor, image, a, []Agent{a}, false)
+	}
+}
+
+// autoSend starts one automatic update, of a swarm's agents or of one standalone
+// host, when the rollout's gate and the memory of earlier tries let it. What the
+// rollout opened is claimed in the database, so that it is sent once per attempt,
+// also across a restart of the server.
+func (u *Updater) autoSend(ctx context.Context, actor audit.Actor, image string, via Agent, members []Agent, swarm bool) {
+	// A swarm's agents are one part of a rollout, and each standalone host is its own.
+	key, node := "agent:"+via.ID, via.ID
+	if swarm {
+		key, node = "env:"+via.EnvID, ""
+	}
+	v := u.held(ctx, via.EnvID, node)
+	if v.Held {
+		u.log.Debug("the rollout holds an automatic agent update", "environment_id", via.EnvID, "key", key)
+		return
+	}
+	if v.Released {
+		u.forgetOpened(key)
+	}
+	if v.Once {
+		if !u.claimOpened(ctx, key, image, v) {
+			return
 		}
-		if err := u.start(actor, "", "", "auto", a, []Agent{a}, false); err != nil {
-			u.unclaim(key)
-			u.logSkipped(envID, a.ID, err)
-		}
+	} else if !u.claim(key, image) {
+		return
+	}
+	if err := u.start(actor, "", "", "auto", via, members, swarm); err != nil {
+		// Nothing was sent, so it is tried again.
+		u.unclaim(key)
+		u.giveBack(v)
+		u.logSkipped(via.EnvID, via.ID, err)
 	}
 }
 

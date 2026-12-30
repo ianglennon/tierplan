@@ -142,8 +142,10 @@ func gateRule(run Run, rows []Row, running string) Verdict {
 	held := Verdict{Held: true}
 	p := stateOf(rows)
 	switch run.State {
-	case RunEnded, RunSuperseded:
+	case RunEnded:
 		// An admin who ends a rollout releases everything, parts skipped after a failure too (D-50).
+		return Verdict{Released: true}
+	case RunSuperseded:
 		return Verdict{}
 	case RunDone:
 		// What was skipped after a failure stays held until a person updates it or the server moves on (D-16, D-17).
