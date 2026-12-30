@@ -130,7 +130,10 @@ func TestPutBackSendsTheFrozenMessage(t *testing.T) {
 		if err := r.upd.PutBack(r.ctx, r.env, "s1", ownRepo+":0.5.0", "0.5.0"); err != nil {
 			t.Fatalf("PutBack of a part that the gate holds: %v", err)
 		}
-		r.wantSent(t, "the put back of a failed part", "s1:0.5.0")
+		r.wantSent(t, "the put back of a failed part", "s1")
+		if got := r.hub.last(t).Msg.Image; got != ownRepo+":0.5.0" {
+			t.Fatalf("sent %s", got)
+		}
 		if r.claimed(t, row.ID) {
 			t.Fatal("the put back claimed the part's write")
 		}
@@ -409,6 +412,8 @@ func TestPutBackWhileOneIsPending(t *testing.T) {
 		if r.upd.Pending() != 2 {
 			t.Fatalf("pending = %d, want both updates still tracked", r.upd.Pending())
 		}
+		// s1 runs the new version by now, so it has something to come back from.
+		r.hub.set(r.env, r.standalone("s0", backTo, true), r.standalone("s1", backFrom, true))
 		if err := r.putBack("s1"); err != nil {
 			t.Fatalf("PutBack: %v", err)
 		}

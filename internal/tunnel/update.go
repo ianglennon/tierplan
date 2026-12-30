@@ -45,13 +45,17 @@ func (h *Hub) WithUpdateObserver(o UpdateObserver) *Hub {
 // cannot send another kind of message through it. It returns at once: the agent's
 // answer arrives later through the UpdateObserver. ErrAgentGone means the agent has
 // no live session, or has not opened its control stream yet, or the write failed.
+// The first two are ErrNotWritten too: after a failed write the message may have left.
 func (h *Hub) SendUpdate(agentID string, msg wire.Update) error {
 	s := h.Session(agentID)
 	if s == nil {
-		return fmt.Errorf("%w: agent %s has no live session", ErrAgentGone, agentID)
+		return fmt.Errorf("%w: %w: agent %s has no live session", ErrAgentGone, ErrNotWritten, agentID)
 	}
 	msg.T = wire.TypeUpdate
 	if err := s.sendControl(msg); err != nil {
+		if errors.Is(err, errNoControlStream) {
+			return fmt.Errorf("%w: %w: %w", ErrAgentGone, ErrNotWritten, err)
+		}
 		return fmt.Errorf("%w: %w", ErrAgentGone, err)
 	}
 	return nil

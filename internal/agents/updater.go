@@ -77,6 +77,8 @@ const (
 	// defaultSwarmConfirm is how long a swarm has to roll its agent service over.
 	// Swarm replaces one node at a time with the delay the install set.
 	defaultSwarmConfirm = 15 * time.Minute
+	// modeRollback is the mode of a put back (updater_putback.go), beside auto and manual.
+	modeRollback = "rollback"
 	// updateIDBytes is the random part of a request ID, which the agent echoes.
 	updateIDBytes = 12
 	// auditTimeout bounds one audit write made off a timer or a callback.
@@ -160,7 +162,10 @@ type pendingUpdate struct {
 	targetOK       bool
 	swarm          bool
 	mode           string
-	answered       bool
+	// back is the version a put back goes to, which an agent has reached only when it runs exactly that one, without
+	// the v. It is empty for an update forward.
+	back     string
+	answered bool
 	// actor, ip and ua are who started it and from where, for the audit entry of
 	// its failure.
 	actor  audit.Actor
@@ -182,7 +187,8 @@ type pendingUpdate struct {
 // updates its own service and the service rolls every node. A standalone agent is
 // sent its own. A dev or edge server never updates anybody on its own (RESEARCH
 // Pitfall 23). While a rollout runs, its gate says which agents may be sent one, and
-// when (updater_hold.go). It is safe for concurrent use.
+// when (updater_hold.go); what a rollout takes back goes the same way (updater_putback.go).
+// It is safe for concurrent use.
 type Updater struct {
 	svc     *Service
 	hub     UpdateHub
@@ -341,8 +347,12 @@ func versionLess(a, b [3]int) bool {
 
 // reached is whether an agent of version has the version p was sent to bring it to.
 // For a target that is not a release (edge) any reconnect after the agent accepted
-// the update counts, since the agent's version cannot be compared with it.
+// the update counts, since the agent's version cannot be compared with it. A put back
+// is reached on the version it goes back to and on no other, a higher one included.
 func (p *pendingUpdate) reached(version string) bool {
+	if p.back != "" {
+		return strings.TrimPrefix(version, "v") == p.back
+	}
 	if !p.targetOK {
 		return p.answered
 	}
@@ -400,6 +410,15 @@ func (u *Updater) finishLocked(p *pendingUpdate) {
 	}
 }
 
+// dropLocked takes an update out of the tracking without a word about how it went. u.mu is held.
+func (u *Updater) dropLocked(p *pendingUpdate) {
+	u.finishLocked(p)
+	for id := range p.members {
+		delete(u.member, id)
+	}
+	p.members = map[string]string{}
+}
+
 // failLocked ends an update that did not finish and returns the audit write, which
 // the caller runs once u.mu is released. u.mu is held.
 func (u *Updater) failLocked(p *pendingUpdate, reason string) func() {
@@ -445,6 +464,11 @@ func (u *Updater) HandleResult(agentID string, res wire.UpdateResult) {
 	case p == nil:
 	case res.OK:
 		p.answered = true
+		if len(p.members) == 0 {
+			// A put back that no connected agent has to come back from: the answer ends it.
+			u.finishLocked(p)
+			break
+		}
 		u.armLocked(p, u.confirmFor(p), ReasonNoNewVersion)
 	default:
 		job = u.failLocked(p, updateErrorCode(res.Error))
@@ -530,60 +554,78 @@ func newUpdateID() string {
 	return hex.EncodeToString(b)
 }
 
-// start sends an update to via and tracks it. members are the agents whose state
-// becomes updating: via itself for a standalone host, every agent of the swarm that
-// is behind for a swarm. It returns ErrUpdateInProgress when one is already running
-// under the same key, and an error wrapping ErrAgentOffline when the message could
-// not be written, in which case nothing is left behind.
-func (u *Updater) start(actor audit.Actor, ip, ua, mode string, via Agent, members []Agent, swarm bool) error {
-	image, tv, tok := u.target()
+// newPending is an update to image through via, not yet tracked. A swarm's is one for
+// the whole environment, a standalone host's is its own.
+func newPending(actor audit.Actor, ip, ua, mode, image string, via Agent, swarm bool) *pendingUpdate {
 	key := "agent:" + via.ID
 	if swarm {
 		key = "env:" + via.EnvID
 	}
-	p := &pendingUpdate{
-		id: newUpdateID(), key: key, envID: via.EnvID, via: via, image: image, target: tv, targetOK: tok,
+	return &pendingUpdate{
+		id: newUpdateID(), key: key, envID: via.EnvID, via: via, image: image,
 		swarm: swarm, mode: mode, actor: actor, ip: ip, ua: ua, members: map[string]string{},
 	}
+}
+
+// start sends an update to the server's own version through via and tracks it. members
+// are the agents whose state becomes updating: via itself for a standalone host, every
+// agent of the swarm that is behind for a swarm. It returns ErrUpdateInProgress when
+// one is already running under the same key, and an error wrapping ErrAgentOffline
+// when the message could not be written, in which case nothing is left behind.
+func (u *Updater) start(actor audit.Actor, ip, ua, mode string, via Agent, members []Agent, swarm bool) error {
+	image, tv, tok := u.target()
+	p := newPending(actor, ip, ua, mode, image, via, swarm)
+	p.target, p.targetOK = tv, tok
+	return u.send(p, members)
+}
+
+// send tracks p and writes its message. A put back takes the place of an update that
+// is running under its key, because that roll is what it takes back; any other is
+// refused with ErrUpdateInProgress. An error wrapping ErrAgentOffline leaves nothing
+// behind. For a put back it is returned only when certainly nothing was written: else
+// the message may have left, and it stays tracked and on record like a sent one.
+func (u *Updater) send(p *pendingUpdate, members []Agent) error {
+	back := p.mode == modeRollback
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
 		return ErrAgentOffline
 	}
-	if u.pend[key] != nil {
-		u.mu.Unlock()
-		return ErrUpdateInProgress
+	if old := u.pend[p.key]; old != nil {
+		if !back {
+			u.mu.Unlock()
+			return ErrUpdateInProgress
+		}
+		u.dropLocked(old)
 	}
 	for _, m := range members {
 		p.members[m.ID] = m.Version
 		u.member[m.ID] = p
 		delete(u.failed, m.ID)
 	}
-	u.pend[key] = p
+	u.pend[p.key] = p
 	u.armLocked(p, u.answerFor, ReasonNoAnswer)
 	u.mu.Unlock()
 
-	if err := u.hub.SendUpdate(via.ID, wire.Update{T: wire.TypeUpdate, ID: p.id, Image: image}); err != nil {
-		u.mu.Lock()
-		if u.pend[key] == p {
-			if p.timer != nil {
-				p.timer.Stop()
+	if err := u.hub.SendUpdate(p.via.ID, wire.Update{T: wire.TypeUpdate, ID: p.id, Image: p.image}); err != nil {
+		if !back || errors.Is(err, tunnel.ErrNotWritten) {
+			u.mu.Lock()
+			if u.pend[p.key] == p {
+				u.dropLocked(p)
 			}
-			delete(u.pend, key)
-			for id := range p.members {
-				delete(u.member, id)
-			}
+			u.mu.Unlock()
+			return fmt.Errorf("%w: %w", ErrAgentOffline, err)
 		}
-		u.mu.Unlock()
-		return fmt.Errorf("%w: %w", ErrAgentOffline, err)
+		u.log.Warn("the message that puts an agent back may not have arrived; it is taken as sent",
+			"environment_id", p.envID, "agent_id", p.via.ID, "error", err)
 	}
-	details := map[string]string{"node": via.Node, "from": via.Version, "image": image, "mode": mode}
-	if swarm {
+	details := map[string]string{"node": p.via.Node, "from": p.via.Version, "image": p.image, "mode": p.mode}
+	if p.swarm {
 		details["agents"] = fmt.Sprint(len(members))
 	}
 	u.record(audit.Entry{
-		Actor: actor, Action: audit.ActionAgentUpdated, TargetType: targetAgent, TargetID: via.ID,
-		EnvID: via.EnvID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua, Details: details,
+		Actor: p.actor, Action: audit.ActionAgentUpdated, TargetType: targetAgent, TargetID: p.via.ID,
+		EnvID: p.envID, Result: audit.ResultSuccess, IP: p.ip, UserAgent: p.ua, Details: details,
 	})
 	return nil
 }
