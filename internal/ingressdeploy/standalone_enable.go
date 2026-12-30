@@ -240,13 +240,14 @@ func (e *standaloneEnable) systemStep(ctx context.Context) error {
 	// A write of the new image of an opened part takes the attempt's one claim, which stays when the deploy fails, as the
 	// loop's does. Where it is not given the image stays and the rest is put right all the same (D-04).
 	giveBack, ok, err := s.claimStandalone(ctx, e.want, e.live)
+	keep := e.want.kept
 	switch {
 	case err != nil || !ok:
 		if err != nil {
 			s.log().Warn("could not claim the write of a new image, so the image stays", "environment", e.envID, "error", err)
 		}
 		if kept := keptImage(e.live); kept != "" {
-			e.image = kept
+			e.image, keep = kept, true
 		}
 	case ctx.Err() != nil:
 		giveBack() // told to stop before the deploy began
@@ -254,9 +255,16 @@ func (e *standaloneEnable) systemStep(ctx context.Context) error {
 	project := StandaloneProject(StandaloneInput{
 		Image: e.image, URL: s.url(), Pin: strings.Join(s.pins(), ","), AccessLog: state.AccessLogs, Subnet: e.subnet, Token: e.tok,
 	})
+	// A kept image is the very one the container has, as in the loop. No claim was taken where it is kept.
+	var pins map[string]string
+	if keep {
+		if pins, err = s.keptPins(ctx, e.envID, e.node); err != nil {
+			return fail(CodeEnableHostFailed, err)
+		}
+	}
 	res := s.d.System.DeploySystem(ctx, stackops.SystemDeployInput{
 		EnvID: e.envID, NodeID: e.node, Project: project, Network: standaloneNetworkKey, Prefix: StandaloneNetworkPrefix,
-		Subnet: e.req.Subnet, NoWait: true,
+		Subnet: e.req.Subnet, NoWait: true, Pins: pins,
 	}, e.r)
 	if !res.OK() {
 		return errSystemFailed

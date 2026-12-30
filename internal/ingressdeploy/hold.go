@@ -44,6 +44,8 @@ func (s *Service) ask(ctx context.Context, envID string, kind rollout.Kind, node
 type standaloneWant struct {
 	image   string
 	verdict rollout.Verdict
+	// kept says that image is the one the container already has, which a redeploy then pins to what it runs (keptPins).
+	kept bool
 	// leave says that a loop brings nothing up, whatever is missing: the way back of a failure is under way. An enable made
 	// by hand brings image up all the same (D-04).
 	leave bool
@@ -56,7 +58,7 @@ type standaloneWant struct {
 func (s *Service) wantedStandaloneImage(v rollout.Verdict, live standaloneLive) standaloneWant {
 	w := standaloneWant{image: IngressImage(s.d.ServerVersion), verdict: v, leave: v.GoingBack}
 	if kept := keptImage(live); kept != "" && v.HeldFor(rollout.SameImage(kept, w.image)) {
-		w.image = kept
+		w.image, w.kept = kept, true
 	}
 	return w
 }

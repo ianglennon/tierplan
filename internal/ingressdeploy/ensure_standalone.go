@@ -121,19 +121,9 @@ func (s *Service) ensureStandalonePass(ctx context.Context, envID string, state 
 	if len(shadow) > 0 {
 		return s.downShadowed(ctx, envID, info, shadow), true
 	}
-	if s.standaloneSelfWork(sp, l) {
-		if err := s.d.Engine.WriteOnNode(ctx, envID, info.Nodes[0].AgentID, func(c *dockerx.Client) (err error) {
-			sp.net, err = s.ensureStandaloneSelfNetwork(ctx, c, sp, l)
-			return err
-		}); err != nil {
-			s.log().Warn("the ingress ensure loop could not put TierPlan's own network right on a standalone host", "environment", envID, "error", err)
-			return EnsureWriteFailed, true
-		}
-	} else {
-		sp.net = selfNet{attach: sp.standaloneAttach(l), foreign: l.selfForeign}
-		if l.self != nil {
-			sp.net.id = l.self.ID
-		}
+	if err := s.standaloneSelfStep(ctx, info, sp, l); err != nil {
+		s.log().Warn("the ingress ensure loop could not put TierPlan's own network right on a standalone host", "environment", envID, "error", err)
+		return EnsureWriteFailed, true
 	}
 	if !plan.Up {
 		s.forgetOutstanding(envID)
@@ -182,6 +172,22 @@ func (s *Service) ensureStandalonePass(ctx context.Context, envID string, state 
 		return EnsureWriteFailed, true
 	}
 	return EnsureOK, true
+}
+
+// standaloneSelfStep puts TierPlan's own network on the host as sp wants it, before the proxy's project is built, and
+// sets sp.net. The caller holds the operation lock.
+func (s *Service) standaloneSelfStep(ctx context.Context, info EnvInfo, sp *selfPass, l standaloneLive) error {
+	if s.standaloneSelfWork(sp, l) {
+		return s.d.Engine.WriteOnNode(ctx, info.ID, info.Nodes[0].AgentID, func(c *dockerx.Client) (err error) {
+			sp.net, err = s.ensureStandaloneSelfNetwork(ctx, c, sp, l)
+			return err
+		})
+	}
+	sp.net = selfNet{attach: sp.standaloneAttach(l), foreign: l.selfForeign}
+	if l.self != nil {
+		sp.net.id = l.self.ID
+	}
+	return nil
 }
 
 // standaloneShadow lists the containers stored on a name that is the start of the ingress network's ID, when the survey
@@ -276,6 +282,14 @@ func (s *Service) redeployStandalone(ctx context.Context, envID string, info Env
 	if s.d.System == nil {
 		return errNoSystem
 	}
+	// A held proxy is brought up on the very image it runs; a read that fails writes nothing and takes no claim.
+	var pins map[string]string
+	if want.kept {
+		var err error
+		if pins, err = s.keptPins(ctx, envID, info.Nodes[0].AgentID); err != nil {
+			return err
+		}
+	}
 	giveBack, ok, err := s.claimStandalone(ctx, want, l)
 	switch {
 	case err != nil && ctx.Err() != nil:
@@ -285,7 +299,7 @@ func (s *Service) redeployStandalone(ctx context.Context, envID string, info Env
 	case !ok:
 		return errNotClaimed
 	}
-	// began is written by the job before it sends its result, and read after that.
+	// Until the deploy has begun, the claim is given back.
 	began := false
 	defer func() {
 		if !began {
@@ -308,30 +322,46 @@ func (s *Service) redeployStandalone(ctx context.Context, envID string, info Env
 	})
 	in := stackops.SystemDeployInput{
 		EnvID: envID, NodeID: info.Nodes[0].AgentID, Project: project, Network: standaloneNetworkKey,
-		Prefix: StandaloneNetworkPrefix, NoWait: true,
+		Prefix: StandaloneNetworkPrefix, NoWait: true, Pins: pins,
 	}
+	res, began, err := s.runSystemJob(ctx, envID, in)
+	if err != nil {
+		return err
+	}
+	if !res.OK() {
+		return errSystemFailed
+	}
+	s.forgetOutstanding(envID)
+	return nil
+}
+
+// runSystemJob brings the system project up in a job of the ensure loop's kind and waits for its end, also when ctx ends
+// meanwhile, which cancels the job. began says that the deploy began, so that the host may have been written. The caller
+// holds the operation lock.
+func (s *Service) runSystemJob(ctx context.Context, envID string, in stackops.SystemDeployInput) (res stackops.DeployResult, began bool, err error) {
 	attached := make(chan struct{})
 	results := make(chan stackops.DeployResult, 1)
 	if ctx.Err() != nil {
-		return errStopped
+		return res, false, errStopped
 	}
+	// started is written by the job before it sends its result, and read after that.
+	started := false
 	job, err := s.d.Jobs.Start(jobs.Spec{Kind: JobKindEnsure, EnvID: envID, Owner: ensureHolder, Items: stackops.SystemItemSpecs()},
 		func(jctx context.Context, r *jobs.Reporter) {
 			select {
 			case <-attached:
 			case <-jctx.Done():
 			}
-			began = jctx.Err() == nil
+			started = jctx.Err() == nil
 			results <- s.d.System.DeploySystem(jctx, in, r)
 		})
 	if err != nil {
-		return err
+		return res, false, err
 	}
 	s.d.Locks.Attach(envID, job.ID)
 	close(attached)
 	// The lock is held until the job has ended, whether or not the pass is asked to stop meanwhile.
 	stopped := ctx.Done()
-	var res stackops.DeployResult
 	for got := false; !got; {
 		select {
 		case res = <-results:
@@ -341,14 +371,8 @@ func (s *Service) redeployStandalone(ctx context.Context, envID string, info Env
 			stopped = nil
 		}
 	}
-	if _, err := s.d.Jobs.Wait(context.WithoutCancel(ctx), job.ID); err != nil {
-		return err
-	}
-	if !res.OK() {
-		return errSystemFailed
-	}
-	s.forgetOutstanding(envID)
-	return nil
+	_, err = s.d.Jobs.Wait(context.WithoutCancel(ctx), job.ID)
+	return res, started, err
 }
 
 // ensureToken is the join token a redeploy that must enrol is given. A token the ensure loop made earlier for a redeploy
