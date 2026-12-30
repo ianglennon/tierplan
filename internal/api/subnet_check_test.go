@@ -580,7 +580,7 @@ func TestSubnetCheckRouteStates(t *testing.T) {
 		{Node: "wrk-1", State: "unmounted", Fix: agents.HostRouteMountCommand("swarm", agents.InstallParams{})},
 	}
 	// The fix finds the agent service by its label and adds the mount to the one it found (D-10).
-	for _, part := range []string{"label=tierplan.agent=true", "--mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro \"$A\""} {
+	for _, part := range []string{"label=tierplan.agent=true", "--mount-rm /host/route", "--mount-add type=bind,src=/proc/1/net,dst=/host/net,ro --env-add TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route \"$A\""} {
 		if !strings.Contains(want[2].Fix, part) {
 			t.Errorf("the swarm host-route fix = %q, want it to hold %q", want[2].Fix, part)
 		}
@@ -594,8 +594,8 @@ func TestSubnetCheckRouteStates(t *testing.T) {
 			t.Errorf("routeChecks[%d] = %+v, want %+v", i, g, w)
 		}
 	}
-	if !strings.Contains(want[2].Fix, "--mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro") {
-		t.Errorf("the fix = %q", want[2].Fix)
+	if strings.Contains(want[2].Fix, "/proc/1/net/route") {
+		t.Errorf("the fix mounts the route file, which newer kernels refuse: %q", want[2].Fix)
 	}
 	// Only the agent that said it can was asked for its routes.
 	if n := s.m1.conn.HostNetStreams.Load(); n != 1 {
