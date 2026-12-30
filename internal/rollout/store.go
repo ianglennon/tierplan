@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
@@ -83,10 +84,36 @@ type PartKey struct {
 
 // Store reads and writes the two tables of a rollout. A transition is a conditional write in the transaction of its
 // caller, and says whether it changed anything. A read takes the caller's transaction, or none.
-type Store struct{ db *store.Store }
+type Store struct {
+	db *store.Store
+	// What the changes of a whole run are made with, beside the database: the audit log that each is recorded in, the
+	// clock that dates it and whom to wake after an action of an admin. A store that only reads needs none of them.
+	audit *audit.Writer
+	clock Clock
+	wake  func()
+}
 
 // NewStore returns the store of the rollouts in db.
-func NewStore(db *store.Store) *Store { return &Store{db: db} }
+func NewStore(db *store.Store) *Store { return &Store{db: db, clock: wallClock{}} }
+
+// WithAudit sets the audit log that the changes of a run are recorded in, and returns the store. Without one no run
+// begins, moves or is acted on.
+func (s *Store) WithAudit(w *audit.Writer) *Store {
+	s.audit = w
+	return s
+}
+
+// WithClock sets the clock that dates an action, and returns the store.
+func (s *Store) WithClock(c Clock) *Store {
+	s.clock = c
+	return s
+}
+
+// WithWake sets the function that an action of an admin calls after it is written, and returns the store.
+func (s *Store) WithWake(wake func()) *Store {
+	s.wake = wake
+	return s
+}
 
 // InTx runs f in a transaction of the write pool, and commits it when f returns no error.
 func (s *Store) InTx(ctx context.Context, f func(*sql.Tx) error) error {

@@ -111,10 +111,6 @@ func (c *Coordinator) Run(ctx context.Context) {
 	}
 }
 
-// errMoved ends a transaction of which a row or the run was no longer as it was read. Nothing of it is written, and the
-// next pass looks again.
-var errMoved = errors.New("rollout: the run has moved on")
-
 // Step is one pass: it reads the open run and its rows, looks at the parts under way and asks about those that may be
 // opened, decides, commits every change in one transaction and only then asks the drivers to act. A failure is so on
 // record, and the gate shut, before anything is put back (D-14). A part that cannot be read is left as it is and reported,
@@ -141,7 +137,7 @@ func (c *Coordinator) Step(ctx context.Context) error {
 	d := decide(run, rows, seen, now, c.limits)
 	if d.writes() {
 		if err := c.commit(ctx, run, d, now); err != nil {
-			if errors.Is(err, errMoved) {
+			if errors.Is(err, ErrMovedOn) {
 				err = nil
 			}
 			return errors.Join(append(errs, err)...)
@@ -233,7 +229,7 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.
 			return err
 		}
 		if !open || cur.ID != run.ID || cur.State != run.State {
-			return errMoved
+			return ErrMovedOn
 		}
 		for _, ch := range d.rows {
 			if ch.moved {
@@ -244,7 +240,7 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.
 					return err
 				}
 				if !moved {
-					return errMoved
+					return ErrMovedOn
 				}
 			}
 			if ch.recorded {
@@ -269,7 +265,7 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.
 			return err
 		}
 		if !moved {
-			return errMoved
+			return ErrMovedOn
 		}
 		if d.run != RunDone {
 			return nil
