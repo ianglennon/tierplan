@@ -62,7 +62,10 @@ func constants(t *testing.T) map[string][]string {
 			continue
 		}
 		for _, spec := range gen.Specs {
-			v := spec.(*ast.ValueSpec)
+			v, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
 			name := ""
 			if id, ok := v.Type.(*ast.Ident); ok {
 				name = id.Name
