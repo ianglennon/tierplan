@@ -24,7 +24,7 @@ const Source = "/proc/1/net/route"
 // Warning is the one warning of an update that left the mount out.
 const Warning = "the mount of /proc/1/net/route was left out, because newer kernels refuse it and the server would not start. " +
 	"If a compose or stack file started this server, delete the mount there too, or the next deploy puts it back. " +
-	"The subnet picker no longer checks this host's routes (docs/agent.md, Host routes, says how to turn the check on again)"
+	"If the subnet picker's route check read that file, it is now off (docs/agent.md, Host routes, says how to turn it on again)"
 
 // Is says whether a mount of the type kind from source is that mount.
 func Is(kind mount.Type, source string) bool { return kind == mount.TypeBind && source == Source }
