@@ -26,17 +26,24 @@ type part struct {
 }
 
 // driver is what a kind has to answer. The coordinator decides and records; a driver reads its hosts and asks the loop or
-// the updater that does the work. It holds nothing that a restart may not lose.
+// the updater that does the work. It holds nothing that a restart may not lose. An error of PerHost, Before or Look
+// changes no row, and the next pass asks again, so a time limit is the driver's to apply, as a failed row.
 type driver interface {
 	// PerHost says that the parts of this kind in the environment are one per host.
 	PerHost(ctx context.Context, envID string) (bool, error)
-	// Before is asked of a queued part that may be opened.
+	// Before is asked of a queued part that may be opened, at every pass until it is. p.Since is since when it has been told
+	// to wait. A sayWait with ReasonBusy is skipped as busy after Limits.Busy; any other wait ends when Before says so.
 	Before(ctx context.Context, p part) (readiness, error)
 	// Open wakes whatever does the work of a part that was just recorded as updating.
 	Open(ctx context.Context, p part) error
-	// Look gives one observation of each row of a part under way, from fresh facts.
+	// Look gives one observation of each row of a part under way, from fresh facts: updating, verifying or done, failed
+	// with its reason, or skipped or manual when nothing could be asked of the host after all.
 	Look(ctx context.Context, p part) ([]observation, error)
-	// PutBack goes back to what the part had.
+	// PutBack goes back to what a failed part had, after the failure and the claim are written, and answers one of the
+	// four words, or "" while it has no answer yet. again says that a call before this one, of this process (it answered
+	// "") or of an earlier one, sent or may have sent: a message is then not sent a second time. An error that is
+	// ErrNotSent says that this call sent nothing; it is tried again unless it is ErrRefused too. Any other error says
+	// that the way back failed.
 	PutBack(ctx context.Context, p part, again bool) (Rollback, error)
 }
 

@@ -25,9 +25,14 @@ const (
 // environment at a time (D-11).
 const agentEnvironmentsAtOnce = 2
 
-// Limits are how long the machine waits for what can pass by itself; a zero field takes the default.
+// Limits are how long the machine waits for what can pass by itself; a zero field takes the default. There is no setting
+// that goes on past a failed part (D-14).
 type Limits struct {
 	Busy, PutBackRetry time.Duration
+}
+
+func (l Limits) orDefaults() Limits {
+	return Limits{Busy: cmp.Or(l.Busy, BusyFor), PutBackRetry: cmp.Or(l.PutBackRetry, PutBackRetryFor)}
 }
 
 // observations is what one pass read beside the rows.
@@ -55,8 +60,10 @@ type decision struct {
 	rows []rowChange
 	// run is the state the run goes to, empty when it stays.
 	run RunState
-	// opened are the parts that were recorded as updating.
-	opened []part
+	// opened are the parts that were recorded as updating, and failed the parts that failed in this pass.
+	opened, failed []part
+	// back are the parts with a failed row whose way back has no answer yet.
+	back []part
 }
 
 // writes says that the pass has something to record.
@@ -126,6 +133,37 @@ func (p part) underWay() bool { return p.has(StateUpdating) || p.has(StateVerify
 
 func (p part) failed() bool { return p.has(StateFailed) }
 
+// awaitsPutBack says that the part failed and what came of its way back is not on record.
+func (p part) awaitsPutBack() bool {
+	return slices.ContainsFunc(p.Rows, func(r Row) bool { return r.State == StateFailed && r.Rollback == "" })
+}
+
+// claimed says that the way back of the part's failure is claimed.
+func (p part) claimed() bool {
+	return slices.ContainsFunc(p.Rows, func(r Row) bool { return r.State == StateFailed && !r.RollbackSentAt.IsZero() })
+}
+
+// failedAt is when the part failed.
+func (p part) failedAt() time.Time {
+	var at time.Time
+	for _, r := range p.Rows {
+		if r.State == StateFailed && (at.IsZero() || r.EndedAt.Before(at)) {
+			at = r.EndedAt
+		}
+	}
+	return at
+}
+
+// failure is the reason of the first failed row, which stands for the part.
+func (p part) failure() Reason {
+	for _, r := range p.Rows {
+		if r.State == StateFailed {
+			return r.Reason
+		}
+	}
+	return ""
+}
+
 // queued says that the part waits to be opened.
 func (p part) queued() bool { return p.has(StateQueued) && !p.underWay() && !p.failed() }
 
@@ -169,36 +207,70 @@ func openable(run Run, parts []part) []part {
 
 // decide is what one pass changes. It goes by the run, its rows in their order, what was read, the time and the limits.
 // What may be opened is judged by the rows as they were read, so a part that finishes makes room in the next pass.
-func decide(run Run, rows []Row, seen observations, now time.Time, _ Limits) decision {
+//
+// A failure anywhere stops every opening; what is under way is followed to its end, and the run is halted once nothing is
+// under way and no way back is without an answer (D-13).
+func decide(run Run, rows []Row, seen observations, now time.Time, limits Limits) decision {
+	limits = limits.orDefaults()
 	parts := partsOf(run, rows, seen.perHost)
 	next := openable(run, parts)
+	var d decision
+	failedBefore := map[PartKey]bool{}
 	for _, p := range parts {
+		failedBefore[p.Key] = p.failed()
 		if p.underWay() {
 			follow(p, seen.looks[p.Key], now)
 		}
 	}
-	var d decision
+
+	// A part that fails before anything is written lets nothing else open in the same pass.
+	failing := slices.ContainsFunc(next, func(p part) bool { return seen.ready[p.Key].say == sayFail })
 	for _, p := range next {
-		if answer, asked := seen.ready[p.Key]; asked {
-			i := slices.IndexFunc(parts, func(o part) bool { return o.Key == p.Key })
-			open(parts, parts[i], answer, now)
-			if parts[i].underWay() {
-				d.opened = append(d.opened, parts[i])
+		answer, asked := seen.ready[p.Key]
+		if !asked || (answer.say == sayGo && (failing || anyFailed(parts))) {
+			continue
+		}
+		i := slices.IndexFunc(parts, func(o part) bool { return o.Key == p.Key })
+		busy := answer.say == sayWait && answer.reason == ReasonBusy
+		if since, waited := seen.waiting[p.Key]; busy && waited && now.Sub(since) >= limits.Busy {
+			answer = readiness{say: saySkip, reason: ReasonBusy, facts: answer.facts}
+		}
+		open(parts, parts[i], answer, now)
+		if parts[i].underWay() {
+			d.opened = append(d.opened, parts[i])
+		}
+	}
+
+	failed := anyFailed(parts)
+	for _, p := range parts {
+		for i := range p.Rows {
+			if r := &p.Rows[i]; failed && r.State == StateQueued {
+				r.Note = ""
 			}
+		}
+		if p.failed() && !failedBefore[p.Key] {
+			d.failed = append(d.failed, p)
+		}
+		if p.awaitsPutBack() {
+			d.back = append(d.back, p)
 		}
 	}
 	d.rows = changes(rows, parts)
-	if run.State == RunRunning && finished(parts) {
+	if run.State != RunRunning {
+		return d
+	}
+	switch {
+	case !failed && finished(parts):
 		d.run = RunDone
+	case failed && len(d.back) == 0 && !slices.ContainsFunc(parts, part.underWay):
+		d.run = RunHalted
 	}
 	return d
 }
 
-// finished says that no row is left to do and none has failed.
+// finished says that no row is left to do.
 func finished(parts []part) bool {
-	return !slices.ContainsFunc(parts, func(p part) bool {
-		return p.has(StateQueued) || p.has(StateUpdating) || p.has(StateVerifying) || p.has(StateFailed)
-	})
+	return !slices.ContainsFunc(parts, func(p part) bool { return p.has(StateQueued) || p.underWay() })
 }
 
 // set puts a row into a state, with the time that the state takes.
@@ -225,25 +297,35 @@ func record(r *Row, facts Row) {
 	*r = facts
 }
 
-// follow puts what Look saw onto the rows of p that are under way.
+// follow puts what Look saw onto the rows of p that are under way. A part fails as a whole (D-49): once one of its rows
+// has failed, the rows that were still under way get its reason, and the ones that are done stay done. Their way back is
+// then due.
 func follow(p part, seen []observation, now time.Time) {
 	by := map[string]observation{}
 	for _, o := range seen {
 		by[o.rowID] = o
 	}
+	because, failed := p.failure(), p.failed()
+	for _, r := range p.Rows {
+		if o, ok := by[r.ID]; ok && !failed && o.state == StateFailed && (r.State == StateUpdating || r.State == StateVerifying) {
+			because, failed = o.reason, true
+		}
+	}
 	for i := range p.Rows {
 		r := &p.Rows[i]
-		o, ok := by[r.ID]
-		if !ok || (r.State != StateUpdating && r.State != StateVerifying) {
+		if r.State != StateUpdating && r.State != StateVerifying {
 			continue
 		}
-		if o.facts != nil {
+		o, ok := by[r.ID]
+		if ok && o.facts != nil {
 			record(r, *o.facts)
 		}
-		switch o.state {
-		case StateDone:
+		switch {
+		case ok && o.state == StateDone:
 			set(r, StateDone, "", "", now)
-		case StateUpdating, StateVerifying, StateSkipped, StateManual:
+		case failed:
+			set(r, StateFailed, because, NoteRollingBack, now)
+		case ok && (o.state == StateUpdating || o.state == StateVerifying || o.state == StateSkipped || o.state == StateManual):
 			set(r, o.state, o.reason, o.note, now)
 		}
 	}
@@ -291,6 +373,10 @@ func open(parts []part, p part, answer readiness, now time.Time) {
 			set(r, StateSkipped, answer.reason, "", now)
 		case answer.say == sayManual:
 			set(r, StateManual, answer.reason, "", now)
+		case answer.say == sayFail:
+			// Nothing was written, so there is nothing to go back from.
+			set(r, StateFailed, answer.reason, "", now)
+			r.Rollback = cmp.Or(answer.rollback, RolledBackUnchanged)
 		}
 	}
 }

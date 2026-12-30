@@ -566,3 +566,46 @@ func TestMachineUnreachableIsNotAFailure(t *testing.T) {
 		}
 	})
 }
+
+// TestStepGoesOnPastAnError: a part that cannot be read is left as it is and reported, and the others go on; where the
+// hosts of an environment cannot be told apart the pass does nothing; what is under way in a halted run is followed.
+func TestStepGoesOnPastAnError(t *testing.T) {
+	gone := errors.New("the manager is gone")
+	agents := fleet(site{id: "a", name: "a", agents: []string{"x"}}, site{id: "b", name: "b", agents: []string{"y"}})
+
+	r := newMachineRig(t)
+	r.plan(t, aRun(RunRunning), agents...)
+	d := r.drivers[KindAgent]
+	r.step(t)
+	d.look = func(p part) ([]observation, error) {
+		if p.Key.EnvID == "a" {
+			return nil, gone
+		}
+		return all(p, StateDone, ""), nil
+	}
+	if err := r.c.Step(testsupport.Context(t)); !errors.Is(err, gone) {
+		t.Fatalf("Step = %v", err)
+	}
+	a, b := states(r.rows(t), "a", KindAgent)[0], states(r.rows(t), "b", KindAgent)[0]
+	if a != StateUpdating || b != StateDone || r.run(t).State != RunRunning {
+		t.Errorf("a is %s, b is %s, the run %s", a, b, r.run(t).State)
+	}
+
+	d.hosts = gone
+	d.look = func(p part) ([]observation, error) { return all(p, StateDone, ""), nil }
+	if err := r.c.Step(testsupport.Context(t)); !errors.Is(err, gone) {
+		t.Fatalf("Step = %v", err)
+	}
+	if got := states(r.rows(t), "a", KindAgent)[0]; got != StateUpdating {
+		t.Errorf("a is %s after a pass that could not tell the hosts apart", got)
+	}
+
+	halted := fleet(site{id: "a", name: "a", agents: []string{"x"}})
+	halted[0].State = StateUpdating
+	r.plan(t, aRun(RunHalted), halted...)
+	d.hosts = nil
+	r.step(t)
+	if got := states(r.rows(t), "a", KindAgent)[0]; got != StateDone || r.run(t).State != RunHalted {
+		t.Errorf("in a halted run a is %s and the run %s", got, r.run(t).State)
+	}
+}

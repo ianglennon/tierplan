@@ -4,6 +4,7 @@
 package ingressdeploy_test
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"log/slog"
@@ -11,11 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/ingresshub"
 	"github.com/ianglennon/tierplan/internal/rollout"
+	"github.com/ianglennon/tierplan/internal/vault"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -211,7 +214,14 @@ func TestRolloutTracer(t *testing.T) {
 		r := newRolloutRig(t, true)
 		want := ingressdeploy.IngressImage(testServerVersion)
 		port := &rolloutPort{svc: r.svc}
-		c := rollout.NewCoordinator(rollout.Options{Store: r.store, Ingress: port, Clock: newManualClock()})
+		v, err := vault.New(bytes.Repeat([]byte{7}, 32), "test")
+		if err != nil {
+			t.Fatalf("vault: %v", err)
+		}
+		c := rollout.NewCoordinator(rollout.Options{
+			Store: r.store, Ingress: port, Clock: newManualClock(),
+			Audit: audit.NewWriter(r.st, v, slog.New(slog.DiscardHandler), nil),
+		})
 		step := func() {
 			t.Helper()
 			if err := c.Step(testsupport.Context(t)); err != nil {

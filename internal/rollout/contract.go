@@ -16,6 +16,8 @@ package rollout
 import (
 	"errors"
 	"time"
+
+	"github.com/ianglennon/tierplan/internal/audit"
 )
 
 // The words below are a contract between neighbouring versions (D-47): the older server writes them into the rows, the
@@ -124,16 +126,16 @@ const (
 // JobKind is the kind of the job that shows a rollout.
 const JobKind = "fleet.update"
 
-// The audit actions of a rollout (D-34).
+// The audit actions of a rollout (D-34). internal/audit holds their words.
 const (
-	AuditStarted    = "rollout.started"
-	AuditPartFailed = "rollout.part_failed"
-	AuditRetried    = "rollout.retried"
-	AuditSkipped    = "rollout.skipped"
-	AuditEnded      = "rollout.ended"
-	AuditCompleted  = "rollout.completed"
-	AuditSuperseded = "rollout.superseded"
-	AuditReopened   = "rollout.reopened"
+	AuditStarted    = audit.ActionRolloutStarted
+	AuditPartFailed = audit.ActionRolloutPartFailed
+	AuditRetried    = audit.ActionRolloutRetried
+	AuditSkipped    = audit.ActionRolloutSkipped
+	AuditEnded      = audit.ActionRolloutEnded
+	AuditCompleted  = audit.ActionRolloutCompleted
+	AuditSuperseded = audit.ActionRolloutSuperseded
+	AuditReopened   = audit.ActionRolloutReopened
 )
 
 // ErrNotSent is what every answer of a port satisfies, by errors.Is, when nothing was sent to a host. Only then is the

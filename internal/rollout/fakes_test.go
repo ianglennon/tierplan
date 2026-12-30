@@ -191,6 +191,8 @@ type backCall struct {
 // fakeDriver answers for one kind with what a test sets; unset, it says go, sees nothing and answers that it went back.
 type fakeDriver struct {
 	perHost func(envID string) bool
+	// hosts is what PerHost answers instead, when set.
+	hosts   error
 	before  func(part) (readiness, error)
 	open    func(part) error
 	look    func(part) ([]observation, error)
@@ -202,7 +204,7 @@ type fakeDriver struct {
 }
 
 func (f *fakeDriver) PerHost(_ context.Context, envID string) (bool, error) {
-	return f.perHost != nil && f.perHost(envID), nil
+	return f.perHost != nil && f.perHost(envID), f.hosts
 }
 
 func (f *fakeDriver) Before(_ context.Context, p part) (readiness, error) {

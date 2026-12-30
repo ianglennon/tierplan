@@ -343,6 +343,28 @@ const (
 	ActionUpdateFailed = "update.failed"
 )
 
+// The actions of a rollout (Phase 54, D-34): the update of the proxies, keepalived and the agents that follows the
+// server's own. They are instance-level like the update.* actions: the target is TargetType TargetTypeTierPlan and
+// TargetID the version the update is to, none carries an environment, and an environment is named in the details. Every
+// entry carries update_id. No entry holds an image reference, a command or a text of an engine (D-33). The actor is the
+// person who acted or started the update, or SystemUpdate when that is not known.
+const (
+	// The server stage ended well and the parts are updated in their order.
+	ActionRolloutStarted = "rollout.started"
+	// One environment's part of one kind failed. The details name environment_id, kind, reason (a code) and to.
+	ActionRolloutPartFailed = "rollout.part_failed"
+	// An admin tried a failed part again, skipped it and went on, or ended the rollout.
+	ActionRolloutRetried = "rollout.retried"
+	ActionRolloutSkipped = "rollout.skipped"
+	ActionRolloutEnded   = "rollout.ended"
+	// The rollout finished. The details name from and to.
+	ActionRolloutCompleted = "rollout.completed"
+	// A later update, or another version running, closed the rollout.
+	ActionRolloutSuperseded = "rollout.superseded"
+	// A rollout that a later update had closed is halted again, because that update failed at the server stage (D-48).
+	ActionRolloutReopened = "rollout.reopened"
+)
+
 // The HTTPS and Let's Encrypt actions (Phase 17, SET-04). They are instance-level: the target of every row is
 // TargetType "https", TargetID "https", and none carries an environment. A run's outcome (issued, renewed, run_failed)
 // is written by the system principal SystemACME; an admin who started the run is named only in the detail started_by.

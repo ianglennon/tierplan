@@ -102,6 +102,16 @@
         "failed": "An update of TierPlan failed",
         "failed_named": "An update of TierPlan to {{version}} failed"
       },
+      "rollout": {
+        "started": "Started updating proxies and agents",
+        "part_failed": "A proxy or agent failed to update",
+        "retried": "Tried a failed part of an update again",
+        "skipped": "Skipped a failed part of an update",
+        "ended": "Ended an update",
+        "completed": "Finished updating proxies and agents",
+        "superseded": "Closed an update because of another version",
+        "reopened": "An update is waiting again"
+      },
       "environment": {
         "added": "Added environment",
         "renamed": "Renamed environment",

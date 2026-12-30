@@ -71,6 +71,10 @@ func constants(t *testing.T) map[string][]string {
 				name = id.Name
 			}
 			for _, value := range v.Values {
+				// An audit action is written in internal/audit and named here.
+				if sel, ok := value.(*ast.SelectorExpr); ok {
+					value = auditWord(t, sel)
+				}
 				lit, ok := value.(*ast.BasicLit)
 				if !ok || lit.Kind != token.STRING {
 					t.Fatalf("a constant of contract.go is not a plain word: %v", v.Names)
@@ -84,6 +88,25 @@ func constants(t *testing.T) map[string][]string {
 		}
 	}
 	return found
+}
+
+// auditWord is the value that internal/audit gives the constant sel names.
+func auditWord(t *testing.T, sel *ast.SelectorExpr) ast.Expr {
+	t.Helper()
+	if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "audit" {
+		file, err := parser.ParseFile(token.NewFileSet(), "../audit/audit.go", nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if obj := file.Scope.Lookup(sel.Sel.Name); obj != nil {
+			if v, ok := obj.Decl.(*ast.ValueSpec); ok {
+				if i := slices.IndexFunc(v.Names, func(n *ast.Ident) bool { return n.Name == sel.Sel.Name }); i >= 0 && i < len(v.Values) {
+					return v.Values[i]
+				}
+			}
+		}
+	}
+	return sel
 }
 
 // checks reads the word lists after pattern in the migration, one for each table that has one.

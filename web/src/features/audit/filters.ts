@@ -294,6 +294,15 @@ export const KNOWN_ACTIONS: readonly string[] = [
   "update.completed",
   "update.rolled_back",
   "update.failed",
+  // The rollout that follows it: the proxies, keepalived and the agents (Phase 54).
+  "rollout.started",
+  "rollout.part_failed",
+  "rollout.retried",
+  "rollout.skipped",
+  "rollout.ended",
+  "rollout.completed",
+  "rollout.superseded",
+  "rollout.reopened",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped
