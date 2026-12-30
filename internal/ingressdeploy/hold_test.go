@@ -29,19 +29,28 @@ import (
 // stubHold is a gate that holds the kinds a test names, or answers an error. It gives no claim: no verdict of it is one that
 // opens a write once.
 type stubHold struct {
-	mu   sync.Mutex
-	held map[rollout.Kind]bool
-	err  error
+	mu        sync.Mutex
+	held      map[rollout.Kind]bool
+	goingBack bool
+	err       error
 }
 
 // hold shuts the gate for kinds and opens it for every other.
 func (h *stubHold) hold(kinds ...rollout.Kind) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.held = map[rollout.Kind]bool{}
+	h.held, h.goingBack = map[rollout.Kind]bool{}, false
 	for _, k := range kinds {
 		h.held[k] = true
 	}
+}
+
+// goBack answers for kinds as the gate does while the way back of a failure is under way.
+func (h *stubHold) goBack(kinds ...rollout.Kind) {
+	h.hold(kinds...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.goingBack = true
 }
 
 // fail makes every question answer err, held as the real gate answers it.
@@ -57,7 +66,7 @@ func (h *stubHold) Held(_ context.Context, _ string, kind rollout.Kind, _ string
 	if h.err != nil {
 		return rollout.Verdict{Held: true}, h.err
 	}
-	return rollout.Verdict{Held: h.held[kind]}, nil
+	return rollout.Verdict{Held: h.held[kind], GoingBack: h.held[kind] && h.goingBack}, nil
 }
 
 func (h *stubHold) Claim(context.Context, rollout.Verdict, uint64) (bool, error) { return false, nil }
