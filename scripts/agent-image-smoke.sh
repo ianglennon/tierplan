@@ -50,7 +50,9 @@ CONTAINERS=()
 
 cleanup() {
   local c v
-  for c in "${CONTAINERS[@]}"; do docker rm -f "${c}" >/dev/null 2>&1 || true; done
+  # -v: the image declares a volume, so a box that mounts nothing there gets an
+  # anonymous one.
+  for c in "${CONTAINERS[@]}"; do docker rm -f -v "${c}" >/dev/null 2>&1 || true; done
   for v in "${VOLUMES[@]}"; do docker volume rm -f "${v}" >/dev/null 2>&1 || true; done
   [ -z "${HOLDER_PID}" ] || kill "${HOLDER_PID}" >/dev/null 2>&1 || true
   rm -rf "${WORK}"
@@ -235,7 +237,7 @@ tar -C "${WORK}" --owner=0 --group=0 --mode=0400 -cf - tierplan-agent-token | do
   || fail "could not place the secret file"
 docker cp "${SECBOX}:/run/secrets" - | tar -tvf - | awk '$6 ~ /tierplan-agent-token$/ { found = 1; if ($2 != "0/0" || $1 != "-r--------") bad = 1 } END { exit !(found && !bad) }' \
   || fail "the secret file is not root-owned 0400"
-docker rm -f "${SECBOX}" >/dev/null
+docker rm -f -v "${SECBOX}" >/dev/null
 
 run_case swarm-like "${TOKEN_FILE}" \
   -v "${SECVOL}:/run/secrets:ro" \
