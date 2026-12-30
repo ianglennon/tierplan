@@ -249,3 +249,50 @@ func flag(b bool) int64 {
 	}
 	return 0
 }
+
+// PartKey names one part of a run. NodeID is only for the agent of a standalone host, and empty else.
+type PartKey struct {
+	RunID, EnvID string
+	Kind         Kind
+	NodeID       string
+}
+
+// DismissRun is not written yet.
+func (s *Store) DismissRun(context.Context, *sql.Tx, string, time.Time) (bool, error) {
+	return false, nil
+}
+
+// RecordRow is not written yet.
+func (s *Store) RecordRow(context.Context, *sql.Tx, Row) (bool, error) { return false, nil }
+
+// RequeuePart is not written yet.
+func (s *Store) RequeuePart(context.Context, *sql.Tx, PartKey) (bool, error) { return false, nil }
+
+// ClaimPutBack is not written yet.
+func (s *Store) ClaimPutBack(context.Context, *sql.Tx, PartKey, time.Time) (bool, error) {
+	return false, nil
+}
+
+// ReleasePutBack is not written yet.
+func (s *Store) ReleasePutBack(context.Context, *sql.Tx, PartKey) (bool, error) { return false, nil }
+
+// AnswerPutBack is not written yet.
+func (s *Store) AnswerPutBack(context.Context, *sql.Tx, PartKey, Rollback) (bool, error) {
+	return false, nil
+}
+
+// Newest is not written yet.
+func (s *Store) Newest(context.Context, *sql.Tx) (Run, bool, error) { return Run{}, false, nil }
+
+// OpenRun is not written yet.
+func (s *Store) OpenRun(context.Context, *sql.Tx) (Run, bool, error) { return Run{}, false, nil }
+
+// RunByID is not written yet.
+func (s *Store) RunByID(context.Context, *sql.Tx, string) (Run, bool, error) {
+	return Run{}, false, nil
+}
+
+// RunByUpdate is not written yet.
+func (s *Store) RunByUpdate(context.Context, *sql.Tx, string) (Run, bool, error) {
+	return Run{}, false, nil
+}

@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,5 +171,524 @@ func TestHoldTracer(t *testing.T) {
 	insert(t, s, newRun("run2", rollout.RunServer))
 	if got := said(held(t, again, "env1", rollout.KindProxy, "node1")); got != shut {
 		t.Fatalf("another store, after a new run: %+v", got)
+	}
+}
+
+var (
+	goingBack = answer{Held: true, GoingBack: true}
+	// taken is a part under way whose one write was claimed: held, unless the live image is the server's own.
+	taken    = answer{Held: true, Once: true, UntilCurrent: true}
+	untilOwn = answer{Held: true, UntilCurrent: true}
+)
+
+var (
+	runStates = []rollout.RunState{
+		rollout.RunServer, rollout.RunRunning, rollout.RunHalted, rollout.RunDone, rollout.RunEnded, rollout.RunFailed,
+		rollout.RunSuperseded,
+	}
+	rowStates = []rollout.RowState{
+		rollout.StateQueued, rollout.StateUpdating, rollout.StateVerifying, rollout.StateDone, rollout.StateFailed,
+		rollout.StateSkipped, rollout.StateManual,
+	}
+	kinds = []rollout.Kind{rollout.KindProxy, rollout.KindKeepalived, rollout.KindAgent}
+)
+
+// part is a row of kind in env1 in state, with the reason such a row carries.
+func part(kind rollout.Kind, state rollout.RowState) rollout.Row {
+	r := rollout.Row{EnvID: "env1", Kind: kind, NodeID: "node1", State: state}
+	switch state {
+	case rollout.StateSkipped:
+		r.Reason = rollout.ReasonOffline
+	case rollout.StateManual:
+		r.Reason = rollout.ReasonTooOld
+	case rollout.StateFailed:
+		r.Reason = rollout.ReasonNotStarted
+	}
+	return r
+}
+
+// rig is one database for many cases.
+type rig struct {
+	db *store.Store
+	s  *rollout.Store
+	h  *rollout.Holds
+}
+
+func newRig(t *testing.T) rig {
+	t.Helper()
+	db := storetest.New(t)
+	return rig{db: db, s: rollout.NewStore(db), h: rollout.NewHolds(db, newVersion, quiet())}
+}
+
+// reset forgets every rollout; the rows go with their runs.
+func (r rig) reset(t *testing.T) {
+	t.Helper()
+	if _, err := r.db.Write.Exec(`DELETE FROM rollout_runs`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r rig) check(t *testing.T, name string, kind rollout.Kind, nodeID string, want answer) {
+	t.Helper()
+	if got := said(held(t, r.h, "env1", kind, nodeID)); got != want {
+		t.Errorf("%s (%s): got %+v, want %+v", name, kind, got, want)
+	}
+}
+
+// TestHeld is the gate's whole rule (54-04, "The gate's rule").
+func TestHeld(t *testing.T) {
+	r := newRig(t)
+
+	// Every run state times every row state times every kind, on the server the update is to.
+	every := func(a answer) map[rollout.RowState]answer {
+		m := map[rollout.RowState]answer{}
+		for _, s := range rowStates {
+			m[s] = a
+		}
+		return m
+	}
+	underWay := map[rollout.RowState]answer{
+		rollout.StateQueued: shut, rollout.StateUpdating: once, rollout.StateVerifying: once, rollout.StateDone: open,
+		rollout.StateFailed: shut, rollout.StateSkipped: shut, rollout.StateManual: shut,
+	}
+	want := map[rollout.RunState]map[rollout.RowState]answer{
+		rollout.RunServer: every(shut), rollout.RunRunning: underWay, rollout.RunHalted: underWay,
+		rollout.RunDone: every(open), rollout.RunEnded: every(open), rollout.RunFailed: every(open),
+		rollout.RunSuperseded: every(open),
+	}
+	for _, run := range runStates {
+		for _, row := range rowStates {
+			for _, kind := range kinds {
+				r.reset(t)
+				insert(t, r.s, newRun("run1", run), part(kind, row))
+				r.check(t, "run "+string(run)+", row "+string(row), kind, "", want[run][row])
+			}
+		}
+	}
+	if len(want) != len(runStates) {
+		t.Fatalf("the table has %d run states, want %d", len(want), len(runStates))
+	}
+
+	// A part without rows is held in an open run, and only there: another kind, and another environment.
+	for _, run := range runStates {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", run), part(rollout.KindProxy, rollout.StateDone))
+		w := open
+		if run.Open() {
+			w = shut
+		}
+		r.check(t, "no rows of the kind, run "+string(run), rollout.KindKeepalived, "", w)
+		if got := said(held(t, r.h, "env2", rollout.KindProxy, "")); got != w {
+			t.Errorf("no rows of the environment, run %s: got %+v, want %+v", run, got, w)
+		}
+	}
+
+	// A run that failed at the server stage is not the one that answers (D-48).
+	later := func(id string, state rollout.RunState) rollout.Run {
+		run := newRun(id, state)
+		run.CreatedAt = t0.Add(time.Hour)
+		return run
+	}
+	r.reset(t)
+	insert(t, r.s, newRun("run1", rollout.RunHalted), part(rollout.KindProxy, rollout.StateUpdating))
+	insert(t, r.s, later("run2", rollout.RunFailed))
+	r.check(t, "failed in front of halted", rollout.KindProxy, "", once)
+	after := part(rollout.KindProxy, rollout.StateSkipped)
+	after.Reason = rollout.ReasonAfterFailure
+	r.reset(t)
+	insert(t, r.s, newRun("run1", rollout.RunDone), after)
+	insert(t, r.s, later("run2", rollout.RunFailed))
+	r.check(t, "failed in front of done", rollout.KindProxy, "", untilOwn)
+
+	// The newest run that did not fail answers: what an earlier one left is over.
+	r.reset(t)
+	insert(t, r.s, newRun("run1", rollout.RunDone), after)
+	insert(t, r.s, later("run2", rollout.RunDone), part(rollout.KindProxy, rollout.StateDone))
+	r.check(t, "the newer finished run", rollout.KindProxy, "", open)
+
+	// Ending a rollout opens everything, a part skipped after a failure too (D-50).
+	r.reset(t)
+	insert(t, r.s, newRun("run1", rollout.RunEnded), after)
+	r.check(t, "ended, skipped after a failure", rollout.KindProxy, "", open)
+
+	// Skipped after a failure, in a run that goes on: held, whatever the other rows of the part say.
+	done := part(rollout.KindProxy, rollout.StateDone)
+	done.NodeID = "node2"
+	for _, run := range []rollout.RunState{rollout.RunRunning, rollout.RunHalted} {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", run), done, after)
+		r.check(t, "done beside skipped after a failure, run "+string(run), rollout.KindProxy, "", shut)
+	}
+
+	// An open run whose target is not the version that runs opens nothing by itself (D-06, D-17).
+	other := rig{db: r.db, s: r.s, h: rollout.NewHolds(r.db, oldVersion, quiet())}
+	for _, run := range runStates {
+		for _, row := range rowStates {
+			r.reset(t)
+			insert(t, r.s, newRun("run1", run), part(rollout.KindProxy, row))
+			w := open
+			if run.Open() {
+				w = shut
+			}
+			other.check(t, "another version runs, run "+string(run)+", row "+string(row), rollout.KindProxy, "", w)
+		}
+	}
+
+	// The rows of a part that are not in one state.
+	mixed := func(a, b rollout.Row) []rollout.Row {
+		a.NodeID, b.NodeID = "node1", "node2"
+		return []rollout.Row{a, b}
+	}
+	p := func(s rollout.RowState) rollout.Row { return part(rollout.KindProxy, s) }
+	for _, c := range []struct {
+		name string
+		rows []rollout.Row
+		want answer
+	}{
+		{"done and queued", mixed(p(rollout.StateDone), p(rollout.StateQueued)), shut},
+		{"done and offline", mixed(p(rollout.StateDone), p(rollout.StateSkipped)), open},
+		{"done and manual", mixed(p(rollout.StateDone), p(rollout.StateManual)), open},
+		{"offline and manual", mixed(p(rollout.StateSkipped), p(rollout.StateManual)), shut},
+		{"updating and queued", mixed(p(rollout.StateUpdating), p(rollout.StateQueued)), once},
+		{"verifying and done", mixed(p(rollout.StateVerifying), p(rollout.StateDone)), once},
+		{"updating and failed", mixed(p(rollout.StateUpdating), p(rollout.StateFailed)), shut},
+	} {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", rollout.RunRunning), c.rows...)
+		r.check(t, c.name, rollout.KindProxy, "", c.want)
+	}
+
+	// The agents of standalone hosts are parts of their own; a node means nothing to the other kinds.
+	r.reset(t)
+	a, b := part(rollout.KindAgent, rollout.StateUpdating), part(rollout.KindAgent, rollout.StateQueued)
+	b.NodeID = "node2"
+	proxy := p(rollout.StateUpdating)
+	insert(t, r.s, newRun("run1", rollout.RunRunning), a, b, proxy)
+	r.check(t, "the host whose turn it is", rollout.KindAgent, "node1", once)
+	r.check(t, "its neighbour", rollout.KindAgent, "node2", shut)
+	r.check(t, "a host without a row", rollout.KindAgent, "node3", shut)
+	r.check(t, "a proxy asked with another node", rollout.KindProxy, "node9", once)
+
+	// One write of the attempt: with the claim taken the part is held unless the live image is the server's.
+	for _, state := range []rollout.RowState{rollout.StateUpdating, rollout.StateVerifying, rollout.StateDone} {
+		sent := p(state)
+		sent.SentAt = t0
+		r.reset(t)
+		insert(t, r.s, newRun("run1", rollout.RunRunning), sent)
+		w := taken
+		if state == rollout.StateDone {
+			w = open
+		}
+		r.check(t, "claimed, "+string(state), rollout.KindProxy, "", w)
+	}
+	// A claim of an earlier attempt, on a row that is done, does not count for the next one.
+	old, next := p(rollout.StateDone), p(rollout.StateUpdating)
+	old.SentAt, next.Attempt, next.NodeID = t0, 1, "node2"
+	r.reset(t)
+	insert(t, r.s, newRun("run1", rollout.RunRunning), old, next)
+	r.check(t, "the next attempt", rollout.KindProxy, "", once)
+
+	// A way back that is claimed and has no answer comes before every other row of an open run, and ends with it (D-17).
+	back := p(rollout.StateFailed)
+	back.RollbackSentAt = t0
+	answered := back
+	answered.Rollback = rollout.RolledBackDone
+	wantBack := map[rollout.RunState]answer{
+		rollout.RunServer: goingBack, rollout.RunRunning: goingBack, rollout.RunHalted: goingBack,
+		rollout.RunDone: open, rollout.RunEnded: open, rollout.RunSuperseded: open,
+	}
+	for run, w := range wantBack {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", run), back)
+		r.check(t, "way back claimed, run "+string(run), rollout.KindProxy, "", w)
+		if run.Open() {
+			other.check(t, "way back claimed, another version runs, run "+string(run), rollout.KindProxy, "", goingBack)
+			r.reset(t)
+			insert(t, r.s, newRun("run1", run), answered)
+			r.check(t, "way back answered, run "+string(run), rollout.KindProxy, "", shut)
+		}
+	}
+
+	// What a caller makes of a verdict once it knows the live image.
+	for _, c := range []struct {
+		v            rollout.Verdict
+		own, another bool
+	}{
+		{rollout.Verdict{}, false, false},
+		{rollout.Verdict{Held: true}, true, true},
+		{rollout.Verdict{Held: true, GoingBack: true}, true, true},
+		{rollout.Verdict{Once: true}, false, false},
+		{rollout.Verdict{Held: true, UntilCurrent: true}, false, true},
+	} {
+		if own, another := c.v.HeldFor(true), c.v.HeldFor(false); own != c.own || another != c.another {
+			t.Errorf("%+v: HeldFor(own) %v, HeldFor(another) %v; want %v, %v", said(c.v), own, another, c.own, c.another)
+		}
+	}
+}
+
+// TestHeldWhenUnread: what cannot be read is held (D-44), and nothing is claimed.
+func TestHeldWhenUnread(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	insert(t, r.s, newRun("run1", rollout.RunRunning), part(rollout.KindProxy, rollout.StateUpdating))
+	v := held(t, r.h, "env1", rollout.KindProxy, "")
+	if err := r.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range kinds {
+		got, err := r.h.Held(ctx, "env1", kind, "")
+		if err == nil || !got.Held {
+			t.Errorf("%s: got %+v, %v; want held with an error", kind, said(got), err)
+		}
+	}
+	if given, err := r.h.Claim(ctx, v, 1); given || err == nil {
+		t.Errorf("claim: %v, %v; want refused with an error", given, err)
+	}
+	if err := r.h.Release(ctx, v); err == nil {
+		t.Error("release: no error")
+	}
+}
+
+// TestHeldUntilByHand: in a finished rollout a part skipped after a failure stays held until a person has updated it, or
+// until the server runs another version (D-16, D-17).
+func TestHeldUntilByHand(t *testing.T) {
+	r := newRig(t)
+	for _, kind := range kinds {
+		after := part(kind, rollout.StateSkipped)
+		after.Reason = rollout.ReasonAfterFailure
+		done := part(kind, rollout.StateDone)
+		done.NodeID = "node2"
+		for _, rows := range [][]rollout.Row{{after}, {done, after}} {
+			r.reset(t)
+			insert(t, r.s, newRun("run1", rollout.RunDone), rows...)
+			v := held(t, r.h, "env1", kind, "")
+			if said(v) != untilOwn {
+				t.Fatalf("%s: got %+v, want %+v", kind, said(v), untilOwn)
+			}
+			if !v.HeldFor(false) {
+				t.Errorf("%s: open although the live image is not the server's", kind)
+			}
+			if v.HeldFor(true) {
+				t.Errorf("%s: held although the live image is the server's", kind)
+			}
+			for _, running := range []string{oldVersion, "v0.6.0", ""} {
+				h := rollout.NewHolds(r.db, running, quiet())
+				if got := said(held(t, h, "env1", kind, "")); got != open {
+					t.Errorf("%s, the server runs %q: got %+v, want open", kind, running, got)
+				}
+			}
+		}
+	}
+}
+
+// claims makes ten claims at once and counts how many are given.
+func claims(t *testing.T, claim func() (bool, error)) int {
+	t.Helper()
+	var (
+		wg    sync.WaitGroup
+		given atomic.Int64
+		start = make(chan struct{})
+	)
+	for range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			ok, err := claim()
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				given.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	return int(given.Load())
+}
+
+func rowsOf(t *testing.T, s *rollout.Store, runID string) []rollout.Row {
+	t.Helper()
+	rows, err := s.Rows(context.Background(), nil, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// inTx runs one of the store's transitions in a transaction of its own and returns whether it changed anything.
+func inTx(s *rollout.Store, f func(*sql.Tx) (bool, error)) (ok bool, err error) {
+	err = s.InTx(context.Background(), func(tx *sql.Tx) (err error) {
+		ok, err = f(tx)
+		return err
+	})
+	return ok, err
+}
+
+func must(t *testing.T, s *rollout.Store, want bool, what string, f func(*sql.Tx) (bool, error)) {
+	t.Helper()
+	ok, err := inTx(s, f)
+	if err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+	if ok != want {
+		t.Fatalf("%s: changed %v, want %v", what, ok, want)
+	}
+}
+
+// TestClaimOnce: one write per attempt, held by the database (D-29).
+func TestClaimOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	a, b := part(rollout.KindProxy, rollout.StateUpdating), part(rollout.KindProxy, rollout.StateUpdating)
+	a.ID, b.ID, b.NodeID = "a", "b", "node2"
+	a.ServiceVersion, b.ServiceVersion = 5, 5
+	insert(t, r.s, newRun("run1", rollout.RunRunning), a, b)
+	v := held(t, r.h, "env1", rollout.KindProxy, "")
+	claim := func(v rollout.Verdict, index uint64) func() (bool, error) {
+		return func() (bool, error) { return r.h.Claim(ctx, v, index) }
+	}
+	if n := claims(t, claim(v, 0)); n != 1 {
+		t.Fatalf("%d claims given, want 1", n)
+	}
+	for _, row := range rowsOf(t, r.s, "run1") {
+		if row.SentAt.IsZero() || row.ServiceVersion != 5 {
+			t.Errorf("row %s: sent %v, version index %d; want a claim and the recorded index 5", row.ID, row.SentAt, row.ServiceVersion)
+		}
+	}
+
+	// A claim given back can be taken again, with the index the write is made at.
+	if err := r.h.Release(ctx, held(t, r.h, "env1", rollout.KindProxy, "")); err != nil {
+		t.Fatal(err)
+	}
+	if got := said(held(t, r.h, "env1", rollout.KindProxy, "")); got != once {
+		t.Fatalf("after the release: %+v", got)
+	}
+	if n := claims(t, claim(v, 9)); n != 1 {
+		t.Fatalf("after the release: %d claims given, want 1", n)
+	}
+	for _, row := range rowsOf(t, r.s, "run1") {
+		if row.ServiceVersion != 9 {
+			t.Errorf("row %s: version index %d, want 9", row.ID, row.ServiceVersion)
+		}
+	}
+
+	// A failure and Try again: the verdict of the earlier attempt claims nothing.
+	moveRow(t, r.s, "a", rollout.StateUpdating, rollout.StateFailed)
+	moveRow(t, r.s, "b", rollout.StateUpdating, rollout.StateFailed)
+	k := rollout.PartKey{RunID: "run1", EnvID: "env1", Kind: rollout.KindProxy}
+	must(t, r.s, true, "requeue", func(tx *sql.Tx) (bool, error) { return r.s.RequeuePart(ctx, tx, k) })
+	moveRow(t, r.s, "a", rollout.StateQueued, rollout.StateUpdating)
+	moveRow(t, r.s, "b", rollout.StateQueued, rollout.StateUpdating)
+	if n := claims(t, claim(v, 0)); n != 0 {
+		t.Fatalf("a claim of an earlier attempt was given %d times", n)
+	}
+	nv := held(t, r.h, "env1", rollout.KindProxy, "")
+	if said(nv) != once {
+		t.Fatalf("the next attempt: %+v", said(nv))
+	}
+	if n := claims(t, claim(nv, 0)); n != 1 {
+		t.Fatalf("the next attempt: %d claims given, want 1", n)
+	}
+
+	// Nothing is claimed for a verdict that is not one to claim, for a part that has failed since, or once the run is over.
+	for _, c := range []struct {
+		name    string
+		between func()
+	}{
+		{"a row of the part failed", func() { moveRow(t, r.s, "b", rollout.StateUpdating, rollout.StateFailed) }},
+		{"the run ended", func() { moveRun(t, r.s, "run1", rollout.RunRunning, rollout.RunEnded) }},
+		{"the run superseded", func() { moveRun(t, r.s, "run1", rollout.RunRunning, rollout.RunSuperseded) }},
+	} {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", rollout.RunRunning), a, b)
+		v := held(t, r.h, "env1", rollout.KindProxy, "")
+		c.between()
+		if n := claims(t, claim(v, 0)); n != 0 {
+			t.Errorf("%s: %d claims given, want none", c.name, n)
+		}
+	}
+	r.reset(t)
+	for _, v := range []rollout.Verdict{held(t, r.h, "env1", rollout.KindProxy, ""), {Held: true}} {
+		if n := claims(t, claim(v, 0)); n != 0 {
+			t.Errorf("%+v: %d claims given, want none", said(v), n)
+		}
+	}
+
+	// The claim of one standalone host's agent is not its neighbour's.
+	x, y := part(rollout.KindAgent, rollout.StateUpdating), part(rollout.KindAgent, rollout.StateUpdating)
+	y.NodeID = "node2"
+	insert(t, r.s, newRun("run1", rollout.RunRunning), x, y)
+	for _, node := range []string{"node1", "node2"} {
+		if n := claims(t, claim(held(t, r.h, "env1", rollout.KindAgent, node), 0)); n != 1 {
+			t.Errorf("%s: %d claims given, want 1", node, n)
+		}
+	}
+}
+
+// TestPutBackClaimedOnce: one way back per failure, and a new attempt has neither claim (D-29).
+func TestPutBackClaimedOnce(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	a, b := part(rollout.KindProxy, rollout.StateFailed), part(rollout.KindProxy, rollout.StateFailed)
+	a.ID, b.ID, b.NodeID = "a", "b", "node2"
+	a.SentAt, b.SentAt = t0, t0
+	ok := part(rollout.KindProxy, rollout.StateDone)
+	ok.ID, ok.NodeID, ok.SentAt = "c", "node3", t0
+	insert(t, r.s, newRun("run1", rollout.RunHalted), a, b, ok)
+	k := rollout.PartKey{RunID: "run1", EnvID: "env1", Kind: rollout.KindProxy}
+	claim := func() (bool, error) {
+		return inTx(r.s, func(tx *sql.Tx) (bool, error) { return r.s.ClaimPutBack(ctx, tx, k, t0) })
+	}
+	release := func(tx *sql.Tx) (bool, error) { return r.s.ReleasePutBack(ctx, tx, k) }
+	answerIt := func(tx *sql.Tx) (bool, error) { return r.s.AnswerPutBack(ctx, tx, k, rollout.RolledBackNotDone) }
+
+	if n := claims(t, claim); n != 1 {
+		t.Fatalf("%d claims given, want 1", n)
+	}
+	for _, row := range rowsOf(t, r.s, "run1") {
+		if claimed := !row.RollbackSentAt.IsZero(); claimed != (row.State == rollout.StateFailed) {
+			t.Errorf("row %s in %s: way back claimed %v", row.ID, row.State, claimed)
+		}
+	}
+	// Nothing was sent: the claim goes back and can be taken again.
+	must(t, r.s, true, "release", release)
+	must(t, r.s, false, "a second release", release)
+	if n := claims(t, claim); n != 1 {
+		t.Fatalf("after the release: %d claims given, want 1", n)
+	}
+	// Once answered it is neither given back nor taken again, and the first answer stands.
+	must(t, r.s, true, "answer", answerIt)
+	must(t, r.s, false, "a second answer", answerIt)
+	must(t, r.s, false, "release after the answer", release)
+	if n := claims(t, claim); n != 0 {
+		t.Fatalf("after the answer: %d claims given, want none", n)
+	}
+
+	// Try again empties both claims of the failed rows, and leaves what is done.
+	must(t, r.s, true, "requeue", func(tx *sql.Tx) (bool, error) { return r.s.RequeuePart(ctx, tx, k) })
+	for _, row := range rowsOf(t, r.s, "run1") {
+		if row.ID == "c" {
+			if row.State != rollout.StateDone || row.SentAt.IsZero() || row.Attempt != 0 {
+				t.Errorf("the done row was changed: %+v", row)
+			}
+			continue
+		}
+		if row.State != rollout.StateQueued || row.Attempt != 1 || !row.SentAt.IsZero() || !row.RollbackSentAt.IsZero() ||
+			row.Rollback != "" || row.Reason != "" || !row.EndedAt.IsZero() {
+			t.Errorf("row %s after Try again: %+v", row.ID, row)
+		}
+	}
+	// No way back without a failure, or in a run that is over or still at the server.
+	if n := claims(t, claim); n != 0 {
+		t.Fatalf("no failed row: %d claims given", n)
+	}
+	for _, run := range []rollout.RunState{rollout.RunServer, rollout.RunDone, rollout.RunEnded, rollout.RunSuperseded} {
+		r.reset(t)
+		insert(t, r.s, newRun("run1", run), a)
+		if n := claims(t, claim); n != 0 {
+			t.Errorf("run %s: %d claims given, want none", run, n)
+		}
 	}
 }

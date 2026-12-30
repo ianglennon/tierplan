@@ -129,3 +129,6 @@ func (h *Holds) Release(ctx context.Context, v Verdict) error {
 	}
 	return nil
 }
+
+// HeldFor is not written yet.
+func (v Verdict) HeldFor(bool) bool { return v.Held }
