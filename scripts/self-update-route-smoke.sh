@@ -133,7 +133,6 @@ start_server() {
     -p 7480:7480 \
     -v "${VOLUME}:/data" \
     -v "${SOCKET}:${SOCKET}" \
-    -v /proc/1/net/route:/host/route:ro \
     -v /selfupdatetest:/selfupdatetest:ro \
     "${REPOSITORY}:${OLD_VERSION#v}" >/dev/null
 }

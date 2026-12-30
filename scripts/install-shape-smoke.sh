@@ -702,7 +702,6 @@ install_docker_run() {
     -p 7480:7480 \
     -v "${PREFIX}run-data:/data" \
     -v "${SOCKET}:${SOCKET}" \
-    -v /proc/1/net/route:/host/route:ro \
     -e "SHAPE_CANARY=${CANARY}" \
     "${BASE_TAG}" >/dev/null || { bad "${name}: starts"; return 0; }
   start "${name}" "${M1}" "${PREFIX}run" || return 0
@@ -739,7 +738,6 @@ services:
     volumes:
       - tierplan-data:/data
       - ${SOCKET}:${SOCKET}
-      - /proc/1/net/route:/host/route:ro
     labels:
       ${LABEL_KEY}: "${OWNER}"
 networks:
@@ -853,7 +851,7 @@ install_no_socket() {
   local name="no socket"
   volume "${PREFIX}nosock-data"
   ndocker "${M1}" run -d --name "${PREFIX}nosock" --label "${LABEL}" --restart unless-stopped \
-    -p 7480:7480 -v "${PREFIX}nosock-data:/data" -v /proc/1/net/route:/host/route:ro \
+    -p 7480:7480 -v "${PREFIX}nosock-data:/data" \
     "${BASE_TAG}" >/dev/null || { bad "${name}: starts"; return 0; }
   start "${name}" "${M1}" "${PREFIX}nosock" || return 0
   check_shape "${name}" unmanaged no_socket

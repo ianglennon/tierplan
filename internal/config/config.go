@@ -138,9 +138,11 @@ type Config struct {
 	// BackupDir is the folder scheduled backups are written into; empty means
 	// the backups folder inside the data directory.
 	BackupDir string
-	// HostRouteFile is the host's /proc/1/net/route as bind-mounted read-only into
-	// TierPlan's own container, which the subnet picker's route check reads for
-	// TierPlan's own host. Optional: when it is not there the check says so.
+	// HostRouteFile is the file the host's route table is read from, which the subnet
+	// picker's route check uses for TierPlan's own host. Opt-in: the owner mounts the
+	// host's /proc/1/net read-only into TierPlan's container and names the route file in
+	// it (a newer kernel refuses a mount of the file alone). When it is not there the
+	// check says so.
 	HostRouteFile string
 
 	// ACME is the HTTPS and Let's Encrypt side of the environment, parsed and validated once at start.
@@ -508,7 +510,7 @@ var settings = []setting{
 			c.DockerGID = &n
 			return nil
 		}},
-	{env: "TIERPLAN_HOST_ROUTE_FILE", flag: "host-route-file", def: "/host/route", desc: "the host's /proc/1/net/route bind-mounted read-only into TierPlan's container, used for the subnet picker's route check on TierPlan's own host; an absolute, clean path; optional, the check says when it is not mounted",
+	{env: "TIERPLAN_HOST_ROUTE_FILE", flag: "host-route-file", def: "/host/route", desc: "the file holding the route table of TierPlan's own host, used for the subnet picker's route check; to turn it on, mount the host's /proc/1/net read-only at /host/net and set /host/net/route; an absolute, clean path; optional, the check says when it cannot be read",
 		apply: func(c *Config, raw string) error {
 			if !filepath.IsAbs(raw) || filepath.Clean(raw) != raw {
 				return fmt.Errorf("%q must be an absolute, clean path", raw)
