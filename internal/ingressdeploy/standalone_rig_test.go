@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,8 @@ type hostFixture struct {
 	// leaves the network out.
 	NetworkSubnet string
 	Volume        bool
+	// Images are the images the host holds.
+	Images []dockertest.FakeImage
 }
 
 // proxyFixture is one proxy container of the project.
@@ -53,6 +56,8 @@ type proxyFixture struct {
 	// Health is the engine's health word, "" for none, and Created the reference the container was made with when it is not
 	// the one its image label holds.
 	Health, Created string
+	// ImageID is the ID of the image the container was made from, "" for none.
+	ImageID string
 }
 
 // The address and pin the rig's deployer wants of a proxy (newRig's Deps).
@@ -75,6 +80,8 @@ type fakeSystem struct {
 	gate *gate
 	// downKeepsNetwork makes a down leave the network, as Compose does while another container uses it.
 	downKeepsNetwork bool
+	// leaves, when set, is what the host holds after a deploy that succeeds, in place of what the project asks for.
+	leaves *proxyFixture
 
 	rig  *rig
 	base dockertest.FakeConfig
@@ -148,7 +155,15 @@ func (f *fakeSystem) play(in stackops.SystemDeployInput) {
 			Image: svc.Image, TokenLabel: svc.CustomLabels[ingressdeploy.TokenLabel], AccessLog: hasEnv(env, ingressbundle.EnvAccessLog+"=1"),
 			URL: envValue(env, ingressbundle.EnvURL), Pin: envValue(env, ingressbundle.EnvPin), Self: namesSelfNetwork(in.Project, svc),
 		},
-		NetworkSubnet: n.Ipam.Config[0].Subnet, Volume: true,
+		NetworkSubnet: n.Ipam.Config[0].Subnet, Volume: true, Images: f.host.Images,
+	}
+	// A pinned service's container is made from the pin, and its label keeps the project's text.
+	if pin := in.Pins[ingress.ProxyComposeService]; pin != "" {
+		state.Proxy.Created, state.Proxy.ImageID = pin, imageIDOf(f.host.Images, pin)
+	}
+	if f.leaves != nil {
+		left := *f.leaves
+		state.Proxy = &left
 	}
 	f.host = state
 	f.reconfigure()
@@ -181,6 +196,7 @@ func (f *fakeSystem) reconfigure() {
 	cfg.Containers = append([]dockertest.FakeContainer(nil), f.base.Containers...)
 	cfg.Networks = append([]dockertest.FakeNetwork(nil), f.base.Networks...)
 	cfg.Volumes = append([]dockertest.FakeVolume(nil), f.base.Volumes...)
+	cfg.Images = append(append([]dockertest.FakeImage(nil), f.base.Images...), f.host.Images...)
 	if p := f.host.Proxy; p != nil {
 		labels := ingress.ObjectLabels()
 		labels[stacks.LabelComposeProject] = ingress.ProjectName
@@ -207,7 +223,7 @@ func (f *fakeSystem) reconfigure() {
 		}
 		fc := dockertest.FakeContainer{
 			ID: "proxy-1", Names: []string{"/tierplan-ingress-proxy-1"}, Image: cmp.Or(p.Created, p.Image), State: state,
-			Health: p.Health, Labels: labels,
+			ImageID: p.ImageID, Health: p.Health, Labels: labels,
 			Inspect: dockertest.FakeInspect{Env: env, StartedAt: "2026-11-21T12:00:00Z"},
 		}
 		if p.Self {
@@ -225,6 +241,17 @@ func (f *fakeSystem) reconfigure() {
 		cfg.Volumes = append(cfg.Volumes, dockertest.FakeVolume{Name: ingress.VolumeName, Driver: "local", Labels: ingress.ObjectLabels()})
 	}
 	f.rig.fake.Reconfigure(cfg)
+}
+
+// imageIDOf is the ID of the image of the host that pin names, by the ID or by a digest, "" for none.
+func imageIDOf(images []dockertest.FakeImage, pin string) string {
+	_, digest, pinned := strings.Cut(pin, "@")
+	for _, im := range images {
+		if im.ID == pin || pinned && slices.ContainsFunc(im.RepoDigests, func(d string) bool { return strings.HasSuffix(d, "@"+digest) }) {
+			return im.ID
+		}
+	}
+	return ""
 }
 
 // namesSelfNetwork is whether the proxy service of a project joins the network named tierplan-self.
