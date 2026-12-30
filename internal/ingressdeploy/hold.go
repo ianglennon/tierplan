@@ -11,8 +11,8 @@ import (
 
 // held asks the gate of a rollout about one part of an environment. It is the one way the plan of a pass and the write
 // both ask, so that the gate never stands beside the write. live is the image the live service names, empty when there is
-// no service, and wanted the one this server would write. leave says that nothing is to be written: the image of a live
-// service waits, or, for a service that is missing, the way back of a failure is under way.
+// no service, and wanted the one this server would write. leave says that this server's image is not to be written: the
+// image of a live service waits, or, for a service that is missing, the way back of a failure is under way.
 func (s *Service) held(ctx context.Context, envID string, kind rollout.Kind, live, wanted string) (v rollout.Verdict, leave bool) {
 	if s.d.Hold == nil {
 		return rollout.Verdict{}, false

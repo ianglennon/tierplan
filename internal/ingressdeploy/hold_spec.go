@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: 2026 The TierPlan Authors
+
+package ingressdeploy
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/moby/moby/api/types/swarm"
+
+	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/ingress"
+	"github.com/ianglennon/tierplan/internal/rollout"
+	"github.com/ianglennon/tierplan/proto/ingressbundle"
+)
+
+// While the gate of a rollout holds a swarm service, its image and its template stay and TierPlan's settings are still
+// written onto the spec it has (D-04). What a new server version changes in the template waits with the image, or the
+// tasks would restart before their turn. This file is the one place that says which spec is wanted now; every writer of
+// the two services asks it.
+
+// wantedSpec is what a service's spec should be now, with the gate's answer it was made under.
+type wantedSpec struct {
+	spec    swarm.ServiceSpec
+	verdict rollout.Verdict
+	// waits says that the image and the template of the live service stay: spec is the live one with the settings written
+	// onto it.
+	waits bool
+	// leave says that a loop writes nothing at all, and makes nothing that is missing: the way back of a failure is under
+	// way. A switch made by hand writes spec all the same (D-04).
+	leave bool
+}
+
+// image is the image spec names, which is the one a write of it sends.
+func (w wantedSpec) image() string { return w.spec.TaskTemplate.ContainerSpec.Image }
+
+// claims reports whether writing spec onto a service that names live takes the one write of an "open once" verdict.
+func (w wantedSpec) claims(live string) bool { return w.verdict.Once && !w.waits && w.image() != live }
+
+// wantedProxy is the one place that decides what the swarm proxy's spec should be. cur is the live service, nil when there
+// is none, and nets are the swarm's networks, which only a live service needs.
+func (s *Service) wantedProxy(ctx context.Context, in serviceInput, cur *dockerx.ServiceDetail, nets []dockerx.NetworkRow) (wantedSpec, error) {
+	if cur != nil && in.keepSelf {
+		if row, ok := ownSelfNetwork(nets); ok && specNamesNetwork(cur.Spec, row) {
+			in.selfNetwork = true
+		}
+	}
+	return s.wanted(ctx, in.envID, rollout.KindProxy, s.desiredService(in), cur, nets, heldProxySpec)
+}
+
+// wanted asks the gate about a service and answers with desired, or, while a live service is held, with what hold writes
+// onto its spec. A live service keeps its force-update counter, which the swarm owns, so that a write does not restart its
+// tasks by itself.
+func (s *Service) wanted(ctx context.Context, envID string, kind rollout.Kind, desired swarm.ServiceSpec, cur *dockerx.ServiceDetail, nets []dockerx.NetworkRow, hold func(live, desired swarm.ServiceSpec) swarm.ServiceSpec) (wantedSpec, error) {
+	w := wantedSpec{spec: desired}
+	if cur == nil {
+		w.verdict, w.leave = s.held(ctx, envID, kind, "", w.image())
+		return w, nil
+	}
+	live, err := liveServiceSpec(cur.Spec, nets)
+	if err != nil {
+		return wantedSpec{}, err
+	}
+	if live.TaskTemplate.ContainerSpec == nil {
+		return wantedSpec{}, errors.New("read the service's spec: it has no container")
+	}
+	force := live.TaskTemplate.ForceUpdate
+	w.verdict, w.waits = s.held(ctx, envID, kind, cur.Image, w.image())
+	w.leave = w.verdict.GoingBack
+	if w.waits {
+		w.spec = hold(live, desired)
+	}
+	w.spec.TaskTemplate.ForceUpdate = force
+	return w, nil
+}
+
+// liveServiceSpec decodes a service's stored spec and puts the names back where the swarm stored the ID of a network, so
+// that it compares with a wanted spec and can be written again.
+func liveServiceSpec(stored json.RawMessage, nets []dockerx.NetworkRow) (swarm.ServiceSpec, error) {
+	var spec swarm.ServiceSpec
+	if err := json.Unmarshal(stored, &spec); err != nil {
+		return swarm.ServiceSpec{}, fmt.Errorf("read the service's spec: %w", err)
+	}
+	for i := range spec.TaskTemplate.Networks {
+		t := &spec.TaskTemplate.Networks[i]
+		for _, n := range nets {
+			if n.ID != "" && n.ID == t.Target {
+				t.Target = n.Name
+			}
+		}
+	}
+	return spec, nil
+}
+
+// heldProxySpec is the live proxy spec with only TierPlan's settings taken from the desired one: the server's address, the
+// pin, the access log, the join secret and the self network.
+func heldProxySpec(live, desired swarm.ServiceSpec) swarm.ServiceSpec {
+	c, want := live.TaskTemplate.ContainerSpec, desired.TaskTemplate.ContainerSpec
+	c.Env = withSettings(c.Env, want.Env, ingressbundle.EnvURL, ingressbundle.EnvPin, ingressbundle.EnvAccessLog, ingressbundle.EnvJoinTokenFile)
+	c.Secrets = withSecret(c.Secrets, want.Secrets[0], ingress.SecretPrefix)
+	live.TaskTemplate.Networks = withSelfNetwork(live.TaskTemplate.Networks, desired.TaskTemplate.Networks)
+	return live
+}
+
+// withSettings is env with the variables of names as desired has them: set, added at the end, or taken away. The order of
+// the others, and of those that stay, is kept, so that nothing else counts as a change.
+func withSettings(env, desired []string, names ...string) []string {
+	out := slices.Clone(env)
+	for _, name := range names {
+		named := func(e string) bool { return strings.HasPrefix(e, name+"=") }
+		have, want := slices.IndexFunc(out, named), slices.IndexFunc(desired, named)
+		switch {
+		case want < 0:
+			out = slices.DeleteFunc(out, named)
+		case have < 0:
+			out = append(out, desired[want])
+		default:
+			out[have] = desired[want]
+		}
+	}
+	return out
+}
+
+// withSecret points the live reference to a secret of TierPlan's, told by its prefix, at the one want names: the secret,
+// and the file name the environment's variable leads to. Owner and mode are the template's and stay.
+func withSecret(refs []*swarm.SecretReference, want *swarm.SecretReference, prefix string) []*swarm.SecretReference {
+	for _, ref := range refs {
+		if ref == nil || !strings.HasPrefix(ref.SecretName, prefix) {
+			continue
+		}
+		ref.SecretName, ref.SecretID = want.SecretName, want.SecretID
+		if ref.File == nil {
+			ref.File = want.File
+		} else if want.File != nil {
+			ref.File.Name = want.File.Name
+		}
+		return refs
+	}
+	return append(refs, want)
+}
+
+// withSelfNetwork attaches the live networks to the self network, or takes them off it, as desired does.
+func withSelfNetwork(live, desired []swarm.NetworkAttachmentConfig) []swarm.NetworkAttachmentConfig {
+	self := func(n swarm.NetworkAttachmentConfig) bool { return n.Target == ingress.SelfNetworkName }
+	i := slices.IndexFunc(desired, self)
+	switch {
+	case i < 0:
+		return slices.DeleteFunc(live, self)
+	case !slices.ContainsFunc(live, self):
+		return append(live, desired[i])
+	}
+	return live
+}

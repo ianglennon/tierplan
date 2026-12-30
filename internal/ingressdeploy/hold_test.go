@@ -338,6 +338,10 @@ func TestHoldSwarmProxy(t *testing.T) {
 	t.Run("an enable by hand", func(t *testing.T) {
 		h := newHeldProxyRig(t)
 		h.url.set("wss://moved.example:7480/ingress/connect")
+		// The switch is off with the service left behind, so this enable records a switch of its own.
+		if _, err := h.istore.SetEnabled(testsupport.Context(t), h.envID, false, "u-admin", nil); err != nil {
+			t.Fatalf("SetEnabled: %v", err)
+		}
 		job := h.enable(ingressdeploy.EnableRequest{})
 		wantAllDone(t, job)
 		if got, _ := h.liveEnv(ingressbundle.EnvURL); got != "wss://moved.example:7480/ingress/connect" {

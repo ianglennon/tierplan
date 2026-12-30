@@ -23,7 +23,6 @@ import (
 	"github.com/ianglennon/tierplan/internal/netspace"
 	"github.com/ianglennon/tierplan/internal/redact"
 	"github.com/ianglennon/tierplan/internal/registry"
-	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/proto/ingresswire"
@@ -508,13 +507,13 @@ func (e *enableRun) service(ctx context.Context) error {
 	if err != nil {
 		return fail(CodeEnableServiceFailed, err)
 	}
-	auth, err := s.authFor(ctx, e.envID, e.image)
-	if err != nil {
-		return fail(CodeEnableServiceFailed, err)
-	}
-	in := serviceInput{envID: e.envID, secretID: e.secretID, secretName: e.secretName, accessLog: state.AccessLogs, auth: auth, always: true, keepSelf: true}
+	in := serviceInput{envID: e.envID, secretID: e.secretID, secretName: e.secretName, accessLog: state.AccessLogs, always: true, keepSelf: true}
 	err = s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
-		_, err := s.ensureService(ctx, c, in)
+		image, _, err := s.ensureService(ctx, c, in)
+		if image != "" {
+			// A held service keeps the image it has, and the job and the audit name that one.
+			e.image = image
+		}
 		return err
 	})
 	if err != nil {
@@ -663,8 +662,6 @@ type serviceInput struct {
 	envID                string
 	secretID, secretName string
 	accessLog            bool
-	// auth is the registry credential the proxy image is sent with, "" for none.
-	auth string
 	// always writes the update of an existing service even when it already matches (an enable does, so a repeat
 	// brings the service to the spec); false writes it only on a difference (the ensure loop).
 	always bool
@@ -689,98 +686,98 @@ func (s *Service) desiredService(in serviceInput) swarm.ServiceSpec {
 // (stacks.NormalizeSpec) and the force-update counter is taken from the live spec; the live spec names its networks
 // by ID, so they are put back to names with nets before the two are compared. A spec that cannot be read is an error.
 func serviceChanges(desired swarm.ServiceSpec, liveSpec json.RawMessage, nets []dockerx.NetworkRow) ([]stacks.PathChange, error) {
-	var cur swarm.ServiceSpec
-	if err := json.Unmarshal(liveSpec, &cur); err != nil {
-		return nil, fmt.Errorf("read the proxy service's spec: %w", err)
-	}
-	for i := range cur.TaskTemplate.Networks {
-		t := &cur.TaskTemplate.Networks[i]
-		for _, n := range nets {
-			if n.ID != "" && n.ID == t.Target {
-				t.Target = n.Name
-			}
-		}
+	cur, err := liveServiceSpec(liveSpec, nets)
+	if err != nil {
+		return nil, err
 	}
 	desired.TaskTemplate.ForceUpdate = cur.TaskTemplate.ForceUpdate
 	return stacks.ChangedPaths(stacks.NormalizeSpec(cur), stacks.NormalizeSpec(desired)), nil
 }
 
 // ensureService creates the global proxy service, or, when one that is TierPlan's exists, updates it at the version
-// read, carrying its force-update counter over so the update does not restart the proxy by itself. Unless in.always is
-// set it writes only when the live spec differs from the desired one. A live service that the gate of a rollout holds is
-// not written at all, and the one write of a part that is open once is claimed before it is made. It reports whether it wrote. It is the service
-// step of the enable job and of the ensure loop; c is a manager's client, inside one write. Nothing waits for the
-// update to converge.
-func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in serviceInput) (bool, error) {
-	spec := s.desiredService(in)
+// read, to the spec wantedProxy answers: the wanted one, or, while the gate of a rollout holds the service, the live one
+// with TierPlan's settings written onto it. Unless in.always is set it writes only when the live spec differs from that
+// one, and nothing at all while the way back of a failure is under way. The one write of a part that is open once is
+// claimed before it is made. It reports the image the service names afterwards and whether it wrote. It is the service step
+// of the enable job and of the ensure loop; c is a manager's client, inside one write. Nothing waits for the update to
+// converge.
+func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in serviceInput) (string, bool, error) {
 	cur, _, err := c.ServiceInspect(ctx, ingress.ServiceName)
 	switch {
 	case err == nil:
 		if !ingress.OwnsService(cur.Name, cur.Labels) {
-			return false, &stepError{code: CodeEnableServiceFailed, err: errors.New("the swarm holds a service named " + cur.Name + " that is not TierPlan's"),
+			return "", false, &stepError{code: CodeEnableServiceFailed, err: errors.New("the swarm holds a service named " + cur.Name + " that is not TierPlan's"),
 				detail: "A service named " + cur.Name + " already exists and is not TierPlan's. Remove or rename it, then enable ingress again."}
 		}
-		if in.keepSelf {
-			nets, err := c.Networks(ctx)
-			if err != nil {
-				return false, err
-			}
-			if row, ok := ownSelfNetwork(nets); ok && specNamesNetwork(cur.Spec, row) {
-				in.selfNetwork = true
-				spec = s.desiredService(in)
-			}
+		nets, err := c.Networks(ctx)
+		if err != nil {
+			return "", false, err
 		}
-		spec.TaskTemplate.ForceUpdate = liveForceUpdate(cur.Spec)
+		w, err := s.wantedProxy(ctx, in, &cur, nets)
+		if err != nil {
+			return "", false, err
+		}
 		if !in.always {
-			nets, err := c.Networks(ctx)
-			if err != nil {
-				return false, err
+			if w.leave {
+				return cur.Image, false, nil
 			}
-			changes, err := serviceChanges(spec, cur.Spec, nets)
+			changes, err := serviceChanges(w.spec, cur.Spec, nets)
 			if err != nil {
-				return false, err
+				return "", false, err
 			}
 			if len(changes) == 0 {
-				return false, nil
+				return cur.Image, false, nil
+			}
+			// The claim of an attempt's write takes the place of the wait after a rollback, or trying a part again would
+			// wait for UpdateRetryAfter.
+			if !w.claims(cur.Image) && s.updateHeld(in.envID, &cur, w.spec) {
+				return cur.Image, false, errUpdateHeld
 			}
 		}
-		image := spec.TaskTemplate.ContainerSpec.Image
-		verdict, leave := s.held(ctx, in.envID, rollout.KindProxy, cur.Image, image)
-		if leave {
-			return false, nil
-		}
-		if !in.always && s.updateHeld(in.envID, &cur, spec) {
-			return false, errUpdateHeld
-		}
-		raw, err := json.Marshal(spec)
+		auth, raw, err := s.sendable(ctx, in.envID, w.spec)
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
-		giveBack, ok, err := s.claimWrite(ctx, verdict, cur.Version, cur.Image, image)
+		giveBack, ok, err := s.claimWrite(ctx, w.verdict, cur.Version, cur.Image, w.image())
 		if err != nil || !ok {
-			return false, err
+			return cur.Image, false, err
 		}
-		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, in.auth); err != nil {
+		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth); err != nil {
 			giveBack()
-			return false, err
+			return "", false, err
 		}
-		s.noteWritten(in.envID, spec)
-		return true, nil
+		s.noteWritten(in.envID, w.spec)
+		return w.image(), true, nil
 	case errors.Is(err, dockerx.ErrServiceNotFound):
-		// Switching ingress on always works (D-04); the loop leaves a part alone whose way back is under way.
-		if _, leave := s.held(ctx, in.envID, rollout.KindProxy, "", spec.TaskTemplate.ContainerSpec.Image); leave && !in.always {
-			return false, nil
-		}
-		raw, err := json.Marshal(spec)
+		w, err := s.wantedProxy(ctx, in, nil, nil)
 		if err != nil {
-			return false, err
+			return "", false, err
 		}
-		if _, _, err = c.ServiceCreate(ctx, raw, in.auth); err != nil {
-			return false, err
+		// Switching ingress on always works (D-04); the loop leaves a part alone whose way back is under way.
+		if w.leave && !in.always {
+			return "", false, nil
 		}
-		s.noteWritten(in.envID, spec)
-		return true, nil
+		auth, raw, err := s.sendable(ctx, in.envID, w.spec)
+		if err != nil {
+			return "", false, err
+		}
+		if _, _, err = c.ServiceCreate(ctx, raw, auth); err != nil {
+			return "", false, err
+		}
+		s.noteWritten(in.envID, w.spec)
+		return w.image(), true, nil
 	default:
-		return false, err
+		return "", false, err
 	}
+}
+
+// sendable is what a write of spec sends: the registry credential chosen for its image, and the spec itself. A credential
+// that cannot be chosen is an enable's failed service step, with no words of the resolver's in the job.
+func (s *Service) sendable(ctx context.Context, envID string, spec swarm.ServiceSpec) (auth string, raw json.RawMessage, err error) {
+	auth, err = s.authFor(ctx, envID, spec.TaskTemplate.ContainerSpec.Image)
+	if err != nil {
+		return "", nil, &stepError{code: CodeEnableServiceFailed, err: err}
+	}
+	raw, err = json.Marshal(spec)
+	return auth, raw, err
 }

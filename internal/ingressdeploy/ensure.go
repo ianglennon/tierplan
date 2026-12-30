@@ -26,7 +26,6 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
-	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
@@ -344,7 +343,8 @@ func (s *Service) observePaused(ctx context.Context, envID string, state ingress
 // needsWrite makes the plan from the swarm as read: no secret for the current token, no network, a self network wanted and
 // missing, no service or one that differs from what this server wants, or old token secrets to take away. It writes nothing,
 // so a pass over a swarm that is as wanted never takes the lock. A service whose update to the wanted spec was rolled back is
-// not a thing to write (held), though the old secrets may still be. Neither is one that the gate of a rollout holds.
+// not a thing to write (held), though the old secrets may still be. What is wanted of a service that the gate of a rollout
+// holds is the spec it has with TierPlan's settings, so a held one that has them is quiet.
 func (s *Service) needsWrite(ctx context.Context, envID string, state ingressstore.DeployState, l live, sp *selfPass) (ensurePlan, error) {
 	p := ensurePlan{l: l}
 	st, err := s.d.Tokens.TokenStatus(ctx, envID)
@@ -373,19 +373,22 @@ func (s *Service) needsWrite(ctx context.Context, envID string, state ingresssto
 		// A disabled token with no secret is an admin's decision, and nothing is left to run the proxy with.
 		return p, nil
 	}
-	if l.service == nil {
-		_, leave := s.held(ctx, envID, rollout.KindProxy, "", IngressImage(s.d.ServerVersion))
-		p.work = !leave
-		return p, nil
-	}
-	desired := s.desiredService(serviceInput{secretID: cur.ID, secretName: cur.Name, accessLog: state.AccessLogs, selfNetwork: sp.attachWanted(l)})
-	changes, err := serviceChanges(desired, l.service.Spec, l.networks)
+	in := serviceInput{envID: envID, secretID: cur.ID, secretName: cur.Name, accessLog: state.AccessLogs, selfNetwork: sp.attachWanted(l)}
+	w, err := s.wantedProxy(ctx, in, l.service, l.networks)
 	if err != nil {
 		return p, err
 	}
-	if len(changes) > 0 {
-		if _, leave := s.held(ctx, envID, rollout.KindProxy, l.service.Image, desired.TaskTemplate.ContainerSpec.Image); !leave {
-			if !s.updateHeld(envID, l.service, desired) {
+	if l.service == nil {
+		p.work = !w.leave
+		return p, nil
+	}
+	if !w.leave {
+		changes, err := serviceChanges(w.spec, l.service.Spec, l.networks)
+		if err != nil {
+			return p, err
+		}
+		if len(changes) > 0 {
+			if w.claims(l.service.Image) || !s.updateHeld(envID, l.service, w.spec) {
 				p.work = true
 				return p, nil
 			}
@@ -426,14 +429,10 @@ func (s *Service) repair(ctx context.Context, envID string, state ingressstore.D
 		// A disabled token whose secret is gone: there is nothing to run the proxy with, and the loop does not undo the disable.
 		return false, nil
 	}
-	auth, err := s.authFor(ctx, envID, IngressImage(s.d.ServerVersion))
-	if err != nil {
-		return false, err
-	}
-	in := serviceInput{envID: envID, secretID: secretID, secretName: secretName, accessLog: state.AccessLogs, auth: auth, selfNetwork: sp.net.attach}
+	in := serviceInput{envID: envID, secretID: secretID, secretName: secretName, accessLog: state.AccessLogs, selfNetwork: sp.net.attach}
 	wrote := false
 	if err := s.d.Engine.WriteOnManager(ctx, envID, func(c *dockerx.Client) (err error) {
-		wrote, err = s.ensureService(ctx, c, in)
+		_, wrote, err = s.ensureService(ctx, c, in)
 		return err
 	}); err != nil {
 		if !errors.Is(err, errUpdateHeld) {
