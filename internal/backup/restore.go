@@ -427,6 +427,14 @@ func (s *Staged) rewrite(ctx context.Context, st *store.Store, export, target *v
 	if _, err := tx.ExecContext(ctx, "DELETE FROM release_check_state"); err != nil {
 		return fmt.Errorf("drop the restored release check state: %w", err)
 	}
+	// A rollout does not travel either (Phase 54, D-30), with the same second lock: after a restore the server may be on
+	// another version and the hosts in any state, so an old hold would be wrong. The loops then go on as without one.
+	if _, err := tx.ExecContext(ctx, "DELETE FROM rollout_components"); err != nil {
+		return fmt.Errorf("drop the restored rollout rows: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM rollout_runs"); err != nil {
+		return fmt.Errorf("drop the restored rollouts: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("prepare the staged database: %w", err)
 	}
