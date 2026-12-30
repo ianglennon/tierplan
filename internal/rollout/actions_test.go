@@ -72,10 +72,7 @@ func planned(rows ...Row) []Row {
 // shown is what a test compares of a verdict.
 type shown struct{ Held, Once, UntilCurrent, GoingBack, Released bool }
 
-var (
-	gateOpen = shown{}
-	gateHeld = shown{Held: true}
-)
+var gateHeld = shown{Held: true}
 
 // gate asks the gate of a server on v0.5.1.
 func (r *actionRig) gate(t *testing.T, envID string, kind Kind) shown {
