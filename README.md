@@ -29,11 +29,10 @@ docker run -d --name tierplan --restart unless-stopped \
   -p 7480:7480 \
   -v tierplan-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /proc/1/net/route:/host/route:ro \
   ghcr.io/ianglennon/tierplan:0.4
 ```
 
-The last `-v` is optional: it lets the subnet picker check TierPlan's own host's routes against a subnet you choose; without it that check is skipped and says so.
+> **Installed with `-v /proc/1/net/route:/host/route:ro`?** Newer Linux kernels refuse that mount, so the container does not start after a reboot. [Remove it before you reboot](docs/upgrade.md#the-host-route-mount-remove-it-before-you-reboot). The install and agent commands shown by TierPlan 0.4.0 itself still carry the mount: delete it from them too.
 
 The same thing as a Compose file:
 
@@ -48,11 +47,12 @@ services:
     volumes:
       - tierplan-data:/data
       - /var/run/docker.sock:/var/run/docker.sock
-      - /proc/1/net/route:/host/route:ro  # optional, see above
 
 volumes:
   tierplan-data:
 ```
+
+Optional: the subnet picker can warn when a subnet you choose overlaps a route of TierPlan's own host, such as your LAN or a VPN. That needs the host's `/proc/1/net` mounted read-only, which also shows TierPlan the host's connections. See [Host routes](docs/agent.md#host-routes). Without it that one check is skipped and says so.
 
 Image tags:
 
@@ -132,7 +132,7 @@ Every setting is an environment variable, and most are also a command-line flag 
 | `TIERPLAN_API_TOKEN_WRITES` | unset | no | `on` or `off`: turns read-write API tokens on or off for the whole server. While off they act as read-only and their writes are refused with `api_writes_disabled`. Locks the switch in Settings > General; the stored value is kept and used again if you remove the variable. Any other value stops startup. See [docs/access.md](docs/access.md#api-tokens). |
 | `TIERPLAN_TLS_SELF_SIGNED` | `false` | no | Deprecated and without effect: TierPlan always serves HTTPS, with its own certificate unless you supply one. Setting it only logs a warning; remove it. |
 | `TIERPLAN_DOCKER_GID` | detected | no | Group ID of the Docker socket, overriding detection. |
-| `TIERPLAN_HOST_ROUTE_FILE` | `/host/route` | no | The host's `/proc/1/net/route` bind-mounted read-only into TierPlan's own container (`-v /proc/1/net/route:/host/route:ro`), so the subnet picker can warn about a subnet that collides with a LAN or VPN route of the host TierPlan runs on. An absolute path. Optional: without the mount the check says it cannot read this host's routes and nothing else changes. See [docs/agent.md](docs/agent.md#host-routes). |
+| `TIERPLAN_HOST_ROUTE_FILE` | `/host/route` | no | The file TierPlan reads the routes of its own host from, so the subnet picker can warn about a subnet that collides with a LAN or VPN route. An absolute path. Off unless you turn it on: add `-v /proc/1/net:/host/net:ro` and set this to `/host/net/route`. Without it the check says it cannot read this host's routes and nothing else changes. See [docs/agent.md](docs/agent.md#host-routes) for what the mount shows. |
 | `TIERPLAN_AGENT_HEARTBEAT_INTERVAL` | `10s` | no | How often each agent sends a heartbeat; the value is sent to the agent when it connects. |
 | `TIERPLAN_AGENT_OFFLINE_AFTER` | `30s` | no | Silence after which an agent connection is closed and the agent counts as offline. At least twice the heartbeat interval. |
 | `TIERPLAN_AGENT_RECONNECT_GRACE` | `60s` | no | After TierPlan starts, how long an environment shows "Reconnecting" instead of offline while its agents come back. |

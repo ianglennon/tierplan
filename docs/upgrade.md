@@ -9,6 +9,74 @@ TierPlan is on 0.x versions, so a minor release can change behaviour. Read the r
 the version you are moving to before you upgrade, and pin an `X.Y` tag (for example `0.4`)
 rather than a floating tag.
 
+## The host route mount: remove it before you reboot
+
+**Who is affected.** Every install command and file up to and including TierPlan 0.4.0 mounted the host's `/proc/1/net/route` into the server and the agents. Newer Linux kernels refuse that mount ([CVE-2026-99841](https://www.cve.org/CVERecord?id=CVE-2026-99841), [the patch series](https://lwn.net/Articles/1102654/)), so after a reboot into such a kernel a container that has it does not start:
+
+```text
+error mounting "/proc/1/net/route" to rootfs at "/host/route": ... no such file or directory
+```
+
+A host that has installed such a kernel keeps working until it boots into it. `uname -r` is not enough to tell whether a host is affected, because distributions add the change to older kernel versions. If a container has the mount, remove it. These commands show what is mounted:
+
+```sh
+# the server, or a standalone agent (use tierplan-agent for the agent)
+docker inspect -f '{{range .Mounts}}{{or .Name .Source}} -> {{.Destination}}{{println}}{{end}}' tierplan
+# a swarm agent: on a manager, first the service's name, then its mounts
+docker service ls --filter label=tierplan.agent=true
+docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}} -> {{.Target}}{{println}}{{end}}' tierplan-agent
+```
+
+The commands below work the same before a reboot and after a container has stopped starting. Your data, and an agent's identity, are in volumes and are kept. TierPlan works without the mount: only the subnet picker's check of host routes is skipped. [Host routes](agent.md#host-routes) says how to turn that check on again in a way newer kernels accept.
+
+**Swarm agents.** On a manager (a service installed from the stack file is `<stack>_tierplan-agent`):
+
+```sh
+docker service update --mount-rm /host/route tierplan-agent
+```
+
+The agents restart one node at a time and keep their identity. Also delete the `/proc/1/net/route` entry from your stack file, if you use one, or the next `docker stack deploy` puts it back.
+
+**The server, started with `docker run`.** A mount cannot be taken off a container, so remove it and run it again without the `-v /proc/1/net/route:/host/route:ro` line, with every other flag as before: the same volume on `/data` (the first command above shows its name), the same published ports and the same environment variables. With the flags of the [README](../README.md#install):
+
+```sh
+docker rm -f tierplan
+docker run -d --name tierplan --restart unless-stopped \
+  -p 7480:7480 \
+  -v tierplan-data:/data \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  ghcr.io/ianglennon/tierplan:0.4
+```
+
+If `/data` is not on a named volume or a bind mount, read [Upgrade with docker run](#upgrade-with-docker-run) first.
+
+**The server, or a standalone agent, with compose.** Delete the `/proc/1/net/route` line from the file, then:
+
+```sh
+docker compose up -d
+```
+
+(for the agent's file, `docker compose -f tierplan-agent.yml up -d`).
+
+**A standalone agent, started with `docker run`.** Note its address and pin, then recreate it without the mount. No join token is needed once the agent has connected before:
+
+```sh
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan-agent | grep -E '^TIERPLAN_AGENT_(URL|PIN)='
+docker rm -f tierplan-agent && docker run -d --name tierplan-agent --restart unless-stopped \
+  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  -v /var/run/docker.sock:/var/run/docker.sock -v tierplan-agent:/var/lib/tierplan-agent \
+  --label tierplan.agent=true \
+  -e 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' \
+  -e 'TIERPLAN_AGENT_PIN=sha256/...' \
+  ghcr.io/ianglennon/tierplan-agent:0.4.0
+```
+
+Use your own address and pin, leave the pin line out if the first command shows none, and keep the image version the agent ran. An agent that never connected (it was installed on a kernel that refuses the mount) has no identity yet: run `docker rm -f tierplan-agent`, then the install command from TierPlan again with the mount line deleted.
+
+**Updating from TierPlan is not enough on a swarm.** A swarm agent of 0.4.0 or earlier that updates itself keeps the mount, so run the `docker service update` above. A standalone agent of 0.4.0 or earlier that updates itself to a release after 0.4.0 loses the mount, if it can still run to update itself.
+
+**TierPlan 0.4.0 still shows the mount** in its install commands, in the compose and stack files it offers, in the manual standalone update command and in the subnet picker's fix. Delete `-v /proc/1/net/route:/host/route:ro` (or the `--mount type=bind,src=/proc/1/net/route,...` part) before you run them.
+
 ## Before you upgrade
 
 1. Read the release notes for every version between yours and the one you want.

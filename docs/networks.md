@@ -244,11 +244,11 @@ nearly every subnet. A subnet that really clashes with a LAN or VPN shows up as 
 Only the same-environment check ever blocks, and the server checks it again when you create the network, so two people creating
 networks at the same moment cannot take the same block. Creating from the service editor does the same check.
 
-**Host routes and the agent mount.** To read a host's routes, the agent needs one read-only file mounted:
-`/proc/1/net/route` at `/host/route`. New agent install commands carry it. An agent installed before this release
-has no such mount, and the picker says it **can't read that host's routes** and gives the one command that adds it
-(see [agent.md](agent.md#host-routes)). TierPlan's own host has no agent; add `-v /proc/1/net/route:/host/route:ro`
-to the `docker run` of TierPlan itself. Without the mount that check is skipped with a note, and nothing else changes.
+**Host routes are opt-in.** To read a host's routes, the agent needs the host's `/proc/1/net` directory mounted
+read-only, and no install command mounts it, because it shows more of the host than its routes. Without it the picker
+says it **can't read that host's routes**, gives the command that turns the check on for a swarm agent service, and
+skips that one check. [Host routes](agent.md#host-routes) has the commands for swarm agents, standalone agents and
+TierPlan's own host, and says what the directory shows.
 
 ## Small stack subnets
 
