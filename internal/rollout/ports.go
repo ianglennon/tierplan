@@ -193,3 +193,20 @@ func SameImage(have, want string) bool {
 	ref, _, pinned := strings.Cut(have, "@")
 	return pinned && ref == want
 }
+
+// VIPState is what can be said of a virtual IP now, from its helpers' own lines. What cannot be known is left empty or
+// false, and never told as good.
+type VIPState struct {
+	// Known says that the helpers' logs have been read far enough for the rest to mean something.
+	Known bool
+	// Holder is the swarm node ID of the one node that holds the address, empty when none or more than one says it does.
+	Holder string
+	// HolderSettled says that the holder has been the only claimant long enough, and was read lately.
+	HolderSettled bool
+	// Standby is the swarm node ID of another node that could take the address now, empty when there is none.
+	Standby string
+	// Possible is how many nodes could hold the address: with one there is no standby to wait for.
+	Possible int
+	// Heard says that every possible node has been read since the time that was asked about.
+	Heard bool
+}
