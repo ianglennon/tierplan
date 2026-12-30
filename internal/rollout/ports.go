@@ -4,8 +4,10 @@
 package rollout
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -80,6 +82,89 @@ type TaskFact struct {
 	WantedRunning, Running bool
 	// Started says that a task of this image got as far as a running process on the node.
 	Started bool
+}
+
+// TaskStateOf is the word for a task, from the swarm's word for its state and, for one that ended, the engine's text,
+// which is read here and goes no further. "" is a task that the swarm took away, which says nothing.
+func TaskStateOf(swarmState, engineText string) TaskState {
+	switch swarmState {
+	case "running":
+		return TaskRunning
+	case "rejected":
+		if slices.ContainsFunc(fetchTexts, func(t string) bool { return strings.Contains(engineText, t) }) {
+			return TaskPullFailed
+		}
+		return TaskExited
+	case "failed":
+		if strings.Contains(engineText, "unhealthy container") {
+			return TaskNeverHealthy
+		}
+		return TaskExited
+	case "complete":
+		// A service here never ends by itself: the engine stopped it for its health and it exited well, with no error.
+		return TaskNeverHealthy
+	case "shutdown", "remove", "orphaned":
+		return ""
+	}
+	return TaskStarting
+}
+
+// fetchTexts are what an engine says of an image that it could not fetch: the first of the classic image store, the others
+// of the containerd one.
+var fetchTexts = []string{
+	"No such image", "failed to resolve reference", "failed to pull", "failed to copy", "no match for platform",
+	"no matching manifest",
+}
+
+// NodeTasks are, for each node and image, the newest task that should run, or else the newest that failed, from every task
+// of a service with the newest first. A task that should run and does not yet carries the word of the newest that failed
+// before it, since the swarm makes the next one while the reason is in the last. A node and image with neither is left out.
+func NodeTasks(tasks []TaskFact) []TaskFact {
+	type key struct{ node, image string }
+	type found struct {
+		wanted, failed *TaskFact
+		started        bool
+	}
+	var order []key
+	by := map[key]*found{}
+	for i := range tasks {
+		t := &tasks[i]
+		k := key{t.NodeID, t.Image}
+		f, ok := by[k]
+		if !ok {
+			f = &found{}
+			by[k] = f
+			order = append(order, k)
+		}
+		f.started = f.started || t.Started
+		if t.WantedRunning && f.wanted == nil {
+			f.wanted = t
+		}
+		failed := t.State == TaskPullFailed || t.State == TaskExited || t.State == TaskNeverHealthy
+		if failed && f.failed == nil {
+			f.failed = t
+		}
+	}
+	var out []TaskFact
+	for _, k := range order {
+		f := by[k]
+		var t TaskFact
+		switch {
+		case f.wanted != nil:
+			t = *f.wanted
+			t.State = cmp.Or(t.State, TaskStarting)
+			if t.State != TaskRunning && f.failed != nil {
+				t.State = f.failed.State
+			}
+		case f.failed != nil:
+			t = *f.failed
+		default:
+			continue
+		}
+		t.Running, t.Started = t.State == TaskRunning, f.started
+		out = append(out, t)
+	}
+	return out
 }
 
 // NodeFact is one node that serves a part of the service, as TierPlan itself sees it over its own connection.
