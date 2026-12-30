@@ -15,6 +15,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/ianglennon/tierplan/internal/selfupdate"
+	"github.com/ianglennon/tierplan/internal/selfupdate/routemount"
 	"github.com/ianglennon/tierplan/internal/updates"
 )
 
@@ -141,8 +142,10 @@ type comparison struct {
 // Compare lists what of the created container is not as the old one's and is not on the list of expected differences.
 // oldImage and newImage are the configurations of the images the two were made from, which say what neither was asked
 // for, and dataDir is the data directory inside the containers. A part that is not there is a difference: what cannot be
-// compared is not the same.
+// compared is not the same. The mount of the host's route file is left out of the new container (package routemount), so
+// it is expected to be the old one without it: one that has the mount differs.
 func Compare(old, created container.InspectResponse, oldImage, newImage *container.Config, dataDir string) []Difference {
+	old, _ = routemount.Without(old)
 	c := &comparison{old: old, created: created, found: map[string]bool{}}
 	c.check("ID", created.ID != "" && created.ID != old.ID)
 	c.check("Config", old.Config != nil && created.Config != nil)

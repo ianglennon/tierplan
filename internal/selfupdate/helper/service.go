@@ -14,6 +14,7 @@ import (
 	cerrdefs "github.com/containerd/errdefs"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/selfupdate/routemount"
 	"github.com/ianglennon/tierplan/internal/selfupdate/svcspec"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -86,6 +87,11 @@ func (r *run) placeOf(spec json.RawMessage) places {
 		if there {
 			at |= w
 		}
+	}
+	// The fingerprint does not see the host's route file mount. The switch takes it out, and no later place of the
+	// update has it: a spec that does is the one from before the update, or somebody else has written it.
+	if svcspec.HasRouteMount(spec) {
+		at &= atAsItWas
 	}
 	return at
 }
@@ -189,6 +195,7 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 		switched := r.onlyAt(atAsItWas, func(spec json.RawMessage) (json.RawMessage, error) {
 			return svcspec.Forward(spec, r.plan.To.Image)
 		})
+		leftOut := false
 		sent, err := r.writeSpec(ctx, atSwitched, func(now serviceNow) (json.RawMessage, error) {
 			if r.takenBack(now) {
 				return nil, fmt.Errorf("%w: the new image was taken from it again", errForeign)
@@ -201,8 +208,12 @@ func (r *run) updateService(ctx context.Context, at standing) error {
 			if err := r.recordTasks(ctx, now.version); err != nil {
 				return nil, err
 			}
+			leftOut = svcspec.HasRouteMount(now.spec)
 			return want, nil
 		})
+		if sent && leftOut {
+			r.Log.Warn(routemount.Warning)
+		}
 		if err != nil && (sent || resumed) && !errors.Is(err, errForeign) && !passes(ctx, err) {
 			// The write may have been taken all the same, and then the way back is what is left.
 			switch _, at, lerr := r.own(ctx); {

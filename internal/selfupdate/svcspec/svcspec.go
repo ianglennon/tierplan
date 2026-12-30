@@ -3,7 +3,8 @@
 
 // Package svcspec reads and patches the spec of a swarm service as the engine answers it, for the self-update of a
 // server that is a task of one (D-05). It works on the raw JSON, never on the typed spec, so that no field this program
-// does not know is lost and every number stays as it is written. Each patch changes its own fields and no other (D-11).
+// does not know is lost and every number stays as it is written. Each patch changes its own fields and no other (D-11),
+// but for the switch, which also takes the host's route file mount away (package routemount).
 package svcspec
 
 import (
@@ -12,22 +13,35 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/moby/moby/api/types/mount"
+
+	"github.com/ianglennon/tierplan/internal/selfupdate/routemount"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
 
 // Forward is spec changed for the switch to image: the image and three update settings. Stop-first, so that the old
 // server has gone before the new one opens the database, one task at a time, and pause, so that swarm does not roll back
-// on its own over a database that has been migrated (D-03, D-09).
+// on its own over a database that has been migrated (D-03, D-09). The mount of the host's route file is taken out, since
+// newer kernels refuse it (package routemount). Zero, Back and SettingsBack work on the spec made here, so the way back
+// does not put the mount back: the old version runs without it.
 func Forward(spec json.RawMessage, image string) (json.RawMessage, error) {
 	s, err := open(spec)
 	if err != nil {
 		return nil, err
 	}
 	s.switchTo(image)
+	s.dropRouteMount()
 	return encode(s.spec)
+}
+
+// HasRouteMount says whether spec mounts the host's route file. What cannot be read does not.
+func HasRouteMount(spec json.RawMessage) bool {
+	s, err := open(spec)
+	return err == nil && s.dropRouteMount()
 }
 
 // Zero is spec with no replica, and nothing else changed.
@@ -158,6 +172,24 @@ func open(raw json.RawMessage) (parts, error) {
 		return p, errors.New("the service is not a replicated one")
 	}
 	return p, nil
+}
+
+// dropRouteMount takes the bind of the host's route file out of the container spec's mounts, and says whether there
+// was one. The other mounts stay as they were read, and an emptied list stays as an empty one, which swarm reads as
+// none.
+func (p parts) dropRouteMount() bool {
+	mounts, _ := p.container["Mounts"].([]any)
+	kept := slices.DeleteFunc(slices.Clone(mounts), func(v any) bool {
+		m, _ := v.(map[string]any)
+		kind, _ := m["Type"].(string)
+		source, _ := m["Source"].(string)
+		return routemount.Is(mount.Type(kind), source)
+	})
+	if len(kept) == len(mounts) {
+		return false
+	}
+	p.container["Mounts"] = kept
+	return true
 }
 
 // update are the spec's update settings, made when it has none.

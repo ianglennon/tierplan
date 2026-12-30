@@ -17,6 +17,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/selfupdate/routemount"
 	"github.com/ianglennon/tierplan/internal/updates"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 )
@@ -46,8 +47,8 @@ type prepared struct {
 
 // replace swaps the server's container for one of the new image and waits for the new server, from the step the update
 // stands at. Each step looks at the engine first, so that one that was made is not made again, is written down before it
-// is made, and each change goes through change (D-74). The new container is the old one with another image, or it is not
-// started. What fails once the old server's restart policy is taken leads back (rollback.go).
+// is made, and each change goes through change (D-74). The new container is the old one with another image and without
+// the host's route file mount (package routemount), or it is not started. The old one keeps it. What fails once the old server's restart policy is taken leads back (rollback.go).
 func (r *run) replace(ctx context.Context, at standing) error {
 	if r.standsAt() == "" {
 		if err := r.step(ctx, selfupdatewire.StepClaim); err != nil {
@@ -62,6 +63,8 @@ func (r *run) replace(ctx context.Context, at standing) error {
 	var host *container.HostConfig
 	var first *network.NetworkingConfig
 	var more map[string]*network.EndpointSettings
+	// leftOut says that the new container is made without the host's route file mount, which the old one has.
+	var leftOut bool
 	if todo(selfupdatewire.StepCompared) {
 		// Room is held only while the update is still the helper's.
 		if ended, err := r.Folder.EndedByOther(r.plan.UpdateID); err == nil && !ended {
@@ -76,7 +79,9 @@ func (r *run) replace(ctx context.Context, at standing) error {
 		for _, n := range r.plan.Server.Networks {
 			macs[n.Name] = n.MacAddress
 		}
-		cfg, host, first, more = updates.RecreateSpec(updates.WithMACs(old, macs), from.ref)
+		var wanted container.InspectResponse
+		wanted, leftOut = routemount.Without(old)
+		cfg, host, first, more = updates.RecreateSpec(updates.WithMACs(wanted, macs), from.ref)
 		updates.ForgetImageDefaults(cfg, from.oldImage)
 		keepForCompose(cfg, old)
 		if from.allEndpoints && first != nil {
@@ -143,6 +148,9 @@ func (r *run) replace(ctx context.Context, at standing) error {
 	if id == "" {
 		if err := r.step(ctx, selfupdatewire.StepCreated); err != nil {
 			return back(selfupdatewire.StepCreated, selfupdatewire.ReasonCreateFailed, err)
+		}
+		if leftOut {
+			r.Log.Warn(routemount.Warning)
 		}
 		made, err := r.create(ctx, cfg, host, first)
 		if err != nil {

@@ -29,8 +29,13 @@ const (
 	socketBind = "/var/run/docker.sock:/var/run/docker.sock"
 )
 
-func bindPoint(source, target string) container.MountPoint {
-	return container.MountPoint{Type: mount.TypeBind, Source: source, Destination: target, Mode: "ro", Propagation: mount.PropagationRPrivate}
+// bindPoint is how the engine shows a read-only bind: only one asked for with -v has a mode.
+func bindPoint(form, source, target string) container.MountPoint {
+	m := container.MountPoint{Type: mount.TypeBind, Source: source, Destination: target, Propagation: mount.PropagationRPrivate}
+	if form == "binds" {
+		m.Mode = "ro"
+	}
+	return m
 }
 
 // withoutRouteBind takes the mount out of a recorded new container, as the helper now makes it. It is written here and
@@ -54,7 +59,7 @@ func asForm(t *testing.T, p recordedPair, form, source, target string) recordedP
 		} else {
 			d.HostConfig.Mounts = append(d.HostConfig.Mounts, mount.Mount{Type: mount.TypeBind, Source: source, Target: target, ReadOnly: true})
 		}
-		d.Mounts = append(d.Mounts, bindPoint(source, target))
+		d.Mounts = append(d.Mounts, bindPoint(form, source, target))
 	}
 	return p
 }
@@ -129,7 +134,7 @@ func oldServerHas(form, source, target string) func(*dockertest.FakeConfig, *sel
 		} else {
 			doc.HostConfig.Mounts = append(doc.HostConfig.Mounts, mount.Mount{Type: mount.TypeBind, Source: source, Target: target, ReadOnly: true})
 		}
-		doc.Mounts = append(doc.Mounts, bindPoint(source, target))
+		doc.Mounts = append(doc.Mounts, bindPoint(form, source, target))
 	}
 }
 
@@ -235,7 +240,7 @@ func TestReplaceRefusesRouteMountOnNew(t *testing.T) {
 		onNew(cfg, func(d *container.InspectResponse) {
 			d.HostConfig.Privileged = false
 			d.HostConfig.Binds = append(d.HostConfig.Binds, routeBind)
-			d.Mounts = append(d.Mounts, bindPoint(routeFile, "/host/route"))
+			d.Mounts = append(d.Mounts, bindPoint("binds", routeFile, "/host/route"))
 		})
 	})
 	b.rolledBack(selfupdatewire.ReasonConfigDiffers)

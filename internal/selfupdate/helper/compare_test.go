@@ -49,8 +49,9 @@ var recordedEngines = []string{"24", "29"}
 func recorded(t *testing.T, engine string) map[string]recordedPair {
 	t.Helper()
 	pairs := recordedAsItWas(t, engine)
-	for _, p := range pairs {
+	for name, p := range pairs {
 		withoutRouteBind(&p.Created)
+		pairs[name] = p
 	}
 	return pairs
 }

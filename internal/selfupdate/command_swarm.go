@@ -3,7 +3,11 @@
 
 package selfupdate
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/ianglennon/tierplan/internal/selfupdate/routemount"
+)
 
 // stackFile stands for the path of the stack file, which no label says. Pasted as it is, the deploy finds no such file
 // and changes nothing.
@@ -43,7 +47,8 @@ func fileService(in Install) string {
 }
 
 // serviceSteps updates a swarm service that was made by hand, on a manager (D-11). The old task stops before the new
-// one starts, whatever the service is set to: with start-first two servers would run on one database (D-53). The steps
+// one starts, whatever the service is set to: with start-first two servers would run on one database (D-53). A mount of
+// the host's route file, which newer kernels refuse, is taken off by the same command (package routemount). The steps
 // are written all or not at all.
 func serviceSteps(in Install, m Manual, image string) (Manual, error) {
 	service, serviceOK := labelName(in.Service)
@@ -51,11 +56,23 @@ func serviceSteps(in Install, m Manual, image string) (Manual, error) {
 	if !serviceOK || !refOK {
 		return m, errUnwritable
 	}
+	flags := "--update-order stop-first"
+	// A service's container has the service's mounts as HostConfig.Mounts.
+	for _, mounted := range in.doc.HostConfig.Mounts {
+		if !routemount.Is(mounted.Type, mounted.Source) {
+			continue
+		}
+		target, ok := positional(mounted.Target)
+		if !ok {
+			return m, errUnwritable
+		}
+		flags += " --mount-rm " + target
+	}
 	m.Block = BlockUpdate
 	m.ScaleDown, m.ScaleUp = scaleCommands(service)
 	m.Steps = []Step{
 		taskBackupStep(in.Service),
-		newStep(StepServiceUpdate, "docker service update --update-order stop-first --image "+ref+" "+service),
+		newStep(StepServiceUpdate, "docker service update "+flags+" --image "+ref+" "+service),
 		serviceLogsStep(service),
 	}
 	return m, nil
