@@ -21,8 +21,11 @@ type Options struct {
 	Store   *Store
 	Ingress IngressPort
 	// Clock dates the transitions; nil is the time as it is.
-	Clock Clock
-	Log   *slog.Logger
+	Clock  Clock
+	Limits Limits
+	Log    *slog.Logger
+	// drivers takes the place of those made from the ports; only a test of this package sets it.
+	drivers map[Kind]driver
 }
 
 // Coordinator carries the open rollout out. It opens one part after the other for the loops, which do the updating
@@ -33,6 +36,7 @@ type Coordinator struct {
 	ingress IngressPort
 	clock   Clock
 	log     *slog.Logger
+	drivers map[Kind]driver
 	// wake asks Run for a pass soon; it holds at most one.
 	wake chan struct{}
 }
@@ -45,7 +49,7 @@ func NewCoordinator(o Options) *Coordinator {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Coordinator{store: o.Store, ingress: o.Ingress, clock: o.Clock, log: o.Log, wake: make(chan struct{}, 1)}
+	return &Coordinator{store: o.Store, ingress: o.Ingress, clock: o.Clock, log: o.Log, drivers: o.drivers, wake: make(chan struct{}, 1)}
 }
 
 // Wake asks Run for a pass soon. It never blocks, and a wake that is already waiting absorbs another.
@@ -97,7 +101,7 @@ var errMoved = errors.New("rollout: the run has moved on")
 // transition in one transaction and only then asks the ports for anything.
 func (c *Coordinator) Step(ctx context.Context) error {
 	run, found, err := c.store.OpenRun(ctx, nil)
-	if err != nil || !found || run.State != RunRunning {
+	if err != nil || !found || run.State != RunRunning || c.drivers != nil {
 		return err
 	}
 	rows, err := c.store.Rows(ctx, nil, run.ID)
@@ -129,7 +133,7 @@ func (c *Coordinator) Step(ctx context.Context) error {
 }
 
 // commit writes what was decided, in one transaction.
-func (c *Coordinator) commit(ctx context.Context, run Run, d decision) error {
+func (c *Coordinator) commit(ctx context.Context, run Run, d pathDecision) error {
 	now := c.clock.Now()
 	return c.store.InTx(ctx, func(tx *sql.Tx) error {
 		cur, open, err := c.store.OpenRun(ctx, tx)
@@ -165,8 +169,8 @@ type move struct {
 	to  RowState
 }
 
-// decision is what one pass changes, and whom it wakes once that is written.
-type decision struct {
+// pathDecision is what one pass changes, and whom it wakes once that is written.
+type pathDecision struct {
 	moves []move
 	// done says that no row is left to do, so the run is finished.
 	done bool
@@ -204,8 +208,8 @@ func waitingOn(rows []Row) []string {
 
 // decideStep is what one pass changes, a plain function of the run, its rows and the facts of the parts that are waited on.
 // It knows the proxies of a swarm on their good path; every other row stays as it is.
-func decideStep(run Run, rows []Row, facts map[string]ServiceFacts) decision {
-	var d decision
+func decideStep(run Run, rows []Row, facts map[string]ServiceFacts) pathDecision {
+	var d pathDecision
 	failed := slices.ContainsFunc(rows, func(r Row) bool { return r.State == StateFailed })
 	open := waitingOn(rows)
 	left := 0

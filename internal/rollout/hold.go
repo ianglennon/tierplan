@@ -73,7 +73,7 @@ func (h *Holds) Held(ctx context.Context, envID string, kind Kind, nodeID string
 	if !found {
 		return Verdict{}, nil
 	}
-	v := decide(run, rows, h.version)
+	v := gateRule(run, rows, h.version)
 	v.runID, v.envID, v.kind, v.nodeID = run.ID, envID, kind, nodeID
 	return v, nil
 }
@@ -134,9 +134,9 @@ func stateOf(rows []Row) partState {
 	return p
 }
 
-// decide is the gate's rule, a plain function of the latest run that did not fail at the server stage, the rows of the
+// gateRule is the gate's rule, a plain function of the latest run that did not fail at the server stage, the rows of the
 // part in it and the version that runs.
-func decide(run Run, rows []Row, running string) Verdict {
+func gateRule(run Run, rows []Row, running string) Verdict {
 	held := Verdict{Held: true}
 	p := stateOf(rows)
 	switch run.State {
