@@ -7,6 +7,8 @@ import (
 	"context"
 	"time"
 
+	"github.com/distribution/reference"
+
 	"github.com/ianglennon/tierplan/internal/rollout"
 )
 
@@ -18,17 +20,66 @@ const claimReleaseTimeout = 10 * time.Second
 // no service, and wanted the one this server would write. leave says that this server's image is not to be written: the
 // image of a live service waits, or, for a service that is missing, the way back of a failure is under way.
 func (s *Service) held(ctx context.Context, envID string, kind rollout.Kind, live, wanted string) (v rollout.Verdict, leave bool) {
-	if s.d.Hold == nil {
-		return rollout.Verdict{}, false
-	}
-	v, err := s.d.Hold.Held(ctx, envID, kind, "")
-	if err != nil {
-		v = rollout.Verdict{Held: true} // what cannot be read is held (D-44); the gate has logged it
-	}
+	v = s.ask(ctx, envID, kind, "")
 	if live == "" {
 		return v, v.GoingBack
 	}
 	return v, v.HeldFor(rollout.SameImage(live, wanted))
+}
+
+// ask is the gate's answer about one part, an open gate for a deployer that has none. nodeID names the host of a
+// standalone environment and is empty for a swarm.
+func (s *Service) ask(ctx context.Context, envID string, kind rollout.Kind, nodeID string) rollout.Verdict {
+	if s.d.Hold == nil {
+		return rollout.Verdict{}
+	}
+	v, err := s.d.Hold.Held(ctx, envID, kind, nodeID)
+	if err != nil {
+		return rollout.Verdict{Held: true} // what cannot be read is held (D-44); the gate has logged it
+	}
+	return v
+}
+
+// standaloneWant is what the proxy project of a standalone host is to name, with the gate's answer it was made under.
+type standaloneWant struct {
+	image   string
+	verdict rollout.Verdict
+	// leave says that a loop brings nothing up, whatever is missing: the way back of a failure is under way. An enable made
+	// by hand brings image up all the same (D-04).
+	leave bool
+}
+
+// wantedStandaloneImage is the one place that decides which image a standalone proxy should run now, from the gate's answer
+// and the host as it was read. While the part is held and the container exists it is the reference the container has, so
+// that the plan sees no difference, and else the image of the running server. A Compose project has no live settings to
+// write onto, so only the image is held and the rest of the project is the running server's (D-43).
+func (s *Service) wantedStandaloneImage(v rollout.Verdict, live standaloneLive) standaloneWant {
+	w := standaloneWant{image: IngressImage(s.d.ServerVersion), verdict: v, leave: v.GoingBack}
+	if kept := keptImage(live); kept != "" && v.HeldFor(rollout.SameImage(kept, w.image)) {
+		w.image = kept
+	}
+	return w
+}
+
+// keptImage is the reference a held standalone proxy keeps: the one its container's label holds, when that names an image
+// of TierPlan's proxy repository, and else nothing (T-54-20). Only TierPlan's own container is read into live.
+func keptImage(live standaloneLive) string {
+	ref := live.image()
+	named, err := reference.ParseNormalizedNamed(ref)
+	if err != nil || named.Name() != ImageRepository {
+		return ""
+	}
+	return ref
+}
+
+// claimStandalone takes the one write of an "open once" verdict before the project is brought up from live, as claimWrite
+// does for a service. A host has no service index, so the claim records 0. A held part has no write to take: it waits, or
+// its one write was taken, and what is missing is made all the same (D-04).
+func (s *Service) claimStandalone(ctx context.Context, w standaloneWant, live standaloneLive) (giveBack func(), ok bool, err error) {
+	if w.verdict.Held {
+		return func() {}, true, nil
+	}
+	return s.claimWrite(ctx, w.verdict, 0, live.image(), w.image)
 }
 
 // claimWrite takes the one write of an "open once" verdict, right before a live service is written at version. Only a

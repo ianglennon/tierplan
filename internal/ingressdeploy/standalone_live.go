@@ -43,6 +43,14 @@ func (l standaloneLive) running() bool {
 	return l.proxy != nil && (l.proxy.State == "running" || l.proxy.State == "restarting")
 }
 
+// image is the reference the proxy container was made from, as its image label holds it, "" when there is none.
+func (l standaloneLive) image() string {
+	if l.proxy == nil {
+		return ""
+	}
+	return l.proxy.Labels[stacks.LabelStackImage]
+}
+
 // readStandaloneLive reads the proxy container, its network and its volume from the host's own engine, through the
 // node the environment's one engine answers on. It is a read.
 func (s *Service) readStandaloneLive(ctx context.Context, info EnvInfo) (standaloneLive, error) {
@@ -169,7 +177,7 @@ type standalonePlan struct {
 // planStandalone decides what a standalone host needs (D-26). The project is brought up when the proxy container or
 // its network is missing, the container is neither running nor restarting, its image label, its access-log variable, its
 // server address or its pin is not what is wanted (as the swarm's ensure compares them), or the host's proxy has not enrolled and the container's token label is not the current,
-// enabled token. A token is made only when the host has not enrolled and an up will create or start the container:
+// enabled token. wantImage is what wantedStandaloneImage answers, which for a held proxy is the image it has. A token is made only when the host has not enrolled and an up will create or start the container:
 // the token is read when the proxy has to enrol, and never again once it has, so a token that rolls over is no reason
 // to touch a running proxy.
 func planStandalone(l standaloneLive, wantImage, wantURL, wantPin string, accessLog, enrolled bool, tok ingresshub.TokenStatus) standalonePlan {
@@ -181,7 +189,7 @@ func planStandalone(l standaloneLive, wantImage, wantURL, wantPin string, access
 		reason = "missing_network"
 	case !l.running():
 		reason = "not_running"
-	case l.proxy.Labels[stacks.LabelStackImage] != wantImage:
+	case l.image() != wantImage:
 		reason = "image"
 	case l.accessLog != accessLog:
 		reason = "access_log"
