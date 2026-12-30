@@ -276,19 +276,8 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.
 	})
 }
 
-// record writes the audit entry of a rollout in the transaction of what it tells of (D-34): by the person who started the
-// update, or by system:update when that is not known. The target is the version the update is to. The details are codes,
-// versions and IDs.
+// record writes an entry of the run in the transaction of what it tells of (D-34): by the person who started the update,
+// or by system:update when that is not known.
 func (c *Coordinator) record(ctx context.Context, tx *sql.Tx, run Run, action string, result audit.Result, details map[string]string) error {
-	if c.audit == nil {
-		return errors.New("rollout: there is no audit log to record in")
-	}
-	who := audit.SystemUpdate
-	if run.ActorID != "" {
-		who = audit.Actor{Type: audit.ActorUser, ID: run.ActorID, Name: run.ActorName}
-	}
-	return c.audit.RecordTx(ctx, tx, audit.Entry{
-		Actor: who, Action: action, TargetType: audit.TargetTypeTierPlan, TargetID: run.ToVersion, Result: result,
-		Details: details,
-	})
+	return writeEntry(ctx, c.audit, tx, entryOf(run, starter(run), action, result, details))
 }
