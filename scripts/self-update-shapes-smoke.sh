@@ -501,7 +501,6 @@ install_docker_run() {
     -p 7480:7480 \
     -v "${VOLUME}:/data" \
     -v "${SOCKET}:${SOCKET}" \
-    -v /proc/1/net/route:/host/route:ro \
     -v "${RELEASES_DIR}:/selfupdatetest:ro" \
     -e "SELF_UPDATE_TEST_MARKER=${VALUE}" \
     "${REPOSITORY}:${OLD_VERSION#v}" >/dev/null
@@ -521,7 +520,6 @@ services:
     volumes:
       - tierplan-data:/data
       - ${SOCKET}:${SOCKET}
-      - /proc/1/net/route:/host/route:ro  # optional, see above
       - ${RELEASES_DIR}:/selfupdatetest:ro
     environment:
       - SELF_UPDATE_TEST_MARKER=${VALUE}
