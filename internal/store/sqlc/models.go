@@ -829,6 +829,57 @@ type RoleAssignment struct {
 	CreatedAt     int64
 }
 
+type RolloutComponent struct {
+	ID              string
+	RunID           string
+	Ordinal         int64
+	EnvID           string
+	EnvName         string
+	Kind            string
+	NodeID          string
+	NodeName        string
+	State           string
+	Reason          string
+	Note            string
+	Rollback        string
+	Attempt         int64
+	SentAt          int64
+	RollbackSentAt  int64
+	ServiceName     string
+	ServiceVersion  int64
+	ConnectedBefore int64
+	ServesTierplan  int64
+	FromVersion     string
+	FromImage       string
+	FromDigest      string
+	ToVersion       string
+	ToImage         string
+	ToDigest        string
+	Scanner         string
+	StartedAt       int64
+	EndedAt         int64
+}
+
+type RolloutRun struct {
+	ID           string
+	UpdateID     string
+	JobID        string
+	ActorID      string
+	ActorName    string
+	FromVersion  string
+	ToVersion    string
+	State        string
+	Open         int64
+	SupersededBy string
+	CreatedAt    int64
+	StartedAt    int64
+	HaltedAt     int64
+	UpdatedAt    int64
+	EndedAt      int64
+	EndedBy      string
+	DismissedAt  int64
+}
+
 type Session struct {
 	IDHash            []byte
 	UserID            string

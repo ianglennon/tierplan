@@ -264,6 +264,10 @@ func (f *exportFixture) seedExcluded(t *testing.T) {
 	// Nor does what the release check found: it is derived from the registry (Phase 50, D-31).
 	f.exec(t, `INSERT INTO release_check_state (id, last_check_at, offered_version) VALUES (1, 1, 'v9.9.9')`)
 	f.exec(t, `INSERT INTO release_versions (version, status) VALUES ('v9.9.9', 'verified')`)
+	// A rollout belongs to this install's own update (Phase 54, D-30).
+	f.exec(t, `INSERT INTO rollout_runs (id, update_id, from_version, to_version, state, open, created_at, updated_at)
+		VALUES ('rollout-1', 'update-1', 'v9.9.8', 'v9.9.9', 'halted', 1, 1, 1)`)
+	f.exec(t, `INSERT INTO rollout_components (id, run_id, ordinal, env_id, kind, state) VALUES ('part-1', 'rollout-1', 1, 'env-1', 'proxy', 'failed')`)
 	// The state of the last check of a git stack is derived: a restored instance checks again (Phase 9).
 	f.exec(t, `INSERT INTO stacks (id, env_id, name, target, source_kind, created_by, created_at)
 		VALUES ('stack-1', 'env-1', 'web', 'standalone', 'inline', 'u1', 1)`)
