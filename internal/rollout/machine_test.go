@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -259,4 +260,309 @@ func TestStepCommitsBeforeItActs(t *testing.T) {
 	if got := states(r.rows(t), "a", KindProxy); !slices.Equal(got, want) || !slices.Equal(at, want) {
 		t.Errorf("the rows were %v when the driver was asked and are %v after, want %v", at, got, want)
 	}
+}
+
+// failureCodes are the reasons of a failed row (54-04, "The contract").
+var failureCodes = []Reason{
+	ReasonNotStarted, ReasonNotConnected, ReasonWrongVersion, ReasonNotReady, ReasonNotFinished, ReasonNoStandby,
+	ReasonHolderUnsettled, ReasonScannerDiffers, ReasonImageUnavailable, ReasonWriteFailed, ReasonTimeout,
+}
+
+// two are two environments with a part of kind each, of two nodes; keepalived has one.
+func two(kind Kind) []Row {
+	of := func(id string) site {
+		s := site{id: id, name: id}
+		switch kind {
+		case KindProxy:
+			s.proxies = []string{"n1", "n2"}
+		case KindKeepalived:
+			s.vips = []string{"n1"}
+		case KindAgent:
+			s.agents = []string{"a1", "a2"}
+		}
+		return s
+	}
+	if kind == KindAgent {
+		// A third one, because two agent environments are under way at once.
+		return fleet(of("a"), of("b"), of("c"))
+	}
+	return fleet(of("a"), of("b"))
+}
+
+// opensOnly makes the driver of kind show nothing of any part but the one of env, where it shows what saw says.
+func opensOnly(d *fakeDriver, env string, saw func(p part) []observation) {
+	d.look = func(p part) ([]observation, error) {
+		if p.Key.EnvID == env {
+			return saw(p), nil
+		}
+		return nil, nil
+	}
+}
+
+// TestMachineFailureHalts: any failure halts (D-13, D-14, FLEET-03). The part fails as a whole, it is put back only once
+// the failure is written, nothing new is opened, and the run halts once nothing is under way.
+func TestMachineFailureHalts(t *testing.T) {
+	r := newMachineRig(t)
+	for _, kind := range []Kind{KindProxy, KindKeepalived, KindAgent} {
+		for _, code := range failureCodes {
+			name := string(kind) + " " + string(code)
+			t.Run(name, func(t *testing.T) {
+				r.restart()
+				d := r.drivers[kind]
+				*d = fakeDriver{}
+				r.plan(t, aRun(RunRunning), two(kind)...)
+				r.step(t)
+				failed := len(d.opened)
+				// The first row of a fails, the other one is still on its way; where b is under way too, it stays so.
+				opensOnly(d, "a", func(p part) []observation {
+					return []observation{{rowID: p.Rows[0].ID, state: StateFailed, reason: code}}
+				})
+				atPutBack := 0
+				d.putBack = func(p part, _ bool) (Rollback, error) {
+					atPutBack++
+					for _, row := range r.rows(t) {
+						if row.EnvID == "a" && (row.State != StateFailed || row.Reason != code || row.Note != NoteRollingBack ||
+							row.RollbackSentAt.IsZero()) {
+							t.Errorf("when the way back was asked the row was %+v", row)
+						}
+					}
+					return RolledBackDone, nil
+				}
+				r.step(t)
+				for _, row := range r.rows(t) {
+					if row.EnvID != "a" {
+						continue
+					}
+					if row.State != StateFailed || row.Reason != code || row.Rollback != RolledBackDone || row.Note != "" ||
+						!row.EndedAt.Equal(begin) {
+						t.Errorf("the row is %+v", row)
+					}
+				}
+				if kind == KindAgent {
+					// b was under way when a failed: it is followed to its end before the run halts.
+					if got := r.run(t).State; got != RunRunning {
+						t.Errorf("with a part under way the run is %s", got)
+					}
+					d.look = func(p part) ([]observation, error) { return all(p, StateDone, ""), nil }
+				}
+				r.step(t)
+				r.step(t)
+				if got := r.run(t); got.State != RunHalted || !got.HaltedAt.Equal(begin) {
+					t.Errorf("the run is %s, halted at %v", got.State, got.HaltedAt)
+				}
+				if len(d.opened) != failed || atPutBack != 1 {
+					t.Errorf("opened %d parts, then %d; put back %d times", failed, len(d.opened), atPutBack)
+				}
+				last := "b"
+				if kind == KindAgent {
+					last = "c"
+				}
+				for _, state := range states(r.rows(t), last, kind) {
+					if state != StateQueued {
+						t.Errorf("a row of %s is %s", last, state)
+					}
+				}
+				if got := r.actions(t); !slices.Equal(got, []string{AuditPartFailed}) {
+					t.Errorf("audited %v", got)
+				}
+			})
+
+			t.Run(name+" before the write", func(t *testing.T) {
+				r.restart()
+				d := r.drivers[kind]
+				*d = fakeDriver{before: func(p part) (readiness, error) {
+					if p.Key.EnvID == "a" {
+						return readiness{say: sayFail, reason: code}, nil
+					}
+					return readiness{say: sayGo, proxiesAnswer: true}, nil
+				}}
+				r.plan(t, aRun(RunRunning), two(kind)...)
+				r.step(t)
+				r.step(t)
+				for _, row := range r.rows(t) {
+					want, reason, back := StateQueued, Reason(""), Rollback("")
+					if row.EnvID == "a" {
+						want, reason, back = StateFailed, code, RolledBackUnchanged
+					}
+					if row.State != want || row.Reason != reason || row.Rollback != back {
+						t.Errorf("the row is %+v", row)
+					}
+				}
+				if got := r.run(t).State; got != RunHalted {
+					t.Errorf("the run is %s", got)
+				}
+				if len(d.opened) != 0 || len(d.backs) != 0 {
+					t.Errorf("opened %v and put back %v", d.opened, d.backs)
+				}
+			})
+		}
+	}
+
+	t.Run("a done row stays done", func(t *testing.T) {
+		r.restart()
+		d := r.drivers[KindProxy]
+		*d = fakeDriver{}
+		r.plan(t, aRun(RunRunning), two(KindProxy)...)
+		r.step(t)
+		opensOnly(d, "a", func(p part) []observation {
+			return []observation{
+				{rowID: p.Rows[0].ID, state: StateDone},
+				{rowID: p.Rows[1].ID, state: StateFailed, reason: ReasonNotReady},
+			}
+		})
+		r.step(t)
+		if got := states(r.rows(t), "a", KindProxy); !slices.Equal(got, []RowState{StateDone, StateFailed}) {
+			t.Errorf("the rows are %v", got)
+		}
+	})
+
+	for name, second := range map[string]RowState{"the other goes on": StateDone, "the other fails too": StateFailed} {
+		t.Run("two agent environments, "+name, func(t *testing.T) {
+			r.restart()
+			d := r.drivers[KindAgent]
+			*d = fakeDriver{}
+			r.plan(t, aRun(RunRunning), two(KindAgent)...)
+			r.step(t)
+			opensOnly(d, "a", func(p part) []observation { return all(p, StateFailed, ReasonNotConnected) })
+			r.step(t)
+			r.step(t)
+			if got := r.run(t).State; got != RunRunning {
+				t.Fatalf("with b under way the run is %s", got)
+			}
+			opensOnly(d, "b", func(p part) []observation {
+				if second == StateFailed {
+					return all(p, StateFailed, ReasonTimeout)
+				}
+				return all(p, StateDone, "")
+			})
+			r.step(t)
+			r.step(t)
+			if got := r.run(t).State; got != RunHalted {
+				t.Errorf("the run is %s", got)
+			}
+			if got := states(r.rows(t), "b", KindAgent); !slices.Equal(got, []RowState{second, second}) {
+				t.Errorf("b is %v", got)
+			}
+			if got := states(r.rows(t), "c", KindAgent); !slices.Equal(got, []RowState{StateQueued, StateQueued}) {
+				t.Errorf("c is %v", got)
+			}
+			want := 1
+			if second == StateFailed {
+				want = 2
+			}
+			if len(d.opened) != 2 || len(d.backs) != want || len(r.actions(t)) != want {
+				t.Errorf("opened %v, put back %v, audited %v", d.opened, d.backs, r.actions(t))
+			}
+		})
+	}
+
+	t.Run("one of two candidates fails before the write", func(t *testing.T) {
+		r.restart()
+		d := r.drivers[KindAgent]
+		*d = fakeDriver{before: func(p part) (readiness, error) {
+			if p.Key.EnvID == "b" {
+				return readiness{say: sayFail, reason: ReasonImageUnavailable}, nil
+			}
+			return readiness{say: sayGo}, nil
+		}}
+		r.plan(t, aRun(RunRunning), two(KindAgent)...)
+		r.step(t)
+		if len(d.opened) != 0 || !slices.Equal(states(r.rows(t), "a", KindAgent), []RowState{StateQueued, StateQueued}) {
+			t.Errorf("opened %v, a is %v", d.opened, states(r.rows(t), "a", KindAgent))
+		}
+		if got := r.run(t).State; got != RunHalted {
+			t.Errorf("the run is %s", got)
+		}
+	})
+}
+
+// TestMachineUnreachableIsNotAFailure: what cannot be reached or may not be written is left and said, and what something
+// else holds is waited for 10 minutes and then left as busy; none of it halts (D-10).
+func TestMachineUnreachableIsNotAFailure(t *testing.T) {
+	proxies := fleet(site{id: "a", name: "a", proxies: []string{"n1"}}, site{id: "b", name: "b", proxies: []string{"n1"}})
+	left := func(t *testing.T, r *machineRig, state RowState, reason Reason) {
+		t.Helper()
+		if got := r.row(t, "a-proxy-n1"); got.State != state || got.Reason != reason || got.Note != "" {
+			t.Errorf("a is %s (%q, note %q), want %s (%q)", got.State, got.Reason, got.Note, state, reason)
+		}
+		d := r.drivers[KindProxy]
+		d.look = func(p part) ([]observation, error) { return all(p, StateDone, ""), nil }
+		for range 3 {
+			r.step(t)
+		}
+		if got := r.run(t).State; got != RunDone || r.row(t, "b-proxy-n1").State != StateDone {
+			t.Errorf("the run is %s, b is %s", got, r.row(t, "b-proxy-n1").State)
+		}
+		if len(d.backs) != 0 || !slices.Equal(r.actions(t), []string{AuditCompleted}) {
+			t.Errorf("put back %v, audited %v", d.backs, r.actions(t))
+		}
+	}
+	answers := func(a readiness) func(part) (readiness, error) {
+		return func(p part) (readiness, error) {
+			if p.Key.EnvID == "a" {
+				return a, nil
+			}
+			return readiness{say: sayGo}, nil
+		}
+	}
+
+	for name, c := range map[string]struct {
+		answer readiness
+		state  RowState
+	}{
+		"unreachable":                       {readiness{say: saySkip, reason: ReasonUnreachable}, StateSkipped},
+		"privileged lost or read-only host": {readiness{say: sayManual, reason: ReasonNotAllowed}, StateManual},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newMachineRig(t)
+			r.plan(t, aRun(RunRunning), proxies...)
+			r.drivers[KindProxy].before = answers(c.answer)
+			r.step(t)
+			left(t, r, c.state, c.answer.reason)
+		})
+		t.Run(name+" once it was opened", func(t *testing.T) {
+			r := newMachineRig(t)
+			r.plan(t, aRun(RunRunning), proxies...)
+			d := r.drivers[KindProxy]
+			r.step(t)
+			d.look = func(p part) ([]observation, error) { return all(p, c.state, c.answer.reason), nil }
+			r.step(t)
+			left(t, r, c.state, c.answer.reason)
+		})
+	}
+
+	t.Run("locked or paused", func(t *testing.T) {
+		r := newMachineRig(t)
+		r.plan(t, aRun(RunRunning), proxies...)
+		d := r.drivers[KindProxy]
+		d.before = answers(readiness{say: sayWait, reason: ReasonBusy})
+		r.step(t)
+		r.clock.advance(BusyFor - time.Second)
+		r.step(t)
+		if got := r.row(t, "a-proxy-n1"); got.State != StateQueued || len(d.opened) != 0 {
+			t.Fatalf("just before the 10 minutes a is %s and opened %v", got.State, d.opened)
+		}
+		if !d.since[0].IsZero() || !d.since[1].Equal(begin) {
+			t.Errorf("the driver was told it waits since %v", d.since)
+		}
+		r.clock.advance(time.Second)
+		r.step(t)
+		left(t, r, StateSkipped, ReasonBusy)
+	})
+
+	t.Run("a wait that the driver ends itself", func(t *testing.T) {
+		r := newMachineRig(t)
+		r.plan(t, aRun(RunRunning), proxies...)
+		d := r.drivers[KindProxy]
+		d.before = answers(readiness{say: sayWait, note: NoteWaitingStandby})
+		r.step(t)
+		r.clock.advance(2 * BusyFor)
+		r.step(t)
+		if got := r.row(t, "a-proxy-n1"); got.State != StateQueued || got.Note != NoteWaitingStandby {
+			t.Errorf("a is %s with note %q", got.State, got.Note)
+		}
+		if got := r.row(t, "b-proxy-n1").State; got != StateQueued {
+			t.Errorf("b was opened beside a part that waits: %s", got)
+		}
+	})
 }

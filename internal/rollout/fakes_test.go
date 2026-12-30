@@ -4,17 +4,21 @@
 package rollout
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/storetest"
+	"github.com/ianglennon/tierplan/internal/vault"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -250,7 +254,12 @@ func newMachineRig(t *testing.T) *machineRig {
 		db: db, s: NewStore(db), clock: &handClock{now: begin},
 		drivers: map[Kind]*fakeDriver{KindProxy: {}, KindKeepalived: {}, KindAgent: {}},
 	}
-	r.options = Options{Store: r.s, Clock: r.clock, drivers: map[Kind]driver{}}
+	v, err := vault.New(bytes.Repeat([]byte{7}, 32), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	aud := audit.NewWriter(db, v, slog.New(slog.DiscardHandler), r.clock.Now)
+	r.options = Options{Store: r.s, Audit: aud, Clock: r.clock, drivers: map[Kind]driver{}}
 	for kind, d := range r.drivers {
 		r.options.drivers[kind] = d
 	}
@@ -323,4 +332,48 @@ func (r *machineRig) row(t *testing.T, id string) Row {
 	}
 	t.Fatalf("no row %s", id)
 	return Row{}
+}
+
+// entry is one row of the audit log.
+type entry struct {
+	actorType, actorID, actorName, action, targetType, targetID, envID, result, reason, details string
+}
+
+func (r *machineRig) entries(t *testing.T) []entry {
+	t.Helper()
+	rows, err := r.db.Read.Query(`SELECT actor_type, actor_id, actor_name, action, target_type, target_id,
+		COALESCE(env_id, ''), result, reason, details FROM audit_log ORDER BY seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []entry
+	for rows.Next() {
+		var e entry
+		if err := rows.Scan(&e.actorType, &e.actorID, &e.actorName, &e.action, &e.targetType, &e.targetID, &e.envID,
+			&e.result, &e.reason, &e.details); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// actions are the actions of the audit log in their order.
+func (r *machineRig) actions(t *testing.T) []string {
+	t.Helper()
+	var out []string
+	for _, e := range r.entries(t) {
+		out = append(out, e.action)
+	}
+	return out
+}
+
+// claimed says that the way back of the row is claimed.
+func (r *machineRig) claimed(t *testing.T, id string) bool {
+	t.Helper()
+	return !r.row(t, id).RollbackSentAt.IsZero()
 }

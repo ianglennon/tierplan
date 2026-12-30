@@ -5,10 +5,15 @@ package rollout
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 )
+
+// ErrRefused is what an answer of a port satisfies beside ErrNotSent when trying again cannot help: the host forbids the
+// update, or the image is not one that is sent.
+var ErrRefused = errors.New("rollout: refused")
 
 // part is an environment and a kind with its rows, in their order (D-49). The agent of each standalone host is a part of
 // its own.

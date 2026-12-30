@@ -14,6 +14,13 @@ import (
 // (FLEET-01, FLEET-03). It is a plain function of its arguments, so that it says the same after every restart, and it
 // writes and asks nothing.
 
+// BusyFor is how long, on the injected clock, a part that something else holds (a lock, a paused environment) is waited
+// for before it is skipped as busy. PutBackRetryFor is how long a way back that could not be sent is tried again.
+const (
+	BusyFor         = 10 * time.Minute
+	PutBackRetryFor = 5 * time.Minute
+)
+
 // agentEnvironmentsAtOnce is how many environments have their agents updated at once (D-12). Proxies and keepalived go one
 // environment at a time (D-11).
 const agentEnvironmentsAtOnce = 2

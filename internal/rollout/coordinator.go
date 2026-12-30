@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/ianglennon/tierplan/internal/audit"
 )
 
 // CoordinatorPoll is how long, on the injected clock, the loop waits before it looks again without being woken.
@@ -20,6 +22,8 @@ type Options struct {
 	Store *Store
 	// Ingress is what the proxies' driver asks. The drivers are made from the ports that are handed in here.
 	Ingress IngressPort
+	// Audit records what failed and what finished.
+	Audit *audit.Writer
 	// Clock dates the transitions; nil is the time as it is.
 	Clock  Clock
 	Limits Limits
