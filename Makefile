@@ -565,11 +565,28 @@ agent-image:
 # The two agent images the self-update tests move between (internal/agents), built from
 # this tree with a release version stamped in: an update from the first to the second.
 # One after the other, and after agent-image, because all of them use AGENT_CTX.
+#
+# After them the two broken ones of the rollback test (Phase 54, D-36), from
+# internal/agents/testdata/broken-agent: tierplan-agent:v0.2.2 ends at once, and
+# tierplan-agent:v0.2.3 (the real agent stamped v0.2.3, in v0.2.3-base) runs and can never
+# connect. They exist on this engine only; no target pushes them. They start FROM a local
+# image, so they are built with the default builder, which sees the engine's own images
+# (CI's docker-container builder does not).
 AGENT_TEST_RELEASES := v0.2.0 v0.2.1
+BROKEN_AGENT_DIR := internal/agents/testdata/broken-agent
+BROKEN_AGENT_CTX := .devdata/broken-agent
+BROKEN_AGENT_BUILD = docker buildx build --builder default --platform linux/$(AGENT_ARCH) -f $(BROKEN_AGENT_DIR)/Dockerfile --load
 agent-release-images: agent-image
 	@set -e; for v in $(AGENT_TEST_RELEASES); do \
 		$(MAKE) --no-print-directory agent-image AGENT_TAG=tierplan-agent:$$v AGENT_VERSION=$$v; \
 	done
+	@$(MAKE) --no-print-directory agent-image AGENT_TAG=tierplan-agent:v0.2.3-base AGENT_VERSION=v0.2.3
+	rm -rf $(BROKEN_AGENT_CTX)
+	mkdir -p $(BROKEN_AGENT_CTX)
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(AGENT_ARCH) go build -trimpath -buildvcs=false -ldflags "-s -w" \
+		-o $(BROKEN_AGENT_CTX)/mute $(BROKEN_AGENT_DIR)/mute.go
+	$(BROKEN_AGENT_BUILD) --target exits --build-arg BASE=tierplan-agent:v0.2.1 -t tierplan-agent:v0.2.2 $(BROKEN_AGENT_CTX)
+	$(BROKEN_AGENT_BUILD) --target mute --build-arg BASE=tierplan-agent:v0.2.3-base -t tierplan-agent:v0.2.3 $(BROKEN_AGENT_CTX)
 
 # Runs tierplan-agent:dev with the documented hardening flags: UID 1000, no
 # root capability left, no-new-privileges (also without the security option, as
