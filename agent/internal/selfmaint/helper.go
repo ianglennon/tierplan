@@ -280,6 +280,9 @@ func (r *recreator) buildCreate(ctx context.Context, cli *client.Client, old con
 	host, dropped := withoutRouteMount(old.HostConfig)
 	spec := createSpec{config: userConfig(old.ID, old.Config, imgCfg), host: host, droppedRouteMount: dropped}
 	spec.config.Image = newImageRef
+	if dropped {
+		spec.config.Volumes = withoutRouteTarget(spec.config.Volumes, old, host)
+	}
 
 	mode := ""
 	if old.HostConfig != nil {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -152,6 +153,60 @@ func TestRecreateDropsTheRouteFileMountAndNothingElse(t *testing.T) {
 			}
 			dropped := len(tc.binds)+len(tc.mounts) != len(tc.wantBinds)+len(tc.wantMounts)
 			checkRouteWarning(t, log.String(), dropped)
+		})
+	}
+}
+
+// Portainer's create form and Docker Compose up to 2.13 list the target of every mount in Config.Volumes. Left there
+// without its mount, the entry makes the engine put an empty volume at the target.
+func TestRecreateAsksForNoVolumeAtTheRouteMountsTarget(t *testing.T) {
+	const target = "/host/route"
+	for _, tc := range []struct {
+		name    string
+		binds   []string
+		mounts  []mount.Mount
+		noImage bool
+		want    []string
+	}{
+		{name: "as -v", binds: []string{sockBind, stateBind, "/proc/1/net/route:/host/route:ro"}, want: []string{sockPath}},
+		{
+			name:  "in the mounts form",
+			binds: []string{stateBind}, mounts: []mount.Mount{sockMount, bindMount("/proc/1/net/route", target)},
+			want: []string{sockPath},
+		},
+		{
+			// Without the old image every declared volume is carried over, the route mount's target excepted.
+			name: "the old image is gone", binds: []string{sockBind, stateBind, "/proc/1/net/route:/host//route/"}, noImage: true,
+			want: []string{stateDir, sockPath},
+		},
+		{
+			name:   "something else is mounted at the target",
+			binds:  []string{sockBind, stateBind, "/proc/1/net/route:/host/route"},
+			mounts: []mount.Mount{bindMount("/srv/routes", target)},
+			want:   []string{target, sockPath},
+		},
+		{name: "the directory", binds: []string{sockBind, stateBind, "/proc/1/net:/host/route"}, want: []string{target, sockPath}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, r, _ := recreateFixture(t, true, testsupport.Deadline)
+			old := f.containers[oldLong]
+			old.HostConfig.Binds, old.HostConfig.Mounts = slices.Clone(tc.binds), slices.Clone(tc.mounts)
+			old.Config.Volumes = map[string]struct{}{stateDir: {}, sockPath: {}, target: {}}
+			if tc.noImage {
+				delete(f.images, "sha256:old")
+			}
+			listed := maps.Clone(old.Config.Volumes)
+
+			if err := r.run(context.Background()); err != nil {
+				t.Fatalf("recreate failed: %v", err)
+			}
+			got := slices.Sorted(maps.Keys(f.creates[0].Req.Volumes))
+			if want := slices.Sorted(slices.Values(tc.want)); !slices.Equal(got, want) {
+				t.Errorf("volumes = %q, want %q", got, want)
+			}
+			if !maps.Equal(old.Config.Volumes, listed) {
+				t.Errorf("the old container's volumes were changed: %v", old.Config.Volumes)
+			}
 		})
 	}
 }

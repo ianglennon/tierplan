@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"strings"
 
@@ -47,6 +49,51 @@ func withoutRouteMount(hc *container.HostConfig) (*container.HostConfig, bool) {
 	out.Binds = slices.DeleteFunc(slices.Clone(hc.Binds), isBind)
 	out.Mounts = slices.DeleteFunc(slices.Clone(hc.Mounts), isMount)
 	return &out, true
+}
+
+// withoutRouteTarget is volumes, the ones the new agent asks for, without the folders that only the dropped mount
+// filled. Some tools list every mount's target in Config.Volumes (Portainer's form, Docker Compose up to 2.13), where
+// it does nothing beside the mount and without it makes the engine put an empty volume. old is the old container and
+// host what withoutRouteMount left of its HostConfig. volumes itself is not changed: it can be the old container's.
+func withoutRouteTarget(volumes map[string]struct{}, old container.InspectResponse, host *container.HostConfig) map[string]struct{} {
+	kept := map[string]bool{}
+	for _, bind := range host.Binds {
+		if _, rest, ok := strings.Cut(bind, ":"); ok {
+			target, _, _ := strings.Cut(rest, ":")
+			kept[path.Clean(target)] = true
+		}
+	}
+	for _, m := range host.Mounts {
+		kept[path.Clean(m.Target)] = true
+	}
+	for target := range host.Tmpfs {
+		kept[path.Clean(target)] = true
+	}
+	gone := map[string]bool{}
+	for _, m := range old.Mounts {
+		if m.Type == mount.TypeBind && m.Source == routeMountSource {
+			gone[path.Clean(m.Destination)] = true
+		} else {
+			kept[path.Clean(m.Destination)] = true
+		}
+	}
+	for _, bind := range old.HostConfig.Binds {
+		if source, rest, ok := strings.Cut(bind, ":"); ok && source == routeMountSource {
+			target, _, _ := strings.Cut(rest, ":")
+			gone[path.Clean(target)] = true
+		}
+	}
+	for _, m := range old.HostConfig.Mounts {
+		if m.Type == mount.TypeBind && m.Source == routeMountSource {
+			gone[path.Clean(m.Target)] = true
+		}
+	}
+	out := maps.Clone(volumes)
+	maps.DeleteFunc(out, func(dir string, _ struct{}) bool { return gone[path.Clean(dir)] && !kept[path.Clean(dir)] })
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // dropServiceRouteMount takes the bind of routeMountSource out of a service spec's
