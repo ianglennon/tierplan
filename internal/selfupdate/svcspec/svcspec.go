@@ -25,9 +25,9 @@ import (
 
 // Forward is spec changed for the switch to image: the image and three update settings. Stop-first, so that the old
 // server has gone before the new one opens the database, one task at a time, and pause, so that swarm does not roll back
-// on its own over a database that has been migrated (D-03, D-09). The mount of the host's route file is taken out, since
-// newer kernels refuse it (package routemount). Zero, Back and SettingsBack work on the spec made here, so the way back
-// does not put the mount back: the old version runs without it.
+// on its own over a database that has been migrated (D-03, D-09). The mount of the host's route file is taken out,
+// since newer kernels refuse it (package routemount). Zero, Back and SettingsBack work on the spec made here, so the
+// way back does not put the mount back: the old version runs without it.
 func Forward(spec json.RawMessage, image string) (json.RawMessage, error) {
 	s, err := open(spec)
 	if err != nil {

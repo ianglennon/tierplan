@@ -46,10 +46,10 @@ type prepared struct {
 }
 
 // replace swaps the server's container for one of the new image and waits for the new server, from the step the update
-// stands at. Each step looks at the engine first, so that one that was made is not made again, is written down before it
-// is made, and each change goes through change (D-74). The new container is the old one with another image and without
-// the host's route file mount (package routemount), or it is not started. The old one keeps it. What fails once the old
-// server's restart policy is taken leads back (rollback.go).
+// stands at. Each step looks at the engine first, so that one that was made is not made again, is written down before
+// it is made, and each change goes through change (D-74). The new container is the old one with another image and
+// without the host's route file mount (package routemount), or it is not started. The old one keeps it. What fails once
+// the old server's restart policy is taken leads back (rollback.go).
 func (r *run) replace(ctx context.Context, at standing) error {
 	if r.standsAt() == "" {
 		if err := r.step(ctx, selfupdatewire.StepClaim); err != nil {
