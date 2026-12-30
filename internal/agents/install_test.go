@@ -85,6 +85,35 @@ func TestInstallCommandMatchesTheGoldenFiles(t *testing.T) {
 	checkGolden(t, "swarm-rotate-command.golden", mustBuild(t, p).SwarmRotateCommand)
 }
 
+// A swarm agent service installed from now on rolls back by itself after a failed
+// update (D-24): swarm's default pauses it. No monitor period is set, because an
+// agent's task only counts as started once it is healthy. A standalone agent is no
+// service, so its two texts carry neither form.
+func TestInstallSetsRollbackOnFailure(t *testing.T) {
+	in := mustBuild(t, goldenParams())
+
+	if n := strings.Count(in.SwarmCommand, "--update-failure-action"); n != 1 {
+		t.Errorf("the swarm command sets the failure action %d times, want once:\n%s", n, in.SwarmCommand)
+	}
+	if want := " --update-parallelism 1 --update-delay 10s --update-failure-action rollback "; !strings.Contains(in.SwarmCommand, want) {
+		t.Errorf("the swarm command lacks %q:\n%s", want, in.SwarmCommand)
+	}
+	want := "      update_config:\n        parallelism: 1\n        delay: 10s\n        failure_action: rollback\n      labels:\n"
+	if !strings.Contains(in.SwarmStackFile, want) {
+		t.Errorf("the stack file lacks %q:\n%s", want, in.SwarmStackFile)
+	}
+	for name, text := range map[string]string{"swarm command": in.SwarmCommand, "stack file": in.SwarmStackFile} {
+		if strings.Contains(text, "update-monitor") || strings.Contains(text, "monitor:") {
+			t.Errorf("the %s sets a monitor period", name)
+		}
+	}
+	for name, text := range map[string]string{"standalone command": in.StandaloneCommand, "compose file": in.StandaloneComposeFile} {
+		if strings.Contains(text, "update-failure-action") || strings.Contains(text, "failure_action") {
+			t.Errorf("the %s sets a failure action:\n%s", name, text)
+		}
+	}
+}
+
 func TestInstallCommandCarriesTheNamesTheAgentIdentifiesItselfBy(t *testing.T) {
 	in := mustBuild(t, goldenParams())
 	if in.JoinToken != goldenToken || in.AgentURL != goldenEndpoint || in.Pin != goldenPin || in.Generation != 1 {
