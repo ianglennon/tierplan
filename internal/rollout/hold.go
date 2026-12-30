@@ -5,7 +5,6 @@ package rollout
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"log/slog"
 
@@ -31,6 +30,12 @@ type Verdict struct {
 	attempt              int64
 }
 
+// HeldFor reports whether the part is held, once the caller knows whether the live image is the server's own. A held part
+// keeps its live image and template; what is missing is made at the server's version, except while it is GoingBack.
+func (v Verdict) HeldFor(liveIsCurrent bool) bool {
+	return v.Held && (!v.UntilCurrent || !liveIsCurrent)
+}
+
 // Holds is the gate. It answers every question from the database (D-06), so a restart changes no answer.
 type Holds struct {
 	db      *store.Store
@@ -40,9 +45,15 @@ type Holds struct {
 	clock   Clock
 }
 
-// NewHolds returns the gate over db for the server that runs version.
+// NewHolds returns the gate over db for the server that runs version, with its v as the rows hold it.
 func NewHolds(db *store.Store, version string, log *slog.Logger) *Holds {
 	return &Holds{db: db, store: NewStore(db), version: version, log: log, clock: wallClock{}}
+}
+
+// WithClock sets the clock that dates a claim, and returns the gate.
+func (h *Holds) WithClock(c Clock) *Holds {
+	h.clock = c
+	return h
 }
 
 // Held says whether the part of kind in the environment may have its image changed. nodeID only matters for the agents of
@@ -62,7 +73,7 @@ func (h *Holds) Held(ctx context.Context, envID string, kind Kind, nodeID string
 	if !found {
 		return Verdict{}, nil
 	}
-	v := decide(run, rows)
+	v := decide(run, rows, h.version)
 	v.runID, v.envID, v.kind, v.nodeID = run.ID, envID, kind, nodeID
 	return v, nil
 }
@@ -74,44 +85,106 @@ func (h *Holds) read(ctx context.Context, envID string, kind Kind, nodeID string
 		return Run{}, nil, false, fmt.Errorf("rollout: begin a read: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }() // nothing was written
-	run, found, err := oneRun(h.db.RQ.WithTx(tx).RolloutLatest(ctx))
+	run, found, err := h.store.Latest(ctx, tx)
 	if err != nil || !found {
 		return Run{}, nil, false, err
 	}
-	rows, err := h.db.RQ.WithTx(tx).RolloutPartComponents(ctx, sqlc.RolloutPartComponentsParams{
-		RunID: run.ID, EnvID: envID, Kind: string(kind), NodeID: nodeID,
-	})
+	rows, err := h.store.partRows(ctx, tx, run.ID, envID, kind, nodeID)
 	if err != nil {
-		return Run{}, nil, false, fmt.Errorf("rollout: read the rows of a part: %w", err)
+		return Run{}, nil, false, err
 	}
-	return run, toRows(rows), true, nil
+	return run, rows, true, nil
 }
 
-// decide is the gate's rule, a plain function of the run and the rows of the part.
-func decide(run Run, rows []Row) Verdict {
-	switch {
-	case run.State == RunDone:
-		return Verdict{}
-	case run.State == RunRunning && len(rows) > 0 && rows[0].State == StateUpdating:
-		return Verdict{Once: true, attempt: rows[0].Attempt}
+// partState is what the rows of one part say together.
+type partState struct {
+	goingBack    bool // a failed row's way back is claimed and has no answer
+	failed       bool
+	afterFailure bool // a row was skipped after a failure
+	underWay     bool // a row is updating or verifying
+	queued       bool
+	done         bool
+	// attempt is the attempt under way, and claimed says that its one write was claimed.
+	attempt int64
+	claimed bool
+}
+
+func stateOf(rows []Row) partState {
+	var p partState
+	for _, r := range rows {
+		switch r.State {
+		case StateFailed:
+			p.failed = true
+			p.goingBack = p.goingBack || (!r.RollbackSentAt.IsZero() && r.Rollback == "")
+		case StateSkipped:
+			p.afterFailure = p.afterFailure || r.Reason == ReasonAfterFailure
+		case StateUpdating, StateVerifying:
+			p.underWay = true
+			p.attempt = max(p.attempt, r.Attempt)
+		case StateQueued:
+			p.queued = true
+		case StateDone:
+			p.done = true
+		}
 	}
-	return Verdict{Held: true}
+	// A row of the attempt under way that is done already holds its claim too; one of an earlier attempt does not count.
+	for _, r := range rows {
+		p.claimed = p.claimed || (p.underWay && r.Attempt == p.attempt && !r.SentAt.IsZero())
+	}
+	return p
+}
+
+// decide is the gate's rule, a plain function of the latest run that did not fail at the server stage, the rows of the
+// part in it and the version that runs.
+func decide(run Run, rows []Row, running string) Verdict {
+	held := Verdict{Held: true}
+	p := stateOf(rows)
+	switch run.State {
+	case RunEnded, RunSuperseded:
+		// An admin who ends a rollout releases everything, parts skipped after a failure too (D-50).
+		return Verdict{}
+	case RunDone:
+		// What was skipped after a failure stays held until a person updates it or the server moves on (D-16, D-17).
+		if p.afterFailure && running == run.ToVersion {
+			return Verdict{Held: true, UntilCurrent: true}
+		}
+		return Verdict{}
+	case RunServer, RunRunning, RunHalted:
+	default:
+		return held // a state of a newer version: what cannot be read is held (D-44)
+	}
+
+	switch {
+	case p.goingBack:
+		return Verdict{Held: true, GoingBack: true}
+	case running != run.ToVersion, run.State == RunServer, p.failed, p.afterFailure:
+		return held
+	case p.underWay:
+		// Also in a halted run: what is in flight is followed (D-13).
+		v := Verdict{Once: true, attempt: p.attempt}
+		if p.claimed {
+			v.Held, v.UntilCurrent = true, true
+		}
+		return v
+	case p.queued:
+		return held
+	case p.done:
+		return Verdict{}
+	}
+	return held // no rows, or all of them skipped or manual
 }
 
 // Claim takes the one write of the attempt a verdict with Once was given for, and records the swarm's version index the
-// write is made at, 0 where there is none. It reports false when the write was taken before, when the part has moved on or
-// when the verdict is not one to claim: then the image is not written.
+// write is made at, 0 where there is none or where the row has it already. It reports false when the write was taken
+// before, when the part has moved on or when the verdict is not one to claim: then the image is not written. The caller
+// claims only when the image it writes is another than the live one.
 func (h *Holds) Claim(ctx context.Context, v Verdict, serviceVersion uint64) (bool, error) {
 	if !v.Once {
 		return false, nil
 	}
-	var n int64
-	err := h.store.InTx(ctx, func(tx *sql.Tx) (err error) {
-		n, err = h.db.Q.WithTx(tx).ClaimRolloutWrite(ctx, sqlc.ClaimRolloutWriteParams{
-			SentAt: nanos(h.clock.Now()), ServiceVersion: int64(serviceVersion), //nolint:gosec // G115: swarm's version index
-			RunID: v.runID, EnvID: v.envID, Kind: string(v.kind), NodeID: v.nodeID, Attempt: v.attempt,
-		})
-		return err
+	n, err := h.db.Q.ClaimRolloutWrite(ctx, sqlc.ClaimRolloutWriteParams{
+		SentAt: nanos(h.clock.Now()), ServiceVersion: int64(serviceVersion), //nolint:gosec // G115: swarm's version index
+		RunID: v.runID, EnvID: v.envID, Kind: string(v.kind), NodeID: v.nodeID, Attempt: v.attempt,
 	})
 	if err != nil {
 		return false, fmt.Errorf("rollout: claim the write: %w", err)
@@ -129,6 +202,3 @@ func (h *Holds) Release(ctx context.Context, v Verdict) error {
 	}
 	return nil
 }
-
-// HeldFor is not written yet.
-func (v Verdict) HeldFor(bool) bool { return v.Held }

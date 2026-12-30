@@ -537,6 +537,12 @@ func must(t *testing.T, s *rollout.Store, want bool, what string, f func(*sql.Tx
 	}
 }
 
+// fixed is a clock that stands still.
+type fixed time.Time
+
+func (f fixed) Now() time.Time                     { return time.Time(f) }
+func (fixed) After(time.Duration) <-chan time.Time { return nil }
+
 // TestClaimOnce: one write per attempt, held by the database (D-29).
 func TestClaimOnce(t *testing.T) {
 	ctx := context.Background()
@@ -545,6 +551,7 @@ func TestClaimOnce(t *testing.T) {
 	a.ID, b.ID, b.NodeID = "a", "b", "node2"
 	a.ServiceVersion, b.ServiceVersion = 5, 5
 	insert(t, r.s, newRun("run1", rollout.RunRunning), a, b)
+	r.h.WithClock(fixed(t0.Add(time.Minute)))
 	v := held(t, r.h, "env1", rollout.KindProxy, "")
 	claim := func(v rollout.Verdict, index uint64) func() (bool, error) {
 		return func() (bool, error) { return r.h.Claim(ctx, v, index) }
@@ -553,7 +560,7 @@ func TestClaimOnce(t *testing.T) {
 		t.Fatalf("%d claims given, want 1", n)
 	}
 	for _, row := range rowsOf(t, r.s, "run1") {
-		if row.SentAt.IsZero() || row.ServiceVersion != 5 {
+		if !row.SentAt.Equal(t0.Add(time.Minute)) || row.ServiceVersion != 5 {
 			t.Errorf("row %s: sent %v, version index %d; want a claim and the recorded index 5", row.ID, row.SentAt, row.ServiceVersion)
 		}
 	}

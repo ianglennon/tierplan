@@ -74,6 +74,13 @@ type RowMove struct {
 	At       time.Time
 }
 
+// PartKey names one part of a run. NodeID is only for the agent of a standalone host, and empty else.
+type PartKey struct {
+	RunID, EnvID string
+	Kind         Kind
+	NodeID       string
+}
+
 // Store reads and writes the two tables of a rollout. A transition is a conditional write in the transaction of its
 // caller, and says whether it changed anything. A read takes the caller's transaction, or none.
 type Store struct{ db *store.Store }
@@ -139,14 +146,10 @@ func (s *Store) InsertRow(ctx context.Context, tx *sql.Tx, r Row) error {
 
 // MoveRun moves a run from a state, and reports false when it is not in that state any more.
 func (s *Store) MoveRun(ctx context.Context, tx *sql.Tx, id string, from RunState, m RunMove) (bool, error) {
-	n, err := s.queries(tx).MoveRolloutRun(ctx, sqlc.MoveRolloutRunParams{
+	return changed("move the run")(s.queries(tx).MoveRolloutRun(ctx, sqlc.MoveRolloutRunParams{
 		State: string(m.To), Open: flag(m.To.Open()), At: nanos(m.At), EndedBy: m.EndedBy,
 		SupersededBy: m.SupersededBy, ID: id, FromState: string(from),
-	})
-	if err != nil {
-		return false, fmt.Errorf("rollout: move the run: %w", err)
-	}
-	return n > 0, nil
+	}))
 }
 
 // MoveRow moves a row from a state, and reports false when it is not in that state any more. It writes no claim.
@@ -158,20 +161,85 @@ func (s *Store) MoveRow(ctx context.Context, tx *sql.Tx, id string, from RowStat
 	case StateDone, StateFailed, StateSkipped, StateManual:
 		ended = nanos(m.At)
 	}
-	n, err := s.queries(tx).MoveRolloutComponent(ctx, sqlc.MoveRolloutComponentParams{
+	return changed("move a row")(s.queries(tx).MoveRolloutComponent(ctx, sqlc.MoveRolloutComponentParams{
 		State: string(m.To), Reason: string(m.Reason), Note: string(m.Note), Rollback: string(m.Rollback),
 		StartedAt: started, EndedAt: ended, ID: id, FromState: string(from),
-	})
-	if err != nil {
-		return false, fmt.Errorf("rollout: move a row: %w", err)
-	}
-	return n > 0, nil
+	}))
+}
+
+// DismissRun records that a finished or ended run was dismissed, and reports false when it is neither or was already.
+func (s *Store) DismissRun(ctx context.Context, tx *sql.Tx, id string, when time.Time) (bool, error) {
+	return changed("dismiss the run")(s.queries(tx).DismissRolloutRun(ctx, sqlc.DismissRolloutRunParams{
+		DismissedAt: nanos(when), ID: id,
+	}))
+}
+
+// RecordRow writes what is known of the host of the row r.ID: its names, what it had, what it gets and what reported.
+// The state, the claims and, once the write is claimed, the version index are left as they are.
+func (s *Store) RecordRow(ctx context.Context, tx *sql.Tx, r Row) (bool, error) {
+	return changed("record a row")(s.queries(tx).RecordRolloutComponent(ctx, sqlc.RecordRolloutComponentParams{
+		ID: r.ID, NodeName: r.NodeName, ServiceName: r.ServiceName,
+		ServiceVersion:  int64(r.ServiceVersion), //nolint:gosec // G115: swarm's version index
+		ConnectedBefore: flag(r.ConnectedBefore), ServesTierplan: flag(r.ServesTierPlan),
+		FromVersion: r.FromVersion, FromImage: r.FromImage, FromDigest: r.FromDigest,
+		ToVersion: r.ToVersion, ToImage: r.ToImage, ToDigest: r.ToDigest, Scanner: r.Scanner,
+	}))
+}
+
+// RequeuePart queues the failed rows of a part for a new attempt, without claim, reason, way back and end.
+func (s *Store) RequeuePart(ctx context.Context, tx *sql.Tx, k PartKey) (bool, error) {
+	return changed("try a part again")(s.queries(tx).RequeueRolloutPart(ctx, sqlc.RequeueRolloutPartParams{
+		RunID: k.RunID, EnvID: k.EnvID, Kind: string(k.Kind), NodeID: k.NodeID,
+	}))
+}
+
+// ClaimPutBack takes the one way back of a part's failure, and reports false when it was taken or answered before, when
+// no row of the part has failed or when the run does not let a way back be made. It runs in a transaction of its own,
+// after the one that records the failure (D-29).
+func (s *Store) ClaimPutBack(ctx context.Context, tx *sql.Tx, k PartKey, when time.Time) (bool, error) {
+	return changed("claim the way back")(s.queries(tx).ClaimRolloutPutBack(ctx, sqlc.ClaimRolloutPutBackParams{
+		RollbackSentAt: nanos(when), RunID: k.RunID, EnvID: k.EnvID, Kind: string(k.Kind), NodeID: k.NodeID,
+	}))
+}
+
+// ReleasePutBack gives the claim of a way back back. The caller does so only when nothing was sent (ErrNotSent).
+func (s *Store) ReleasePutBack(ctx context.Context, tx *sql.Tx, k PartKey) (bool, error) {
+	return changed("give the way back's claim back")(s.queries(tx).ReleaseRolloutPutBack(ctx, sqlc.ReleaseRolloutPutBackParams{
+		RunID: k.RunID, EnvID: k.EnvID, Kind: string(k.Kind), NodeID: k.NodeID,
+	}))
+}
+
+// AnswerPutBack records what came of the way back of a part's failed rows. The first answer stands.
+func (s *Store) AnswerPutBack(ctx context.Context, tx *sql.Tx, k PartKey, answer Rollback) (bool, error) {
+	return changed("record the way back")(s.queries(tx).AnswerRolloutPutBack(ctx, sqlc.AnswerRolloutPutBackParams{
+		Rollback: string(answer), RunID: k.RunID, EnvID: k.EnvID, Kind: string(k.Kind), NodeID: k.NodeID,
+	}))
 }
 
 // Latest is the run the gate answers by: the latest one that did not fail at the server stage (D-48). It reports false
 // when there is none.
 func (s *Store) Latest(ctx context.Context, tx *sql.Tx) (Run, bool, error) {
 	return oneRun(s.queries(tx).RolloutLatest(ctx))
+}
+
+// Newest is the run a page shows: the open one, else the newest of any state.
+func (s *Store) Newest(ctx context.Context, tx *sql.Tx) (Run, bool, error) {
+	return oneRun(s.queries(tx).RolloutNewest(ctx))
+}
+
+// OpenRun is the rollout that is going on.
+func (s *Store) OpenRun(ctx context.Context, tx *sql.Tx) (Run, bool, error) {
+	return oneRun(s.queries(tx).RolloutOpen(ctx))
+}
+
+// RunByID is the run with this ID.
+func (s *Store) RunByID(ctx context.Context, tx *sql.Tx, id string) (Run, bool, error) {
+	return oneRun(s.queries(tx).RolloutRun(ctx, id))
+}
+
+// RunByUpdate is the run of the server's update with this ID.
+func (s *Store) RunByUpdate(ctx context.Context, tx *sql.Tx, updateID string) (Run, bool, error) {
+	return oneRun(s.queries(tx).RolloutByUpdate(ctx, updateID))
 }
 
 // Rows are the rows of a run in their order.
@@ -227,6 +295,16 @@ func toRows(rows []sqlc.RolloutComponent) []Row {
 	return out
 }
 
+// changed turns what a conditional write answers into whether it changed anything.
+func changed(what string) func(int64, error) (bool, error) {
+	return func(n int64, err error) (bool, error) {
+		if err != nil {
+			return false, fmt.Errorf("rollout: %s: %w", what, err)
+		}
+		return n > 0, nil
+	}
+}
+
 // nanos is a time as the tables hold it, 0 for never.
 func nanos(t time.Time) int64 {
 	if t.IsZero() {
@@ -248,51 +326,4 @@ func flag(b bool) int64 {
 		return 1
 	}
 	return 0
-}
-
-// PartKey names one part of a run. NodeID is only for the agent of a standalone host, and empty else.
-type PartKey struct {
-	RunID, EnvID string
-	Kind         Kind
-	NodeID       string
-}
-
-// DismissRun is not written yet.
-func (s *Store) DismissRun(context.Context, *sql.Tx, string, time.Time) (bool, error) {
-	return false, nil
-}
-
-// RecordRow is not written yet.
-func (s *Store) RecordRow(context.Context, *sql.Tx, Row) (bool, error) { return false, nil }
-
-// RequeuePart is not written yet.
-func (s *Store) RequeuePart(context.Context, *sql.Tx, PartKey) (bool, error) { return false, nil }
-
-// ClaimPutBack is not written yet.
-func (s *Store) ClaimPutBack(context.Context, *sql.Tx, PartKey, time.Time) (bool, error) {
-	return false, nil
-}
-
-// ReleasePutBack is not written yet.
-func (s *Store) ReleasePutBack(context.Context, *sql.Tx, PartKey) (bool, error) { return false, nil }
-
-// AnswerPutBack is not written yet.
-func (s *Store) AnswerPutBack(context.Context, *sql.Tx, PartKey, Rollback) (bool, error) {
-	return false, nil
-}
-
-// Newest is not written yet.
-func (s *Store) Newest(context.Context, *sql.Tx) (Run, bool, error) { return Run{}, false, nil }
-
-// OpenRun is not written yet.
-func (s *Store) OpenRun(context.Context, *sql.Tx) (Run, bool, error) { return Run{}, false, nil }
-
-// RunByID is not written yet.
-func (s *Store) RunByID(context.Context, *sql.Tx, string) (Run, bool, error) {
-	return Run{}, false, nil
-}
-
-// RunByUpdate is not written yet.
-func (s *Store) RunByUpdate(context.Context, *sql.Tx, string) (Run, bool, error) {
-	return Run{}, false, nil
 }
