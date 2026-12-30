@@ -10,7 +10,11 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"time"
 )
+
+// CoordinatorPoll is how long, on the injected clock, the loop waits before it looks again without being woken.
+const CoordinatorPoll = 5 * time.Second
 
 // Options are what a coordinator is made of.
 type Options struct {
@@ -41,14 +45,49 @@ func NewCoordinator(o Options) *Coordinator {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
-	return &Coordinator{store: o.Store, ingress: o.Ingress, clock: o.Clock, log: o.Log}
+	return &Coordinator{store: o.Store, ingress: o.Ingress, clock: o.Clock, log: o.Log, wake: make(chan struct{}, 1)}
 }
 
-// Wake asks Run for a pass soon.
-func (c *Coordinator) Wake() {}
+// Wake asks Run for a pass soon. It never blocks, and a wake that is already waiting absorbs another.
+func (c *Coordinator) Wake() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
 
-// Run takes passes until ctx ends.
-func (c *Coordinator) Run(ctx context.Context) { <-ctx.Done() }
+// Run takes a pass now, then one every CoordinatorPoll of the clock and one for a Wake, until ctx ends. Each cycle arms
+// one timer; a wake takes its pass on the timer already armed. A pass that fails changes nothing that the next one does
+// not look at again, so it is logged, once for as long as the error stays the same, and the loop goes on.
+func (c *Coordinator) Run(ctx context.Context) {
+	said := ""
+	pass := func() {
+		err := c.Step(ctx)
+		switch {
+		case ctx.Err() != nil: // a pass cut short by the end says nothing
+		case err == nil:
+			said = ""
+		case err.Error() != said:
+			said = err.Error()
+			c.log.Warn("the rollout could not go on and is looked at again", "error", err)
+		}
+	}
+	for ctx.Err() == nil {
+		pass()
+		timer := c.clock.After(CoordinatorPoll)
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer:
+				break wait
+			case <-c.wake:
+				pass()
+			}
+		}
+	}
+}
 
 // errMoved ends a transaction of which a row or the run was no longer as it was read. Nothing of it is written, and the
 // next pass looks again.
