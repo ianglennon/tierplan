@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/distribution/reference"
+
 	"github.com/ianglennon/tierplan/proto/scanwire"
 )
 
@@ -355,7 +357,20 @@ func ManualUpdateCommand(envType, image string, p InstallParams) string {
 // an agent service that no connected manager can write, or a proxy or keepalived whose way back did not finish. image and
 // service are what the rollout recorded before the change, and nothing else goes in. A reference that does not parse, a
 // name Docker would not have given a service and an empty one answer "".
-func PreviousImageCommand(image, service string) string { return "" }
+func PreviousImageCommand(image, service string) string {
+	// The ID of a local image parses as a repository called sha256, and nothing could pull it.
+	if _, err := reference.ParseNormalizedNamed(image); err != nil || strings.HasPrefix(image, "sha256:") {
+		return ""
+	}
+	if !safeValue(image) || strings.ContainsAny(image, "'\"$`\\ ") || !swarmServiceName.MatchString(service) {
+		return ""
+	}
+	return "docker service update --image " + sq(image) + " " + sq(service)
+}
+
+// swarmServiceName is what Docker allows in the name of a service. It holds nothing a shell reads, and does not start
+// like a flag.
+var swarmServiceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
 // standaloneRecreate pulls image, removes the standalone agent's container and runs it again
 // with the install's flags and more, which starts with a space when it is not empty. Without
