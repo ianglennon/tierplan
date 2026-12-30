@@ -4,7 +4,11 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ianglennon/tierplan/agent/internal/privdrop"
@@ -94,4 +98,126 @@ func TestHealthcheckReadsTheProofOnlyAfterTheDrop(t *testing.T) {
 	if code := run(d); code != 0 {
 		t.Fatalf("exit %d, want 0; stderr: %s", code, h.stderr.String())
 	}
+}
+
+// TestHealthcheckEdges holds that a missing, foreign or broken proof is never taken
+// for a healthy agent: exit 1 with the one line, and no panic.
+func TestHealthcheckEdges(t *testing.T) {
+	write := func(content string) func(*testing.T, string) {
+		return func(t *testing.T, path string) {
+			t.Helper()
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	long := "v1.5.0-" + strings.Repeat("x", 300)
+	for name, tc := range map[string]struct {
+		// version is what the binary reports, v1.5.0 when unset (unless noVersion).
+		version   string
+		noVersion bool
+		place     func(t *testing.T, path string)
+	}{
+		"no file":                       {place: func(*testing.T, string) {}},
+		"an empty file":                 {place: write("")},
+		"only a newline":                {place: write("\n")},
+		"an empty file and no version":  {noVersion: true, place: write("")},
+		"a file longer than 256 bytes":  {version: long, place: write(long + "\n")},
+		"the version and more after it": {place: write("v1.5.0\nv1.5.0\n")},
+		"the start of the version":      {place: write("v1.5")},
+		"a directory in its place": {place: func(t *testing.T, path string) {
+			t.Helper()
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		// A link to itself cannot be opened by anybody, root included.
+		"a file that cannot be opened": {place: func(t *testing.T, path string) {
+			t.Helper()
+			if err := os.Symlink(path, path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"a file without read permission": {place: func(t *testing.T, path string) {
+			t.Helper()
+			if os.Geteuid() == 0 {
+				t.Skip("root reads a file of mode 0000")
+			}
+			write("v1.5.0\n")(t, path)
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := tc.version
+			if v == "" && !tc.noVersion {
+				v = "v1.5.0"
+			}
+			setVersion(t, v)
+			dir := t.TempDir()
+			tc.place(t, filepath.Join(dir, state.ConnectedVersionFile))
+			code, h := healthcheck(dir)
+			if code != 1 || h.stderr.String() != unprovenLine || h.stdout.Len() != 0 {
+				t.Errorf("exit %d, stderr %q, stdout %q; want 1 and the one line", code, h.stderr.String(), h.stdout.String())
+			}
+		})
+	}
+
+	t.Run("no state directory", func(t *testing.T) {
+		setVersion(t, "v1.5.0")
+		if code, h := healthcheck(filepath.Join(t.TempDir(), "not-there")); code != 1 || h.stderr.String() != unprovenLine {
+			t.Errorf("exit %d, stderr %q; want 1 and the one line", code, h.stderr.String())
+		}
+	})
+
+	t.Run("the privileges cannot be dropped", func(t *testing.T) {
+		setVersion(t, "v1.5.0")
+		dir := t.TempDir()
+		prove(t, dir, "v1.5.0")
+		h := &harness{dropErr: errors.New("set gid 1000: operation not permitted")}
+		d := h.deps(map[string]string{"TIERPLAN_AGENT_STATE_DIR": dir}, nil)
+		d.args = []string{"healthcheck"}
+		if code := run(d); code != 1 {
+			t.Errorf("exit %d, want 1", code)
+		}
+		if want := "tierplan-agent: the health check could not drop its privileges\n"; h.stderr.String() != want {
+			t.Errorf("stderr %q, want %q", h.stderr.String(), want)
+		}
+	})
+
+	// A start would refuse this configuration. The check does not read it.
+	t.Run("a bad or missing join token does not matter", func(t *testing.T) {
+		setVersion(t, "v1.5.0")
+		for name, env := range map[string]map[string]string{
+			"no address and no token": {},
+			"a configuration no start would take": { //nolint:gosec // a test fixture, not a credential
+				"TIERPLAN_AGENT_URL":             "ws://tierplan.example/agent/connect",
+				"TIERPLAN_AGENT_JOIN_TOKEN":      secret,
+				"TIERPLAN_AGENT_JOIN_TOKEN_FILE": "/run/secrets/not-there",
+				"TIERPLAN_AGENT_DOCKER_GID":      "not a number",
+				"TIERPLAN_AGENT_READ_ONLY":       "maybe",
+			},
+		} {
+			dir := t.TempDir()
+			env["TIERPLAN_AGENT_STATE_DIR"] = dir
+			for _, want := range []int{1, 0} {
+				if want == 0 {
+					prove(t, dir, "v1.5.0")
+				}
+				h := &harness{}
+				d := h.deps(env, nil)
+				d.args = []string{"healthcheck"}
+				if code := run(d); code != want {
+					t.Errorf("%s: exit %d, want %d; stderr: %s", name, code, want, h.stderr.String())
+				}
+				if !reflect.DeepEqual(h.events, []string{"drop"}) {
+					t.Errorf("%s: events = %v; the check reads no configuration and connects to nothing", name, h.events)
+				}
+				if out := h.stderr.String() + h.stdout.String(); strings.Contains(out, secret) || strings.Contains(out, "tierplan.example") {
+					t.Errorf("%s: the output names the token or the server: %s", name, out)
+				}
+			}
+		}
+	})
 }

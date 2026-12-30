@@ -180,6 +180,35 @@ func TestMarkConnectedVersion(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, ConnectedFile)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("recording the version also touched the connected marker: %v", err)
 	}
+
+	// A temporary file a crash left behind, readable by all, is not reused.
+	tmp := filepath.Join(dir, ConnectedVersionFile+tmpSuffix)
+	if err := os.WriteFile(tmp, []byte("half"), 0o644); err != nil { //nolint:gosec // the leftover under test
+		t.Fatal(err)
+	}
+	// A second write replaces the first.
+	if err := MarkConnectedVersion(dir, "v1.6.0"); err != nil {
+		t.Fatalf("MarkConnectedVersion beside a leftover: %v", err)
+	}
+	if got, err := ConnectedVersion(dir); err != nil || got != "v1.6.0" {
+		t.Fatalf("ConnectedVersion after a second write = %q, %v; want v1.6.0", got, err)
+	}
+	if fi, err := os.Stat(filepath.Join(dir, ConnectedVersionFile)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("%s: %v, %v; want mode 0600", ConnectedVersionFile, fi, err)
+	}
+	if _, err := os.Stat(tmp); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the temporary file is still there: %v", err)
+	}
+
+	// 256 bytes are read whole, and more is an error rather than a cut-off version.
+	for n, ok := range map[int]bool{256: true, 257: false} {
+		if err := os.WriteFile(filepath.Join(dir, ConnectedVersionFile), bytes.Repeat([]byte("v"), n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ConnectedVersion(dir); (err == nil) != ok || (ok && len(got) != n) {
+			t.Errorf("ConnectedVersion of %d bytes = %d bytes, %v", n, len(got), err)
+		}
+	}
 }
 
 // pin builds a well-formed pin from one letter.

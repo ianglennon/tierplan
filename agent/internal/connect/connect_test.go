@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -620,6 +621,57 @@ func TestTheConnectedVersionIsWrittenAfterTheWelcome(t *testing.T) {
 				t.Errorf("the connected marker is missing: %v", err)
 			}
 		})
+	}
+}
+
+// Only a welcome the agent accepts puts its version on record (D-41): not a
+// refusal, and not a welcome meant for another agent. A record an earlier version
+// left stays as it was.
+func TestARefusedHandshakeProvesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rep reply
+		// agentID is the identity on the volume; the stand-in welcomes "agent-7".
+		agentID string
+		token   string
+	}{
+		"a refused hello":                          {rep: reply{refuse: wire.RefuseTokenDisabled}, agentID: "agent-7"},
+		"a welcome for another agent ID":           {agentID: "agent-9"},
+		"a refused enrolment":                      {rep: reply{refuse: wire.RefuseRateLimited}, token: "tpjt_tok"},
+		"an enrolment welcome with no certificate": {rep: reply{cert: []byte{}}, token: "tpjt_tok"},
+	} {
+		for _, previous := range []string{"", "v1.4.0"} {
+			t.Run(name+", on record before: "+previous, func(t *testing.T) {
+				dir := t.TempDir()
+				if tc.agentID != "" {
+					s := enrolledState(t, dir)
+					s.AgentID = tc.agentID
+					if err := state.Save(dir, s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if previous != "" {
+					if err := state.MarkConnectedVersion(dir, previous); err != nil {
+						t.Fatal(err)
+					}
+				}
+				srv := newFakeServer(t, func(int, wire.Auth) reply { return tc.rep })
+				env, rounds := countingEnv()
+				startAgent(t, Config{URL: srv.url(), JoinToken: tc.token, Version: "v1.5.0", StateDir: dir, SocketPath: filepath.Join(dir, "none.sock")}, env)
+
+				srv.authN(t, 1)
+				// The agent waits only once it has finished with an attempt's answer.
+				testsupport.Await(t, "the end of the first attempt", rounds)
+
+				got, err := state.ConnectedVersion(dir)
+				if previous == "" {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("a version is on record: %q, %v", got, err)
+					}
+				} else if err != nil || got != previous {
+					t.Errorf("the version on record = %q, %v; want %s left as it was", got, err, previous)
+				}
+			})
+		}
 	}
 }
 
