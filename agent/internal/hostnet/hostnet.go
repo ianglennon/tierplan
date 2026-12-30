@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-// Package hostnet reads the routes of the agent's host from one file the host
-// owner bind-mounts read-only (/proc/1/net/route on the host, /host/route in
-// the container). It reads that file and nothing else: no Docker call, no
+// Package hostnet reads the routes of the agent's host from one file of a
+// read-only bind mount the host owner makes to turn the check on (the host's
+// /proc/1/net at /host/net, and its route file). It reads that file and nothing else: no Docker call, no
 // command, no extra privilege, so the agent stays read-only, UID 1000 and
 // --cap-drop ALL. A file that is missing or unreadable is the "unmounted" state,
 // not an error.
@@ -20,7 +20,8 @@ import (
 	"github.com/ianglennon/tierplan/proto/wire"
 )
 
-// DefaultRouteFile is where the install command mounts the host's route file.
+// DefaultRouteFile is where installs up to 0.4.0 mounted the host's route file, and
+// what the agent reads unless it is told another place.
 const DefaultRouteFile = "/host/route"
 
 // Probe says whether the route file at path can be read: wire.HostNetOK when its

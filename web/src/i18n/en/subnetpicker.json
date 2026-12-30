@@ -63,10 +63,10 @@
       "nodes_one": "{{count}} node",
       "nodes_other": "{{count}} nodes",
       "oldAgent": "update the agent to check host routes.",
-      "unmounted": "the agent can't read the host's routes. Mount the route file (see the agent install).",
+      "unmounted": "the agent can't read the host's routes. The check is optional: see Host routes in the agent documentation for what it mounts.",
       "unmountedFixName": "the command that adds the route mount",
-      "unmountedStandalone": "Re-run the agent install command from this environment's settings to add the mount.",
-      "local": "TierPlan's container can't read this host's routes. Add -v /proc/1/net/route:/host/route:ro to TierPlan's docker run.",
+      "unmountedStandalone": "To turn it on, add -v /proc/1/net:/host/net:ro and -e TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route to the agent's docker run.",
+      "local": "TierPlan's container can't read this host's routes. To turn the check on, add -v /proc/1/net:/host/net:ro and -e TIERPLAN_HOST_ROUTE_FILE=/host/net/route to TierPlan's docker run. That also shows TierPlan the host's connections.",
       "offline": "the agent isn't connected.",
       "failed": "the agent's answer couldn't be read."
     },

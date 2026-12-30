@@ -88,8 +88,8 @@ type Config struct {
 	// Maint answers the server's update and uninstall messages (D-24, D-26). Nil
 	// answers every such message self_update_disabled.
 	Maint selfmaint.Service
-	// HostRouteFile is the read-only mount of the host's /proc/1/net/route, which
-	// the agent reads when the server asks for the host's routes. Empty means
+	// HostRouteFile is the file of the host's route table, from a read-only mount the
+	// host's owner made, which the agent reads when the server asks for the host's routes. Empty means
 	// hostnet.DefaultRouteFile.
 	HostRouteFile string
 	// Scan answers the server's scan streams (kind 0x04) and reports the agent's scan

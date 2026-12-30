@@ -54,10 +54,12 @@ const (
 	// including the volumes they name; on every agent-managed host it also covers
 	// volume creates (a worker's agent forwards no service write).
 	envAllowPrivilegedServices = "TIERPLAN_AGENT_ALLOW_PRIVILEGED_SERVICES"
-	// envHostRouteFile is where the agent reads its host's routes: a read-only bind
-	// mount of the host's /proc/1/net/route. The default is hostnet.DefaultRouteFile
-	// (/host/route). The file being absent is a state the agent reports, not an
-	// error, so the setting only names a place.
+	// envHostRouteFile is where the agent reads its host's routes. No install mounts
+	// them: the host's owner turns the check on by mounting /proc/1/net read-only at
+	// /host/net and setting this to /host/net/route. The default stays
+	// hostnet.DefaultRouteFile (/host/route), where installs up to 0.4.0 mounted the
+	// file alone. The file being absent is a state the agent reports, not an error, so
+	// the setting only names a place.
 	envHostRouteFile = "TIERPLAN_AGENT_HOST_ROUTE_FILE"
 
 	// removedAllowInsecureVar is the switch that once let the agent dial a plain
