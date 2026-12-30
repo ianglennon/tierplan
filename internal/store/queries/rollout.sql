@@ -27,6 +27,11 @@ SELECT * FROM rollout_runs WHERE id = ?;
 -- name: RolloutByUpdate :one
 SELECT * FROM rollout_runs WHERE update_id = ?;
 
+-- name: RolloutSupersededBy :one
+-- The run that the start of the run with this ID closed, so that a failure at the server stage can halt it again (D-48).
+-- A start closes one run at most.
+SELECT * FROM rollout_runs WHERE superseded_by = ? AND state = 'superseded';
+
 -- name: RolloutComponents :many
 SELECT * FROM rollout_components WHERE run_id = ? ORDER BY ordinal;
 

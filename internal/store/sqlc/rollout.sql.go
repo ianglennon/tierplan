@@ -763,3 +763,34 @@ func (q *Queries) RolloutRun(ctx context.Context, id string) (RolloutRun, error)
 	)
 	return i, err
 }
+
+const rolloutSupersededBy = `-- name: RolloutSupersededBy :one
+SELECT id, update_id, job_id, actor_id, actor_name, from_version, to_version, state, open, superseded_by, created_at, started_at, halted_at, updated_at, ended_at, ended_by, dismissed_at FROM rollout_runs WHERE superseded_by = ? AND state = 'superseded'
+`
+
+// The run that the start of the run with this ID closed, so that a failure at the server stage can halt it again (D-48).
+// A start closes one run at most.
+func (q *Queries) RolloutSupersededBy(ctx context.Context, supersededBy string) (RolloutRun, error) {
+	row := q.db.QueryRowContext(ctx, rolloutSupersededBy, supersededBy)
+	var i RolloutRun
+	err := row.Scan(
+		&i.ID,
+		&i.UpdateID,
+		&i.JobID,
+		&i.ActorID,
+		&i.ActorName,
+		&i.FromVersion,
+		&i.ToVersion,
+		&i.State,
+		&i.Open,
+		&i.SupersededBy,
+		&i.CreatedAt,
+		&i.StartedAt,
+		&i.HaltedAt,
+		&i.UpdatedAt,
+		&i.EndedAt,
+		&i.EndedBy,
+		&i.DismissedAt,
+	)
+	return i, err
+}

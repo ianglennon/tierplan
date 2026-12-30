@@ -208,5 +208,3 @@ func starter(run Run) audit.Actor {
 	}
 	return audit.Actor{Type: audit.ActorUser, ID: run.ActorID, Name: run.ActorName}
 }
-
-var errNotBuilt = errors.New("rollout: not built yet")
