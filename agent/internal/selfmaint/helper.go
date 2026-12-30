@@ -62,8 +62,9 @@ type RecreateOptions struct {
 }
 
 // RecreateAgent replaces the target agent container with one from the helper's own
-// image, configured identically and on the same state volume, and puts the old one
-// back if the new one does not connect in time (D-24). It only touches a target
+// image, configured identically (but for a mount of routeMountSource, which is left
+// out) and on the same state volume, and puts the old one back if the new one does not
+// connect in time (D-24). It only touches a target
 // labelled tierplan.agent=true that is not itself a helper and whose image is in the
 // helper's repository. The order is rename, stop, create, start, wait: the old
 // agent is stopped before the new one starts because both would hold one identity
@@ -180,6 +181,9 @@ func (r *recreator) run(ctx context.Context) error {
 		// The update worked; a leftover only blocks the name for the next one.
 		r.log.Warn("recreate: the new agent is up but the old container could not be removed; remove it with docker rm -f "+oldName, "error", err)
 	}
+	if create.droppedRouteMount {
+		r.log.Warn(routeMountDropped)
+	}
 	r.log.Info("recreate: the agent was updated", "image", newImageRef)
 	return nil
 }
@@ -251,6 +255,9 @@ type createSpec struct {
 	// extra are the networks beyond the first. A create request carries one endpoint
 	// (engines before API 1.44 refuse more), so the rest are connected before start.
 	extra []namedEndpoint
+	// droppedRouteMount says that host lacks a mount of routeMountSource the old
+	// container has.
+	droppedRouteMount bool
 }
 
 type namedEndpoint struct {
@@ -259,8 +266,8 @@ type namedEndpoint struct {
 }
 
 // buildCreate derives the create request of the new agent from the old container.
-// The host and network configuration is carried over whole; the container's own
-// Config is reduced to what the operator chose (see userConfig).
+// The host and network configuration is carried over whole, but for a mount of
+// routeMountSource (see withoutRouteMount); the container's own Config is reduced to what the operator chose (see userConfig).
 func (r *recreator) buildCreate(ctx context.Context, cli *client.Client, old container.InspectResponse, newImageRef string) createSpec {
 	var imgCfg *dockerspec.DockerOCIImageConfig
 	if old.Image != "" {
@@ -270,12 +277,13 @@ func (r *recreator) buildCreate(ctx context.Context, cli *client.Client, old con
 			r.log.Warn("recreate: the old agent's image is not available to compare with; keeping its configuration except image metadata labels", "error", err)
 		}
 	}
-	spec := createSpec{config: userConfig(old.ID, old.Config, imgCfg), host: old.HostConfig}
+	host, dropped := withoutRouteMount(old.HostConfig)
+	spec := createSpec{config: userConfig(old.ID, old.Config, imgCfg), host: host, droppedRouteMount: dropped}
 	spec.config.Image = newImageRef
 
-	mode := string(old.HostConfig.NetworkMode)
-	if old.HostConfig == nil {
-		mode = ""
+	mode := ""
+	if old.HostConfig != nil {
+		mode = string(old.HostConfig.NetworkMode)
 	}
 	if mode == "" || mode == "default" {
 		mode = "bridge"
