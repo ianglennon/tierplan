@@ -11,7 +11,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/store"
 )
 
-// newRolloutGate is the gate that the server's loops ask before they change an image (D-05). It answers from the rollout's
+// newRolloutGate is the gate that the server's loops and its agent updater ask before they change an image (D-05). It answers from the rollout's
 // tables and by the version that runs. Without a rollout it is open.
 func newRolloutGate(st *store.Store, log *slog.Logger) *rollout.Holds {
 	return rollout.NewHolds(st, buildinfo.Get().Version, log)

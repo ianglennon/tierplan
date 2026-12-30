@@ -758,8 +758,10 @@ func (u *Updater) logSkipped(envID, agentID string, err error) {
 // its own service, which rolls every node, so a request for any agent of a swarm
 // sends one update through a connected manager and every agent that is behind shows
 // updating. It works whatever the environment's auto-update setting is. It returns
-// ErrAgentNotFound, ErrAlreadyRevoked, ErrAgentOffline, ErrAgentUpToDate,
-// ErrSelfUpdateOff, ErrNoManager or ErrUpdateInProgress when it will not.
+// ErrAgentNotFound, ErrAlreadyRevoked, ErrRolloutHolds, ErrAgentOffline,
+// ErrAgentUpToDate, ErrSelfUpdateOff, ErrNoManager or ErrUpdateInProgress when it
+// will not. ErrRolloutHolds comes before the reasons that follow it, so that the
+// person learns the real one.
 func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, agentID, ip, ua string) error {
 	if err := requireAgentEnvironment(ctx, u.svc.st.RQ, envID); err != nil {
 		return err
@@ -772,6 +774,19 @@ func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, age
 		return ErrAlreadyRevoked
 	}
 	connected := u.hub.Connected(envID)
+	if u.hold != nil {
+		swarm, err := u.swarmEnvironment(ctx, envID, connected)
+		if err != nil {
+			return err
+		}
+		node := agentID
+		if swarm {
+			node = ""
+		}
+		if err := u.heldByHand(ctx, envID, node); err != nil {
+			return err
+		}
+	}
 	var a *Agent
 	for i := range connected {
 		if connected[i].ID == agentID {
@@ -816,23 +831,28 @@ func (u *Updater) behind(connected []Agent) []Agent {
 // hosts. An agent whose host refuses self-update, one that is up to date and one that
 // is already updating are skipped. It returns ErrAgentOffline when the environment
 // has agents and none is connected, and ErrNoManager when a swarm has no connected
-// manager.
+// manager. While a rollout runs, the standalone hosts that it has not reached are
+// left out, and ErrRolloutHolds is returned when that leaves none, or when the
+// rollout has not reached a swarm's agents.
 func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, ua string) (int, error) {
 	if err := requireAgentEnvironment(ctx, u.svc.st.RQ, envID); err != nil {
 		return 0, err
 	}
 	connected := u.hub.Connected(envID)
+	swarm := isSwarm(connected)
+	if u.hold != nil {
+		var err error
+		if swarm, err = u.swarmEnvironment(ctx, envID, connected); err != nil {
+			return 0, err
+		}
+	}
+	if swarm {
+		if err := u.heldByHand(ctx, envID, ""); err != nil {
+			return 0, err
+		}
+	}
 	if len(connected) == 0 {
-		rows, err := u.svc.st.RQ.ListAgentsByEnv(ctx, envID)
-		if err != nil {
-			return 0, fmt.Errorf("list the agents: %w", err)
-		}
-		for _, r := range rows {
-			if r.Status == "active" {
-				return 0, ErrAgentOffline
-			}
-		}
-		return 0, nil
+		return 0, u.noneConnected(ctx, envID, swarm)
 	}
 	behind := u.behind(connected)
 	if len(behind) == 0 {
@@ -853,6 +873,10 @@ func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, u
 			return 0, err
 		}
 		return 1, nil
+	}
+	behind, err := u.allowedByHand(ctx, envID, behind)
+	if err != nil {
+		return 0, err
 	}
 	sort.Slice(behind, func(i, j int) bool { return behind[i].ID < behind[j].ID })
 	started := 0

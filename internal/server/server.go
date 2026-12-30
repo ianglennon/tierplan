@@ -1234,7 +1234,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	updater := agents.NewUpdater(agentSvc, agents.HubSource(tunnelHub), func(envID string) (string, bool) {
 		id := clusters.LeaderAgent(envID)
 		return id, id != ""
-	}, buildinfo.Get().Version, nil).WithLogger(log)
+	}, buildinfo.Get().Version, nil).WithLogger(log).
+		// While a rollout runs it says which agents may be updated, by the updater itself or by hand (D-07).
+		WithHold(newRolloutGate(st, log))
 	tunnelHub.WithUpdateObserver(updater)
 	// Removing an environment can first have its online agents uninstall themselves,
 	// through the same control streams, and hears their answers the same way (D-30).

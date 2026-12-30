@@ -5,6 +5,7 @@ package rollout
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 
@@ -65,7 +66,9 @@ func (h *Holds) Held(ctx context.Context, envID string, kind Kind, nodeID string
 	if kind != KindAgent {
 		nodeID = ""
 	}
-	run, rows, found, err := h.read(ctx, envID, kind, nodeID)
+	run, rows, found, err := h.read(ctx, func(tx *sql.Tx, runID string) ([]Row, error) {
+		return h.store.partRows(ctx, tx, runID, envID, kind, nodeID)
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			h.log.Warn("could not read the rollout, so the part is held", "environment_id", envID, "kind", kind, "error", err)
@@ -80,8 +83,8 @@ func (h *Holds) Held(ctx context.Context, envID string, kind Kind, nodeID string
 	return v, nil
 }
 
-// read is the latest run and the part's rows of it, as one moment of the database.
-func (h *Holds) read(ctx context.Context, envID string, kind Kind, nodeID string) (Run, []Row, bool, error) {
+// read is the latest run and those of its rows that rowsOf takes, as one moment of the database.
+func (h *Holds) read(ctx context.Context, rowsOf func(*sql.Tx, string) ([]Row, error)) (Run, []Row, bool, error) {
 	tx, err := h.db.Read.BeginTx(ctx, nil)
 	if err != nil {
 		return Run{}, nil, false, fmt.Errorf("rollout: begin a read: %w", err)
@@ -91,7 +94,7 @@ func (h *Holds) read(ctx context.Context, envID string, kind Kind, nodeID string
 	if err != nil || !found {
 		return Run{}, nil, false, err
 	}
-	rows, err := h.store.partRows(ctx, tx, run.ID, envID, kind, nodeID)
+	rows, err := rowsOf(tx, run.ID)
 	if err != nil {
 		return Run{}, nil, false, err
 	}
@@ -178,9 +181,48 @@ func gateRule(run Run, rows []Row, running string) Verdict {
 	return held // no rows, or all of them skipped or manual
 }
 
-// HeldByHand says whether an update of an agent by hand is refused.
+// HeldByHand says whether an update of an agent by hand is refused (D-07): while a rollout is open, until its proxies and
+// keepalived are through, and after that while the agent's part waits for its turn or has a failure that nobody has decided
+// about. A closed rollout refuses nothing. nodeID is empty for the agents of a swarm, which are one part, and the agent's
+// ID for a standalone host. An error always comes with true: what cannot be read is refused (D-44).
 func (h *Holds) HeldByHand(ctx context.Context, envID, nodeID string) (bool, error) {
-	return false, nil
+	run, rows, found, err := h.read(ctx, func(tx *sql.Tx, runID string) ([]Row, error) {
+		return h.store.Rows(ctx, tx, runID)
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			h.log.Warn("could not read the rollout, so an update by hand is refused", "environment_id", envID, "error", err)
+		}
+		return true, err
+	}
+	return found && handRule(run, rows, envID, nodeID, h.version), nil
+}
+
+// handRule is the gate's rule for an update by hand, a plain function of the latest run that did not fail at the server
+// stage, all its rows and the version that runs.
+func handRule(run Run, rows []Row, envID, nodeID, running string) bool {
+	switch run.State {
+	case RunDone, RunEnded, RunSuperseded:
+		return false
+	case RunRunning, RunHalted:
+		if running != run.ToVersion {
+			return true
+		}
+	default:
+		return true // the server's own update, or a state of a newer version
+	}
+
+	var agents []Row
+	for _, r := range rows {
+		switch {
+		case stageOf(r.Kind) == 2 && (r.State == StateQueued || r.State == StateUpdating || r.State == StateVerifying || r.State == StateFailed):
+			return true // the proxies and keepalived of every environment come first
+		case r.Kind == KindAgent && r.EnvID == envID && (nodeID == "" || r.NodeID == nodeID):
+			agents = append(agents, r)
+		}
+	}
+	p := stateOf(agents)
+	return p.failed || (p.queued && !p.underWay)
 }
 
 // Claim takes the one write of the attempt a verdict with Once was given for, and records the swarm's version index the

@@ -6,6 +6,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/ianglennon/tierplan/internal/rollout"
 )
@@ -91,4 +92,76 @@ func (u *Updater) forgetOpened(key string) {
 	if u.tried[key].opened {
 		delete(u.tried, key)
 	}
+}
+
+// swarmEnvironment says whether the environment's agents are those of a swarm, which
+// a rollout takes as one part. A connected agent says so, and else the type the
+// environment was given when its first host enrolled.
+func (u *Updater) swarmEnvironment(ctx context.Context, envID string, connected []Agent) (bool, error) {
+	if isSwarm(connected) {
+		return true, nil
+	}
+	env, err := u.svc.st.RQ.GetEnvironment(ctx, envID)
+	if err != nil {
+		return false, fmt.Errorf("get the environment: %w", err)
+	}
+	return env.EnvType.String == EnvTypeSwarm, nil
+}
+
+// heldByHand is ErrRolloutHolds when the rollout refuses an update by hand of the
+// agents of a swarm (node empty) or of one standalone host.
+func (u *Updater) heldByHand(ctx context.Context, envID, node string) error {
+	if u.hold == nil {
+		return nil
+	}
+	held, err := u.hold.HeldByHand(ctx, envID, node)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrRolloutHolds, err)
+	case held:
+		return ErrRolloutHolds
+	}
+	return nil
+}
+
+// allowedByHand are the standalone hosts among behind that may be updated by hand. It
+// returns ErrRolloutHolds when there are hosts behind and none is allowed.
+func (u *Updater) allowedByHand(ctx context.Context, envID string, behind []Agent) ([]Agent, error) {
+	var allowed []Agent
+	var refused error
+	for _, a := range behind {
+		if err := u.heldByHand(ctx, envID, a.ID); err != nil {
+			refused = err
+			continue
+		}
+		allowed = append(allowed, a)
+	}
+	if len(allowed) == 0 {
+		return nil, refused
+	}
+	return allowed, nil
+}
+
+// noneConnected says why there is nobody to update in an environment without a
+// connected agent: nil when it has no agent at all, ErrRolloutHolds when the rollout
+// refuses every one of its standalone hosts, and else ErrAgentOffline. A swarm's
+// gate was asked before.
+func (u *Updater) noneConnected(ctx context.Context, envID string, swarm bool) error {
+	rows, err := u.svc.st.RQ.ListAgentsByEnv(ctx, envID)
+	if err != nil {
+		return fmt.Errorf("list the agents: %w", err)
+	}
+	var refused error
+	for _, r := range rows {
+		if r.Status != "active" {
+			continue
+		}
+		if !swarm {
+			if refused = u.heldByHand(ctx, envID, r.ID); refused != nil {
+				continue
+			}
+		}
+		return ErrAgentOffline
+	}
+	return refused
 }
