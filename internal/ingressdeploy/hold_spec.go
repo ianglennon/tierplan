@@ -76,6 +76,8 @@ func (s *Service) wanted(ctx context.Context, envID string, kind rollout.Kind, d
 	}
 	force := live.TaskTemplate.ForceUpdate
 	w.verdict, w.waits = s.held(ctx, envID, kind, cur.Image, w.image())
+	// A claimed write that the service's version shows was never made is not waited for: it is made now (D-29).
+	w.waits = w.waits && !w.verdict.Unmade(cur.Version)
 	w.leave = w.verdict.GoingBack
 	if w.waits {
 		w.spec = hold(live, desired)

@@ -970,7 +970,9 @@ func (s *Service) ensureKeepalived(ctx context.Context, c *dockerx.Client, envID
 			return false, err
 		}
 		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth); err != nil {
-			giveBack()
+			if refusedWrite(err) {
+				giveBack()
+			}
 			return false, err
 		}
 		s.noteWritten(vipHeldKey(envID), w.spec)

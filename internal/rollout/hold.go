@@ -31,6 +31,15 @@ type Verdict struct {
 	runID, envID, nodeID string
 	kind                 Kind
 	attempt              int64
+	// claimedAt is the swarm's version index the one write was claimed at, 0 while it was not or where there is none.
+	claimedAt uint64
+}
+
+// Unmade reports whether the claimed write was never made: the service still has the version index the claim named (D-29).
+// Writing at that index once more is safe, as the swarm takes at most one write at an index, so a write that is still on
+// its way and this one cannot both be taken. A standalone host has no index, so nothing is told of its claim.
+func (v Verdict) Unmade(liveVersion uint64) bool {
+	return v.claimedAt != 0 && v.claimedAt == liveVersion
 }
 
 // HeldFor reports whether the part is held, once the caller knows whether the live image is the server's own. A held part
@@ -109,9 +118,10 @@ type partState struct {
 	underWay     bool // a row is updating or verifying
 	queued       bool
 	done         bool
-	// attempt is the attempt under way, and claimed says that its one write was claimed.
-	attempt int64
-	claimed bool
+	// attempt is the attempt under way, claimed says that its one write was claimed, and claimedAt at which version index.
+	attempt   int64
+	claimed   bool
+	claimedAt uint64
 }
 
 func stateOf(rows []Row) partState {
@@ -134,7 +144,9 @@ func stateOf(rows []Row) partState {
 	}
 	// A row of the attempt under way that is done already holds its claim too; one of an earlier attempt does not count.
 	for _, r := range rows {
-		p.claimed = p.claimed || (p.underWay && r.Attempt == p.attempt && !r.SentAt.IsZero())
+		if p.underWay && r.Attempt == p.attempt && !r.SentAt.IsZero() {
+			p.claimed, p.claimedAt = true, r.ServiceVersion
+		}
 	}
 	return p
 }
@@ -170,7 +182,7 @@ func gateRule(run Run, rows []Row, running string) Verdict {
 		// Also in a halted run: what is in flight is followed (D-13).
 		v := Verdict{Once: true, attempt: p.attempt}
 		if p.claimed {
-			v.Held, v.UntilCurrent = true, true
+			v.Held, v.UntilCurrent, v.claimedAt = true, true, p.claimedAt
 		}
 		return v
 	case p.queued:

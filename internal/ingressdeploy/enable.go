@@ -731,7 +731,9 @@ func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in servi
 			return cur.Image, false, err
 		}
 		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth); err != nil {
-			giveBack()
+			if refusedWrite(err) {
+				giveBack()
+			}
 			return "", false, err
 		}
 		s.noteWritten(in.envID, w.spec)

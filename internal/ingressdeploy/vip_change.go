@@ -397,7 +397,7 @@ func (e *vipChangeRun) roll(ctx context.Context) error {
 				return err
 			}
 			e.serviceID, e.prior = cur.ID, cur.UpdateStatus
-			if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, w.raw, w.auth); err != nil {
+			if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, w.raw, w.auth); err != nil && refusedWrite(err) {
 				w.giveBack()
 			}
 		case errors.Is(err, dockerx.ErrServiceNotFound):

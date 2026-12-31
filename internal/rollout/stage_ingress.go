@@ -259,7 +259,9 @@ func (d ingressStage) Look(ctx context.Context, p part) ([]observation, error) {
 		}
 		return every(p, StateFailed, failedReason(p.Key.Kind, tasksOn(f, to), true, false)), nil
 	case !SameImage(f.Image, to):
-		return d.notWritten(p, w, loop, limit), nil
+		// A claim whose version the service still has is of a write that was not made: the loop makes it (Verdict.Unmade).
+		sent := w.claimed && (w.version == 0 || f.Version != w.version)
+		return d.notWritten(p, w, sent, loop, limit), nil
 	case f.Update == UpdatePaused:
 		return every(p, StateFailed, failedReason(p.Key.Kind, tasksOn(f, to), true, false)), nil
 	}
@@ -334,20 +336,21 @@ func (d ingressStage) unread(p part, w write, limit time.Duration, err error) []
 	return nil
 }
 
-// notWritten is what a part whose service does not have the wanted image has come to: what the loop ran into says why. A
-// refused or failed write after the claim is told at once, since the loop does not send a second one.
-func (d ingressStage) notWritten(p part, w write, loop LoopState, limit time.Duration) []observation {
-	tried := w.claimed || d.waited(w.since, NotWrittenFor)
+// notWritten is what a part whose service does not have the wanted image has come to: what the loop ran into says why.
+// sent says that the one write may have reached the engine: then a refused or failed write is told at once, since the loop
+// does not send a second one. Else the loop goes on trying, and has NotWrittenFor to get through.
+func (d ingressStage) notWritten(p part, w write, sent bool, loop LoopState, limit time.Duration) []observation {
+	tried := sent || d.waited(w.since, NotWrittenFor)
 	switch {
 	case loop == LoopNotAllowed && tried:
 		return every(p, StateManual, ReasonNotAllowed)
 	case loop == LoopWriteFailed && tried:
 		return every(p, StateFailed, ReasonWriteFailed)
-	case loop == LoopBusy && !w.claimed:
+	case loop == LoopBusy && !sent:
 		if d.waited(w.since, BusyFor) {
 			return every(p, StateSkipped, ReasonBusy)
 		}
-	case loop == LoopUnreachable && !w.claimed && tried:
+	case loop == LoopUnreachable && !sent && tried:
 		return every(p, StateSkipped, ReasonUnreachable)
 	case d.waited(w.since, limit):
 		return every(p, StateFailed, ReasonTimeout)

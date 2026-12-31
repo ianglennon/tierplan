@@ -341,7 +341,7 @@ func (e *vipRun) makeService(ctx context.Context) error {
 				return err
 			}
 			e.image = w.spec.TaskTemplate.ContainerSpec.Image
-			if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, w.raw, w.auth); err != nil {
+			if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, w.raw, w.auth); err != nil && refusedWrite(err) {
 				w.giveBack()
 			}
 			return err

@@ -5,10 +5,12 @@ package ingressdeploy
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/distribution/reference"
 
+	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/rollout"
 )
 
@@ -84,11 +86,22 @@ func (s *Service) claimStandalone(ctx context.Context, w standaloneWant, live st
 	return s.claimWrite(ctx, w.verdict, 0, live.image(), w.image)
 }
 
+// refusedWrite reports whether err of a service write says that certainly nothing was changed: the swarm's or the agent's
+// own refusal. Any other error leaves it open whether the write was taken, so its claim stays; a write that was not taken is
+// then told by the service's version (rollout.Verdict.Unmade).
+func refusedWrite(err error) bool {
+	var rejected *dockerx.SpecRejectedError
+	return errors.Is(err, dockerx.ErrServiceChanged) || errors.Is(err, dockerx.ErrServiceNotFound) ||
+		errors.Is(err, dockerx.ErrServiceSpecInvalid) || errors.As(err, &rejected) || dockerx.IsPolicyDenied(err)
+}
+
 // claimWrite takes the one write of an "open once" verdict, right before a live service is written at version. Only a
 // write that changes the image is claimed. ok false says that the write was taken before or the part has moved on, so
-// nothing is written. giveBack is for a write that failed.
+// nothing is written. giveBack is for a write that certainly was not made (refusedWrite). A claim that was taken at this
+// very version is of a write that was never made: it is made now, under the same claim, which then stays whatever comes of
+// it, as the first one may still be on its way.
 func (s *Service) claimWrite(ctx context.Context, v rollout.Verdict, version uint64, live, wanted string) (giveBack func(), ok bool, err error) {
-	if !v.Once || live == wanted {
+	if !v.Once || live == wanted || v.Unmade(version) {
 		return func() {}, true, nil
 	}
 	ok, err = s.d.Hold.Claim(ctx, v, version)
@@ -100,7 +113,7 @@ func (s *Service) claimWrite(ctx context.Context, v rollout.Verdict, version uin
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
 		defer cancel()
 		if err := s.d.Hold.Release(ctx, v); err != nil {
-			s.log().Warn("could not give back the claim of a write that failed", "error", err)
+			s.log().Warn("could not give back the claim of a write that was refused", "error", err)
 		}
 	}, true, nil
 }
