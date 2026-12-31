@@ -6475,7 +6475,7 @@ export interface paths {
         };
         /**
          * Get the state of updates of TierPlan
-         * @description Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
+         * @description Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. progress says whether an update of the proxies and agents is on record, how it stands, whether there is anything to follow and which version it is to. It is left out when there is none, and for everyone who does not hold self_update.manage, an instance admin's permission. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.
          */
         get: operations["getSelfUpdate"];
         put?: never;
@@ -16305,6 +16305,8 @@ export interface components {
             inProgress: components["schemas"]["SelfUpdateRunningBody"] | null;
             /** @description How the last update ended; null when no update has ended on this server */
             last: components["schemas"]["SelfUpdateLastBody"] | null;
+            /** @description The update of what TierPlan runs that goes on, or else the latest one on record. Left out when none is on record, and for everyone who does not hold self_update.manage, an instance admin's permission */
+            progress?: components["schemas"]["SelfUpdateProgressBody"];
         };
         SelfUpdateDownloadBody: {
             /** @description The download's job; GET /api/jobs/{jobId} says how far it is and why it failed */
@@ -16407,6 +16409,14 @@ export interface components {
             node?: string;
             /** @description offline, unreachable or auto_off. A reader must accept words it does not know */
             reason: string;
+        };
+        SelfUpdateProgressBody: {
+            /** @description True when the update has listed what it works on beside the server, so that there is something to follow */
+            hasRows: boolean;
+            /** @description server (TierPlan's own update is under way), running, halted (stopped at a failure and waiting for an admin), done, ended (by an admin), failed (at the server step) or superseded (closed because TierPlan moved to another version). A reader must accept words it does not know */
+            state: string;
+            /** @description The version the update is to, with its v */
+            to: string;
         };
         SelfUpdateRolloutBody: {
             /** @description What the update works on, in its order; empty without a run, and until the update has listed it */
