@@ -129,41 +129,6 @@ func (r *stageRig) claim(t *testing.T, kind Kind, version uint64) {
 	}
 }
 
-// said is what each row of the kind says: its state, and its reason, note and way back where it has them.
-func (r *stageRig) said(t *testing.T, kind Kind) []string {
-	t.Helper()
-	var out []string
-	for _, row := range r.rows(t) {
-		if row.Kind == kind {
-			out = append(out, strings.Join(strings.Fields(fmt.Sprintf("%s %s %s %s", row.State, row.Reason, row.Note, row.Rollback)), " "))
-		}
-	}
-	return out
-}
-
-// want fails unless the rows of the kind say want.
-func (r *stageRig) want(t *testing.T, when string, kind Kind, want ...string) {
-	t.Helper()
-	if got := r.said(t, kind); !slices.Equal(got, want) {
-		t.Fatalf("%s: the %s rows are %q, want %q", when, kind, got, want)
-	}
-}
-
-// passes takes n passes.
-func (r *stageRig) passes(t *testing.T, n int) {
-	t.Helper()
-	for range n {
-		r.step(t)
-	}
-}
-
-// at moves the clock so that d have passed since from, and takes a pass.
-func (r *stageRig) at(t *testing.T, from time.Time, d time.Duration) {
-	t.Helper()
-	r.clock.advance(from.Add(d).Sub(r.clock.Now()))
-	r.step(t)
-}
-
 // task is a task of a node on image; one that is wanted runs when its word says so.
 func task(node, image string, state TaskState, wanted bool) TaskFact {
 	return TaskFact{NodeID: node, Image: image, State: state, WantedRunning: wanted, Running: wanted && state == TaskRunning}

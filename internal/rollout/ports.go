@@ -37,6 +37,39 @@ type IngressPort interface {
 	RollBackStandalone(ctx context.Context, envID, nodeID, previous string) (Rollback, error)
 }
 
+// AgentPort is what the coordinator asks of the agent updater, which does the updating (D-02).
+type AgentPort interface {
+	// Swarm says that the environment's agents are those of a swarm, which are one part; else each host is its own.
+	Swarm(ctx context.Context, envID string) (bool, error)
+	// AgentFacts is what is known of the environment's agents. ErrRemoved says that the environment is gone.
+	AgentFacts(ctx context.Context, envID string) (AgentFacts, error)
+	// Outside is why TierPlan cannot bring an agent of version to the version target: ReasonVersionWindow,
+	// ReasonTooOld, or "" when it can.
+	Outside(target, version string) Reason
+	// Sweep has the updater send what the gate lets it send in the environment. What it does not send stays unclaimed.
+	Sweep(envID string)
+	// PutBack sends the agents of a swarm, or of the standalone host nodeID, the frozen update message with image, on
+	// which they ran version. nil says that it was sent or may have been. An error says that nothing was sent
+	// (ErrNotSent), and is ErrRefused too when trying again cannot help.
+	PutBack(ctx context.Context, envID, nodeID, image, version string) error
+}
+
+// ErrRemoved says that the environment a part belongs to is not there any more.
+var ErrRemoved = errors.New("rollout: the environment is gone")
+
+// Where the updater's update of an agent stands, and its own words for one that did not finish. Beside those a failed one
+// has the code the agent sent.
+const (
+	AgentIdle     = "idle"
+	AgentUpdating = "updating"
+	AgentFailed   = "failed"
+
+	AgentNoAnswer     = "no_answer"
+	AgentNoNewVersion = "no_new_version"
+	// AgentRolledBack says that a standalone host's helper put its agent back.
+	AgentRolledBack = "rolled_back"
+)
+
 // LoopState is what the ensure loop says of why the service of a part has not been written.
 type LoopState string
 
@@ -290,6 +323,8 @@ type VIPState struct {
 type AgentFacts struct {
 	// Swarm says that the agents are one service of a swarm.
 	Swarm bool
+	// AutoUpdateOff says that an admin switched automatic agent updates off for the environment (D-46).
+	AutoUpdateOff bool
 	// Agents are those on record as active, oldest first.
 	Agents []AgentFact
 	// ServiceKnown says that the swarm's agent service was read. It stays false on standalone hosts, without a connected
@@ -311,8 +346,8 @@ type AgentFact struct {
 	// whether its host lets it update itself, and the digest of the scanner image it is pinned to, if it names one.
 	SelfUpdate    bool
 	ScannerDigest string
-	// Update is where the updater's last update of the agent stands, idle, updating or failed, and UpdateReason why it
-	// failed.
+	// Update is where the updater's last update of the agent stands, AgentIdle, AgentUpdating or AgentFailed, and
+	// UpdateReason why it failed.
 	Update, UpdateReason string
 	// Image is the image of the agent's container on a standalone host, as written, and Digest the digest of it. Both are
 	// empty for a swarm, whose service says it, and while the host cannot be read.

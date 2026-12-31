@@ -22,6 +22,8 @@ type Options struct {
 	Store *Store
 	// Ingress is what the proxies' driver asks. The drivers are made from the ports that are handed in here.
 	Ingress IngressPort
+	// Agents is what the agents' driver asks.
+	Agents AgentPort
 	// Audit records what failed and what finished.
 	Audit *audit.Writer
 	// Clock dates the transitions; nil is the time as it is.
@@ -63,6 +65,9 @@ func NewCoordinator(o Options) *Coordinator {
 		if o.Ingress != nil {
 			stage := ingressStage{ingress: o.Ingress, clock: o.Clock, born: o.Clock.Now()}
 			o.drivers[KindProxy], o.drivers[KindKeepalived] = stage, stage
+		}
+		if o.Agents != nil {
+			o.drivers[KindAgent] = agentStage{agents: o.Agents, clock: o.Clock, born: o.Clock.Now()}
 		}
 	}
 	return &Coordinator{

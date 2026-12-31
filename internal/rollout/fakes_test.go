@@ -379,3 +379,208 @@ func (r *machineRig) claimed(t *testing.T, id string) bool {
 	t.Helper()
 	return !r.row(t, id).RollbackSentAt.IsZero()
 }
+
+// said is what each row of the kind says: its state, and its reason, note and way back where it has them.
+func (r *machineRig) said(t *testing.T, kind Kind) []string {
+	t.Helper()
+	var out []string
+	for _, row := range r.rows(t) {
+		if row.Kind == kind {
+			out = append(out, strings.Join(strings.Fields(fmt.Sprintf("%s %s %s %s", row.State, row.Reason, row.Note, row.Rollback)), " "))
+		}
+	}
+	return out
+}
+
+// want fails unless the rows of the kind say want.
+func (r *machineRig) want(t *testing.T, when string, kind Kind, want ...string) {
+	t.Helper()
+	if got := r.said(t, kind); !slices.Equal(got, want) {
+		t.Fatalf("%s: the %s rows are %q, want %q", when, kind, got, want)
+	}
+}
+
+// passes takes n passes.
+func (r *machineRig) passes(t *testing.T, n int) {
+	t.Helper()
+	for range n {
+		r.step(t)
+	}
+}
+
+// at moves the clock so that d have passed since from, and takes a pass.
+func (r *machineRig) at(t *testing.T, from time.Time, d time.Duration) {
+	t.Helper()
+	r.clock.advance(from.Add(d).Sub(r.clock.Now()))
+	r.step(t)
+}
+
+// The agent updater as a test sets it, and a rig of the agents' driver with it.
+
+const (
+	agentOld = "agent:0.5.0"
+	agentNew = "agent:0.5.1"
+)
+
+// putBackCall is one call of PutBack.
+type putBackCall struct{ envID, nodeID, image, version string }
+
+// agentPort is the agent updater with what it reads. Its sweep does what send says, which a rig sets to send as the
+// updater does.
+type agentPort struct {
+	facts map[string]AgentFacts
+	// errs fails the facts of an environment.
+	errs map[string]error
+	// outside is why an agent of a version cannot be updated.
+	outside    map[string]Reason
+	send       func(envID string)
+	putBackErr error
+	sweeps     []string
+	putBacks   []putBackCall
+}
+
+func (p *agentPort) Swarm(_ context.Context, envID string) (bool, error) {
+	return p.facts[envID].Swarm || p.errs[envID] != nil, nil
+}
+
+func (p *agentPort) AgentFacts(_ context.Context, envID string) (AgentFacts, error) {
+	f := p.facts[envID]
+	f.Agents = slices.Clone(f.Agents)
+	return f, p.errs[envID]
+}
+
+func (p *agentPort) Outside(_, version string) Reason { return p.outside[version] }
+
+func (p *agentPort) Sweep(envID string) {
+	p.sweeps = append(p.sweeps, envID)
+	p.send(envID)
+}
+
+func (p *agentPort) PutBack(_ context.Context, envID, nodeID, image, version string) error {
+	p.putBacks = append(p.putBacks, putBackCall{envID, nodeID, image, version})
+	return p.putBackErr
+}
+
+// agentRig is a coordinator with the agents' driver over the port.
+type agentRig struct {
+	*machineRig
+	port *agentPort
+	// sent are the updates that left, each as environment/host, with no host for a swarm. mute says that none can leave.
+	sent []string
+	mute bool
+}
+
+// newAgentRig plans a running run over the agents of the sites, which all run 0.5.0 and were connected at the start.
+func newAgentRig(t *testing.T, sites ...site) *agentRig {
+	t.Helper()
+	r := &agentRig{machineRig: newMachineRig(t), port: &agentPort{facts: map[string]AgentFacts{}, errs: map[string]error{}}}
+	r.port.send = func(envID string) { r.updaterSends(t, envID) }
+	r.options.drivers, r.options.Agents = nil, r.port
+	r.restart()
+	rows := fleet(sites...)
+	for i := range rows {
+		rows[i].ToImage, rows[i].FromVersion, rows[i].ConnectedBefore = agentNew, "0.5.0", true
+	}
+	r.plan(t, aRun(RunRunning), rows...)
+	return r
+}
+
+// updaterSends does what the updater does at a sweep: where an agent is behind and the gate opens the part once, it
+// claims the write and sends.
+func (r *agentRig) updaterSends(t *testing.T, envID string) {
+	t.Helper()
+	f := r.port.facts[envID]
+	holds := NewHolds(r.db, "v0.5.1", slog.New(slog.DiscardHandler)).WithClock(r.clock)
+	var keys []string
+	for _, a := range f.Agents {
+		key := a.ID
+		if f.Swarm {
+			key = ""
+		}
+		if a.Connected && a.Version != "0.5.1" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range keys {
+		v, err := holds.Held(testsupport.Context(t), envID, KindAgent, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Held || r.mute {
+			continue
+		}
+		claimed, err := holds.Claim(testsupport.Context(t), v, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed {
+			r.sent = append(r.sent, envID+"/"+key)
+		}
+	}
+}
+
+// try takes one pass that may report what it could not do.
+func (r *agentRig) try(t *testing.T) { _ = r.c.Step(testsupport.Context(t)) }
+
+// agentOn is a connected agent of version, whose host lets it update itself and which reports the pinned scanner.
+func agentOn(id, version string) AgentFact {
+	return AgentFact{
+		ID: id, Name: id, SwarmNodeID: "s-" + id, Connected: true, Version: version, SelfUpdate: true,
+		ScannerDigest: ScannerDigest, Update: AgentIdle,
+	}
+}
+
+// offline is an agent that is not connected, of which only what is on record is told.
+func offline(id string) AgentFact {
+	return AgentFact{ID: id, Name: id, SwarmNodeID: "s-" + id, Version: "0.5.0", Update: AgentIdle}
+}
+
+// with is a as change makes it.
+func (a AgentFact) with(change func(*AgentFact)) AgentFact {
+	change(&a)
+	return a
+}
+
+// failedWith is an agent whose update the updater has on record as failed.
+func failedWith(a AgentFact, reason string) AgentFact {
+	a.Update, a.UpdateReason = AgentFailed, reason
+	return a
+}
+
+// swarmOf is a swarm's agent service at index on image, with a running task of it on the node of each agent.
+func swarmOf(image string, index uint64, update UpdateState, agents ...AgentFact) AgentFacts {
+	digest := digestA
+	if image == agentNew {
+		digest = digestB
+	}
+	f := AgentFacts{
+		Swarm: true, Agents: agents, ServiceKnown: true,
+		Service: ServiceFacts{ID: "svc", Name: "tierplan-agent", Version: index, Image: image, Digest: digest, Update: update},
+	}
+	for _, a := range agents {
+		f.Service.Tasks = append(f.Service.Tasks, runs(a.SwarmNodeID, image))
+		f.Service.Nodes = append(f.Service.Nodes, NodeFact{
+			ID: a.ID, SwarmNodeID: a.SwarmNodeID, Name: a.Name, Connected: a.Connected, Version: a.Version, Ready: a.Connected,
+		})
+	}
+	return f
+}
+
+// unmanaged is a swarm of which no manager is connected, so the service is not known.
+func unmanaged(agents ...AgentFact) AgentFacts {
+	return AgentFacts{Swarm: true, Agents: agents, Service: ServiceFacts{Update: UpdateNone}}
+}
+
+// hostsOf are standalone hosts whose agents' containers run agentOld, and agentNew on an agent that is on 0.5.1.
+func hostsOf(agents ...AgentFact) AgentFacts {
+	for i := range agents {
+		switch a := &agents[i]; {
+		case !a.Connected:
+		case a.Version == "0.5.1":
+			a.Image, a.Digest = agentNew, digestB
+		default:
+			a.Image, a.Digest = agentOld, digestA
+		}
+	}
+	return AgentFacts{Agents: agents, Service: ServiceFacts{Update: UpdateNone}}
+}

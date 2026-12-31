@@ -267,3 +267,11 @@ func agentNodes(agents []rollout.AgentFact, seen map[string]time.Time, away []do
 	}
 	return out
 }
+
+// Swarm says whether the environment's agents are those of a swarm.
+func (u *Updater) Swarm(context.Context, string) (bool, error) { return false, nil }
+
+// Outside is why an agent of a version cannot be brought to target.
+func (u *Updater) Outside(string, string) rollout.Reason { return "" }
+
+var _ rollout.AgentPort = (*Updater)(nil)

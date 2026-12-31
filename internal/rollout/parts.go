@@ -69,6 +69,8 @@ type readiness struct {
 	proxiesAnswer bool
 	// facts are rows of the part with what is to be recorded of their hosts.
 	facts []Row
+	// apart are rows that a sayGo does not open: skipped or manual, each with its reason.
+	apart []observation
 }
 
 // observation is what Look saw of one row.
