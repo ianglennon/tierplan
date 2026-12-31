@@ -315,7 +315,7 @@
             "command": "the update command for {{node}} in {{environment}}",
             "commandAll": "the update command for the agents in {{environment}}",
             "asOfNow": "This is how things stand now. TierPlan checks again before each step.",
-            "loading": "Working out what else gets updated…",
+            "loading": "Working out what else gets updated… This can take up to 30 seconds.",
             "failed": "Couldn't work out what else gets updated. Choose Check again."
           }
         },

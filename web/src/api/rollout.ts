@@ -75,7 +75,8 @@ export function refreshRollout(client: QueryClient): void {
 }
 
 // What an update to the release on offer would cover beside the server. The server asks the hosts at each request, so it
-// is read when a person opens what shows it or asks again, never on a timer or a window focus. The key is not under
+// is read when a person opens what shows it or asks again, never on a timer or a window focus. It can take half a minute,
+// so a read that failed is not made again unasked: that would double the wait for Check again. The key is not under
 // that of the progress, so that reading the progress again asks no host.
 export const rolloutPlanQuery = queryOptions({
   queryKey: [...SELF_UPDATE_KEY, "rollout-plan"],
@@ -87,6 +88,7 @@ export const rolloutPlanQuery = queryOptions({
     }
     throw new Error("GET /api/settings/self-update/rollout/plan failed");
   },
+  retry: false,
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
   gcTime: 0,

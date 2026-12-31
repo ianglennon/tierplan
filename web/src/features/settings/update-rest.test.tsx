@@ -51,7 +51,7 @@ const SERVES =
 const MANUAL_INTRO =
   "TierPlan can't update these. Run each command yourself, after TierPlan itself has been updated.";
 const AS_OF_NOW = "This is how things stand now. TierPlan checks again before each step.";
-const LOADING = "Working out what else gets updated…";
+const LOADING = "Working out what else gets updated… This can take up to 30 seconds.";
 const FAILED = "Couldn't work out what else gets updated. Choose Check again.";
 
 afterEach(() => cleanup());
@@ -83,12 +83,13 @@ const under = (heading: string) => {
 const trigger = (name: string) => within(block()).queryByRole("button", { name });
 
 describe("the two steps", () => {
-  it("stand under the heading with the intro, in the server's order, and the closing line", () => {
+  it("stand under the heading with the intro, each in the order it is worked through, and the closing line", () => {
     draw(
       planOf({
         environments: [
           environmentOf("Zulu", { proxyNodes: 1, agentNodes: 1 }),
           environmentOf("Alpha", { proxyNodes: 3, agentNodes: 2 }),
+          environmentOf("mike", { agentNodes: 3 }),
         ],
       }),
     );
@@ -98,9 +99,11 @@ describe("the two steps", () => {
       ["Zulu", "Proxy on 1 node"],
       ["Alpha", "Proxy on 3 nodes"],
     ]);
+    // Agents go by name, whichever environment's proxy goes last.
     expect(under(AGENTS)).toEqual([
-      ["Zulu", "Agents on 1 node"],
       ["Alpha", "Agents on 2 nodes"],
+      ["mike", "Agents on 3 nodes"],
+      ["Zulu", "Agents on 1 node"],
     ]);
     const text = block().textContent ?? "";
     expect(text.indexOf(INTRO)).toBeGreaterThan(-1);
@@ -315,7 +318,7 @@ describe("without the list", () => {
     draw(undefined);
     expect(h3()).toEqual(["What else gets updated"]);
     const busy = block().querySelector('[aria-busy="true"]') as HTMLElement;
-    expect(within(busy).getByText(LOADING).className).toContain("sr-only");
+    expect(within(busy).getByText(LOADING).className.split(" ")).toEqual(["text-muted-foreground"]);
     expect(busy.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(3);
     expect(within(block()).queryByRole("button")).toBeNull();
   });
@@ -391,6 +394,27 @@ describe("Check again of a list that failed", () => {
   });
 
   const reads = (end: string) => paths.filter((p) => p === end).length;
+
+  it("comes after one read, although the page's other reads are made twice", async () => {
+    queryClient.setDefaultOptions({ queries: { retry: 1, retryDelay: 0 } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <UpdateDialog
+            open
+            pressed="v0.5.1"
+            from="v0.5.0"
+            checking={false}
+            onClose={() => {}}
+            returnFocus={() => {}}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await screen.findByText(FAILED);
+    await act(() => settled(queryClient));
+    expect(reads("/api/settings/self-update/rollout/plan")).toBe(1);
+  });
 
   it("reads the list and the readiness again", async () => {
     render(

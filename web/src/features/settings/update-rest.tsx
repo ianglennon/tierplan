@@ -74,6 +74,13 @@ function keyed<T>(entries: T[], name: (entry: T) => string): [string, T][] {
   });
 }
 
+// The order in which the server updates agents. environments has that of the proxies, where TierPlan's own goes last.
+function byName(a: Environment, b: Environment): number {
+  const [x, y] = [a.name.toLowerCase(), b.name.toLowerCase()];
+  if (x !== y) return x < y ? -1 : 1;
+  return a.id < b.id ? -1 : 1;
+}
+
 function Listed({ plan }: { plan: RolloutPlan }) {
   const t = useT();
   const [open, setOpen] = useState(false);
@@ -82,7 +89,7 @@ function Listed({ plan }: { plan: RolloutPlan }) {
     return <p>{t(`${KEY}.nothing`)}</p>;
   }
   const proxies = environments.filter((e) => e.proxyNodes > 0 || e.vip);
-  const agents = environments.filter((e) => e.agentNodes > 0);
+  const agents = environments.filter((e) => e.agentNodes > 0).sort(byName);
 
   const proxyWords = (e: Environment) =>
     e.proxyNodes > 0
@@ -234,7 +241,7 @@ export function WhatElseGetsUpdated({
   } else if (!plan) {
     body = (
       <div aria-busy="true" className="flex flex-col gap-2">
-        <span className="sr-only">{t(`${KEY}.loading`)}</span>
+        <p className="text-muted-foreground">{t(`${KEY}.loading`)}</p>
         {[0, 1, 2].map((n) => (
           <Skeleton key={n} className="h-5 w-full" />
         ))}

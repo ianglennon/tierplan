@@ -551,7 +551,7 @@ describe("the stages", () => {
   });
 });
 
-const LIST_LOADING = "Working out what else gets updated…";
+const LIST_LOADING = "Working out what else gets updated… This can take up to 30 seconds.";
 const LIST_FAILED = "Couldn't work out what else gets updated. Choose Check again.";
 
 describe("the list of what else gets updated", () => {
