@@ -49,13 +49,22 @@ func (u *Updater) held(ctx context.Context, envID, node string) rollout.Verdict 
 }
 
 // claimOpened takes the attempt's one write in the database, which stands in the
-// place of the memory of tries: an earlier try under key does not stand in its way.
-// While an update of key is running nothing is claimed.
-func (u *Updater) claimOpened(ctx context.Context, key, image string, v rollout.Verdict) bool {
+// place of the memory of tries: an earlier try under key does not stand in its way,
+// and neither does the tracking of what an earlier attempt sent or took back, which
+// is dropped. While an update by hand of key is running nothing is claimed.
+//
+// An earlier failure of the members is forgotten before the claim: from the claim
+// on, a step of the rollout takes what the updater says as said of this attempt.
+func (u *Updater) claimOpened(ctx context.Context, key, image string, v rollout.Verdict, members []Agent) bool {
 	u.mu.Lock()
-	running := u.pend[key] != nil
+	byHand := u.pend[key] != nil && u.pend[key].mode == modeManual
+	if !byHand {
+		for _, m := range members {
+			delete(u.failed, m.ID)
+		}
+	}
 	u.mu.Unlock()
-	if running {
+	if byHand {
 		return false
 	}
 	claimed, err := u.hold.Claim(ctx, v, 0)
@@ -65,6 +74,10 @@ func (u *Updater) claimOpened(ctx context.Context, key, image string, v rollout.
 	}
 	if claimed {
 		u.mu.Lock()
+		// The attempt had no write until now, so what is tracked under key is not of it.
+		if old := u.pend[key]; old != nil {
+			u.dropLocked(old)
+		}
 		u.tried[key] = attempt{image: image, opened: true}
 		u.mu.Unlock()
 	}

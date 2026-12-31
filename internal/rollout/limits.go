@@ -45,3 +45,9 @@ const (
 	AgentSwarm   = 15 * time.Minute
 	AgentPerNode = 30 * time.Second
 )
+
+// limitPassed reports whether limit has passed since since, as a process that was started at born may hold it against a
+// host: see SettleAfterStart. A time that is not on record has not.
+func limitPassed(now, born, since time.Time, limit time.Duration) bool {
+	return !since.IsZero() && now.Sub(since) >= limit && now.Sub(born) >= SettleAfterStart
+}

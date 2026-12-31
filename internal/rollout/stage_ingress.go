@@ -23,10 +23,9 @@ type ingressStage struct {
 	born    time.Time
 }
 
-// waited reports whether limit has passed since since. A time that is not on record has not.
+// waited reports whether limit has passed since since.
 func (d ingressStage) waited(since time.Time, limit time.Duration) bool {
-	now := d.clock.Now()
-	return !since.IsZero() && now.Sub(since) >= limit && now.Sub(d.born) >= SettleAfterStart
+	return limitPassed(d.clock.Now(), d.born, since, limit)
 }
 
 func (d ingressStage) PerHost(context.Context, string) (bool, error) { return false, nil }

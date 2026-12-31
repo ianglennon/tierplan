@@ -18,6 +18,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -29,26 +30,27 @@ const updateActor = "system:agent-update"
 // Update states an agent can be in, as the node list reports them.
 const (
 	// UpdateIdle means no update is running and none failed that is still unresolved.
-	UpdateIdle = "idle"
+	UpdateIdle = rollout.AgentIdle
 	// UpdateUpdating means an update was sent and the agent has not yet come back
 	// with the new version.
-	UpdateUpdating = "updating"
+	UpdateUpdating = rollout.AgentUpdating
 	// UpdateFailed means the last update did not finish; the reason says why.
-	UpdateFailed = "failed"
+	UpdateFailed = rollout.AgentFailed
 )
 
 // Reasons the updater itself gives for a failed update. An agent's own refusal is
-// reported with the code it sent (wire.UpdateErr*).
+// reported with the code it sent (wire.UpdateErr*). A rollout reads them, so it
+// holds the words.
 const (
 	// ReasonNoAnswer means the agent never answered the update. Agents older than
 	// the self-update message ignore it, and so does one that lost its connection.
-	ReasonNoAnswer = "no_answer"
+	ReasonNoAnswer = rollout.AgentNoAnswer
 	// ReasonNoNewVersion means the agent accepted the update and never came back
 	// running the new version in time.
-	ReasonNoNewVersion = "no_new_version"
+	ReasonNoNewVersion = rollout.AgentNoNewVersion
 	// ReasonRolledBack means a standalone agent came back on its old version after it
 	// accepted the update: the helper put it back because the new one did not connect.
-	ReasonRolledBack = "rolled_back"
+	ReasonRolledBack = rollout.AgentRolledBack
 )
 
 // Errors of updating agents by hand.
@@ -77,7 +79,9 @@ const (
 	// defaultSwarmConfirm is how long a swarm has to roll its agent service over.
 	// Swarm replaces one node at a time with the delay the install set.
 	defaultSwarmConfirm = 15 * time.Minute
-	// modeRollback is the mode of a put back (updater_putback.go), beside auto and manual.
+	// modeManual is the mode of an update by hand and modeRollback that of a put back
+	// (updater_putback.go), beside auto.
+	modeManual   = "manual"
 	modeRollback = "rollback"
 	// updateIDBytes is the random part of a request ID, which the agent echoes.
 	updateIDBytes = 12
@@ -780,7 +784,7 @@ func (u *Updater) autoSend(ctx context.Context, actor audit.Actor, image string,
 		u.forgetOpened(key)
 	}
 	if v.Once {
-		if !u.claimOpened(ctx, key, image, v) {
+		if !u.claimOpened(ctx, key, image, v, members) {
 			return
 		}
 	} else if !u.claim(key, image) {
@@ -853,7 +857,7 @@ func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, age
 		if !a.SelfUpdate {
 			return ErrSelfUpdateOff
 		}
-		return u.start(actor, ip, ua, "manual", *a, []Agent{*a}, false)
+		return u.start(actor, ip, ua, modeManual, *a, []Agent{*a}, false)
 	}
 	via, ok := u.pickManager(envID, connected)
 	if !ok {
@@ -862,7 +866,7 @@ func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, age
 	if !via.SelfUpdate {
 		return ErrSelfUpdateOff
 	}
-	return u.start(actor, ip, ua, "manual", via, u.behind(connected), true)
+	return u.start(actor, ip, ua, modeManual, via, u.behind(connected), true)
 }
 
 // behind are the connected agents an admin's update would bring up to date.
@@ -916,7 +920,7 @@ func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, u
 		if !via.SelfUpdate {
 			return 0, nil
 		}
-		if err := u.start(actor, ip, ua, "manual", via, behind, true); err != nil {
+		if err := u.start(actor, ip, ua, modeManual, via, behind, true); err != nil {
 			if errors.Is(err, ErrUpdateInProgress) {
 				return 0, nil
 			}
@@ -934,7 +938,7 @@ func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, u
 		if !a.SelfUpdate {
 			continue
 		}
-		switch err := u.start(actor, ip, ua, "manual", a, []Agent{a}, false); {
+		switch err := u.start(actor, ip, ua, modeManual, a, []Agent{a}, false); {
 		case err == nil:
 			started++
 		case errors.Is(err, ErrUpdateInProgress), errors.Is(err, ErrAgentOffline):

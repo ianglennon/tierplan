@@ -4,6 +4,7 @@
 package agents_test
 
 import (
+	"context"
 	"log/slog"
 	"slices"
 	"sync"
@@ -310,7 +311,7 @@ func TestRolloutStageOfAgents(t *testing.T) {
 		f.connectAll(t)
 		f.wantMessages(t, "after a restart", sent...)
 
-		f.atStart(t)
+		f.service(t, stageImage, 44, "completed", running("t4", "n1", stageImage, 4), running("t5", "n2", stageImage, 5))
 		f.hub.set(f.env, f.m1, f.w1)
 		f.step(t)
 		f.step(t)
@@ -318,4 +319,66 @@ func TestRolloutStageOfAgents(t *testing.T) {
 			map[string]string{f.m1.ID: "failed not_connected done", f.w1.ID: "failed not_connected done"})
 		f.wantMessages(t, "back", sent...)
 	})
+}
+
+// TestRolloutOutside: what the updater would never send an update to is told before the rollout waits for it (D-10).
+func TestRolloutOutside(t *testing.T) {
+	r := newUpdRig(t, holdServer)
+	for version, want := range map[string]rollout.Reason{
+		"0.5.1": "", "v0.5.1": "", "0.5.0": "", "0.4.0": "", "0.4.9": "",
+		"0.3.0": rollout.ReasonVersionWindow, // two minors back
+		"0.6.0": rollout.ReasonVersionWindow,
+		"0.5.2": rollout.ReasonVersionWindow, // nothing is sent backwards
+		"dev":   rollout.ReasonVersionWindow,
+		"":      rollout.ReasonVersionWindow,
+		// A prerelease of the target's numbers is not behind it for the updater, so it is left to the admin.
+		"0.5.1-rc.1": rollout.ReasonVersionWindow,
+	} {
+		if got := r.upd.Outside(holdServer, version); got != want {
+			t.Errorf("Outside(%s, %q) = %q, want %q", holdServer, version, got, want)
+		}
+	}
+	// The too old of v0.0.x are outside every window but that of their own minor.
+	if got := r.upd.Outside("v0.1.0", "0.0.9"); got != rollout.ReasonTooOld {
+		t.Errorf("Outside(v0.1.0, 0.0.9) = %q, want too_old", got)
+	}
+	if got := r.upd.Outside("edge", "0.5.0"); got != "" {
+		t.Errorf("a target that is no release compares nothing: %q", got)
+	}
+}
+
+// claimWatch is the rollout's gate, which notes what the updater says of an agent at the instant a write is claimed.
+type claimWatch struct {
+	agents.Hold
+	at func()
+}
+
+func (w claimWatch) Claim(ctx context.Context, v rollout.Verdict, serviceVersion uint64) (bool, error) {
+	w.at()
+	return w.Hold.Claim(ctx, v, serviceVersion)
+}
+
+// TestRolloutRetryForgetsTheEarlierFailure: a step of the rollout may read the agents as soon as the claim is in the
+// database, so an earlier attempt's failure is gone before it, or it would fail the new attempt at once.
+func TestRolloutRetryForgetsTheEarlierFailure(t *testing.T) {
+	f := newStageFleet(t)
+	f.withHost(t)
+	f.atStart(t)
+	f.run(t, rollout.RunRunning, f.row(f.edge, "Edge", f.host))
+	f.hub.set(f.edge, f.host)
+	f.step(t)
+	f.upd.HandleResult(f.host.ID, wire.UpdateResult{ID: f.hub.sent[0].Msg.ID, Error: wire.UpdateErrBusy})
+	f.step(t)
+	f.step(t)
+	f.wantRows(t, "refused", rollout.RunHalted, map[string]string{f.host.ID: "failed write_failed unchanged"})
+
+	var atClaim []string
+	f.upd.WithHold(claimWatch{Hold: f.gate(holdServer), at: func() { atClaim = append(atClaim, f.state(f.host.ID)) }})
+	f.retry(t, "row-"+f.host.ID)
+	f.step(t)
+	if want := []string{agents.UpdateIdle}; !slices.Equal(atClaim, want) {
+		t.Fatalf("the updater's states at the claim = %v, want %v", atClaim, want)
+	}
+	f.step(t)
+	f.wantRows(t, "tried again", rollout.RunRunning, map[string]string{f.host.ID: "updating"})
 }

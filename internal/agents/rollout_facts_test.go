@@ -185,7 +185,7 @@ func TestAgentFacts(t *testing.T) {
 		)
 		got := r.facts(t)
 		want := rollout.AgentFacts{
-			Swarm: true,
+			Swarm: true, AutoUpdateOff: true,
 			Agents: []rollout.AgentFact{
 				{ID: r.m1.ID, Name: "n1", SwarmNodeID: "n1", Connected: true, Version: backFrom, SelfUpdate: true,
 					ScannerDigest: pinDigest, Update: agents.UpdateIdle},
@@ -316,6 +316,7 @@ func TestAgentFacts(t *testing.T) {
 			agentContainerRow("agent", tagged, "running"),
 		)
 		want := rollout.AgentFacts{
+			AutoUpdateOff: true,
 			Agents: []rollout.AgentFact{
 				{ID: s1.ID, Name: "s1", Connected: true, Version: backTo, SelfUpdate: true, ScannerDigest: pinDigest,
 					Update: agents.UpdateIdle, Image: tagged, Digest: oldDigest},

@@ -346,6 +346,14 @@ func open(parts []part, p part, answer readiness, now time.Time) {
 			record(&p.Rows[i], facts)
 		}
 	}
+	// What a driver sorted out of a part that it lets go is not opened (D-10).
+	if answer.say == sayGo {
+		for _, o := range answer.apart {
+			if i := slices.IndexFunc(p.Rows, func(r Row) bool { return r.ID == o.rowID }); i >= 0 && p.Rows[i].State == StateQueued {
+				set(&p.Rows[i], o.state, o.reason, "", now)
+			}
+		}
+	}
 	// keepalived of an environment whose proxies did not come along goes on only when they answer on the version that it
 	// needs, and is else left for the same reason.
 	proxy, held := heldBack(parts, p.Key.EnvID)

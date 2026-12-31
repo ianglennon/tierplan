@@ -5,6 +5,8 @@ package agents
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/rollout"
+	"github.com/ianglennon/tierplan/internal/tunnel"
+	"github.com/ianglennon/tierplan/proto/wire"
 )
 
 const (
@@ -43,10 +47,14 @@ func (u *Updater) WithEngine(e EngineReader) *Updater {
 // AgentFacts is what a rollout reads of the agents of an environment: every agent on record as active, with what its
 // connection says, and for a swarm the agent service, read through a connected manager, or for a standalone host the
 // agent's container. It writes nothing. An engine that cannot be read leaves its part unknown and is no error; an
-// environment that is not an agent environment is ErrEnvironmentNotFound.
+// environment that is not an agent environment is ErrEnvironmentNotFound, which is rollout.ErrRemoved too.
 func (u *Updater) AgentFacts(ctx context.Context, envID string) (rollout.AgentFacts, error) {
 	var none rollout.AgentFacts
-	if err := requireAgentEnvironment(ctx, u.svc.st.RQ, envID); err != nil {
+	auto, err := u.svc.AutoUpdate(ctx, envID)
+	if errors.Is(err, ErrEnvironmentNotFound) {
+		return none, fmt.Errorf("%w: %w", rollout.ErrRemoved, err)
+	}
+	if err != nil {
 		return none, err
 	}
 	rows, err := u.svc.st.RQ.ListAgentsByEnv(ctx, envID)
@@ -58,7 +66,7 @@ func (u *Updater) AgentFacts(ctx context.Context, envID string) (rollout.AgentFa
 	if err != nil {
 		return none, err
 	}
-	f := rollout.AgentFacts{Swarm: swarm, Service: rollout.ServiceFacts{Update: rollout.UpdateNone}}
+	f := rollout.AgentFacts{Swarm: swarm, AutoUpdateOff: !auto, Service: rollout.ServiceFacts{Update: rollout.UpdateNone}}
 	seen := map[string]time.Time{} // by agent ID
 	for _, r := range rows {
 		if r.Status != "active" {
@@ -268,10 +276,36 @@ func agentNodes(agents []rollout.AgentFact, seen map[string]time.Time, away []do
 	return out
 }
 
-// Swarm says whether the environment's agents are those of a swarm.
-func (u *Updater) Swarm(context.Context, string) (bool, error) { return false, nil }
+// Swarm says whether the environment's agents are those of a swarm, which a rollout takes as one part. An environment
+// that is gone is taken as one part too, whose facts then say so.
+func (u *Updater) Swarm(ctx context.Context, envID string) (bool, error) {
+	swarm, err := u.swarmEnvironment(ctx, envID, u.hub.Connected(envID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return swarm, err
+}
 
-// Outside is why an agent of a version cannot be brought to target.
-func (u *Updater) Outside(string, string) rollout.Reason { return "" }
+// Outside is why a server of target cannot bring an agent of version up to it: the version is outside its window, or it
+// cannot be compared, or it is not behind the target, so that the updater would send it nothing, or the agent is too old to
+// understand the update message. "" says that it can, or that it has target already, and also that target is no release,
+// which nothing is compared with.
+func (u *Updater) Outside(target, version string) rollout.Reason {
+	if _, ok := tunnel.ParseVersion(target); !ok {
+		return ""
+	}
+	v, ok := tunnel.ParseVersion(version)
+	if !ok {
+		return rollout.ReasonVersionWindow
+	}
+	other := strings.TrimPrefix(version, "v") != strings.TrimPrefix(target, "v")
+	if inWindow, _, _ := tunnel.Compatible(target, version, wire.ProtoVersion); !inWindow || (other && !tunnel.Behind(target, version)) {
+		return rollout.ReasonVersionWindow
+	}
+	if versionLess(v, minSelfUpdate) {
+		return rollout.ReasonTooOld
+	}
+	return ""
+}
 
 var _ rollout.AgentPort = (*Updater)(nil)
