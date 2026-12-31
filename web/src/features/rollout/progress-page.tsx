@@ -28,6 +28,7 @@ import { useArrival } from "@/features/settings/use-arrival";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
+import { usePauseState } from "@/lib/updating";
 import { cn } from "@/lib/utils";
 
 const KEY = "updateprogress";
@@ -79,13 +80,15 @@ function lostKey(lost: Lost, long: boolean): string {
   return `${KEY}.lost.${long ? "long" : lost}`;
 }
 
-// The one line that stands above the status sentence while there is no answer (D-32). It is never an alert.
+// The one line that stands above the status sentence while there is no answer (D-32). It is never an alert. While
+// changes are held the banner above says after the same silence that TierPlan isn't answering, and has the guide.
 function NoAnswer({ lost, long }: { lost: Lost; long: boolean }) {
   const t = useT();
+  const { paused } = usePauseState();
   return (
     <div role="status" data-slot="update-lost" className="flex flex-col gap-1">
-      <p>{t(lostKey(lost, long))}</p>
-      {long ? (
+      <p>{t(long && paused ? `${KEY}.lost.asSeen` : lostKey(lost, long))}</p>
+      {long && !paused ? (
         <a
           href={UNFINISHED_GUIDE}
           target="_blank"

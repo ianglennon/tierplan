@@ -18,7 +18,7 @@ import {
   server,
   TO,
 } from "@/features/rollout/fixtures";
-import { resetUpdatingForTests } from "@/lib/updating";
+import { reportAnswer, resetUpdatingForTests } from "@/lib/updating";
 import "@/i18n";
 
 // The progress page while TierPlan is away, and when another version is back (FLEET-03; D-32; the UI spec's
@@ -168,6 +168,26 @@ describe("while there is no answer", () => {
     await until(() => expect(line()).toBeNull());
     // The link that had the focus went with the line.
     expect(document.activeElement).toBe(heading());
+  });
+
+  it("leaves to the banner of the pause what that says already", async () => {
+    s.rollout = rolloutOf({ state: "server" });
+    renderPage({ beside: createElement(UpdatingBanner) });
+    await until(() => expect(sentence()).toBeTruthy());
+    // TierPlan's last answer before it went said that it holds changes.
+    await act(() =>
+      reportAnswer(
+        { method: "GET", url: `${window.location.origin}/api/me` },
+        Response.json({}, { headers: { "X-TierPlan-Updating": "1" } }),
+      ),
+    );
+    s.down = "network";
+    await asked();
+    await until(() => expect(lineText()).toBe(RESTARTING));
+    await pass(SILENT_AFTER_MS + 1000);
+    await until(() => expect(lineText()).toBe("The steps below are as last seen."));
+    expect(document.body.textContent?.split("TierPlan isn't answering.")).toHaveLength(2);
+    expect(screen.getAllByRole("link", { name: /^What to do if an update/ })).toHaveLength(1);
   });
 
   it("does not take a session that is gone for no answer", async () => {
