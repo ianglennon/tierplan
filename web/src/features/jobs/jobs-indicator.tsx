@@ -362,7 +362,7 @@ export function JobsIndicator() {
           </PopoverTrigger>
           <PopoverContent
             align="end"
-            className="w-96"
+            className="w-96 max-w-[calc(100vw-2rem)]"
             onCloseAutoFocus={(event) => {
               if (leaving.current) event.preventDefault();
               leaving.current = false;
