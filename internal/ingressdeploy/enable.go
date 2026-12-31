@@ -683,12 +683,12 @@ func serviceChanges(desired swarm.ServiceSpec, liveSpec json.RawMessage, nets []
 }
 
 // ensureService creates the global proxy service, or, when one that is TierPlan's exists, updates it at the version
-// read, to the spec wantedProxy answers: the wanted one, or, while the gate of a rollout holds the service, the live one
-// with TierPlan's settings written onto it. Unless in.always is set it writes only when the live spec differs from that
-// one, and nothing at all while the way back of a failure is under way. The one write of a part that is open once is
-// claimed before it is made; an enable that is not given the claim writes the settings and leaves the image. It reports the image the service names afterwards and whether it wrote. It is the service step
-// of the enable job and of the ensure loop; c is a manager's client, inside one write. Nothing waits for the update to
-// converge.
+// read, to the spec wantedProxy answers: the wanted one, or, while the gate of a rollout holds the service, the live
+// one with TierPlan's settings written onto it. Unless in.always is set it writes only when the live spec differs from
+// that one, and nothing at all while the way back of a failure is under way. The one write of a part that is open once
+// is claimed before it is made; an enable that is not given the claim writes the settings and leaves the image. It
+// reports the image the service names afterwards and whether it wrote. It is the service step of the enable job and of
+// the ensure loop; c is a manager's client, inside one write. Nothing waits for the update to converge.
 func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in serviceInput) (string, bool, error) {
 	cur, _, err := c.ServiceInspect(ctx, ingress.ServiceName)
 	switch {

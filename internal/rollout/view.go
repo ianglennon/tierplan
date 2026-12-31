@@ -17,8 +17,8 @@ type View struct {
 	Total, Done, FailedParts int
 }
 
-// Current is what there is to show: the open run, else the one of any state that was closed last (D-48), as one moment of the
-// database. It is nil, without an error, when no rollout is on record.
+// Current is what there is to show: the open run, else the one of any state that was closed last (D-48), as one moment
+// of the database. It is nil, without an error, when no rollout is on record.
 func (s *Store) Current(ctx context.Context) (*View, error) {
 	tx, err := s.db.Read.BeginTx(ctx, nil)
 	if err != nil {
