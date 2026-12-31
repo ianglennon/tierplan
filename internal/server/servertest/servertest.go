@@ -49,6 +49,10 @@ import (
 
 const adminPassword = "correct horse battery"
 
+// AdminPassword is the password of the admin Start signs in, for a test that calls a route that asks for it again. It is
+// a throwaway for a server that lives as long as its test.
+const AdminPassword = adminPassword
+
 // Options configure Start.
 type Options struct {
 	// Host is the address the dind nodes reach this machine on: the gateway of
