@@ -65,7 +65,9 @@ export const UPDATE_POLL_MS = 5000;
 // Where an update of this TierPlan stands: whether there is a button, what runs now and how the last
 // one ended. Every section that shows any of it reads this one query. The server asks its engine at
 // each read, so it is read on a timer only while an update or a download runs, and otherwise as the
-// install is. A section that comes onto the page later shows the answer that is there.
+// install is. A section that comes onto the page later shows the answer that is there, unless that
+// is known to be old: the jobs indicator says so when the update of the proxies and agents moves on,
+// also while nothing shows the answer.
 export const selfUpdateQuery = queryOptions({
   queryKey: [...SELF_UPDATE_KEY, "state"],
   queryFn: async () => {
@@ -77,7 +79,7 @@ export const selfUpdateQuery = queryOptions({
     const state = query.state.data;
     return state?.inProgress || state?.download?.state === "running" ? UPDATE_POLL_MS : false;
   },
-  refetchOnMount: false,
+  refetchOnMount: (query) => query.state.isInvalidated,
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
   gcTime: 0,

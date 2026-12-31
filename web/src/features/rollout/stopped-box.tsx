@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import { type MouseEvent, type RefObject, useRef, useState } from "react";
 
-import { type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
+import { type RolloutRow, type RolloutRun, refreshRollout } from "@/api/rollout";
 import { CopyableCode } from "@/components/copyable-code";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -322,7 +322,7 @@ export function StoppedBox({
             close();
             // Where the update stays stopped, nothing else of the page changes that is spoken of.
             if (opened.more) announce(t(`${KEY}.more`));
-            void client.invalidateQueries({ queryKey: rolloutQuery.queryKey, exact: true });
+            refreshRollout(client);
           }}
           returnFocus={() => {
             const button = from.current;

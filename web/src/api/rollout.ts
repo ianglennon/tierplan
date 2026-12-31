@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { queryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 import { isNoAnswer, isProblemBody, type ProblemField, readProblem } from "@/api/problem";
 import type { components } from "@/api/schema";
 import { HeldByUpdate, SELF_UPDATE_KEY } from "@/api/selfupdate";
+import { WARNINGS_KEY } from "@/api/warnings";
 
 // How an update of TierPlan and of what it runs stands, what one would cover, and the decisions about one that stopped
 // (FLEET-02, FLEET-03). Every request about it is here.
@@ -65,6 +66,13 @@ export const rolloutQuery = queryOptions({
   refetchOnWindowFocus: "always",
   gcTime: 0,
 });
+
+// refreshRollout reads the latest update again, and the bell, which tells of it too and otherwise asks once a minute. A
+// decision about an update changes both.
+export function refreshRollout(client: QueryClient): void {
+  void client.invalidateQueries({ queryKey: rolloutQuery.queryKey, exact: true });
+  void client.invalidateQueries({ queryKey: WARNINGS_KEY });
+}
 
 // What an update to the release on offer would cover beside the server. The server asks the hosts at each request, so it
 // is read when a person opens what shows it or asks again, never on a timer or a window focus. The key is not under

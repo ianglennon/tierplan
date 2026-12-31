@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
 import type { Rollout, RolloutRow } from "@/api/rollout";
+import { WARNINGS_KEY } from "@/api/warnings";
 import {
   FROM,
   reads,
@@ -375,6 +376,32 @@ describe("after it was done", () => {
     await waitFor(() => expect(said).toEqual([MORE]));
     expect(document.activeElement).toBe(heading());
     expect(screen.queryByRole("button", { name: RETRY })).toBeNull();
+  });
+});
+
+describe("the bell, which tells of the stop too", () => {
+  it.each([
+    ["was done", NO_CONTENT],
+    ["was refused because the update has moved on", problem(409, "rollout_moved_on")],
+    ["got no answer", () => Promise.reject<Response>(new TypeError("Failed to fetch"))],
+  ])("is read again at once after a decision that %s", async (_, answer) => {
+    // The part has failed again by the time the page reads: nothing else says that anything happened.
+    s.decide = answer;
+    const { client } = await shows(halted(failed()));
+    client.setQueryData(WARNINGS_KEY, []);
+    open(RETRY);
+    send();
+    await waitFor(() => expect(client.getQueryState(WARNINGS_KEY)?.isInvalidated).toBe(true));
+  });
+
+  it("is not read again after a refusal that changed nothing", async () => {
+    s.decide = WRONG_PASSWORD;
+    const { client } = await shows(halted(failed()));
+    client.setQueryData(WARNINGS_KEY, []);
+    open(RETRY);
+    send();
+    await waitFor(() => expect(fieldError()).toBeTruthy());
+    expect(client.getQueryState(WARNINGS_KEY)?.isInvalidated).toBe(false);
   });
 });
 

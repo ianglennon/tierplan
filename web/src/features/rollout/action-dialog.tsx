@@ -7,8 +7,8 @@ import { type FormEvent, type RefObject, useEffect, useId, useRef, useState } fr
 import {
   endRollout,
   type RolloutAnswer,
+  refreshRollout,
   retryRollout,
-  rolloutQuery,
   skipRollout,
 } from "@/api/rollout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -183,9 +183,7 @@ function Flow({ action, onClose, onDone, onSend, sending }: FlowProps) {
       }
       const told = refusalOf(answer);
       setRefusal(told);
-      if (told.reread) {
-        void client.invalidateQueries({ queryKey: rolloutQuery.queryKey, exact: true });
-      }
+      if (told.reread) refreshRollout(client);
     },
   });
   const pending = send.isPending;

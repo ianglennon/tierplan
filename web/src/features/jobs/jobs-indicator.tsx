@@ -25,7 +25,8 @@ import {
   useJanitorJobs,
 } from "@/api/janitor";
 import { type PullSummary, pullsListQuery } from "@/api/pulls";
-import { type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
+import { type Rollout, type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
+import { selfUpdateQuery } from "@/api/selfupdate";
 import { type StackJobSummary, stackJobsListQuery } from "@/api/stacks";
 import { FLEET_KEY } from "@/api/update-keys";
 import {
@@ -34,6 +35,7 @@ import {
   isBulkJob,
   useImageUpdateJobs,
 } from "@/api/updates";
+import { WARNINGS_KEY } from "@/api/warnings";
 import { RelativeTime, useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -269,6 +271,23 @@ function useBulkJobToasts(jobs: ImageUpdateJobSummary[] | undefined) {
   }, [jobs, navigate, queryClient, t]);
 }
 
+// useRolloutTurns reads again what else tells of an update when it moves on: About, whose button waits for its end, and
+// the bell. The header is on every page, so it sees each turn, whichever page or timer read it. rollout is undefined
+// until the first read, which is no turn; a first update after none is one.
+function useRolloutTurns(rollout: Rollout | undefined) {
+  const client = useQueryClient();
+  const turn = rollout && `${rollout.run?.id}:${rollout.run?.state}`;
+  const seen = useRef(turn);
+  useEffect(() => {
+    const before = seen.current;
+    if (turn === undefined || turn === before) return;
+    seen.current = turn;
+    if (before === undefined) return;
+    void client.invalidateQueries({ queryKey: selfUpdateQuery.queryKey, exact: true });
+    void client.invalidateQueries({ queryKey: WARNINGS_KEY });
+  }, [turn, client]);
+}
+
 // useRolloutJob is the latest update of TierPlan as the indicator lists it: while it is open and for ten minutes after
 // its end. It is read for those who may start an update, and for nobody else. It shares its read with the progress page
 // and is asked again as that page asks, but not on that page, which watches it itself.
@@ -282,6 +301,7 @@ function useRolloutJob() {
     enabled: mayFollow,
     refetchInterval: (q) => (onPage ? false : everyOf(q.state.data?.run?.state)),
   });
+  useRolloutTurns(mayFollow ? query.data : undefined);
   const now = useNow();
   const run = mayFollow ? query.data?.run : undefined;
   const listed = run && (!run.endedAt || now - Date.parse(run.endedAt) < ROLLOUT_LISTED_MS);
