@@ -663,7 +663,7 @@ export interface paths {
         put?: never;
         /**
          * Update an agent to this server's version
-         * @description Tells the agent to replace itself with this server's own agent image, for a development server the edge image. The update is started, not finished: the node list's updateState says updating until the agent reconnects on the new version. In a swarm the agent updates its own service, which rolls every node, so one request through a connected manager updates every agent that is behind. It works whatever the environment's autoUpdate is. 404 environment_not_found or agent_not_found; 409 agent_offline, no_manager_connected, self_update_disabled (the host owner refused), agent_up_to_date or update_in_progress. Needs environments.configure on the environment (env Admin or instance admin). Audited as agent.updated, or agent.update_failed with its reason when the update does not finish.
+         * @description Tells the agent to replace itself with this server's own agent image, for a development server the edge image. The update is started, not finished: the node list's updateState says updating until the agent reconnects on the new version. In a swarm the agent updates its own service, which rolls every node, so one request through a connected manager updates every agent that is behind. It works whatever the environment's autoUpdate is. 404 environment_not_found or agent_not_found; 409 agent_offline, no_manager_connected, self_update_disabled (the host owner refused), agent_up_to_date or update_in_progress; 409 agent_update_waits while an update of TierPlan has not reached the agent yet, or waits for an admin's decision about it. Needs environments.configure on the environment (env Admin or instance admin). Audited as agent.updated, or agent.update_failed with its reason when the update does not finish.
          */
         post: operations["updateEnvironmentAgent"];
         delete?: never;
@@ -4115,7 +4115,7 @@ export interface paths {
         put?: never;
         /**
          * Update every agent of an environment that is behind
-         * @description Starts an update for each connected agent older than this server: one for a swarm, one per agent for standalone hosts. Agents whose host owner refused self-update, agents that are up to date and agents already updating are skipped, so started can be 0. 404 environment_not_found; 409 agent_offline when the environment has agents and none is connected, or no_manager_connected for a swarm without a connected manager. Needs environments.configure on the environment (env Admin or instance admin). Audited like an update of one agent.
+         * @description Starts an update for each connected agent older than this server: one for a swarm, one per agent for standalone hosts. Agents whose host owner refused self-update, agents that are up to date and agents already updating are skipped, so started can be 0. 404 environment_not_found; 409 agent_offline when the environment has agents and none is connected, or no_manager_connected for a swarm without a connected manager. 409 agent_update_waits while an update of TierPlan has not reached the swarm's agents, or none of the standalone hosts that are behind, or waits for an admin's decision about them; hosts that it holds are left out while another may be updated. Needs environments.configure on the environment (env Admin or instance admin). Audited like an update of one agent.
          */
         post: operations["updateEnvironmentAgents"];
         delete?: never;
