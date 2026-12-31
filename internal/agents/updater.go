@@ -791,8 +791,14 @@ func (u *Updater) autoSend(ctx context.Context, actor audit.Actor, image string,
 		return
 	}
 	if err := u.start(actor, "", "", "auto", via, members, swarm); err != nil {
-		// Nothing was sent, so it is tried again.
 		u.unclaim(key)
+		// A rollout's claim is given back only when certainly nothing was written. A message that may have left is taken
+		// as sent: the agent may act on it, and it is not sent a second time.
+		if v.Once && errors.Is(err, tunnel.ErrAgentGone) && !errors.Is(err, tunnel.ErrNotWritten) {
+			u.log.Warn("the message that updates an agent may not have arrived; it is taken as sent",
+				"environment_id", via.EnvID, "agent_id", via.ID, "error", err)
+			return
+		}
 		u.giveBack(v)
 		u.logSkipped(via.EnvID, via.ID, err)
 	}
