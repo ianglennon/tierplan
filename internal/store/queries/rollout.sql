@@ -126,6 +126,22 @@ WHERE rollout_components.run_id = sqlc.arg(run_id) AND rollout_components.env_id
       AND (o.state = 'failed' OR (o.attempt = CAST(sqlc.arg(attempt) AS INTEGER) AND o.sent_at <> 0)))
   AND EXISTS (SELECT 1 FROM rollout_runs AS r WHERE r.id = sqlc.arg(run_id) AND r.state IN ('running', 'halted'));
 
+-- name: ConfirmRolloutWrite :execrows
+-- Confirms the claim of a write that was not made, which is told by the version index it was claimed at, before it is made
+-- under that claim: only while a row of the attempt is under way, none of the part has failed and the run lets the part go
+-- on. sent_at moves on by a nanosecond, which is nothing to a time limit, so that a pass that read the row before does not
+-- move it.
+UPDATE rollout_components SET sent_at = sent_at + 1
+WHERE rollout_components.run_id = sqlc.arg(run_id) AND rollout_components.env_id = sqlc.arg(env_id) AND rollout_components.kind = sqlc.arg(kind)
+  AND (CAST(sqlc.arg(node_id) AS TEXT) = '' OR rollout_components.node_id = CAST(sqlc.arg(node_id) AS TEXT))
+  AND rollout_components.attempt = CAST(sqlc.arg(attempt) AS INTEGER) AND rollout_components.state IN ('updating', 'verifying')
+  AND rollout_components.sent_at <> 0 AND rollout_components.service_version = CAST(sqlc.arg(service_version) AS INTEGER)
+  AND NOT EXISTS (
+    SELECT 1 FROM rollout_components AS o
+    WHERE o.run_id = sqlc.arg(run_id) AND o.env_id = sqlc.arg(env_id) AND o.kind = sqlc.arg(kind)
+      AND (CAST(sqlc.arg(node_id) AS TEXT) = '' OR o.node_id = CAST(sqlc.arg(node_id) AS TEXT)) AND o.state = 'failed')
+  AND EXISTS (SELECT 1 FROM rollout_runs AS r WHERE r.id = sqlc.arg(run_id) AND r.state IN ('running', 'halted'));
+
 -- name: ReleaseRolloutWrite :execrows
 -- Gives the claim of an attempt back, because the engine refused the write or it never happened.
 UPDATE rollout_components SET sent_at = 0

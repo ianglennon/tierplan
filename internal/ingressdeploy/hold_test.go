@@ -26,20 +26,29 @@ import (
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
-// stubHold is a gate that holds the kinds a test names, or answers an error. It gives no claim: no verdict of it is one that
-// opens a write once.
+// stubHold is a gate that holds the kinds a test names, or answers an error. It gives no claim, also where it opened a
+// write once.
 type stubHold struct {
 	mu        sync.Mutex
 	held      map[rollout.Kind]bool
 	goingBack bool
+	once      bool
 	err       error
+}
+
+// openOnce opens every kind for one write, whose claim is then refused.
+func (h *stubHold) openOnce() {
+	h.hold()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.once = true
 }
 
 // hold shuts the gate for kinds and opens it for every other.
 func (h *stubHold) hold(kinds ...rollout.Kind) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.held, h.goingBack = map[rollout.Kind]bool{}, false
+	h.held, h.goingBack, h.once = map[rollout.Kind]bool{}, false, false
 	for _, k := range kinds {
 		h.held[k] = true
 	}
@@ -66,7 +75,7 @@ func (h *stubHold) Held(_ context.Context, _ string, kind rollout.Kind, _ string
 	if h.err != nil {
 		return rollout.Verdict{Held: true}, h.err
 	}
-	return rollout.Verdict{Held: h.held[kind], GoingBack: h.held[kind] && h.goingBack}, nil
+	return rollout.Verdict{Held: h.held[kind], GoingBack: h.held[kind] && h.goingBack, Once: h.once}, nil
 }
 
 func (h *stubHold) Claim(context.Context, rollout.Verdict, uint64) (bool, error) { return false, nil }
@@ -344,6 +353,24 @@ func TestHoldSwarmProxy(t *testing.T) {
 		r.wantKept(old)
 	})
 
+	t.Run("an enable by hand whose claim is refused", func(t *testing.T) {
+		h := newHeldProxyRig(t)
+		h.gate.openOnce()
+		h.url.set("wss://moved.example:7480/ingress/connect")
+		if _, err := h.istore.SetEnabled(testsupport.Context(t), h.envID, false, "u-admin", nil); err != nil {
+			t.Fatalf("SetEnabled: %v", err)
+		}
+		job := h.enable(ingressdeploy.EnableRequest{})
+		wantAllDone(t, job)
+		if got, _ := h.liveEnv(ingressbundle.EnvURL); got != "wss://moved.example:7480/ingress/connect" {
+			t.Errorf("the address = %q, want the new one", got)
+		}
+		h.wantKept(h.old)
+		if got := itemOf(job, ingressdeploy.ItemService).Result["image"]; got != olderImage {
+			t.Errorf("the job names the image %q, want the one written, %q", got, olderImage)
+		}
+	})
+
 	t.Run("an enable by hand", func(t *testing.T) {
 		h := newHeldProxyRig(t)
 		h.url.set("wss://moved.example:7480/ingress/connect")
@@ -452,6 +479,46 @@ func TestHoldSwarmProxyNextAttempt(t *testing.T) {
 
 	r.svc = ingressdeploy.New(deps)
 	r.wantQuiet("on a service built anew")
+}
+
+// TestHoldSwarmProxyUnmadeWrite: a write that is made again under its old claim asks the database first, since the part may
+// have failed after the gate was asked.
+func TestHoldSwarmProxyUnmadeWrite(t *testing.T) {
+	for name, refused := range map[string]bool{"the claim stands": false, "the part moved on": true} {
+		t.Run(name, func(t *testing.T) {
+			gate := &laterHold{}
+			base := enabledRig(t, rigOptions{deps: func(d *ingressdeploy.Deps) {
+				d.Hold = gate
+				if refused {
+					d.Hold = refusingHold{gate}
+				}
+			}})
+			gate.set(rollout.NewHolds(base.st, rolloutVersion, slog.New(slog.DiscardHandler)))
+			old := base.liveSpec()
+			old.TaskTemplate.ContainerSpec.Image = olderImage
+			if !base.fake.ReplaceServiceSpec(ingress.ServiceName, old) {
+				t.Fatal("could not change the live service")
+			}
+			r := &rolloutRig{rig: base, gate: gate, store: rollout.NewStore(base.st)}
+			r.plan(rollout.RunRunning, func(row *rollout.Row) { row.State = rollout.StateUpdating })
+			facts, err := r.svc.RolloutFacts(testsupport.Context(t), r.envID, rollout.KindProxy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v, err := gate.Held(testsupport.Context(t), r.envID, rollout.KindProxy, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := gate.Claim(testsupport.Context(t), v, facts.Version); err != nil || !ok {
+				t.Fatalf("Claim = %v, %v", ok, err)
+			}
+			if refused {
+				r.wantQuiet("once the part has moved on")
+				return
+			}
+			r.wantOneWrite("the write that was never made")
+		})
+	}
 }
 
 // again records the failure of the rig's one row and tries its part once more, as far as the part being opened.

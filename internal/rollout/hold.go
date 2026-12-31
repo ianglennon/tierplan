@@ -240,10 +240,21 @@ func handRule(run Run, rows []Row, envID, nodeID, running string) bool {
 // Claim takes the one write of the attempt a verdict with Once was given for, and records the swarm's version index the
 // write is made at, 0 where there is none or where the row has it already. It reports false when the write was taken
 // before, when the part has moved on or when the verdict is not one to claim: then the image is not written. The caller
-// claims only when the image it writes is another than the live one.
+// claims only when the image it writes is another than the live one. A claim whose write was never made (Unmade) is given
+// again, to be made under, while it still stands.
 func (h *Holds) Claim(ctx context.Context, v Verdict, serviceVersion uint64) (bool, error) {
 	if !v.Once {
 		return false, nil
+	}
+	if v.Unmade(serviceVersion) {
+		n, err := h.db.Q.ConfirmRolloutWrite(ctx, sqlc.ConfirmRolloutWriteParams{
+			RunID: v.runID, EnvID: v.envID, Kind: string(v.kind), NodeID: v.nodeID, Attempt: v.attempt,
+			ServiceVersion: int64(serviceVersion), //nolint:gosec // G115: swarm's version index
+		})
+		if err != nil {
+			return false, fmt.Errorf("rollout: confirm the claim: %w", err)
+		}
+		return n > 0, nil
 	}
 	n, err := h.db.Q.ClaimRolloutWrite(ctx, sqlc.ClaimRolloutWriteParams{
 		SentAt: nanos(h.clock.Now()), ServiceVersion: int64(serviceVersion), //nolint:gosec // G115: swarm's version index

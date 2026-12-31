@@ -120,6 +120,47 @@ func (q *Queries) ClaimRolloutWrite(ctx context.Context, arg ClaimRolloutWritePa
 	return result.RowsAffected()
 }
 
+const confirmRolloutWrite = `-- name: ConfirmRolloutWrite :execrows
+UPDATE rollout_components SET sent_at = sent_at + 1
+WHERE rollout_components.run_id = ?1 AND rollout_components.env_id = ?2 AND rollout_components.kind = ?3
+  AND (CAST(?4 AS TEXT) = '' OR rollout_components.node_id = CAST(?4 AS TEXT))
+  AND rollout_components.attempt = CAST(?5 AS INTEGER) AND rollout_components.state IN ('updating', 'verifying')
+  AND rollout_components.sent_at <> 0 AND rollout_components.service_version = CAST(?6 AS INTEGER)
+  AND NOT EXISTS (
+    SELECT 1 FROM rollout_components AS o
+    WHERE o.run_id = ?1 AND o.env_id = ?2 AND o.kind = ?3
+      AND (CAST(?4 AS TEXT) = '' OR o.node_id = CAST(?4 AS TEXT)) AND o.state = 'failed')
+  AND EXISTS (SELECT 1 FROM rollout_runs AS r WHERE r.id = ?1 AND r.state IN ('running', 'halted'))
+`
+
+type ConfirmRolloutWriteParams struct {
+	RunID          string
+	EnvID          string
+	Kind           string
+	NodeID         string
+	Attempt        int64
+	ServiceVersion int64
+}
+
+// Confirms the claim of a write that was not made, which is told by the version index it was claimed at, before it is made
+// under that claim: only while a row of the attempt is under way, none of the part has failed and the run lets the part go
+// on. sent_at moves on by a nanosecond, which is nothing to a time limit, so that a pass that read the row before does not
+// move it.
+func (q *Queries) ConfirmRolloutWrite(ctx context.Context, arg ConfirmRolloutWriteParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, confirmRolloutWrite,
+		arg.RunID,
+		arg.EnvID,
+		arg.Kind,
+		arg.NodeID,
+		arg.Attempt,
+		arg.ServiceVersion,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const dismissRolloutRun = `-- name: DismissRolloutRun :execrows
 UPDATE rollout_runs SET dismissed_at = ?1
 WHERE id = ?2 AND state IN ('done', 'ended') AND dismissed_at = 0

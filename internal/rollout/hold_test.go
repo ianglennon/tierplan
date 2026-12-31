@@ -652,6 +652,52 @@ func TestClaimOnce(t *testing.T) {
 	}
 }
 
+// TestClaimOfAnUnmadeWrite: a claimed write that was not made is made under the claim it has, which is confirmed first: the
+// part may have failed since the gate was asked. What is confirmed is seen by a pass that read the row before.
+func TestClaimOfAnUnmadeWrite(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	at := t0.Add(time.Minute)
+	r.h.WithClock(fixed(at))
+	claimed := func() rollout.Verdict {
+		r.reset(t)
+		row := part(rollout.KindProxy, rollout.StateUpdating)
+		row.ID, row.ServiceVersion, row.SentAt = "a", 9, at
+		insert(t, r.s, newRun("run1", rollout.RunRunning), row)
+		v := held(t, r.h, "env1", rollout.KindProxy, "")
+		if !v.Unmade(9) || v.Unmade(10) {
+			t.Fatalf("the verdict of a claim at 9 is %+v", v)
+		}
+		return v
+	}
+	for name, c := range map[string]struct {
+		index   uint64
+		between func()
+		want    bool
+	}{
+		"it still stands":         {9, func() {}, true},
+		"the service has changed": {10, func() {}, false},
+		"the part has failed":     {9, func() { moveRow(t, r.s, "a", rollout.StateUpdating, rollout.StateFailed) }, false},
+		"the run has ended":       {9, func() { moveRun(t, r.s, "run1", rollout.RunRunning, rollout.RunEnded) }, false},
+	} {
+		v := claimed()
+		c.between()
+		if ok, err := r.h.Claim(ctx, v, c.index); err != nil || ok != c.want {
+			t.Errorf("%s: Claim = %v, %v, want %v", name, ok, err, c.want)
+		}
+		if got := rowsOf(t, r.s, "run1")[0].SentAt.Sub(at); got < 0 || got > time.Microsecond {
+			t.Errorf("%s: the claim moved by %v, and with it the part's limit", name, got)
+		}
+	}
+
+	if ok, err := r.h.Claim(ctx, claimed(), 9); err != nil || !ok {
+		t.Fatalf("Claim = %v, %v", ok, err)
+	}
+	must(t, r.s, false, "a failure decided before the claim was confirmed", func(tx *sql.Tx) (bool, error) {
+		return r.s.MoveRow(ctx, tx, "a", rollout.StateUpdating, rollout.RowMove{To: rollout.StateFailed, Reason: rollout.ReasonTimeout, At: at, ClaimedAt: at})
+	})
+}
+
 // TestPutBackClaimedOnce: one way back per failure, and a new attempt has neither claim (D-29).
 func TestPutBackClaimedOnce(t *testing.T) {
 	ctx := context.Background()

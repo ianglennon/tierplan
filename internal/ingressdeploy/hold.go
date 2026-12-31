@@ -98,15 +98,18 @@ func refusedWrite(err error) bool {
 // claimWrite takes the one write of an "open once" verdict, right before a live service is written at version. Only a
 // write that changes the image is claimed. ok false says that the write was taken before or the part has moved on, so
 // nothing is written. giveBack is for a write that certainly was not made (refusedWrite). A claim that was taken at this
-// very version is of a write that was never made: it is made now, under the same claim, which then stays whatever comes of
-// it, as the first one may still be on its way.
+// very version is of a write that was never made: it is made now, under the same claim once that is confirmed, which then
+// stays whatever comes of it, as the first one may still be on its way.
 func (s *Service) claimWrite(ctx context.Context, v rollout.Verdict, version uint64, live, wanted string) (giveBack func(), ok bool, err error) {
-	if !v.Once || live == wanted || v.Unmade(version) {
+	if !v.Once || live == wanted {
 		return func() {}, true, nil
 	}
 	ok, err = s.d.Hold.Claim(ctx, v, version)
 	if err != nil || !ok {
 		return nil, false, err
+	}
+	if v.Unmade(version) {
+		return func() {}, true, nil
 	}
 	return func() {
 		// Also after a cancel: a claim that stayed would hold the part for a write that was not made.

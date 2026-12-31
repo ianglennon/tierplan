@@ -686,7 +686,7 @@ func serviceChanges(desired swarm.ServiceSpec, liveSpec json.RawMessage, nets []
 // read, to the spec wantedProxy answers: the wanted one, or, while the gate of a rollout holds the service, the live one
 // with TierPlan's settings written onto it. Unless in.always is set it writes only when the live spec differs from that
 // one, and nothing at all while the way back of a failure is under way. The one write of a part that is open once is
-// claimed before it is made. It reports the image the service names afterwards and whether it wrote. It is the service step
+// claimed before it is made; an enable that is not given the claim writes the settings and leaves the image. It reports the image the service names afterwards and whether it wrote. It is the service step
 // of the enable job and of the ensure loop; c is a manager's client, inside one write. Nothing waits for the update to
 // converge.
 func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in serviceInput) (string, bool, error) {
@@ -727,8 +727,22 @@ func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in servi
 			return "", false, err
 		}
 		giveBack, ok, err := s.claimWrite(ctx, w.verdict, cur.Version, cur.Image, w.image())
-		if err != nil || !ok {
+		switch {
+		case (err != nil || !ok) && !in.always:
 			return cur.Image, false, err
+		case err != nil || !ok:
+			// An enable by hand writes the settings all the same, onto the image the service has (D-04).
+			if err != nil {
+				s.log().Warn("could not claim the write of a new image, so the image stays", "environment", in.envID, "error", err)
+			}
+			live, err := liveServiceSpec(cur.Spec, nets)
+			if err != nil {
+				return "", false, err
+			}
+			w.spec, giveBack = heldProxySpec(live, w.spec), func() {}
+			if auth, raw, err = s.sendable(ctx, in.envID, w.spec); err != nil {
+				return "", false, err
+			}
 		}
 		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth); err != nil {
 			if refusedWrite(err) {

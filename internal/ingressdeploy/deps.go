@@ -155,7 +155,8 @@ var _ ManagerPolicies = (*envs.Clusters)(nil)
 type Hold interface {
 	// Held answers for the part of kind in the environment. An error comes with a verdict that holds.
 	Held(ctx context.Context, envID string, kind rollout.Kind, nodeID string) (rollout.Verdict, error)
-	// Claim takes the one write of an "open once" verdict, at the service's version index.
+	// Claim takes the one write of an "open once" verdict, at the service's version index, or confirms the claim of one that
+	// was never made.
 	Claim(ctx context.Context, v rollout.Verdict, serviceVersion uint64) (bool, error)
 	// Release gives the claim back, when the write was not made.
 	Release(ctx context.Context, v rollout.Verdict) error
