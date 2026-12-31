@@ -1001,7 +1001,8 @@ self-update-shapes-smoke: web web-sbom
 # four. The images are builds of this tree as v0.5.0 to v0.5.4, the server with the tag
 # selfupdatetest, plus the mute agent and the two proxies that never become ready. Their tags
 # (tierplan-rollout-*) stay on this engine, so that a second run builds only what changed: a server
-# image is left as it is while its sources are. Needs the dev swarm (scripts/dev-swarm.sh up),
+# image is left as it is while its sources are. Needs a dev swarm (scripts/dev-swarm.sh up; another
+# one than the usual is named by DEV_SWARM_PREFIX and DEV_SWARM_SUBNET, for both),
 # Docker with buildx, pnpm, curl, jq, openssl and the images registry:2, nginx:alpine and
 # docker:29-dind. About an hour and a half after the build. Not part of CI.
 ROLLOUT_IMAGES := tierplan-rollout

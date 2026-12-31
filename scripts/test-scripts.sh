@@ -1369,6 +1369,48 @@ expect_out "dev-swarm-load-unlabelled says it is not ours" "does not carry the t
 dev_swarm_loads_ingress() { grep -qF 'ghcr.io/ianglennon/tierplan-ingress:edge' scripts/dev-swarm.sh && grep -qF 'make agent-image ingress-image' scripts/dev-swarm.sh; }
 expect pass "dev-swarm-loads-the-ingress-image" dev_swarm_loads_ingress
 
+# A swarm of another name beside the usual one: `down` removes the containers and the network of the
+# prefix it is given, and of those only the ones with the label. The stub has all four, the third
+# without the label.
+swarm_stub="${scratch}/swarm-docker"
+cat >"${swarm_stub}" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"${STUB_CALLS}"
+case "$*" in
+  "container inspect -f "*-m3) echo "" ;;
+  "container inspect -f "* | "network inspect -f "*) echo true ;;
+  "container inspect "*) ;;
+  "network inspect "*) exit "${STUB_NETWORK_RC:-0}" ;;
+  "network create "*) exit 1 ;;
+esac
+exit 0
+STUB
+chmod +x "${swarm_stub}"
+swarm_removes() { # PREFIX [VARIABLE=VALUE...]
+  local prefix="$1" want got
+  shift
+  : >"${scratch}/swarm-calls"
+  env -u DEV_SWARM_PREFIX DEV_SWARM_DOCKER="${swarm_stub}" STUB_CALLS="${scratch}/swarm-calls" "$@" scripts/dev-swarm.sh down \
+    >/dev/null 2>&1 || return 1
+  want="$(printf 'rm -f -v %s-m1\nrm -f -v %s-m2\nrm -f -v %s-w1\nnetwork rm %s-swarm' "${prefix}" "${prefix}" "${prefix}" "${prefix}")"
+  got="$(grep -E '^(rm|rmi|network rm|volume rm|system) ' "${scratch}/swarm-calls")"
+  [ "${got}" = "${want}" ] && ! grep -oE 'tierplan-[a-z0-9]+-([mw][0-9]|swarm)' "${scratch}/swarm-calls" | grep -v "^${prefix}-"
+}
+expect pass "dev-swarm-down without a setting removes the usual swarm" swarm_removes tierplan-dev
+expect pass "dev-swarm-down with a prefix removes that swarm and no other" swarm_removes tierplan-p54 DEV_SWARM_PREFIX=tierplan-p54
+swarm_creates_network() { # no node is there, no network, and the creation is refused by the stub
+  : >"${scratch}/swarm-calls"
+  printf '#!/bin/sh\necho "$*" >>"${STUB_CALLS}"\nexit 1\n' >"${scratch}/swarm-empty"
+  chmod +x "${scratch}/swarm-empty"
+  ! env DEV_SWARM_DOCKER="${scratch}/swarm-empty" STUB_CALLS="${scratch}/swarm-calls" DEV_SWARM_DNS=192.168.2.251 \
+    DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24 scripts/dev-swarm.sh up >/dev/null 2>&1 || return 1
+  grep -qxF 'network create --subnet 172.31.251.0/24 --gateway 172.31.251.1 --label tierplan.dev-swarm=true tierplan-p54-swarm' \
+    "${scratch}/swarm-calls" && ! grep -qF 'tierplan-dev' "${scratch}/swarm-calls"
+}
+expect pass "dev-swarm-up with a prefix and a subnet makes a network of its own" swarm_creates_network
+expect fail "dev-swarm-bad-prefix-refused" env DEV_SWARM_PREFIX='Not A Name' DEV_SWARM_DOCKER="${scratch}/swarm-none" scripts/dev-swarm.sh down
+expect_out "dev-swarm-bad-prefix says why" "DEV_SWARM_PREFIX must be lower-case letters, digits and dashes"
+
 # --- Upgrade smoke (D-34): the script parses, refuses to run without its images,
 # and the make target builds the base from a worktree of the ref it is given. The
 # Docker run itself is proved by `make upgrade-smoke`, not here.
@@ -2320,7 +2362,7 @@ if [ "$1" = exec ]; then
   shift
   case "$1" in
     sh)
-      case "$3" in *"getent hosts ghcr.io"*) echo "172.31.250.200 ghcr.io" ;; esac
+      case "$3" in *"getent hosts ghcr.io"*) echo "${STUB_NET:-172.31.250}.200 ghcr.io" ;; esac
       exit 0
       ;;
     ping) exit 1 ;;
@@ -2331,7 +2373,7 @@ fi
 q=" $* "
 case "${q}" in
   " container inspect "*.State.Running*)
-    if [ "${q%tierplan-dev-m2 }" != "${q}" ]; then
+    if [ "${q%-m2 }" != "${q}" ]; then
       case "${STUB_NODE:-}" in
         missing) exit 1 ;;
         stopped) echo "true false" && exit 0 ;;
@@ -2362,7 +2404,7 @@ case "${q}" in
   " images "*"--filter label=tierplan.p54 --filter label="*) echo tierplan-p54-rollout-img:web-1 ;;
   " images -q "*"--filter label=tierplan.p54 ") [ -z "${node}" ] || echo own-image ;;
   *"--filter "*) ;;
-  " network inspect "*) ;;
+  " network inspect "*) [ -z "${STUB_TAKEN:-}" ] || echo "${STUB_TAKEN}" ;;
   " ps "* | " images "* | " volume ls "* | " network ls "*) echo foreign-thing ;;
   " service ls "* | " secret ls "*) echo "feedfeedfeed foreign-thing" ;;
 esac
@@ -2405,6 +2447,14 @@ rollout_refuses node-without-label "the container tierplan-dev-m2 does not carry
 for foreign in tierplan-agent tierplan-ingress tierplan-keepalived; do
   rollout_refuses "foreign-${foreign}" "not this script's: the service ${foreign}; nothing was changed" STUB_FOREIGN="${foreign}"
 done
+expect fail "rollout-smoke-bad-prefix" rollout_smoke DEV_SWARM_PREFIX="Not A Name"
+expect_out "rollout-smoke-bad-prefix says so" "DEV_SWARM_PREFIX must be lower-case letters, digits and dashes"
+expect pass "rollout-smoke-bad-prefix asks docker nothing" test ! -s "${scratch}/rollout-calls"
+expect fail "rollout-smoke-bad-subnet" rollout_smoke DEV_SWARM_SUBNET=172.31.0.0/16
+expect_out "rollout-smoke-bad-subnet says so" "DEV_SWARM_SUBNET must be a /24"
+expect pass "rollout-smoke-bad-subnet asks docker nothing" test ! -s "${scratch}/rollout-calls"
+rollout_refuses other-swarm-address-taken "an address of tierplan-p54-swarm that the run needs is taken: stranger has 172.31.251.200" \
+  DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24 STUB_TAKEN="stranger 172.31.251.200/24"
 rollout_refuses foreign-agent-container "the container hand-made-agent on tierplan-dev-w1" STUB_AGENT_CONTAINER=1
 rollout_refuses prefix-without-label "something with the prefix tierplan-p54-rollout- is not this script's: tierplan-p54-rollout-stray" \
   STUB_UNLABELLED=1
@@ -2451,13 +2501,31 @@ printf 'PASS: nothing here\nnull\n' >"${scratch}/rollout-clean"
 printf 'status 422 stub-secret\n' >"${scratch}/rollout-leak"
 expect pass "rollout-smoke-output-without-a-secret" rollout_output_is_clean "${scratch}/rollout-clean" "${scratch}/rollout-canaries"
 expect fail "rollout-smoke-secret-in-the-output-is-found" rollout_output_is_clean "${scratch}/rollout-leak" "${scratch}/rollout-canaries"
-# It reaches the dev swarm only: no other host, and no address outside that network.
+# It reaches its dev swarm only: no other host, no address outside the default network, and no node
+# that is not named by the swarm's prefix.
 rollout_dev_swarm_only() {
   ! grep -nwE 'ssh|scp|rsync' "$1" || return 1
   ! grep -noE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$1" | grep -vE ':(127\.0\.0\.1|0\.0\.0\.0|172\.31\.250\.[0-9]{1,3})$' || return 1
   ! grep -nE 'DOCKER_HOST=|DOCKER_CONTEXT=[^d]|docker +(-H|--host|--context)' "$1" || return 1
-  [ "$(grep -oE 'tierplan-dev-[a-z][0-9]' "$1" | sort -u | tr '\n' ' ')" = "tierplan-dev-m1 tierplan-dev-m2 tierplan-dev-m3 tierplan-dev-w1 " ]
+  ! grep -nE 'tierplan-dev-[a-z][0-9]' "$1" || return 1
+  grep -qF '${DEV_SWARM_PREFIX:-tierplan-dev}' "$1"
 }
+# rollout_asks PREFIX NET [VARIABLE=VALUE...]: an interrupted run execs into the four nodes named by
+# PREFIX and into nothing else of a swarm, and every address it names is of NET.
+rollout_asks() {
+  local prefix="$1" net="$2" nodes
+  shift 2
+  rollout_smoke STUB_INTERRUPT=1 STUB_NET="${net}" "$@" >/dev/null 2>&1
+  nodes="$(sed -nE "s/^exec (-i )?(${prefix}-[mw][0-9]) .*/\2/p" "${scratch}/rollout-calls" | sort -u | tr '\n' ' ')"
+  [ "${nodes}" = "${prefix}-m1 ${prefix}-m2 ${prefix}-m3 ${prefix}-w1 " ] || return 1
+  ! grep -oE 'tierplan-[a-z0-9]+-[mw][0-9]' "${scratch}/rollout-calls" | grep -v "^${prefix}-" || return 1
+  grep -qE "^create --name tierplan-p54-rollout-registry-nodes .*--network ${prefix}-swarm --ip ${net//./\\.}\.200 " \
+    "${scratch}/rollout-calls" || return 1
+  ! grep -oE '172\.31\.[0-9]+\.[0-9]+' "${scratch}/rollout-calls" | grep -vE "^${net//./\\.}\." || return 0
+}
+expect pass "rollout-smoke without a setting takes the usual dev swarm" rollout_asks tierplan-dev 172.31.250
+expect pass "rollout-smoke takes the swarm that the settings name, and no other" rollout_asks tierplan-p54 172.31.251 \
+  DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24
 expect pass "rollout-smoke reaches the dev swarm only" rollout_dev_swarm_only scripts/rollout-smoke.sh
 expect fail "rollout-smoke-other-host-is-caught" rollout_dev_swarm_only "${scratch}/elsewhere.sh"
 

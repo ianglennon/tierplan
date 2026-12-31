@@ -4,7 +4,7 @@
 #
 # The update of the proxies, the virtual IP and the agents that follows an update of TierPlan, on a
 # real swarm and a real standalone host (Phase 54, D-36). The server runs by docker run on the first
-# manager of the dev swarm. The swarm is one environment, installed with the product's own command,
+# manager of a dev swarm (scripts/dev-swarm.sh). The swarm is one environment, installed with the product's own command,
 # with ingress (a global service, so on all four nodes) and a virtual IP; a throwaway engine with an
 # agent and a proxy is the second environment. One install is updated up to four times in a row:
 #
@@ -48,16 +48,19 @@
 # and in it the four nodes of the dev swarm and its own containers.
 #
 # Run it with `make rollout-smoke`, which builds the images; they stay on this machine, so that a
-# second run builds only what changed. It needs the dev swarm (scripts/dev-swarm.sh up), Docker with
+# second run builds only what changed. It needs a dev swarm (scripts/dev-swarm.sh up), which
+# DEV_SWARM_PREFIX and DEV_SWARM_SUBNET name when it is not the usual one, Docker with
 # buildx, curl, jq, openssl and the images registry:2, nginx:alpine and docker:29-dind, which are
 # pulled when they are not there. All four scenarios take about an hour and a half after the build.
 # It is not part of CI.
 #
-# Environment: SERVER_IMAGES, AGENT_IMAGES, INGRESS_IMAGES, KEEPALIVED_IMAGES (local repositories
+# Environment: DEV_SWARM_PREFIX (the name in front of the swarm's nodes and network, default
+# tierplan-dev), DEV_SWARM_SUBNET (that network's /24, default 172.31.250.0/24), SERVER_IMAGES,
+# AGENT_IMAGES, INGRESS_IMAGES, KEEPALIVED_IMAGES (local repositories
 # with the tags v0.5.0 to v0.5.4, the server built with the tag selfupdatetest; AGENT_IMAGES also has
 # :mute, the agent of v0.5.3 that never connects, and INGRESS_IMAGES :broken-v0.5.2 and
 # :broken-v0.5.4, the proxies that never become ready; required), ROLLOUT_SCENARIOS, ROLLOUT_VIP (the
-# virtual IP, default 172.31.250.240), TIERPLAN_CI_OWNER (the label's value), ROLLOUT_LOG_DIR (when
+# virtual IP, default .240 of the subnet), TIERPLAN_CI_OWNER (the label's value), ROLLOUT_LOG_DIR (when
 # set, the logs of a failed scenario are kept there), SELF_UPDATE_DOCKER (the docker command, for the
 # script's tests), INSTALL_SHAPE_LOCK (the lock file, default /tmp/tierplan-shape-smoke.lock).
 set -euo pipefail
@@ -66,7 +69,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=scripts/self-update-lib.sh
 . scripts/self-update-lib.sh
 
-# The dev swarm is containers of this machine's Docker, whatever the shell is set to talk to.
+# A dev swarm is containers of this machine's Docker, whatever the shell is set to talk to.
 unset DOCKER_HOST DOCKER_TLS_VERIFY DOCKER_CERT_PATH
 export DOCKER_CONTEXT=default
 
@@ -78,9 +81,12 @@ LABEL="${LABEL_KEY}=${OWNER}"
 # every container of the run, those of the product included.
 MARK=tierplan.p54
 PREFIX=tierplan-p54-rollout-
-M1=tierplan-dev-m1
-NODES=(tierplan-dev-m1 tierplan-dev-m2 tierplan-dev-m3 tierplan-dev-w1)
-SWARM_NETWORK=tierplan-dev-swarm
+# The swarm of the run, as scripts/dev-swarm.sh takes it: the same two settings name it there.
+SWARM_PREFIX="${DEV_SWARM_PREFIX:-tierplan-dev}"
+SUBNET="${DEV_SWARM_SUBNET:-172.31.250.0/24}"
+M1="${SWARM_PREFIX}-m1"
+NODES=("${M1}" "${SWARM_PREFIX}-m2" "${SWARM_PREFIX}-m3" "${SWARM_PREFIX}-w1")
+SWARM_NETWORK="${SWARM_PREFIX}-swarm"
 REGISTRY_IMAGE=registry:2
 WEB_IMAGE=nginx:alpine
 ENGINE_IMAGE=docker:29-dind
@@ -88,11 +94,6 @@ REGISTRY_NODES="${PREFIX}registry-nodes"
 REGISTRY_HOST="${PREFIX}registry-host"
 PROVIDER="${PREFIX}provider"
 HOST_ENGINE="${PREFIX}host"
-# Addresses of the dev swarm's network, high up, where Docker gives none out by itself.
-REGISTRY_NODES_IP=172.31.250.200
-REGISTRY_HOST_IP=172.31.250.201
-PROVIDER_IP=172.31.250.202
-VIP="${ROLLOUT_VIP:-172.31.250.240}"
 REPOSITORY=ghcr.io/ianglennon/tierplan
 WEB_REF="${REPOSITORY}-p54-web:1"
 SERVER="${PREFIX}server"
@@ -121,6 +122,17 @@ refuse() {
 }
 
 # ---- what was asked for, and what is there ----
+
+[[ "${SWARM_PREFIX}" =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]] \
+  || refuse "DEV_SWARM_PREFIX must be lower-case letters, digits and dashes, not \"${SWARM_PREFIX}\""
+[[ "${SUBNET}" =~ ^([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.0/24$ ]] \
+  || refuse "DEV_SWARM_SUBNET must be a /24 such as 172.31.250.0/24, not \"${SUBNET}\""
+NET="${BASH_REMATCH[1]}"
+# Addresses of the swarm's network, high up, where Docker gives none out by itself.
+REGISTRY_NODES_IP="${NET}.200"
+REGISTRY_HOST_IP="${NET}.201"
+PROVIDER_IP="${NET}.202"
+VIP="${ROLLOUT_VIP:-${NET}.240}"
 
 read -r -a PICKED <<<"${SCENARIOS}"
 for scenario in "${PICKED[@]}"; do
