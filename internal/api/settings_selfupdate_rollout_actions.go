@@ -75,7 +75,7 @@ type rolloutDecision struct {
 // rolloutDecisionRefusals is what every one of the three says of who may send it and of what it answers.
 const rolloutDecisionRefusals = " The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, " +
 	"and 429 rate_limited after too many tries, counted with every other password question. " +
-	"503 updating while changes are held for an update. Every try is audited, a refused one too. " +
+	"503 updating while changes are held for an update. Every try is audited, a refused one too, except a request that fails validation, which reads nothing and tests no password. " +
 	"204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key."
 
 // registerSelfUpdateRolloutActions registers POST /api/settings/self-update/rollout/retry, /skip and /end. They need

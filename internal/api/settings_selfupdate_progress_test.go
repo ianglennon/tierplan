@@ -108,3 +108,17 @@ func TestSelfUpdateStateProgress(t *testing.T) {
 		})
 	}
 }
+
+// TestSelfUpdateProgressUnread: a rollout that cannot be read is left out, as in the bell, and does not take the state of
+// the server's own update with it.
+func TestSelfUpdateProgressUnread(t *testing.T) {
+	t.Parallel()
+	f, cookie := stateFixture(t, false)
+	before, _ := f.stateAnswer(t, cookie)
+	if _, err := f.st.Write.Exec(`ALTER TABLE rollout_runs RENAME TO unread`); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := f.stateAnswer(t, cookie); after != before {
+		t.Errorf("the answer is %s, want %s", after, before)
+	}
+}
