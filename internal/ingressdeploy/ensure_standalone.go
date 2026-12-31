@@ -359,7 +359,10 @@ func (s *Service) runSystemJob(ctx context.Context, envID string, in stackops.Sy
 			case <-jctx.Done():
 			}
 			started = jctx.Err() == nil
-			results <- s.d.System.DeploySystem(jctx, in, r)
+			ended := s.deploying(envID)
+			res := s.d.System.DeploySystem(jctx, in, r)
+			ended()
+			results <- res
 		})
 	if err != nil {
 		return res, false, err

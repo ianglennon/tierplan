@@ -35,9 +35,13 @@ const (
 	ProxySwarm   = 15 * time.Minute
 	ProxyPerNode = 2 * time.Minute
 	// ProxyStandalone is the limit of a standalone host's proxy: one container on a host whose network is up starts and
-	// connects in seconds, and it is the server that takes it back, so a broken one is not left down for long. Measured:
-	// 15 s from the write.
+	// connects in seconds, and it is the server that takes it back, so a broken one is not left down for long. The deploy
+	// that takes the claim pulls the image first, so the limit runs from the end of that deploy. Measured: 15 s from the
+	// write.
 	ProxyStandalone = 5 * time.Minute
+	// ProxyPull is how long that deploy may pull (stackops). One that is not over after ProxyPull and the limit is not
+	// waited for any more.
+	ProxyPull = 30 * time.Minute
 
 	// KeepalivedBefore is how long keepalived waits for a node that could take the virtual IP over, which is time for a node
 	// that has just been restarted by the proxies' update to come back. Measured: one was there at once.
@@ -46,16 +50,21 @@ const (
 	// seconds and an election settles in a few, and the reader reads the logs every 2 seconds, but swarm rolls the service
 	// node by node. Measured: 76 s from the write to one holder and one standby on four nodes.
 	KeepalivedAfter   = 3 * time.Minute
-	KeepalivedPerNode = 45 * time.Second
+	KeepalivedPerNode = 75 * time.Second
 
-	// AgentStandalone is the limit of the agent of one host: longer than the 150 seconds the updater gives the new container
-	// to be confirmed, so that the updater's own word comes first. Measured: 3 s from the message to the agent back.
-	AgentStandalone = 150*time.Second + time.Minute
+	// AgentStandalone is the limit of the agent of one host: the 10 minutes in which it may pull its image, which it does
+	// before anything else and of which nothing is heard, and AgentStandaloneBack. Measured: 3 s from the message to the
+	// agent back.
+	AgentStandalone = 10*time.Minute + AgentStandaloneBack
+	// AgentStandaloneBack is how long the way back of such an agent may take, which is its own helper's and pulls nothing:
+	// longer than the 150 seconds the updater gives a new container to be confirmed, so that the updater's own word comes
+	// first.
+	AgentStandaloneBack = 150*time.Second + time.Minute
 	// AgentSwarm and AgentPerNode are the limit of a swarm's agent service, the second once per row: longer than the 15
 	// minutes the updater waits. Measured: 83 s from the message to all back on four nodes, a restart of the server among
 	// them.
 	AgentSwarm   = 15 * time.Minute
-	AgentPerNode = 30 * time.Second
+	AgentPerNode = 45 * time.Second
 )
 
 // reach is since when the agents and proxies may connect to this process. The coordinator and its drivers share one.

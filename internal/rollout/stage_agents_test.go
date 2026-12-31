@@ -567,13 +567,24 @@ func TestStageAgentsFails(t *testing.T) {
 			failed := r.clock.Now()
 			r.want(t, "failed", KindAgent, "failed not_connected rolling_back")
 			r.port.facts["h"] = c.then
-			r.at(t, failed, AgentStandalone)
+			r.at(t, failed, AgentStandaloneBack)
 			r.want(t, name, KindAgent, c.want)
 			if len(r.port.putBacks) != 0 {
 				t.Errorf("put backs %v: a host's own helper takes its agent back", r.port.putBacks)
 			}
 		})
 	}
+
+	t.Run("a standalone host that pulls slowly", func(t *testing.T) {
+		r, sent := openedAgentHost(t)
+		// The updater gives up on it after 150 seconds, which says nothing: the agent is still pulling.
+		r.port.facts["h"] = hostsOf(failedWith(agentOn("h1", "0.5.0"), AgentNoNewVersion))
+		r.at(t, sent, 10*time.Minute)
+		r.want(t, "at the end of the longest pull", KindAgent, "updating")
+		r.port.facts["h"] = hostsOf(agentOn("h1", "0.5.1"))
+		r.passes(t, 2)
+		r.want(t, "back on the new one", KindAgent, "done")
+	})
 
 	// The three time limits, each just before, at and just after (D-22).
 	for name, c := range map[string]struct {

@@ -168,6 +168,52 @@ func TestRolloutPortStandaloneImage(t *testing.T) {
 	}
 }
 
+// TestRolloutPortDeploying: a deploy of the proxy is told while it runs and when it ended, whoever makes it.
+func TestRolloutPortDeploying(t *testing.T) {
+	for name, deploy := range map[string]func(t *testing.T, o standaloneRigOptions) (*standaloneRig, func()){
+		"of the loop's kind": func(t *testing.T, o standaloneRigOptions) (*standaloneRig, func()) {
+			r := updatedRig(t, o)
+			return r, func() { _, _ = r.svc.RollBackStandalone(testsupport.Context(t), r.envID, testAgentID, prevPin) }
+		},
+		"of an enable by hand": func(t *testing.T, o standaloneRigOptions) (*standaloneRig, func()) {
+			r := newStandaloneRig(t, o)
+			return r, func() {
+				id, err := r.svc.Enable(testsupport.Context(t), testActor, testOwner, r.envID, ingressdeploy.EnableRequest{})
+				if err != nil {
+					t.Errorf("Enable: %v", err)
+					return
+				}
+				r.wait(id)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, run := deploy(t, standaloneRigOptions{})
+			port := r.svc.RolloutPort()
+			_, before := port.Deploying(r.envID)
+			g := newGate()
+			r.sys.gate = g
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				run()
+			}()
+			testsupport.Await(t, "the deploy to begin", g.entered)
+			if now, ended := port.Deploying(r.envID); !now || !ended.Equal(before) {
+				t.Errorf("while it runs: Deploying = %v, %v, want true, %v", now, ended, before)
+			}
+			if now, ended := port.Deploying("another"); now || !ended.IsZero() {
+				t.Errorf("of another host: Deploying = %v, %v", now, ended)
+			}
+			close(g.proceed)
+			testsupport.Await(t, "the deploy to end", done)
+			if now, ended := port.Deploying(r.envID); now || ended.IsZero() {
+				t.Errorf("afterwards: Deploying = %v, %v, want false and when it ended", now, ended)
+			}
+		})
+	}
+}
+
 // TestRolloutPortRollBackEnds: a host that takes the way back and never gets through with it does not hold a rollout for
 // ever, in which no admin could act.
 func TestRolloutPortRollBackEnds(t *testing.T) {

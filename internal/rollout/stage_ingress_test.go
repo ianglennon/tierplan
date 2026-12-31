@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -48,6 +49,9 @@ type stagePort struct {
 	// errs fails the reads of one kind.
 	errs map[Kind]error
 	loop LoopState
+	// deploying and deployed are what the port answers of the deploy of a standalone host's proxy.
+	deploying bool
+	deployed  time.Time
 	// onFacts, when set, is called once by the next read of facts, after which the port has the facts it answers.
 	onFacts func()
 	// since is what LoopState was asked about last.
@@ -81,6 +85,8 @@ func (p *stagePort) LoopState(_ context.Context, _ string, _ Kind, since time.Ti
 	p.since = since
 	return p.loop, nil
 }
+
+func (p *stagePort) Deploying(string) (bool, time.Time) { return p.deploying, p.deployed }
 
 func (p *stagePort) VIPVerdict(_ context.Context, _ string, since time.Time) (VIPState, error) {
 	p.vipSince = append(p.vipSince, since)
@@ -635,6 +641,64 @@ func TestStageStandalone(t *testing.T) {
 			r.want(t, "at 5 minutes", KindProxy, c.want)
 		})
 	}
+
+	// The deploy that took the claim pulls the image first, which a slow line needs longer for than the limit.
+	t.Run("the limit runs from the end of the deploy", func(t *testing.T) {
+		r := openedHost(t)
+		r.claim(t, KindProxy, 0)
+		written := r.clock.Now()
+		r.port.deploying = true
+		r.at(t, written, ProxyPull-time.Second)
+		r.want(t, "while it is brought up", KindProxy, "updating")
+		ended := r.clock.Now()
+		r.port.deploying, r.port.deployed, r.port.facts[KindProxy] = false, ended, broken
+		r.passes(t, 2)
+		r.at(t, ended, ProxyStandalone-time.Second)
+		r.want(t, "just before the limit", KindProxy, "verifying waiting_reconnect")
+		r.at(t, ended, ProxyStandalone)
+		r.want(t, "at the limit", KindProxy, "failed not_connected done")
+	})
+	t.Run("a host that is not read while it is brought up", func(t *testing.T) {
+		r := openedHost(t)
+		r.claim(t, KindProxy, 0)
+		r.port.deploying, r.port.factsErr = true, ErrUnreachable
+		r.clock.advance(ProxyPull - time.Second)
+		if err := r.c.Step(testsupport.Context(t)); !errors.Is(err, ErrUnreachable) {
+			t.Fatalf("Step: %v, want it to say that the host was not read", err)
+		}
+		r.want(t, "while it is brought up", KindProxy, "updating")
+		ended := r.clock.Now()
+		r.port.deploying, r.port.deployed = false, ended
+		r.at(t, ended, ProxyStandalone)
+		if got := r.row(t, "a-proxy-host"); got.State != StateFailed || got.Reason != ReasonTimeout {
+			t.Errorf("at the limit the row is %s %s, want it failed", got.State, got.Reason)
+		}
+	})
+	t.Run("a deploy that does not end", func(t *testing.T) {
+		r := openedHost(t)
+		r.claim(t, KindProxy, 0)
+		written := r.clock.Now()
+		r.port.deploying = true
+		r.at(t, written, ProxyPull+ProxyStandalone-time.Second)
+		r.want(t, "just before", KindProxy, "updating")
+		r.at(t, written, ProxyPull+ProxyStandalone)
+		if got := r.row(t, "a-proxy-host"); got.State != StateFailed || got.Reason != ReasonTimeout {
+			t.Errorf("after the longest pull and the limit the row is %s %s, want it failed", got.State, got.Reason)
+		}
+	})
+	t.Run("a deploy of before the claim", func(t *testing.T) {
+		r := openedHost(t)
+		r.port.deployed = r.clock.Now()
+		r.clock.advance(time.Minute)
+		r.claim(t, KindProxy, 0)
+		written := r.clock.Now()
+		r.at(t, written, ProxyStandalone-time.Second)
+		r.want(t, "just before", KindProxy, "updating")
+		r.at(t, written, ProxyStandalone)
+		if got := r.row(t, "a-proxy-host"); got.State != StateFailed {
+			t.Errorf("at the limit the row is %s, want it failed", got.State)
+		}
+	})
 
 	t.Run("the deploy failed", func(t *testing.T) {
 		r := openedHost(t)

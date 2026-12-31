@@ -59,12 +59,20 @@ func agentOf(f AgentFacts, id string) (AgentFact, bool) {
 	return f.Agents[i], true
 }
 
-// agentLimit is how long a part may take from its write, or a way back from its claim.
+// agentLimit is how long a part may take from its write.
 func agentLimit(p part) time.Duration {
 	if p.Key.NodeID != "" {
 		return AgentStandalone
 	}
 	return AgentSwarm + time.Duration(len(p.Rows))*AgentPerNode
+}
+
+// agentBackLimit is how long the way back of a part may take from its claim.
+func agentBackLimit(p part) time.Duration {
+	if p.Key.NodeID != "" {
+		return AgentStandaloneBack
+	}
+	return agentLimit(p)
 }
 
 func (d agentStage) waited(since time.Time, limit time.Duration) bool {
@@ -368,7 +376,7 @@ func (d agentStage) PutBack(ctx context.Context, p part, again bool) (Rollback, 
 		return RolledBackUnchanged, nil
 	}
 	row := p.Rows[max(0, slices.IndexFunc(p.Rows, func(r Row) bool { return r.State == StateFailed }))]
-	over := d.waited(cmp.Or(row.RollbackSentAt, p.failedAt()), agentLimit(p))
+	over := d.waited(cmp.Or(row.RollbackSentAt, p.failedAt()), agentBackLimit(p))
 	// open is the answer while there is none: none yet, and not_done once the limit is over.
 	open := func() (Rollback, error) {
 		if over {

@@ -133,6 +133,8 @@ func (w *world) LoopState(_ context.Context, envID string, kind Kind, _ time.Tim
 	return s.loop, nil
 }
 
+func (w *world) Deploying(string) (bool, time.Time) { return false, time.Time{} }
+
 func (w *world) VIPVerdict(_ context.Context, envID string, _ time.Time) (VIPState, error) {
 	return VIPState{Possible: w.env(envID).possible}, nil
 }

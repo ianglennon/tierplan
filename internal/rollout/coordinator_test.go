@@ -74,6 +74,8 @@ func (p *port) LoopState(context.Context, string, rollout.Kind, time.Time) (roll
 	return rollout.LoopQuiet, nil
 }
 
+func (p *port) Deploying(string) (bool, time.Time) { return false, time.Time{} }
+
 func (p *port) VIPVerdict(context.Context, string, time.Time) (rollout.VIPState, error) {
 	return rollout.VIPState{}, nil
 }

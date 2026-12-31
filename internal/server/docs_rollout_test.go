@@ -152,7 +152,9 @@ func docElseSentences() []string {
 		"| Virtual IP | " + perNode(rollout.KeepalivedAfter, rollout.KeepalivedPerNode) +
 			". Before it starts, up to " + docSpan(rollout.KeepalivedBefore) + " for another node to be ready to take the address |",
 		"| Agents of a swarm | " + perNode(rollout.AgentSwarm, rollout.AgentPerNode) + " |",
-		"| Agent of a standalone host | " + docSpan(rollout.AgentStandalone) + " |",
+		"| Agent of a standalone host | " + docSpan(rollout.AgentStandalone) + ", of which up to " +
+			docSpan(rollout.AgentStandalone-rollout.AgentStandaloneBack) + " for its image |",
+		"An image that takes longer than " + docSpan(rollout.ProxyPull) + " to arrive has failed too.",
 		"is waited for up to " + docSpan(rollout.BusyFor) + " and then skipped",
 		"cannot be reached is waited for " + docSpan(rollout.NotWrittenFor) + " and then skipped",
 	}

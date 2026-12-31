@@ -114,6 +114,8 @@ func (h *hosts) LoopState(context.Context, string, Kind, time.Time) (LoopState, 
 	return LoopQuiet, nil
 }
 
+func (h *hosts) Deploying(string) (bool, time.Time) { return false, time.Time{} }
+
 func (h *hosts) VIPVerdict(context.Context, string, time.Time) (VIPState, error) {
 	return VIPState{Known: true, Holder: "s-a1", Standby: "s-a2", HolderSettled: true, Heard: true, Possible: 2}, nil
 }

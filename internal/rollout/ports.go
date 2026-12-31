@@ -26,6 +26,9 @@ type IngressPort interface {
 	// LoopState is what the loop of the service of kind says: LoopOff and a pause as they stand now, and else what its last
 	// pass ran into, when that pass ended at since or later.
 	LoopState(ctx context.Context, envID string, kind Kind, since time.Time) (LoopState, error)
+	// Deploying reports whether TierPlan is bringing up the proxy of a standalone host now, the pull of its image
+	// included, and when it last ended doing so, zero when it has not since it started.
+	Deploying(envID string) (now bool, ended time.Time)
 	// VIPVerdict says who holds the environment's virtual IP and whether another node could, and whether every node that
 	// could has been heard since since.
 	VIPVerdict(ctx context.Context, envID string, since time.Time) (VIPState, error)

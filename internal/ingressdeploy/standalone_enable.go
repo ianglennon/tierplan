@@ -262,10 +262,12 @@ func (e *standaloneEnable) systemStep(ctx context.Context) error {
 			return fail(CodeEnableHostFailed, err)
 		}
 	}
+	ended := s.deploying(e.envID)
 	res := s.d.System.DeploySystem(ctx, stackops.SystemDeployInput{
 		EnvID: e.envID, NodeID: e.node, Project: project, Network: standaloneNetworkKey, Prefix: StandaloneNetworkPrefix,
 		Subnet: e.req.Subnet, NoWait: true, Pins: pins,
 	}, e.r)
+	ended()
 	if !res.OK() {
 		return errSystemFailed
 	}

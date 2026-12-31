@@ -260,6 +260,9 @@ func (d ingressStage) Look(ctx context.Context, p part) ([]observation, error) {
 		return nil, unreadable(p, err)
 	}
 	limit := d.limitOf(p, alone)
+	if alone && w.claimed {
+		w.since = d.deployed(p.Key.EnvID, w.since, limit)
+	}
 	f, err := d.facts(ctx, p)
 	if err != nil {
 		if seen := d.unread(p, w, limit, err); seen != nil {
@@ -338,6 +341,22 @@ func (d ingressStage) heard(ctx context.Context, p part, f ServiceFacts, w write
 		}
 		return observation{state: StateVerifying}
 	}), nil
+}
+
+// deployed is since when the limit of a standalone host's proxy runs that was claimed at claimed: since its deploy ended,
+// and not yet while that still runs. A deploy that is not over after the longest pull and the limit is not waited for, and
+// neither is one after another.
+func (d ingressStage) deployed(envID string, claimed time.Time, limit time.Duration) time.Time {
+	now, ended := d.ingress.Deploying(envID)
+	switch {
+	case d.waited(claimed, ProxyPull+limit):
+		return claimed
+	case now:
+		return d.clock.Now()
+	case ended.After(claimed):
+		return ended
+	}
+	return claimed
 }
 
 // unread is what a part that could not be read has come to, nil while nothing yet.

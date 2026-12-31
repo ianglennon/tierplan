@@ -88,6 +88,38 @@ func (s *Service) noteWrite(envID string, err error) {
 	s.readOnly.Delete(envID)
 }
 
+func (p rolloutPort) Deploying(envID string) (bool, time.Time) {
+	p.s.deploysMu.Lock()
+	defer p.s.deploysMu.Unlock()
+	d := p.s.deploys[envID]
+	return d.running > 0, d.ended
+}
+
+// systemDeploy is what is known of the deploys of a standalone host's proxy: how many run, and when the last one ended.
+type systemDeploy struct {
+	running int
+	ended   time.Time
+}
+
+// deploying notes that the proxy of a standalone host is being brought up, until the returned function is called.
+func (s *Service) deploying(envID string) (ended func()) {
+	s.deploysMu.Lock()
+	defer s.deploysMu.Unlock()
+	if s.deploys == nil {
+		s.deploys = map[string]systemDeploy{}
+	}
+	d := s.deploys[envID]
+	d.running++
+	s.deploys[envID] = d
+	return func() {
+		s.deploysMu.Lock()
+		defer s.deploysMu.Unlock()
+		d := s.deploys[envID]
+		d.running, d.ended = d.running-1, s.d.Clock.Now()
+		s.deploys[envID] = d
+	}
+}
+
 func (p rolloutPort) VIPVerdict(ctx context.Context, envID string, since time.Time) (rollout.VIPState, error) {
 	return p.s.VIPVerdict(ctx, envID, since)
 }

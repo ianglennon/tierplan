@@ -702,9 +702,12 @@ Each part has a time limit. When it has passed, the part has failed, and
 | --- | --- |
 | Proxies of a swarm | 15 minutes, plus 2 minutes for each node |
 | Proxy of a standalone host | 5 minutes |
-| Virtual IP | 3 minutes, plus 45 seconds for each node. Before it starts, up to 5 minutes for another node to be ready to take the address |
-| Agents of a swarm | 15 minutes, plus 30 seconds for each node |
-| Agent of a standalone host | 3 minutes 30 seconds |
+| Virtual IP | 3 minutes, plus 1 minute 15 seconds for each node. Before it starts, up to 5 minutes for another node to be ready to take the address |
+| Agents of a swarm | 15 minutes, plus 45 seconds for each node |
+| Agent of a standalone host | 13 minutes 30 seconds, of which up to 10 minutes for its image |
+
+The time for the proxy of a standalone host starts when TierPlan has got its image and started it. An
+image that takes longer than 30 minutes to arrive has failed too.
 
 An environment that something else is changing is waited for up to 10 minutes and then skipped. A
 host that cannot be reached is waited for 2 minutes and then skipped. A skipped part is not a

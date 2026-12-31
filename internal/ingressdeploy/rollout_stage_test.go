@@ -122,6 +122,7 @@ func (p envPorts) Standalone(ctx context.Context, envID string) (bool, error) {
 func (p envPorts) LoopState(ctx context.Context, envID string, kind rollout.Kind, since time.Time) (rollout.LoopState, error) {
 	return p[envID].LoopState(ctx, envID, kind, since)
 }
+func (p envPorts) Deploying(envID string) (bool, time.Time) { return p[envID].Deploying(envID) }
 func (p envPorts) VIPVerdict(ctx context.Context, envID string, since time.Time) (rollout.VIPState, error) {
 	return p[envID].VIPVerdict(ctx, envID, since)
 }

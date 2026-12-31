@@ -277,6 +277,10 @@ type Service struct {
 	// It holds a clear text, in memory only; outstandingMu guards it.
 	outstandingMu sync.Mutex
 	outstanding   map[string]StandaloneToken
+	// deploys is, by environment, whether the proxy of a standalone host is being brought up now, and since when it is not
+	// any more: the time limit of a rollout does not run meanwhile. deploysMu guards it.
+	deploysMu sync.Mutex
+	deploys   map[string]systemDeploy
 	// vip is what the virtual IP reader knows of every environment's keepalived helpers, from their logs (D-21).
 	vip *vipState
 	// vipHook, when set, is called after every round of the virtual IP reader. Only a test sets it (export_test.go).
