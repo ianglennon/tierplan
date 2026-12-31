@@ -13,6 +13,8 @@ import { PASSWORD, type UpdateServer } from "./self-update-answers";
 // What a page of a 375 px phone has at 200 % zoom.
 export const ZOOMED = { width: 188, height: 406 } as const;
 
+export const DESKTOP = { width: 1280, height: 860 } as const;
+
 // How often the screen that waits asks (update-watch.ts).
 export const PROBE_EVERY_MS = 2000;
 
@@ -160,6 +162,29 @@ export async function picture(page: Page, name: string, of: Page | Locator = pag
   if (!folder || page.viewportSize()?.width !== PHONE.width) return;
   await settle(page);
   await of.screenshot({ path: `${folder}/${name}.png`, animations: "disabled" });
+}
+
+// Looks at a screen at the width of a phone and of a desktop, and pictures it at both, the width in
+// the name. Without a part to picture it is the whole page, from its top to its end. The page is left
+// at the width of the phone.
+export async function atBothWidths(
+  page: Page,
+  name: string,
+  look: (name: string) => Promise<void>,
+  of?: Locator,
+): Promise<void> {
+  const folder = process.env.TIERPLAN_E2E_SCREENS;
+  for (const viewport of [PHONE, DESKTOP]) {
+    await page.setViewportSize(viewport);
+    const each = `${name}-${viewport.width}`;
+    await look(each);
+    if (!folder) continue;
+    await settle(page);
+    const options = { path: `${folder}/${each}.png`, animations: "disabled" } as const;
+    if (of) await of.screenshot(options);
+    else await page.screenshot({ ...options, fullPage: true });
+  }
+  await page.setViewportSize(PHONE);
 }
 
 // A new document on a page of the app. An address that differs from the current one by its anchor
