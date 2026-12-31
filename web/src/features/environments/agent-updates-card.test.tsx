@@ -14,6 +14,13 @@ import { AgentUpdatesCard } from "@/features/environments/agent-updates-card";
 import { meQueryOptions } from "@/hooks/use-me";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { TestRouter } from "@/test-router";
+
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("@tanstack/react-router", async (actual) => ({
+  ...(await actual<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => navigate,
+}));
 
 const NOW = new Date("2026-10-03T12:00:00Z");
 
@@ -88,6 +95,7 @@ beforeEach(() => {
   updateAllAnswer = () => Response.json({ started: 1 }, { status: 202 });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
+  navigate.mockClear();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (req: Request) => {
@@ -138,8 +146,10 @@ async function mount() {
   render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <Harness />
-        <Toaster />
+        <TestRouter>
+          <Harness />
+          <Toaster />
+        </TestRouter>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -419,5 +429,76 @@ describe("AgentUpdatesCard", () => {
     );
     expect(note.closest("div")?.textContent).toContain("docker service update --image x y");
     expect(within(note.closest("div") as HTMLElement).getByRole("button")).toBeTruthy();
+  });
+});
+
+// An update by hand while the update of TierPlan has not reached the agents (D-07; the UI spec's "A manual agent update
+// that is refused").
+describe("AgentUpdatesCard, refused until the TierPlan update reaches the agents", () => {
+  const WAITS = "Agents can't be updated by hand until the TierPlan update reaches them.";
+  const ASK =
+    "Agents can't be updated by hand until the TierPlan update reaches them. An instance admin can see how far it is.";
+  const VIEW = "View progress";
+  const PAGE = { to: "/settings/about/update-progress", hash: "update-progress" };
+
+  const refused = (type: string) => () => Response.json({ type }, { status: 409 });
+  // The card's own region for the sentence; the toast is outside it.
+  const kept = () => document.querySelector('[data-slot="update-waits"]') as HTMLElement;
+  const toastText = (text: string) =>
+    screen.findByRole("alert").then((el) => {
+      expect(el.textContent).toBe(text);
+      expect(el.className).toContain("line-clamp-3");
+    });
+
+  async function press() {
+    const button = await screen.findByRole("button", { name: "Update all agents (3)" });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(button);
+  }
+
+  beforeEach(() => {
+    autoUpdate = false;
+    updateAllAnswer = refused("agent_update_waits");
+  });
+
+  it("tells an instance admin, in a toast and in the card, with the way to the progress page", async () => {
+    await mount();
+    await screen.findByRole("button", { name: "Update all agents (3)" });
+    expect(kept().textContent).toBe("");
+    expect(kept().getAttribute("role")).toBe("status");
+    await press();
+    await toastText(WAITS);
+    await waitFor(() => expect(kept().textContent).toBe(WAITS + VIEW));
+    expect(within(kept()).getByRole("link", { name: VIEW }).getAttribute("href")).toBe(
+      "/settings/about/update-progress#update-progress",
+    );
+    fireEvent.click(screen.getByRole("button", { name: VIEW }));
+    expect(navigate).toHaveBeenCalledWith(PAGE);
+  });
+
+  it("tells a person who is no instance admin to ask one, with no link and no button", async () => {
+    me = makeMe({ envs: { e2: "admin" } });
+    await mount();
+    await press();
+    await toastText(ASK);
+    await waitFor(() => expect(kept().textContent).toBe(ASK));
+    expect(screen.queryByRole("link", { name: VIEW })).toBeNull();
+    expect(screen.queryByRole("button", { name: VIEW })).toBeNull();
+  });
+
+  it("keeps the sentence until the next press that succeeds, with the button enabled", async () => {
+    await mount();
+    await press();
+    await waitFor(() => expect(kept().textContent).toBe(WAITS + VIEW));
+    await press();
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    updateAllAnswer = refused("no_manager_connected");
+    await press();
+    await screen.findByText(/^No manager of this swarm is connected/);
+    expect(kept().textContent).toBe(WAITS + VIEW);
+    updateAllAnswer = () => Response.json({ started: 1 }, { status: 202 });
+    await press();
+    await waitFor(() => expect(kept().textContent).toBe(""));
+    expect(posts()).toHaveLength(4);
   });
 });
