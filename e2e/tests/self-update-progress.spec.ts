@@ -44,6 +44,7 @@ import {
   pressUpdate,
   screens,
   updateDialog,
+  ZOOMED,
 } from "./self-update-screens";
 
 type S = components["schemas"];
@@ -134,23 +135,33 @@ const someLeft = (): Row[] => [
   agent(2, 2, { state: "manual", reason: "not_allowed" }),
 ];
 
-// The looks of a test at its screens, each at both widths.
+// The looks of a test at its screens, each at both widths, and with zoomed also on a phone at 200 % zoom.
 function looker(page: Page, tracker: PageTracker, server: UpdateServer) {
   const { looked, expectScreen } = screens(server);
   async function both(
     name: string,
     on: Locator[],
-    more: { buttons?: Locator[]; code?: boolean; of?: Locator; arrange?: () => Promise<void> } = {},
+    more: {
+      buttons?: Locator[];
+      code?: boolean;
+      of?: Locator;
+      zoomed?: boolean;
+      arrange?: () => Promise<void>;
+    } = {},
   ): Promise<void> {
-    const { buttons = [], code = false, of, arrange } = more;
+    const { buttons = [], code = false, of, zoomed, arrange } = more;
     await atBothWidths(
       page,
       name,
       async (at_) => {
-        await expectScreen(at_, { page, tracker, on, buttons, code });
+        // At 200 % zoom the buttons of the app's top bar are wider than the window on every page, so only what is
+        // looked at is held to it there.
+        const covering = page.viewportSize()?.width === ZOOMED.width;
+        await expectScreen(at_, { page, tracker, on, buttons, code, covering });
         await arrange?.();
       },
       of,
+      zoomed,
     );
   }
   return { looked, both };
@@ -176,15 +187,26 @@ test("the progress page in each state fits a phone and a desktop", async ({ page
     arrange: () => void,
     says: string[],
     // still holds the page's clock while it is looked at, for a state that a limit of time would end.
-    more: { buttons?: () => Locator[]; code?: boolean; still?: boolean } = {},
+    more: {
+      buttons?: () => Locator[];
+      code?: boolean;
+      still?: boolean;
+      zoomed?: boolean;
+      never?: string;
+    } = {},
   ): Promise<void> {
     server.as("swarm_stack");
     server.version = LONG.to;
     arrange();
     await open(page, PROGRESS);
     for (const words of says) await expect(section, name).toContainText(words);
+    if (more.never) await expect(section, name).not.toContainText(more.never);
     if (more.still) await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 100);
-    await both(name, [section], { buttons: more.buttons?.(), code: more.code });
+    await both(name, [section], {
+      buttons: more.buttons?.(),
+      code: more.code,
+      zoomed: more.zoomed,
+    });
     if (more.still) await page.clock.resume();
   }
 
@@ -219,7 +241,8 @@ test("the progress page in each state fits a phone and a desktop", async ({ page
   ]);
   await state(
     "page-running",
-    () => server.roll("running", underWay()),
+    // TierPlan's own environment has agents too, which go by name.
+    () => server.roll("running", [...underWay(), agent(3, 4, { servesTierplan: true })]),
     [
       `Updating your proxies and agents to ${LONG.to}.`,
       "Waiting for another node to be ready to take the address.",
@@ -230,6 +253,9 @@ test("the progress page in each state fits a phone and a desktop", async ({ page
       "other part",
     ],
     { code: true },
+  );
+  await expect(section.getByText("Serves TierPlan, so it goes last.", { exact: true })).toHaveCount(
+    1,
   );
   await state(
     "page-failing",
@@ -278,22 +304,33 @@ test("the progress page in each state fits a phone and a desktop", async ({ page
         endedAt: ENDED,
         endedBy: LONG.startedBy,
       }),
-    [`The update to ${LONG.to} was ended before it finished.`, `Ended by ${LONG.startedBy}.`],
+    [
+      `The update to ${LONG.to} was ended before it finished.`,
+      `Ended by ${LONG.startedBy}.`,
+      "Done, with parts not updated",
+      "Not updated",
+    ],
+    { never: "Queued", zoomed: true },
   );
   await state(
     "page-superseded",
     () => server.roll("superseded", [proxy(1), agent(1, 1)], { endedAt: ENDED }),
-    ["was closed because TierPlan moved to another version."],
+    ["was closed because TierPlan moved to another version.", "Not updated"],
+    { never: "Queued", zoomed: true },
   );
   await state(
     "page-failed-at-the-server",
     () => server.end("rolledBack"),
-    [`The update to ${LONG.to} didn't work.`, "No proxy or agent was changed."],
-    { buttons: () => [section.getByRole("link", { name: "View in About" })] },
+    [`The update to ${LONG.to} didn't work.`, "No proxy or agent was changed.", "Not updated"],
+    {
+      buttons: () => [section.getByRole("link", { name: "View in About" })],
+      never: "Queued",
+      zoomed: true,
+    },
   );
 
   expect(looked.filter((name) => name.endsWith("-375"))).toHaveLength(14);
-  expect(looked).toHaveLength(28);
+  expect(looked).toHaveLength(31);
 
   function stopAction(name: string): Locator {
     return box(page).getByRole("button", { name: new RegExp(`^${name}`) });
@@ -370,7 +407,12 @@ test("what gets updated fits the dialog at both widths", async ({ page, tracker 
     () => {
       server.plan = "never";
     },
-    () => expect(rest.locator('[aria-busy="true"]')).toBeVisible(),
+    async () => {
+      await expect(rest.locator('[aria-busy="true"]')).toBeVisible();
+      await expect(
+        rest.getByText("Working out what else gets updated… This can take up to 30 seconds."),
+      ).toBeVisible();
+    },
     [keep],
   );
   await stage(
@@ -542,7 +584,7 @@ test("the confirmations of a stopped update and their refusals fit both widths",
       footer.length,
     );
     const buttons = footer.map((label) => button(dialog, label));
-    await both(name, [dialog], { buttons, of: dialog });
+    await both(name, [dialog], { buttons, of: dialog, zoomed: true });
   }
 
   await confirmation(
@@ -579,10 +621,43 @@ test("the confirmations of a stopped update and their refusals fit both widths",
     footer: ["Keep it stopped", "End the update"],
   });
 
-  expect(looked).toHaveLength(12);
+  // The first try may have worked, so the refusal of a second does not say that nothing was changed.
+  server.decide = "moved_on";
+  await dialog.getByLabel("Your password", { exact: true }).fill(PASSWORD);
+  await button(dialog, "End the update").click();
+  await expect(dialog).toContainText(
+    "This update has moved on. Your earlier try may have worked. Close this and check the page.",
+  );
+  await both("confirm-moved-on-after-no-answer", [dialog], {
+    buttons: [button(dialog, "Close")],
+    of: dialog,
+    zoomed: true,
+  });
+
+  // On a phone at 200 % zoom the title is longer than its part of the window. The keyboard scrolls it to its end, and
+  // the buttons keep their place.
+  server.roll("halted", onePart());
+  await open(page, PROGRESS);
+  await page.setViewportSize(ZOOMED);
+  await named("Try again").first().click();
+  const title = dialog.getByRole("heading", { level: 2 });
+  const header = title.locator("..");
+  expect(await header.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(20);
+  await page.keyboard.press("Tab");
+  await expect(header).toBeFocused();
+  await page.keyboard.press("End");
+  await expect
+    .poll(() => header.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(1);
+  for (const label of ["Keep it stopped", "Try again"]) {
+    await expect(button(dialog, label)).toBeInViewport({ ratio: 0.99 });
+  }
+
+  expect(looked).toHaveLength(21);
   expect(server.changes).toEqual([
     "POST /api/settings/self-update/rollout/retry",
     "POST /api/settings/self-update/rollout/skip",
+    "POST /api/settings/self-update/rollout/end",
     "POST /api/settings/self-update/rollout/end",
   ]);
 });
@@ -658,14 +733,31 @@ test("the bell, the jobs row and About's lines fit both widths", async ({ page, 
     }
   }
 
-  const rows: { name: string; state: string; says: string }[] = [
-    { name: "jobs-stopped", state: "halted", says: "Stopped, waiting for you" },
-    { name: "jobs-running", state: "running", says: "Updating, 1 of 7 done" },
+  const states: { name: string; says: string; idle: boolean; roll: () => void }[] = [
+    {
+      name: "jobs-stopped",
+      says: "Stopped, waiting for you",
+      idle: false,
+      roll: () => server.roll("halted", threeParts()),
+    },
+    {
+      name: "jobs-running",
+      says: "Updating, 1 of 7 done",
+      idle: false,
+      roll: () => server.roll("running", threeParts()),
+    },
+    {
+      // Five rows, of which two are the agents of one environment.
+      name: "jobs-done-some-left",
+      says: "Done, 4 parts not updated",
+      idle: true,
+      roll: () => server.roll("done", someLeft(), { endedAt: ENDED }),
+    },
   ];
-  for (const { name, state, says } of rows) {
+  for (const { name, says, idle, roll } of states) {
     server.as("swarm_stack");
     server.version = LONG.to;
-    server.roll(state, threeParts());
+    roll();
     await open(page, "/settings/access/teams");
     await jobs.click();
     const row = popover(page)
@@ -673,6 +765,7 @@ test("the bell, the jobs row and About's lines fit both widths", async ({ page, 
       .filter({ hasText: `TierPlan update to ${LONG.to}` });
     await expect(row, name).toContainText(says);
     await expect(row, name).toContainText(`by ${LONG.startedBy}`);
+    await expect(popover(page).getByText("No jobs running."), name).toHaveCount(idle ? 1 : 0);
     await both(name, [popover(page)], {
       buttons: [row.getByRole("link", { name: "Open the TierPlan update progress" })],
       of: popover(page),
@@ -704,7 +797,68 @@ test("the bell, the jobs row and About's lines fit both widths", async ({ page, 
     buttons: [link(updates), link(lastUpdate(page))],
   });
 
-  expect(looked).toHaveLength(18);
+  expect(looked).toHaveLength(20);
+});
+
+test("About and the bell follow an update that ends or stops while About is open", async ({
+  page,
+  tracker,
+}) => {
+  const server = new UpdateServer(LONG);
+  await server.serve(page.context());
+  await page.clock.install();
+  const { looked, both } = looker(page, tracker, server);
+  const updates = page.locator("#tierplan-updates");
+  const update = updates.getByRole("button", { name: /^Update to/ });
+
+  const ends: {
+    name: string;
+    id: "rollout_stopped" | "rollout_finished";
+    title: string;
+    line: string;
+    roll: () => void;
+  }[] = [
+    {
+      name: "about-over",
+      id: "rollout_finished",
+      title: `Everything was updated to ${LONG.to}`,
+      line: "Proxies and agents were updated too.",
+      roll: () => server.roll("done", allDone(), { endedAt: ENDED }),
+    },
+    {
+      name: "about-stopped",
+      id: "rollout_stopped",
+      title: "The TierPlan update stopped",
+      line: "The update stopped on a proxy or agent. It's waiting for you.",
+      roll: () => server.roll("halted", onePart()),
+    },
+  ];
+  for (const { name, id, title, line, roll } of ends) {
+    server.as("swarm_stack");
+    server.end("updated");
+    server.warnings = [];
+    server.roll("running", underWay());
+    server.releases = { ...server.releases, offer: { version: `${LONG.to}.2` } };
+    server.readiness = readiness(LONG);
+    server.state = { ...server.state, button: "show" };
+    await open(page, "/settings/about");
+    await expect(updates, name).toContainText("TierPlan is still updating proxies and agents.");
+    await expect(update, name).toHaveCount(0);
+
+    roll();
+    server.warnings = [rolloutWarning(LONG, id, { count: 1, environments: [env(1).environment] })];
+    await until(page, async () => {
+      await expect(lastUpdate(page)).toContainText(line, { timeout: 1000 });
+      await expect(update).toBeVisible({ timeout: 1000 });
+    });
+    await expect(updates, name).not.toContainText("TierPlan is still updating");
+    await bell(page).click();
+    await expect(popover(page).locator(`[data-warning="${id}"]`), name).toContainText(title);
+    await page.keyboard.press("Escape");
+    await expect(popover(page)).toHaveCount(0);
+    await both(name, [updates, lastUpdate(page)], { buttons: [update] });
+  }
+  expect(looked).toHaveLength(4);
 });
 
 // An environment with agents that are behind, which the server under test has none of.
@@ -879,16 +1033,14 @@ test("the server goes away and comes back: the line, what stays, the reload offe
   await expect(content.getByRole("alert")).toHaveCount(0);
   await seen("walk-restarting", other, otherTracker, [content]);
 
-  // After five minutes without an answer the line says more and links the guide.
+  // After five minutes without an answer the banner says so and links the guide, and the line does not repeat it.
   await page.clock.fastForward(SILENT_AFTER_MS);
-  await expect(lostLine(other)).toContainText(
-    "TierPlan isn't answering. The steps below are as last seen.",
-  );
-  const guide = lostLine(other).getByRole("link", {
-    name: "What to do if an update doesn't finish",
-  });
-  await expect(guide).toBeVisible();
-  await seen("walk-no-answer-long", other, otherTracker, [content]);
+  await expect(lostLine(other)).toHaveText("The steps below are as last seen.");
+  await expect(banner(other)).toContainText("TierPlan isn't answering.");
+  await expect(
+    other.getByRole("link", { name: "What to do if an update doesn't finish" }),
+  ).toHaveCount(1);
+  await seen("walk-no-answer-long", other, otherTracker, [banner(other), content]);
 
   // It comes back as the new version, which goes on with the proxies and agents.
   server.end("updated");

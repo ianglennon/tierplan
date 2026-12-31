@@ -164,17 +164,18 @@ export async function picture(page: Page, name: string, of: Page | Locator = pag
   await of.screenshot({ path: `${folder}/${name}.png`, animations: "disabled" });
 }
 
-// Looks at a screen at the width of a phone and of a desktop, and pictures it at both, the width in
-// the name. Without a part to picture it is the whole page, from its top to its end. The page is left
+// Looks at a screen at the width of a phone and of a desktop, and with zoomed also on a phone at
+// 200 % zoom, and pictures it at each, the width in the name. Without a part to picture it is the whole page, from its top to its end. The page is left
 // at the width of the phone.
 export async function atBothWidths(
   page: Page,
   name: string,
   look: (name: string) => Promise<void>,
   of?: Locator,
+  zoomed = false,
 ): Promise<void> {
   const folder = process.env.TIERPLAN_E2E_SCREENS;
-  for (const viewport of [PHONE, DESKTOP]) {
+  for (const viewport of [PHONE, DESKTOP, ...(zoomed ? [ZOOMED] : [])]) {
     await page.setViewportSize(viewport);
     const each = `${name}-${viewport.width}`;
     await look(each);
