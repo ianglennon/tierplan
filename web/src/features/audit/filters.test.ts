@@ -1182,3 +1182,66 @@ describe("actionLabel (update of TierPlan)", () => {
     }
   });
 });
+
+describe("actionLabel (update of proxies and agents)", () => {
+  const real = (key: string, options?: Record<string, unknown>) => {
+    const parts = key.split(".");
+    let node: unknown = audit;
+    for (const part of parts) node = (node as Record<string, unknown>)?.[part];
+    return typeof node === "string"
+      ? node.replace(/{{(\w+)}}/g, (_, name: string) => String(options?.[name] ?? ""))
+      : key;
+  };
+  const details = { from: "v0.5.0", to: "v0.5.1", update_id: "up-1" };
+
+  // The action, its label for an entry that has the version and for one that has none.
+  const LABELS: [string, string, string][] = [
+    [
+      "rollout.started",
+      "Started updating proxies and agents to v0.5.1",
+      "Started updating proxies and agents",
+    ],
+    [
+      "rollout.part_failed",
+      "A proxy or agent failed to update to v0.5.1",
+      "A proxy or agent failed to update",
+    ],
+    [
+      "rollout.retried",
+      "Tried a failed part of an update again",
+      "Tried a failed part of an update again",
+    ],
+    ["rollout.skipped", "Skipped a failed part of an update", "Skipped a failed part of an update"],
+    ["rollout.ended", "Ended an update to v0.5.1", "Ended an update"],
+    [
+      "rollout.completed",
+      "Finished updating proxies and agents to v0.5.1",
+      "Finished updating proxies and agents",
+    ],
+    [
+      "rollout.superseded",
+      "Closed an update to v0.5.1 because of another version",
+      "Closed an update because of another version",
+    ],
+    ["rollout.reopened", "An update to v0.5.1 is waiting again", "An update is waiting again"],
+  ];
+
+  it.each(LABELS)("names %s with its version, and without one", (key, named, plain) => {
+    expect(actionLabel(key, real, details)).toBe(named);
+    expect(actionLabel(key, real)).toBe(plain);
+    expect(actionLabel(key, real, {})).toBe(plain);
+  });
+
+  it("leaves a code it does not know as it is, whatever the entry holds", () => {
+    expect(actionLabel("rollout.paused", real, details)).toBe("rollout.paused");
+  });
+
+  it("is an instance event, listed with the updates of TierPlan: all eight are filterable, none per environment", () => {
+    const actions = LABELS.map(([key]) => key);
+    const first = KNOWN_ACTIONS.indexOf("update.failed") + 1;
+    expect(KNOWN_ACTIONS.slice(first, first + actions.length).toSorted()).toEqual(
+      actions.toSorted(),
+    );
+    for (const key of actions) expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
+  });
+});
