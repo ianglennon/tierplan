@@ -10,7 +10,6 @@ import {
   isUpdating,
   refreshAfterAgentUpdate,
   setAutoUpdate,
-  UpdateActionError,
   updateAllAgents,
 } from "@/api/agents";
 import { type EnvironmentItem, environmentsQuery } from "@/api/environments";
@@ -21,7 +20,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { SettingsCard } from "@/features/environments/settings-card";
-import { updateProblemKey } from "@/features/environments/update-problem";
+import {
+  UPDATE_WAITS,
+  updateProblemKey,
+  useRefusedUpdate,
+} from "@/features/environments/update-problem";
+import { UpdateProgressLink } from "@/features/settings/about-shared";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { toastError } from "@/lib/toast";
@@ -64,11 +68,17 @@ function AgentUpdatesBody({ env }: AgentUpdatesCardProps) {
   // The switch shows what was just asked for until the server has answered.
   const checked = auto.isPending ? (auto.variables ?? autoOn) : autoOn;
 
+  const refused = useRefusedUpdate();
+  // The environment whose update waits for that of TierPlan. The sentence stays
+  // under the button until a press succeeds.
+  const [waitsIn, setWaitsIn] = useState<string | null>(null);
   const all = useMutation({
     mutationFn: () => updateAllAgents(env.id),
     onSettled: () => refreshAfterAgentUpdate(queryClient, env.id),
-    onError: (error) =>
-      toastError(t(updateProblemKey(error instanceof UpdateActionError ? error.type : undefined))),
+    onSuccess: () => setWaitsIn(null),
+    onError: (error) => {
+      if (refused.tell(error).waits) setWaitsIn(env.id);
+    },
   });
 
   // Agents that an update would bring up to date and that can take it.
@@ -135,6 +145,19 @@ function AgentUpdatesBody({ env }: AgentUpdatesCardProps) {
                 t("envsettings.updates.updateAll", { count: candidates.length })
               )}
             </Button>
+            {/* In the document before there is anything to say, so that it is told when there is. */}
+            <div role="status" data-slot="update-waits" className="text-sm">
+              {waitsIn === env.id ? (
+                <div className="mt-2 flex min-w-0 flex-col">
+                  <p className="wrap-anywhere">
+                    {t(updateProblemKey(UPDATE_WAITS, refused.mayFollow))}
+                  </p>
+                  {refused.mayFollow ? (
+                    <UpdateProgressLink label={t("envsettings.updateErrors.viewProgress")} />
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
           </div>
           {env.envType === "swarm" ? (
             <p className="text-sm text-muted-foreground">{t("envsettings.updates.swarmNote")}</p>
