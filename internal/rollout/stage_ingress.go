@@ -171,7 +171,7 @@ func (d ingressStage) cannot(p part, err error) (readiness, error) {
 	return readiness{say: sayWait}, nil
 }
 
-// write is what is on record of the one write of a part.
+// write is what is on record of the one write of a part's attempt.
 type write struct {
 	claimed bool
 	// version is the service's version index when the write was claimed, 0 for one that creates.
@@ -180,14 +180,29 @@ type write struct {
 	since time.Time
 }
 
+// writeOf is the write of the attempt under way, and of a part that failed of the one that failed. A row that an earlier
+// attempt finished keeps the claim it had, which says nothing about this one: the gate goes by the attempt too (stateOf).
 func writeOf(p part) write {
+	of := func(r Row) bool { return r.State == StateUpdating || r.State == StateVerifying }
+	if !p.underWay() {
+		of = func(r Row) bool { return r.State == StateFailed }
+	}
+	var attempt int64
 	for _, r := range p.Rows {
-		if !r.SentAt.IsZero() {
+		if of(r) {
+			attempt = max(attempt, r.Attempt)
+		}
+	}
+	for _, r := range p.Rows {
+		if r.Attempt == attempt && !r.SentAt.IsZero() {
 			return write{claimed: true, version: r.ServiceVersion, since: r.SentAt}
 		}
 	}
 	var w write
 	for _, r := range p.Rows {
+		if !of(r) || r.Attempt != attempt {
+			continue
+		}
 		if !r.StartedAt.IsZero() && (w.since.IsZero() || r.StartedAt.Before(w.since)) {
 			w.since = r.StartedAt
 		}

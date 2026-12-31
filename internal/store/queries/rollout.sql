@@ -64,12 +64,13 @@ WHERE id = sqlc.arg(id) AND state IN ('done', 'ended') AND dismissed_at = 0;
 -- name: MoveRolloutComponent :execrows
 -- Moves a row from one state to another, or changes its note or reason in the same state. It changes nothing when the row
 -- is not in from_state any more. The claims are not written here: only the claims' own statements write them. An empty
--- rollback keeps the one the row has, and the first start stays.
+-- rollback keeps the one the row has, and the first start stays. The attempt only goes up.
 UPDATE rollout_components SET
     state = sqlc.arg(state),
     reason = sqlc.arg(reason),
     note = sqlc.arg(note),
     rollback = CASE WHEN CAST(sqlc.arg(rollback) AS TEXT) = '' THEN rollback ELSE CAST(sqlc.arg(rollback) AS TEXT) END,
+    attempt = CASE WHEN CAST(sqlc.arg(attempt) AS INTEGER) > attempt THEN CAST(sqlc.arg(attempt) AS INTEGER) ELSE attempt END,
     started_at = CASE WHEN started_at = 0 THEN CAST(sqlc.arg(started_at) AS INTEGER) ELSE started_at END,
     ended_at = sqlc.arg(ended_at)
 WHERE id = sqlc.arg(id) AND state = sqlc.arg(from_state);

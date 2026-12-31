@@ -172,7 +172,7 @@ func (d agentStage) Look(ctx context.Context, p part) ([]observation, error) {
 		}
 		return nil, unreadable(p, err)
 	}
-	if !w.claimed && !current(p, f) {
+	if !w.claimed && !current(p, f) && !nothingToSend(p, f) {
 		running := updating(p, f) && !d.waited(w.since, agentLimit(p))
 		switch {
 		case f.AutoUpdateOff:
@@ -201,6 +201,17 @@ func current(p part, f AgentFacts) bool {
 		}
 		a, found := agentOf(f, r.NodeID)
 		return found && (!a.Connected || !sameVersion(a.Version, p.Run.ToVersion))
+	})
+}
+
+// nothingToSend reports whether the swarm's service has the wanted image already and no connected agent is behind it: what
+// is missing is an agent that comes back, as after a Try again of a part that was through on the other nodes.
+func nothingToSend(p part, f AgentFacts) bool {
+	if p.Key.NodeID != "" || !f.ServiceKnown || !SameImage(f.Service.Image, p.Rows[0].ToImage) {
+		return false
+	}
+	return !slices.ContainsFunc(f.Agents, func(a AgentFact) bool {
+		return a.Connected && !sameVersion(a.Version, p.Run.ToVersion)
 	})
 }
 

@@ -380,6 +380,12 @@ func open(parts []part, p part, answer readiness, now time.Time) {
 	// needs, and is else left for the same reason.
 	proxy, held := heldBack(parts, p.Key.EnvID)
 	held = held && p.Key.Kind == KindKeepalived && !answer.proxiesAnswer && (answer.say == sayGo || answer.say == sayWait)
+	// What is opened together is one attempt with one claim. A list made again after a restart can have put a row that was
+	// never tried beside one that is tried again.
+	var attempt int64
+	for _, r := range p.Rows {
+		attempt = max(attempt, r.Attempt)
+	}
 	for i := range p.Rows {
 		r := &p.Rows[i]
 		if r.State != StateQueued {
@@ -390,6 +396,7 @@ func open(parts []part, p part, answer readiness, now time.Time) {
 			set(r, proxy.State, proxy.Reason, "", now)
 		case answer.say == sayGo:
 			set(r, StateUpdating, "", "", now)
+			r.Attempt = attempt
 		case answer.say == sayWait:
 			set(r, StateQueued, "", answer.note, now)
 		case answer.say == saySkip:
@@ -418,7 +425,7 @@ func changes(rows []Row, parts []part) []rowChange {
 		moved := is.State != was.State || is.Reason != was.Reason || is.Note != was.Note || is.Rollback != was.Rollback
 		host := is
 		host.State, host.Reason, host.Note, host.Rollback = was.State, was.Reason, was.Note, was.Rollback
-		host.StartedAt, host.EndedAt = was.StartedAt, was.EndedAt
+		host.StartedAt, host.EndedAt, host.Attempt = was.StartedAt, was.EndedAt, was.Attempt
 		if recorded := host != was; moved || recorded {
 			out = append(out, rowChange{from: was.State, row: is, moved: moved, recorded: recorded})
 		}

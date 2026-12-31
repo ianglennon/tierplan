@@ -67,12 +67,14 @@ type RunMove struct {
 	EndedBy, SupersededBy string
 }
 
-// RowMove is what a change of a row writes. An empty Rollback keeps what the row has.
+// RowMove is what a change of a row writes. An empty Rollback keeps what the row has, and so does an Attempt that is not
+// higher.
 type RowMove struct {
 	To       RowState
 	Reason   Reason
 	Note     Note
 	Rollback Rollback
+	Attempt  int64
 	At       time.Time
 }
 
@@ -209,7 +211,7 @@ func (s *Store) MoveRow(ctx context.Context, tx *sql.Tx, id string, from RowStat
 		ended = nanos(m.At)
 	}
 	return changed("move a row")(s.queries(tx).MoveRolloutComponent(ctx, sqlc.MoveRolloutComponentParams{
-		State: string(m.To), Reason: string(m.Reason), Note: string(m.Note), Rollback: string(m.Rollback),
+		State: string(m.To), Reason: string(m.Reason), Note: string(m.Note), Rollback: string(m.Rollback), Attempt: m.Attempt,
 		StartedAt: started, EndedAt: ended, ID: id, FromState: string(from),
 	}))
 }
