@@ -55,7 +55,7 @@ const line = (name: string, values?: Record<string, unknown>) => ({
 });
 
 // What is said of the run as a whole: the icon, the status sentence and the lines under it.
-function toldOf(run: RolloutRun, rows: RolloutRow[]): Told {
+export function toldOf(run: RolloutRun, rows: RolloutRow[]): Told {
   const counts = countsOf(rows);
   const to = { to: run.to };
   const spinner = <Spinner role="presentation" aria-label={undefined} aria-hidden="true" />;

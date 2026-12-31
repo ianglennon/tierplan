@@ -138,6 +138,16 @@
     "command": {
       "rollback": "the rollback command for {{name}} in {{environment}}",
       "update": "the update command for {{name}} in {{environment}}"
+    },
+    "lost": {
+      "restarting": "TierPlan is restarting. That's expected. This page keeps checking.",
+      "ownProxy": "TierPlan isn't answering while its own proxy restarts. That's expected. This page keeps checking.",
+      "other": "Lost touch with TierPlan. Trying again…",
+      "long": "TierPlan isn't answering. The steps below are as last seen."
+    },
+    "announce": {
+      "step": "{{step}}: {{status}}",
+      "part": "{{name}} in {{environment}}: {{state}}"
     }
   }
 }

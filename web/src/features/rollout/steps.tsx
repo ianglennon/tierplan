@@ -322,13 +322,41 @@ function ServerStep({ run }: { run: RolloutRun }) {
   );
 }
 
+// The rows of steps 2 and 3. A kind that this page does not know is listed with the agents.
+function byStep(rows: RolloutRow[]) {
+  const services = rows.filter((row) => row.kind === "proxy" || row.kind === "keepalived");
+  const agents = rows.filter((row) => row.kind !== "proxy" && row.kind !== "keepalived");
+  return { services, agents };
+}
+
+const UNDER_WAY = new Set(["updating", "verifying"]);
+
+// The step that the update is at, with its title and where it stands.
+export function currentStep(run: RolloutRun, rows: RolloutRow[]) {
+  const { services, agents } = byStep(rows);
+  let [number, title, list] = [3, "three", agents];
+  if (run.state === "server") [number, title, list] = [1, "one", []];
+  else if (
+    !agents.some((row) => UNDER_WAY.has(row.state)) &&
+    services.some((row) => row.state === "queued" || UNDER_WAY.has(row.state))
+  ) {
+    [number, title, list] = [2, "two", services];
+  }
+  const status =
+    number === 1
+      ? "inProgress"
+      : statusOf(
+          run.state,
+          list.map((row) => row.state),
+        );
+  return { number, title: `${KEY}.step.${title}`, status: `${KEY}.status.${status}` };
+}
+
 // The three steps of an update: TierPlan, then the proxies and virtual IPs, then the agents with their scanner.
 export function Steps({ run, rows }: { run: RolloutRun; rows: RolloutRow[] }) {
   const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
   const released = run.state === "ended" || run.state === "superseded";
-  const services = rows.filter((row) => row.kind === "proxy" || row.kind === "keepalived");
-  // A kind that this page does not know is listed with the agents.
-  const agents = rows.filter((row) => row.kind !== "proxy" && row.kind !== "keepalived");
+  const { services, agents } = byStep(rows);
 
   const step = (number: number, title: string, list: RolloutRow[]) => {
     const environments = environmentsOf(list);

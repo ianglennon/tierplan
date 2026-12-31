@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { type Rollout, rolloutQuery } from "@/api/rollout";
 import { NoPermission } from "@/components/full-page-state";
@@ -18,13 +18,16 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Steps } from "@/features/rollout/steps";
-import { Summary } from "@/features/rollout/summary";
-import { LoadFailed } from "@/features/settings/about-shared";
+import { currentStep, Steps } from "@/features/rollout/steps";
+import { Summary, toldOf } from "@/features/rollout/summary";
+import { type Lost, useRolloutWatch } from "@/features/rollout/watch";
+import { nameKey, rowLook } from "@/features/rollout/words";
+import { LoadFailed, linkClass, UNFINISHED_GUIDE } from "@/features/settings/about-shared";
 import { useArrival } from "@/features/settings/use-arrival";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
 import { useDocumentTitle, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
+import { cn } from "@/lib/utils";
 
 const KEY = "updateprogress";
 
@@ -70,7 +73,97 @@ function NothingYet() {
   );
 }
 
-function Body({ state }: { state: UseQueryResult<Rollout> }) {
+// The sentence about the missing answer. After a long silence it is one sentence for every cause.
+function lostKey(lost: Lost, long: boolean): string {
+  return `${KEY}.lost.${long ? "long" : lost}`;
+}
+
+// The one line that stands above the status sentence while there is no answer (D-32). It is never an alert.
+function NoAnswer({ lost, long }: { lost: Lost; long: boolean }) {
+  const t = useT();
+  return (
+    <div role="status" data-slot="update-lost" className="flex flex-col gap-1">
+      <p>{t(lostKey(lost, long))}</p>
+      {long ? (
+        <a
+          href={UNFINISHED_GUIDE}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(linkClass, "inline-flex min-h-11 items-center self-start md:min-h-0")}
+        >
+          {t("common.updating.guide")}
+        </a>
+      ) : null}
+    </div>
+  );
+}
+
+interface Seen {
+  run: string;
+  step: number;
+  // The parts that have a failed row, by environment and kind.
+  failed: ReadonlySet<string>;
+  lost: boolean;
+}
+
+// What is spoken (the UI spec's "Accessibility"): a change of the update's state or of its step, a part that failed, and
+// the connection lost or back. Nothing on load, and nothing for a row, a count or a poll.
+function useAnnouncement(data: Rollout | undefined, lost: Lost | null): string {
+  const t = useT();
+  const [said, setSaid] = useState("");
+  const was = useRef<Seen>(undefined);
+  // After every draw: it speaks only of what differs from what was seen before, so a draw without news says nothing.
+  useEffect(() => {
+    const run = data?.run;
+    if (!data || !run) return;
+    const before = was.current;
+    if (lost !== null) {
+      // What the page shows meanwhile is old: it is compared again once there is an answer.
+      if (!before || before.lost) return;
+      was.current = { ...before, lost: true };
+      setSaid(t(lostKey(lost, false)));
+      return;
+    }
+    const failed = data.rows.filter((row) => row.state === "failed");
+    const step = currentStep(run, data.rows);
+    const now: Seen = {
+      run: `${run.id}:${run.state}`,
+      step: step.number,
+      failed: new Set(failed.map((row) => `${row.environmentId}:${row.kind}`)),
+      lost: false,
+    };
+    was.current = now;
+    if (!before) return;
+    const words: string[] = [];
+    if (before.lost || before.run !== now.run) {
+      const told = toldOf(run, data.rows);
+      words.push(t(told.sentence, told.values));
+    } else if (before.step !== now.step) {
+      words.push(t(`${KEY}.announce.step`, { step: t(step.title), status: t(step.status) }));
+    }
+    const spoken = new Set(before.failed);
+    for (const row of failed) {
+      const part = `${row.environmentId}:${row.kind}`;
+      if (spoken.has(part)) continue;
+      spoken.add(part);
+      const name = t(nameKey(row.kind), { node: row.node || row.environment });
+      const state = t(rowLook(row.state).key);
+      words.push(t(`${KEY}.announce.part`, { name, environment: row.environment, state }));
+    }
+    if (words.length > 0) setSaid(words.join(" "));
+  });
+  return said;
+}
+
+function Body({
+  state,
+  lost,
+  long,
+}: {
+  state: UseQueryResult<Rollout>;
+  lost: Lost | null;
+  long: boolean;
+}) {
   const t = useT();
   // After one good read, a later one that fails never takes the content away.
   if (state.data) {
@@ -78,7 +171,10 @@ function Body({ state }: { state: UseQueryResult<Rollout> }) {
     if (!run) return <NothingYet />;
     return (
       <>
-        <Summary run={run} rows={rows} />
+        <div className="flex min-w-0 flex-col gap-4">
+          {lost ? <NoAnswer lost={lost} long={long} /> : null}
+          <Summary run={run} rows={rows} />
+        </div>
         {/* What a person opened or closed belongs to this run. */}
         <Steps key={run.id} run={run} rows={rows} />
       </>
@@ -115,7 +211,8 @@ function Progress() {
   const section = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   useArrival(PROGRESS_ANCHOR, rolloutQuery.queryKey, section, heading);
-  const state = useQuery(rolloutQuery);
+  const { state, lost, long } = useRolloutWatch();
+  const said = useAnnouncement(state.data, lost);
   // What a new answer takes away may have the focus: the heading takes it then.
   const focusKeeper = useFocusKeeper(heading);
   return (
@@ -136,7 +233,10 @@ function Progress() {
           {t(`${KEY}.title`)}
         </h2>
       </div>
-      <Body state={state} />
+      <p role="status" aria-live="polite" data-slot="update-announcer" className="sr-only">
+        {said}
+      </p>
+      <Body state={state} lost={lost} long={long} />
     </section>
   );
 }
