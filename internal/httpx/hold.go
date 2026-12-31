@@ -51,6 +51,8 @@ var heldReads = []heldRead{
 	// The readiness of an update puts questions to the engine that are no reads, and a held server has no use for an
 	// answer. An update's own start makes the same checks without this route.
 	{path: "/api/settings/update-readiness"},
+	// The list of what an update covers asks the hosts of every environment.
+	{path: "/api/settings/self-update/rollout/plan"},
 }
 
 // Hold is the one gate that keeps changes out while TierPlan updates itself. A rollback puts the

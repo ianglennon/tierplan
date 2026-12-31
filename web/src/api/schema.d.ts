@@ -6586,6 +6586,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/rollout/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get what an update of TierPlan would cover
+         * @description What an update to the release on offer would do beside the server: in which environments the ingress proxy, the virtual IP and the agents will be updated, what will be skipped and what needs a command by hand, each with its reason. The hosts are asked at each request, for at most 30 seconds together; one that does not answer is skipped as unreachable. Nothing is changed on any of them, and the update looks again before each step. The lists are empty without a release on offer and when there is nothing to update beside the server. 409 self_update_unavailable when the server cannot list it. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        get: operations["getSelfUpdateRolloutPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/self-update/start": {
         parameters: {
             query?: never;
@@ -16339,6 +16359,54 @@ export interface components {
             text: string;
             /** @description True when the log was, or may have been, longer than text */
             truncated: boolean;
+        };
+        SelfUpdatePlanBody: {
+            /** @description The environments in which something will be updated, in the order of the proxies' work: by name, the one that serves TierPlan last */
+            environments: components["schemas"]["SelfUpdatePlanEnvironmentBody"][];
+            /** @description What needs a command by hand; it is no failure */
+            manual: components["schemas"]["SelfUpdatePlanManualBody"][];
+            /** @description What will be left out; it is no failure */
+            skipped: components["schemas"]["SelfUpdatePlanSkippedBody"][];
+        };
+        SelfUpdatePlanEnvironmentBody: {
+            /**
+             * Format: int64
+             * @description On how many nodes the agent will be updated
+             */
+            agentNodes: number;
+            /** @description The environment's ID */
+            id: string;
+            /** @description The environment's name */
+            name: string;
+            /**
+             * Format: int64
+             * @description On how many nodes the ingress proxy will be updated
+             */
+            proxyNodes: number;
+            /** @description True when the environment serves TierPlan itself, whose proxies are updated last */
+            servesTierplan: boolean;
+            /** @description True when the virtual IP will be updated */
+            vip: boolean;
+            /** @description True when only one node can hold the virtual IP, so that the address is away while it is updated */
+            vipSingleNode: boolean;
+        };
+        SelfUpdatePlanManualBody: {
+            /** @description A command for a POSIX shell, already quoted, that brings the agent to the release on offer by hand: run it once TierPlan itself is updated. Left out where no command can be built */
+            command?: string;
+            /** @description The environment's name */
+            environment: string;
+            /** @description The node's or host's name; empty when the reason is the whole environment's */
+            node: string;
+            /** @description version_window, too_old, self_update_off or not_allowed. A reader must accept words it does not know */
+            reason: string;
+        };
+        SelfUpdatePlanSkippedBody: {
+            /** @description The environment's name */
+            environment: string;
+            /** @description The node's or host's name; left out when the reason is the whole environment's */
+            node?: string;
+            /** @description offline, unreachable or auto_off. A reader must accept words it does not know */
+            reason: string;
         };
         SelfUpdateRolloutBody: {
             /** @description What the update works on, in its order; empty without a run, and until the update has listed it */
@@ -37199,6 +37267,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SelfUpdateRolloutBody"];
+                };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    getSelfUpdateRolloutPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SelfUpdatePlanBody"];
                 };
             };
             /** @description Error */

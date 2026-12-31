@@ -138,12 +138,17 @@ func rolloutCommand(ctx context.Context, d SettingsDeps, envTypes map[string]str
 			envTypes[row.EnvID] = envType
 		}
 		// The agent is brought to the version of the server that runs, as the node list's command does.
-		version := buildinfo.Get().Version
-		p := agents.InstallParams{Endpoint: d.Instance.AgentEndpoint(), ServerVersion: version}
-		if d.TLSPin != nil {
-			p.Pin = d.TLSPin()
-		}
-		return agents.ManualUpdateCommand(envType, agents.AgentImage(version), p), nil
+		return manualAgentCommand(d, envType, buildinfo.Get().Version), nil
 	}
 	return "", nil
+}
+
+// manualAgentCommand is the command that brings the agent of an environment of envType to version by hand, or empty
+// where none can be built.
+func manualAgentCommand(d SettingsDeps, envType, version string) string {
+	p := agents.InstallParams{Endpoint: d.Instance.AgentEndpoint(), ServerVersion: version}
+	if d.TLSPin != nil {
+		p.Pin = d.TLSPin()
+	}
+	return agents.ManualUpdateCommand(envType, agents.AgentImage(version), p)
 }

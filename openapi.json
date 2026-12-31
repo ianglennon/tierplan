@@ -21572,6 +21572,132 @@
         ],
         "type": "object"
       },
+      "SelfUpdatePlanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "environments": {
+            "description": "The environments in which something will be updated, in the order of the proxies' work: by name, the one that serves TierPlan last",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdatePlanEnvironmentBody"
+            },
+            "type": "array"
+          },
+          "manual": {
+            "description": "What needs a command by hand; it is no failure",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdatePlanManualBody"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "description": "What will be left out; it is no failure",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdatePlanSkippedBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "environments",
+          "skipped",
+          "manual"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanEnvironmentBody": {
+        "additionalProperties": false,
+        "properties": {
+          "agentNodes": {
+            "description": "On how many nodes the agent will be updated",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The environment's ID",
+            "type": "string"
+          },
+          "name": {
+            "description": "The environment's name",
+            "type": "string"
+          },
+          "proxyNodes": {
+            "description": "On how many nodes the ingress proxy will be updated",
+            "format": "int64",
+            "type": "integer"
+          },
+          "servesTierplan": {
+            "description": "True when the environment serves TierPlan itself, whose proxies are updated last",
+            "type": "boolean"
+          },
+          "vip": {
+            "description": "True when the virtual IP will be updated",
+            "type": "boolean"
+          },
+          "vipSingleNode": {
+            "description": "True when only one node can hold the virtual IP, so that the address is away while it is updated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "servesTierplan",
+          "proxyNodes",
+          "vip",
+          "vipSingleNode",
+          "agentNodes"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanManualBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "A command for a POSIX shell, already quoted, that brings the agent to the release on offer by hand: run it once TierPlan itself is updated. Left out where no command can be built",
+            "type": "string"
+          },
+          "environment": {
+            "description": "The environment's name",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's or host's name; empty when the reason is the whole environment's",
+            "type": "string"
+          },
+          "reason": {
+            "description": "version_window, too_old, self_update_off or not_allowed. A reader must accept words it does not know",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "node",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanSkippedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "description": "The environment's name",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's or host's name; left out when the reason is the whole environment's",
+            "type": "string"
+          },
+          "reason": {
+            "description": "offline, unreachable or auto_off. A reader must accept words it does not know",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "reason"
+        ],
+        "type": "object"
+      },
       "SelfUpdateRolloutBody": {
         "additionalProperties": false,
         "properties": {
@@ -64482,6 +64608,51 @@
           }
         ],
         "summary": "Get the progress of an update of TierPlan and of what it runs",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout/plan": {
+      "get": {
+        "description": "What an update to the release on offer would do beside the server: in which environments the ingress proxy, the virtual IP and the agents will be updated, what will be skipped and what needs a command by hand, each with its reason. The hosts are asked at each request, for at most 30 seconds together; one that does not answer is skipped as unreachable. Nothing is changed on any of them, and the update looks again before each step. The lists are empty without a release on offer and when there is nothing to update beside the server. 409 self_update_unavailable when the server cannot list it. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "getSelfUpdateRolloutPlan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfUpdatePlanBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get what an update of TierPlan would cover",
         "tags": [
           "settings"
         ],
