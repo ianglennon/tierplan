@@ -11,6 +11,10 @@
 // write nothing, and since it lies in the database it describes, a restored snapshot, which does not hold it, is told.
 // The note and the marks are rows of app_meta.
 //
+// What follows the server's own update, the rollout of the proxies and agents, is written in the same two transactions
+// (Deps.Rollout), so that it never disagrees with this record: it begins with the start and learns how the server's
+// stage ended with the outcome. This package only passes on to it.
+//
 // The same transaction keeps a Summary of the outcome, which is what the bell of an instance admin says until one of
 // them dismisses it (Last and Dismiss). It is read from the database alone: every open page reads the bell every few
 // seconds, and this row is committed with the audit row, so there is never one without the other.
@@ -117,8 +121,8 @@ type Start struct {
 	RolloutJobID string         `json:"-"`
 }
 
-// Begin writes the start of an update: the job, running, the audit row update.started and the note of the unfinished
-// update. All three are written or none is. The end of ctx does not cut it off.
+// Begin writes the start of an update: the job, running, the audit row update.started, the note of the unfinished
+// update and what follows it. All of them are written or none is. The end of ctx does not cut it off.
 func Begin(ctx context.Context, d Deps, s Start) error {
 	ctx = context.WithoutCancel(ctx)
 	if s.UpdateID == "" || s.JobID == "" {
@@ -137,12 +141,29 @@ func Begin(ctx context.Context, d Deps, s Start) error {
 		if err := d.Audit.RecordTx(ctx, tx, e); err != nil {
 			return err
 		}
-		return d.setMeta(ctx, tx, metaPending, string(note))
+		if err := d.setMeta(ctx, tx, metaPending, string(note)); err != nil {
+			return err
+		}
+		return d.follow(ctx, tx, s)
 	})
 	if err != nil {
 		return fmt.Errorf("record the start of the update: %w", err)
 	}
 	return nil
+}
+
+// follow records what follows the update of s.
+func (d Deps) follow(ctx context.Context, tx *sql.Tx, s Start) error {
+	if d.Rollout == nil {
+		return nil
+	}
+	st := rollout.Start{
+		UpdateID: s.UpdateID, JobID: s.RolloutJobID, Actor: s.Actor, From: s.From.Version, To: s.To.Version,
+	}
+	if s.Rows != nil {
+		st.Rows = *s.Rows
+	}
+	return d.Rollout.Begin(ctx, tx, st)
 }
 
 // Pending is the update that was started and whose outcome the database does not hold, and false when there is none.
@@ -247,6 +268,16 @@ func (d Deps) tell(ctx context.Context, tx *sql.Tx, res selfupdatewire.Result) (
 	}
 	if err := d.setMeta(ctx, tx, mark(out), d.now().UTC().Format(time.RFC3339)); err != nil {
 		return false, err
+	}
+	// Before the return below: what follows the update has to learn of its end whatever version runs.
+	if d.Rollout != nil {
+		at := res.FinishedAt
+		if at.IsZero() {
+			at = d.now()
+		}
+		if err := d.Rollout.ServerEnded(ctx, tx, res.UpdateID, out, at); err != nil {
+			return false, err
+		}
 	}
 	// Someone who went back by hand from an update that worked runs the version from before it, on the database from before
 	// it. That it was updated is true and in the audit log, and no news for the bell.
