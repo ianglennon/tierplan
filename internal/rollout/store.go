@@ -91,6 +91,8 @@ type Store struct {
 	audit *audit.Writer
 	clock Clock
 	wake  func()
+	// committed is called after each commit of InTx. Only a test of this package sets it, to stop the process there.
+	committed func()
 }
 
 // NewStore returns the store of the rollouts in db.
@@ -127,6 +129,9 @@ func (s *Store) InTx(ctx context.Context, f func(*sql.Tx) error) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("rollout: commit: %w", err)
+	}
+	if s.committed != nil {
+		s.committed()
 	}
 	return nil
 }
