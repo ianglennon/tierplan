@@ -34,7 +34,10 @@ beforeEach(() => {
   s = server(rolloutOf(null));
   setCsrfToken("csrf");
   resetUpdatingForTests();
-  vi.stubGlobal("fetch", vi.fn((input: Request | string) => s.fetch(input)));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: Request | string) => s.fetch(input)),
+  );
 });
 
 afterEach(() => {
@@ -71,7 +74,10 @@ describe("the page's states", () => {
     const held = new Promise<Response>((resolve) => {
       give = resolve;
     });
-    vi.stubGlobal("fetch", vi.fn(() => held));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => held),
+    );
     renderPage();
     expect(heading().tabIndex).toBe(-1);
     const nav = screen.getByRole("navigation", { name: "Breadcrumb" });
@@ -116,7 +122,9 @@ describe("the page's states", () => {
   it("asks nothing for a person who is no instance admin", async () => {
     renderPage({ me: makeMe({ envs: { "env-1": "admin" } }) });
     expect(screen.getByText("You don't have permission to view this page")).toBeTruthy();
-    expect(screen.queryByRole("heading", { level: 2, name: "TierPlan update progress" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { level: 2, name: "TierPlan update progress" }),
+    ).toBeNull();
     await act(() => Promise.resolve());
     expect(s.calls.filter((path) => path.startsWith("/api/settings"))).toEqual([]);
   });
@@ -217,10 +225,7 @@ const CASES: Case[] = [
     run: { state: "done" },
     rows: [...some("done", 2), ...some("skipped", 1, { reason: "offline" }), ...some("manual", 2)],
     icon: "lucide-circle-check",
-    lines: [
-      "The update to v0.5.1 finished. Some parts weren't updated.",
-      "1 skipped, 2 manual.",
-    ],
+    lines: ["The update to v0.5.1 finished. Some parts weren't updated.", "1 skipped, 2 manual."],
   },
   {
     name: "done with some skipped after a failure",

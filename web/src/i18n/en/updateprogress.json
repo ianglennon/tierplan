@@ -1,0 +1,112 @@
+{
+  "updateprogress": {
+    "title": "TierPlan update progress",
+    "breadcrumb": {
+      "label": "Breadcrumb",
+      "about": "About",
+      "page": "Update progress"
+    },
+    "loading": "Loading the update progress…",
+    "loadFailed": "Couldn't load the update progress.",
+    "retry": "Try again",
+    "empty": {
+      "title": "No update progress yet",
+      "body": "When you choose Update now in About, each step shows here.",
+      "about": "Go to About"
+    },
+    "run": {
+      "server": "Updating TierPlan to {{to}}.",
+      "serverNote": "Proxies and agents wait until this is checked.",
+      "starting": "Getting ready to update the rest to {{to}}.",
+      "startingNote": "TierPlan waits for agents and proxies to reconnect. This can take a few minutes.",
+      "running": "Updating your proxies and agents to {{to}}.",
+      "progress": "{{done}} of {{total}} done.",
+      "failing": "Something failed. The update stops when the work already under way has finished.",
+      "failingNote": "Nothing new starts.",
+      "halted": "The update to {{to}} stopped and is waiting for you.",
+      "haltedCounts": "{{done}} updated, {{waiting}} still on the old version, {{skipped}} skipped.",
+      "done": "Everything was updated to {{to}}.",
+      "doneSome": "The update to {{to}} finished. Some parts weren't updated.",
+      "doneSomeCounts": "{{skipped}} skipped, {{manual}} manual.",
+      "afterFailure": "What was skipped after a failure stays on its old version until the next update.",
+      "ended": "The update to {{to}} was ended before it finished.",
+      "endedBy": "Ended by {{name}}.",
+      "endedNote": "What wasn't updated now updates by itself, in no set order.",
+      "superseded": "The update to {{to}} was closed because TierPlan moved to another version.",
+      "supersededNote": "Nothing is waiting on it any more.",
+      "failed": "The update to {{to}} didn't work.",
+      "noneChanged": "No proxy or agent was changed.",
+      "viewInAbout": "View in About",
+      "unknown": "TierPlan can't describe where this update stands.",
+      "unknownNote": "Reload this page."
+    },
+    "facts": {
+      "from": "From",
+      "to": "To",
+      "startedBy": "Started by",
+      "started": "Started",
+      "finished": "Finished"
+    },
+    "state": {
+      "queued": "Queued",
+      "updating": "Updating",
+      "verifying": "Verifying",
+      "done": "Done",
+      "failed": "Failed",
+      "skipped": "Skipped",
+      "manual": "Manual",
+      "unknown": "Unknown"
+    },
+    "name": {
+      "server": "TierPlan server",
+      "proxy": "{{node}}, proxy",
+      "keepalived": "{{node}}, virtual IP",
+      "agent": "{{node}}",
+      "other": "{{node}}, other part"
+    },
+    "note": {
+      "waiting_standby": "Waiting for another node to be ready to take the address.",
+      "waiting_reconnect": "Waiting for it to connect again.",
+      "rolling_back": "Rolling back to {{from}}.",
+      "scannerPinned": "Scanner version pinned.",
+      "scannerNone": "This host didn't report a scanner version."
+    },
+    "skipped": {
+      "offline": "It was offline. It updates by itself after it's back and this update has finished.",
+      "unreachable": "TierPlan couldn't reach it.",
+      "auto_off": "Automatic agent updates are off for this environment.",
+      "after_failure": "Skipped after it failed. It stays on {{from}} until the next update, or until you update it by hand.",
+      "afterFailureReleased": "Skipped after it failed.",
+      "busy": "Something else was changing this environment for too long.",
+      "removed": "It isn't there any more.",
+      "other": "It was skipped."
+    },
+    "manual": {
+      "version_window": "Its agent is too many versions away for TierPlan to update it.",
+      "too_old": "Its agent is too old to update itself.",
+      "self_update_off": "Self-update is turned off on this host.",
+      "not_allowed": "TierPlan isn't allowed to change it on this host.",
+      "other": "TierPlan can't update it. Update it by hand."
+    },
+    "reason": {
+      "not_started": "The new version didn't start.",
+      "not_connected": "It didn't connect to TierPlan again.",
+      "wrong_version": "It came back on another version than expected.",
+      "not_ready": "The proxy didn't become ready.",
+      "not_finished": "Swarm didn't finish updating it.",
+      "no_standby": "No other node was ready to take the virtual IP.",
+      "holder_unsettled": "The virtual IP didn't settle on one node afterwards.",
+      "scanner_differs": "The agent reports another scanner version than this release uses.",
+      "image_unavailable": "The new image couldn't be downloaded.",
+      "write_failed": "Docker refused the change.",
+      "timeout": "It didn't finish in time.",
+      "other": "TierPlan has no description for what went wrong. The server log has more."
+    },
+    "rollback": {
+      "done": "It was rolled back and runs {{from}} again.",
+      "unchanged": "Nothing was changed.",
+      "not_done": "It wasn't rolled back.",
+      "unknown": "TierPlan can't tell whether it was rolled back. Check it on the host."
+    }
+  }
+}

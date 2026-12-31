@@ -49,6 +49,7 @@ import { Route as AppEnvEnvIdSecretsRouteImport } from './routes/_app/env/$envId
 import { Route as AppEnvEnvIdServicesRouteImport } from './routes/_app/env/$envId/services'
 import { Route as AppEnvEnvIdStacksRouteImport } from './routes/_app/env/$envId/stacks'
 import { Route as AppEnvEnvIdVolumesRouteImport } from './routes/_app/env/$envId/volumes'
+import { Route as AppSettingsAboutUpdateProgressRouteImport } from './routes/_app/settings/about_.update-progress'
 import { Route as AppSettingsAccessIndexRouteImport } from './routes/_app/settings/access/index'
 import { Route as AppSettingsAccessServiceAccountsRouteImport } from './routes/_app/settings/access/service-accounts'
 import { Route as AppSettingsAccessTeamsRouteImport } from './routes/_app/settings/access/teams'
@@ -333,6 +334,12 @@ const AppEnvEnvIdVolumesRoute = AppEnvEnvIdVolumesRouteImport.update({
   path: '/volumes',
   getParentRoute: () => AppEnvEnvIdRoute,
 } as any)
+const AppSettingsAboutUpdateProgressRoute =
+  AppSettingsAboutUpdateProgressRouteImport.update({
+    id: '/about_/update-progress',
+    path: '/about/update-progress',
+    getParentRoute: () => AppSettingsRoute,
+  } as any)
 const AppSettingsAccessIndexRoute = AppSettingsAccessIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -862,6 +869,7 @@ export interface FileRoutesByFullPath {
   '/env/$envId/services': typeof AppEnvEnvIdServicesRoute
   '/env/$envId/stacks': typeof AppEnvEnvIdStacksRoute
   '/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
+  '/settings/about/update-progress': typeof AppSettingsAboutUpdateProgressRoute
   '/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/settings/access/teams': typeof AppSettingsAccessTeamsRoute
   '/settings/access/tokens': typeof AppSettingsAccessTokensRoute
@@ -982,6 +990,7 @@ export interface FileRoutesByTo {
   '/env/$envId/services': typeof AppEnvEnvIdServicesRoute
   '/env/$envId/stacks': typeof AppEnvEnvIdStacksRoute
   '/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
+  '/settings/about/update-progress': typeof AppSettingsAboutUpdateProgressRoute
   '/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/settings/access/teams': typeof AppSettingsAccessTeamsRoute
   '/settings/access/tokens': typeof AppSettingsAccessTokensRoute
@@ -1097,6 +1106,7 @@ export interface FileRoutesById {
   '/_app/env/$envId/services': typeof AppEnvEnvIdServicesRoute
   '/_app/env/$envId/stacks': typeof AppEnvEnvIdStacksRoute
   '/_app/env/$envId/volumes': typeof AppEnvEnvIdVolumesRoute
+  '/_app/settings/about_/update-progress': typeof AppSettingsAboutUpdateProgressRoute
   '/_app/settings/access/service-accounts': typeof AppSettingsAccessServiceAccountsRoute
   '/_app/settings/access/teams': typeof AppSettingsAccessTeamsRoute
   '/_app/settings/access/tokens': typeof AppSettingsAccessTokensRoute
@@ -1223,6 +1233,7 @@ export interface FileRouteTypes {
     | '/env/$envId/services'
     | '/env/$envId/stacks'
     | '/env/$envId/volumes'
+    | '/settings/about/update-progress'
     | '/settings/access/service-accounts'
     | '/settings/access/teams'
     | '/settings/access/tokens'
@@ -1343,6 +1354,7 @@ export interface FileRouteTypes {
     | '/env/$envId/services'
     | '/env/$envId/stacks'
     | '/env/$envId/volumes'
+    | '/settings/about/update-progress'
     | '/settings/access/service-accounts'
     | '/settings/access/teams'
     | '/settings/access/tokens'
@@ -1457,6 +1469,7 @@ export interface FileRouteTypes {
     | '/_app/env/$envId/services'
     | '/_app/env/$envId/stacks'
     | '/_app/env/$envId/volumes'
+    | '/_app/settings/about_/update-progress'
     | '/_app/settings/access/service-accounts'
     | '/_app/settings/access/teams'
     | '/_app/settings/access/tokens'
@@ -1836,6 +1849,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/env/$envId/volumes'
       preLoaderRoute: typeof AppEnvEnvIdVolumesRouteImport
       parentRoute: typeof AppEnvEnvIdRoute
+    }
+    '/_app/settings/about_/update-progress': {
+      id: '/_app/settings/about_/update-progress'
+      path: '/about/update-progress'
+      fullPath: '/settings/about/update-progress'
+      preLoaderRoute: typeof AppSettingsAboutUpdateProgressRouteImport
+      parentRoute: typeof AppSettingsRoute
     }
     '/_app/settings/access/': {
       id: '/_app/settings/access/'
@@ -2477,6 +2497,7 @@ interface AppSettingsRouteChildren {
   AppSettingsHttpsRoute: typeof AppSettingsHttpsRoute
   AppSettingsVulnerabilitiesRoute: typeof AppSettingsVulnerabilitiesRoute
   AppSettingsIndexRoute: typeof AppSettingsIndexRoute
+  AppSettingsAboutUpdateProgressRoute: typeof AppSettingsAboutUpdateProgressRoute
   AppSettingsEnvironmentsEnvIdRoute: typeof AppSettingsEnvironmentsEnvIdRouteWithChildren
 }
 
@@ -2489,6 +2510,7 @@ const AppSettingsRouteChildren: AppSettingsRouteChildren = {
   AppSettingsHttpsRoute: AppSettingsHttpsRoute,
   AppSettingsVulnerabilitiesRoute: AppSettingsVulnerabilitiesRoute,
   AppSettingsIndexRoute: AppSettingsIndexRoute,
+  AppSettingsAboutUpdateProgressRoute: AppSettingsAboutUpdateProgressRoute,
   AppSettingsEnvironmentsEnvIdRoute:
     AppSettingsEnvironmentsEnvIdRouteWithChildren,
 }

@@ -3,7 +3,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
-import { createElement, Fragment, type ReactNode } from "react";
+import { type ComponentProps, createElement, type ReactNode } from "react";
 
 import type { Rollout, RolloutRow, RolloutRun } from "@/api/rollout";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -148,9 +148,12 @@ export function renderPage({
       createElement(
         TooltipProvider,
         null,
+        // TestRouter's children are its required prop, which createElement takes as the argument after the props.
         createElement(
           TestRouter,
-          { path, children: createElement(Fragment, null, beside, createElement(ProgressPage)) },
+          { path } as ComponentProps<typeof TestRouter>,
+          beside,
+          createElement(ProgressPage),
         ),
       ),
     ),
