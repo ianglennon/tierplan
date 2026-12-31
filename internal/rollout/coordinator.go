@@ -24,6 +24,8 @@ type Options struct {
 	Ingress IngressPort
 	// Agents is what the agents' driver asks.
 	Agents AgentPort
+	// Planner makes the list again when a stage opens. Without one a stage opens on the rows as they are.
+	Planner *Planner
 	// Audit records what failed and what finished.
 	Audit *audit.Writer
 	// Clock dates the transitions; nil is the time as it is.
