@@ -29,7 +29,7 @@ const (
 	rolloutEndPath   = rolloutPath + "/end"
 
 	// wrongRolloutPassword is nobody's, and must be found nowhere afterwards.
-	wrongRolloutPassword = "canary-54-32-wrong-password"
+	wrongRolloutPassword = "canary-54-32-wrong-password" //nolint:gosec // nobody's password, looked for in the logs
 )
 
 // rolloutActions are the three routes, with their audit action and whether they name a row.
