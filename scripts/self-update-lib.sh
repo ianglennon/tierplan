@@ -712,3 +712,75 @@ still_signed_in() {
   echo "  status ${CODE} $(answer '.type // .title')"
   return 1
 }
+
+# ---- the dev swarm ----
+#
+# What scripts/self-update-shapes-smoke.sh and scripts/rollout-smoke.sh share (54-30). A script that
+# uses them sets M1, NODES, PREFIX and LABEL_KEY, and ENGINE is the first manager.
+
+ndocker() { local n="$1"; shift; "${DOCKER}" exec "${n}" docker "$@" </dev/null; }
+
+# node_sh runs the script given on the node, in the folder of the run.
+node_sh() { eng sh -c "$1"; }
+
+# unlabelled prints what has the prefix and not the label: docker's list by name, less the same list
+# by name and label.
+unlabelled() {
+  local where="$1" all labelled
+  shift
+  local -a run=("${DOCKER}")
+  [ "${where}" = host ] || run=(ndocker "${where}")
+  all="$("${run[@]}" "$@" | sort)"
+  labelled="$("${run[@]}" "$@" --filter "label=${LABEL_KEY}" | sort)"
+  comm -23 <(printf '%s\n' "${all}") <(printf '%s\n' "${labelled}") | sed '/^$/d'
+}
+
+# others is what is not this script's in the swarm: the services, with the number of each change.
+others() {
+  local ids
+  ndocker "${M1}" service ls --format '{{.Name}} {{.Mode}} {{.Replicas}} {{.Image}}' | { grep -v "^${PREFIX}" || true; } | sort
+  ids="$(ndocker "${M1}" service ls -q | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  [ -z "${ids}" ] || ndocker "${M1}" service inspect --format '{{.Spec.Name}} {{.Version.Index}}' ${ids} \
+    | { grep -v "^${PREFIX}" || true; } | sort
+}
+
+# picture FILE writes what is on the dev swarm, without any column that counts time.
+picture() {
+  local n ids
+  {
+    for n in "${NODES[@]}"; do
+      echo "== containers of ${n}"
+      ndocker "${n}" ps -a --no-trunc --format '{{.ID}} {{.Names}} {{.Image}} {{.State}}' | sort
+      echo "== images of ${n}"
+      ndocker "${n}" images --no-trunc --digests --format '{{.Repository}} {{.Tag}} {{.Digest}} {{.ID}}' | sort
+      echo "== volumes of ${n}"
+      ndocker "${n}" volume ls --format '{{.Driver}} {{.Name}}' | sort
+      echo "== networks of ${n}"
+      ndocker "${n}" network ls --no-trunc --format '{{.ID}} {{.Name}}' | sort
+    done
+    echo "== services"
+    ndocker "${M1}" service ls --format '{{.ID}} {{.Name}} {{.Mode}} {{.Replicas}} {{.Image}}' | sort
+    ids="$(ndocker "${M1}" service ls -q | tr '\n' ' ')"
+    # shellcheck disable=SC2086
+    [ -z "${ids}" ] || ndocker "${M1}" service inspect --format '{{.ID}} {{.Version.Index}}' ${ids} | sort
+    echo "== nodes"
+    ndocker "${M1}" node ls --format '{{.ID}} {{.Hostname}} {{.Status}} {{.Availability}}' | sort
+    echo "== secrets and configs"
+    ndocker "${M1}" secret ls --format '{{.ID}} {{.Name}}' | sort
+    ndocker "${M1}" config ls --format '{{.ID}} {{.Name}}' | sort
+    echo "== hosts file of ${M1}"
+    eng cat /etc/hosts
+    echo "== certificate authorities and root's folder on ${M1}"
+    eng sh -c 'find /etc/docker/certs.d 2>/dev/null | sort; ls -A /root | sort'
+  } >"$1"
+}
+
+push() {
+  local _
+  for _ in $(seq 1 30); do
+    edocker push "$1" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}

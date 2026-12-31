@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-release-images ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-shapes-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-release-images ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-shapes-smoke rollout-smoke self-update-rebootself-update-test-images ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -993,6 +993,45 @@ self-update-shapes-smoke: web web-sbom
 	docker buildx build -q --platform linux/amd64 -f agent/Dockerfile -t "$$tag:agent-$$run" --load "$$ctx" >/dev/null; \
 	OLD_IMAGE=$$tag:old-$$run GOOD_IMAGE=$$tag:good-$$run BAD_IMAGE=$$tag:bad-$$run AGENT_IMAGE=$$tag:agent-$$run \
 	  scripts/self-update-shapes-smoke.sh
+
+# The update of the proxies, keepalived and the agents that follows an update of TierPlan, on the dev
+# swarm and a throwaway standalone host (54-30, D-36; scripts/rollout-smoke.sh): a successful one, a
+# proxy that never becomes ready, an agent that never connects and an ended rollout.
+# ROLLOUT_SCENARIOS takes scenarios from the front of "success proxy agent end", by default all
+# four. The images are builds of this tree as v0.5.0 to v0.5.4, the server with the tag
+# selfupdatetest, plus the mute agent and the two proxies that never become ready. Their tags
+# (tierplan-rollout-*) stay on this engine, so that a second run builds only what changed: a server
+# image is left as it is while its sources are. Needs the dev swarm (scripts/dev-swarm.sh up),
+# Docker with buildx, pnpm, curl, jq, openssl and the images registry:2, nginx:alpine and
+# docker:29-dind. About an hour and a half after the build. Not part of CI.
+ROLLOUT_IMAGES := tierplan-rollout
+ROLLOUT_VERSIONS := v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4
+rollout-smoke: web web-sbom
+	@set -e; dist=.devdata/dist-rollout; \
+	mkdir -p "$$dist/linux/amd64" "$$dist/build/sbom"; cp $(WEB_SBOM) "$$dist/build/sbom/tierplan-web.spdx.json"; cp LICENSE NOTICE "$$dist/"; \
+	sources=$$(git ls-files -z -co --exclude-standard -- cmd internal proto web go.mod go.sum Dockerfile LICENSE NOTICE \
+	  | grep -zv '_test\.go$$' | xargs -0 sha256sum | sha256sum | cut -c1-16); \
+	for v in $(ROLLOUT_VERSIONS); do \
+	  [ "$$(docker image inspect -f '{{index .Config.Labels "tierplan.p54.sources"}}' $(ROLLOUT_IMAGES)-server:$$v 2>/dev/null)" != "$$sources" ] || continue; \
+	  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -tags selfupdatetest -ldflags "-X $(PKG).Version=$$v" -o "$$dist/linux/amd64/tierplan" ./cmd/tierplan; \
+	  docker buildx build -q --builder default --platform linux/amd64 -f Dockerfile --label "tierplan.p54.sources=$$sources" \
+	    -t $(ROLLOUT_IMAGES)-server:$$v --load "$$dist" >/dev/null; \
+	done
+	@set -e; for v in $(ROLLOUT_VERSIONS); do \
+		$(MAKE) --no-print-directory agent-image AGENT_TAG=$(ROLLOUT_IMAGES)-agent:$$v AGENT_VERSION=$$v; \
+		$(MAKE) --no-print-directory ingress-image INGRESS_TAG=$(ROLLOUT_IMAGES)-ingress:$$v INGRESS_VERSION=$$v; \
+	done
+	@$(MAKE) --no-print-directory keepalived-image KEEPALIVED_TAG=$(ROLLOUT_IMAGES)-keepalived:v0.5.0
+	@set -e; for v in $(ROLLOUT_VERSIONS); do docker tag $(ROLLOUT_IMAGES)-keepalived:v0.5.0 $(ROLLOUT_IMAGES)-keepalived:$$v; done; \
+	mkdir -p $(BROKEN_AGENT_CTX); \
+	CGO_ENABLED=0 GOOS=linux GOARCH=$(AGENT_ARCH) go build -trimpath -buildvcs=false -ldflags "-s -w" -o $(BROKEN_AGENT_CTX)/mute $(BROKEN_AGENT_DIR)/mute.go; \
+	$(BROKEN_AGENT_BUILD) --target mute --build-arg BASE=$(ROLLOUT_IMAGES)-agent:v0.5.3 -t $(ROLLOUT_IMAGES)-agent:mute $(BROKEN_AGENT_CTX); \
+	for v in v0.5.2 v0.5.4; do \
+	  docker buildx build --builder default --platform linux/$(INGRESS_ARCH) -f $(BROKEN_PROXY_DIR)/Dockerfile \
+	    --build-arg BASE=$(ROLLOUT_IMAGES)-ingress:$$v -t $(ROLLOUT_IMAGES)-ingress:broken-$$v --load $(BROKEN_PROXY_DIR); \
+	done
+	SERVER_IMAGES=$(ROLLOUT_IMAGES)-server AGENT_IMAGES=$(ROLLOUT_IMAGES)-agent INGRESS_IMAGES=$(ROLLOUT_IMAGES)-ingress \
+	  KEEPALIVED_IMAGES=$(ROLLOUT_IMAGES)-keepalived scripts/rollout-smoke.sh
 
 # The same update on a virtual machine that loses its power in the middle of it, forward and back (D-22,
 # D-47; scripts/self-update-reboot.sh). TIERPLAN_REBOOT_AT names the stages, by default all eight. About
