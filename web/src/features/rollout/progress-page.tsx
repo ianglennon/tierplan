@@ -4,7 +4,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { type Rollout, rolloutQuery } from "@/api/rollout";
 import { NoPermission } from "@/components/full-page-state";
@@ -108,8 +108,9 @@ interface Seen {
 }
 
 // What is spoken (the UI spec's "Accessibility"): a change of the update's state or of its step, a part that failed, and
-// the connection lost or back. Nothing on load, and nothing for a row, a count or a poll.
-function useAnnouncement(data: Rollout | undefined, lost: Lost | null): string {
+// the connection lost or back. Nothing on load, and nothing for a row, a count or a poll. The second of the pair says
+// something in the same region, for a decision that changes none of these.
+function useAnnouncement(data: Rollout | undefined, lost: Lost | null) {
   const t = useT();
   const [said, setSaid] = useState("");
   const was = useRef<Seen>(undefined);
@@ -153,17 +154,21 @@ function useAnnouncement(data: Rollout | undefined, lost: Lost | null): string {
     }
     if (words.length > 0) setSaid(words.join(" "));
   });
-  return said;
+  return [said, setSaid] as const;
 }
 
 function Body({
   state,
   lost,
   long,
+  heading,
+  announce,
 }: {
   state: UseQueryResult<Rollout>;
   lost: Lost | null;
   long: boolean;
+  heading: RefObject<HTMLHeadingElement | null>;
+  announce: (words: string) => void;
 }) {
   const t = useT();
   // After one good read, a later one that fails never takes the content away.
@@ -176,7 +181,13 @@ function Body({
           {lost ? <NoAnswer lost={lost} long={long} /> : null}
           <Summary run={run} rows={rows} />
         </div>
-        <StoppedBox run={run} rows={rows} lost={lost !== null} />
+        <StoppedBox
+          run={run}
+          rows={rows}
+          lost={lost !== null}
+          heading={heading}
+          announce={announce}
+        />
         {/* What a person opened or closed belongs to this run. */}
         <Steps key={run.id} run={run} rows={rows} />
       </>
@@ -214,7 +225,7 @@ function Progress() {
   const heading = useRef<HTMLHeadingElement>(null);
   useArrival(PROGRESS_ANCHOR, rolloutQuery.queryKey, section, heading);
   const { state, lost, long } = useRolloutWatch();
-  const said = useAnnouncement(state.data, lost);
+  const [said, announce] = useAnnouncement(state.data, lost);
   // What a new answer takes away may have the focus: the heading takes it then.
   const focusKeeper = useFocusKeeper(heading);
   return (
@@ -238,7 +249,7 @@ function Progress() {
       <p role="status" aria-live="polite" data-slot="update-announcer" className="sr-only">
         {said}
       </p>
-      <Body state={state} lost={lost} long={long} />
+      <Body state={state} lost={lost} long={long} heading={heading} announce={announce} />
     </section>
   );
 }

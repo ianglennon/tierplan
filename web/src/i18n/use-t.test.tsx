@@ -37,6 +37,7 @@ const NOT_GENERAL = [
   // Only before the first account, when no update can run.
   "setup.errors.server",
   "updateprogress.reason.other",
+  "updateprogress.refusal.other",
 ];
 
 function sentences(node: unknown, path: string[]): [string, string][] {

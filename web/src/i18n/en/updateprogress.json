@@ -173,6 +173,57 @@
       "guide": "What to do when an update stops",
       "newTab": "(opens in a new tab)"
     },
+    "confirm": {
+      "password": "Your password",
+      "helper": "Enter your current password to continue.",
+      "show": "Show password",
+      "hide": "Hide password",
+      "keep": "Keep it stopped",
+      "close": "Close",
+      "starting": "Starting…",
+      "ending": "Ending…",
+      "retry": {
+        "proxy": {
+          "title": "Try the proxy in {{environment}} again?",
+          "body": "TierPlan updates it to {{to}} again. The proxy restarts, so sites behind it can be unreachable for a moment."
+        },
+        "keepalived": {
+          "title": "Try the virtual IP in {{environment}} again?",
+          "body": "TierPlan updates it to {{to}} again. The address moves between nodes while it does."
+        },
+        "agent": {
+          "title": "Try the agents in {{environment}} again?",
+          "body": "TierPlan updates them to {{to}} again. Shells and log views on those nodes end."
+        },
+        "other": {
+          "title": "Try that part in {{environment}} again?",
+          "body": "TierPlan updates it to {{to}} again."
+        },
+        "after": "If it works, the update carries on with the rest. If it fails, it stops again."
+      },
+      "skip": {
+        "title": "Skip this and continue?",
+        "stays": "{{part}}. It stays on {{from}} until the next TierPlan update, or until you update it by hand.",
+        "left": "{{part}}. TierPlan leaves it as it is now and doesn't try it again in this update.",
+        "after": "TierPlan carries on with the rest, which starts updates on other hosts."
+      },
+      "end": {
+        "title": "End the update to {{to}}?",
+        "follows": "Everything not updated yet then updates by itself, including what failed and what you skipped after a failure. There's no set order, and nothing stops if one fails. What failed can fail again.",
+        "off": "Agents in environments with automatic updates off stay as they are.",
+        "final": "You can't pick this update up again."
+      }
+    },
+    "refusal": {
+      "password_empty": "Enter your password.",
+      "password_wrong": "That password isn't right.",
+      "rate_limited": "Too many password attempts. Wait a minute and try again.",
+      "moved_on": "This update has moved on. Nothing was changed.",
+      "updating": "TierPlan is being updated, so this can't be done now. Nothing was changed.",
+      "not_allowed": "You don't have permission to do this. Nothing was changed.",
+      "no_answer": "TierPlan didn't answer. Close this and check the page to see whether it happened.",
+      "other": "TierPlan couldn't do that. Nothing was changed. The server log has the error."
+    },
     "announce": {
       "step": "{{step}}: {{status}}",
       "part": "{{name}} in {{environment}}: {{state}}"

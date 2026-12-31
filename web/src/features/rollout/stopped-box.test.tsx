@@ -38,7 +38,13 @@ function failed(over: Partial<RolloutRow> = {}): RolloutRow {
 }
 
 function show(rows: RolloutRow[], { state = "halted", lost = false } = {}) {
-  const props: ComponentProps<typeof StoppedBox> = { run: runOf({ state }), rows, lost };
+  const props: ComponentProps<typeof StoppedBox> = {
+    run: runOf({ state }),
+    rows,
+    lost,
+    heading: { current: null },
+    announce: () => {},
+  };
   return render(
     createElement(
       QueryClientProvider,
@@ -237,6 +243,14 @@ describe("what became of it", () => {
 });
 
 describe("what comes next", () => {
+  it("wraps a long name and stacks the buttons on a narrow screen", () => {
+    show([failed({ environment: "e".repeat(255) })]);
+    expect(within(box()).getByRole("heading", { level: 4 }).className).toContain("wrap-anywhere");
+    const row = within(box()).getByRole("button", { name: /^Try again/ }).parentElement;
+    expect(row?.className.split(" ")).toEqual(expect.arrayContaining(["flex-col", "md:flex-row"]));
+    for (const button of actions()) expect(button.className).toContain("max-md:h-11");
+  });
+
   it("links to the guide, in a new tab, and says so in its name", () => {
     show([failed()]);
     const link = screen.getByRole("link", {
