@@ -107,6 +107,37 @@
       "unchanged": "Nothing was changed.",
       "not_done": "It wasn't rolled back.",
       "unknown": "TierPlan can't tell whether it was rolled back. Check it on the host."
+    },
+    "step": {
+      "one": "1. TierPlan",
+      "two": "2. Proxies and virtual IPs",
+      "three": "3. Agents and scanner"
+    },
+    "status": {
+      "notStarted": "Not started",
+      "inProgress": "In progress",
+      "stopped": "Stopped",
+      "done": "Done",
+      "doneSome": "Done, with parts not updated",
+      "nothing": "Nothing to update"
+    },
+    "environment": {
+      "told": "{{state}} · {{counts}}",
+      "done": "{{done}} of {{total}} done",
+      "failed_one": "{{count}} failed",
+      "failed_other": "{{count}} failed",
+      "skipped_one": "{{count}} skipped",
+      "skipped_other": "{{count}} skipped",
+      "manual_one": "{{count}} manual",
+      "manual_other": "{{count}} manual",
+      "servesTierplan": "Serves TierPlan, so it goes last."
+    },
+    "version": {
+      "change": "{{from}} to {{to}}"
+    },
+    "command": {
+      "rollback": "the rollback command for {{name}} in {{environment}}",
+      "update": "the update command for {{name}} in {{environment}}"
     }
   }
 }

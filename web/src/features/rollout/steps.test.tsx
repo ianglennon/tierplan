@@ -191,7 +191,6 @@ describe("the rows", () => {
       "(It was skipped.)",
     ]);
     await again({ state: "ended" }, ...rows);
-    fireEvent.click(trigger("Alpha"));
     expect(notes()[3]).toBe("(Skipped after it failed.)");
   });
 
@@ -225,12 +224,12 @@ describe("the rows", () => {
       agent({ node: "b", state: "done" }),
       rowOf({ kind: "proxy", node: "c", state: "done", scanner: "" }),
     );
-    fireEvent.click(trigger(/^Alpha.*2 of 2 done/));
+    // With one environment in each step both are open.
+    expect(triggers(STEP3)).toHaveLength(1);
     expect(rowsOf(STEP3).map((row) => row[3])).toEqual([
       "(Scanner version pinned.)",
       "(This host didn't report a scanner version.)",
     ]);
-    fireEvent.click(trigger(/^Alpha.*1 of 1 done/));
     expect(rowsOf(STEP2)).toEqual([["c, proxy", "v0.5.1", "Done"]]);
   });
 

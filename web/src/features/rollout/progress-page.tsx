@@ -18,6 +18,7 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Steps } from "@/features/rollout/steps";
 import { Summary } from "@/features/rollout/summary";
 import { LoadFailed } from "@/features/settings/about-shared";
 import { useArrival } from "@/features/settings/use-arrival";
@@ -75,7 +76,13 @@ function Body({ state }: { state: UseQueryResult<Rollout> }) {
   if (state.data) {
     const { run, rows } = state.data;
     if (!run) return <NothingYet />;
-    return <Summary run={run} rows={rows} />;
+    return (
+      <>
+        <Summary run={run} rows={rows} />
+        {/* What a person opened or closed belongs to this run. */}
+        <Steps key={run.id} run={run} rows={rows} />
+      </>
+    );
   }
   // A read that is tried again is pending once more: the alert stays, with the person's focus on it, until there is an
   // answer.
