@@ -4,6 +4,7 @@
 package rollout
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -44,7 +45,9 @@ type stagePort struct {
 	alone    bool
 	facts    map[Kind]ServiceFacts
 	factsErr error
-	loop     LoopState
+	// errs fails the reads of one kind.
+	errs map[Kind]error
+	loop LoopState
 	// since is what LoopState was asked about last.
 	since  time.Time
 	vip    VIPState
@@ -60,7 +63,7 @@ type stagePort struct {
 }
 
 func (p *stagePort) Facts(_ context.Context, _ string, kind Kind) (ServiceFacts, error) {
-	return p.facts[kind], p.factsErr
+	return p.facts[kind], cmp.Or(p.errs[kind], p.factsErr)
 }
 
 func (p *stagePort) Wake(string) { p.wakes++ }
@@ -772,4 +775,193 @@ func TestStageAlreadyThere(t *testing.T) {
 			}
 		})
 	}
+}
+
+// held is keepalived's service as it was at version index 10, and updated as the loop's write left it, on two nodes.
+func held() ServiceFacts    { return swarmAt(keepalivedOld, 10, UpdateNone, "v0.5.1") }
+func updated() ServiceFacts { return swarmAt(keepalivedNew, 11, UpdateCompleted, "v0.5.1") }
+
+var swarmVIP = site{id: "a", name: "a", vips: []string{"n1", "n2"}}
+
+// The verdicts of a virtual IP on two nodes: one holder and a node that could take over, and the same settled with both
+// heard.
+var (
+	standby = VIPState{Known: true, Holder: "n1", Standby: "n2", Possible: 2}
+	settled = VIPState{Known: true, Holder: "n1", HolderSettled: true, Standby: "n2", Possible: 2, Heard: true}
+)
+
+// vipRigOf is a planned keepalived part whose verdict is v.
+func vipRigOf(t *testing.T, v VIPState) *stageRig {
+	t.Helper()
+	r := newStageRig(t, swarmVIP)
+	r.port.facts[KindKeepalived], r.port.vip = held(), v
+	return r
+}
+
+// TestStageKeepalivedWaits: keepalived is not written before there is one holder and another node that could take over;
+// after 5 minutes without that the part has failed as no_standby with nothing changed (D-19).
+func TestStageKeepalivedWaits(t *testing.T) {
+	waiting := []string{"queued waiting_standby", "queued waiting_standby"}
+	for name, v := range map[string]VIPState{
+		"no standby":         {Known: true, Holder: "n1", Possible: 2},
+		"two holders":        {Known: true, Standby: "n2", Possible: 2},
+		"no holder":          {Known: true, Possible: 2},
+		"nothing known":      {Possible: 2},
+		"nothing known, odd": {Holder: "n1", Standby: "n2", Possible: 2},
+		"no node could":      {Known: true},
+	} {
+		t.Run("comes in time: "+name, func(t *testing.T) {
+			r := vipRigOf(t, v)
+			r.step(t)
+			begun := r.clock.Now()
+			r.at(t, begun, KeepalivedBefore-time.Second)
+			r.want(t, "just before the limit", KindKeepalived, waiting...)
+			if r.port.wakes != 0 {
+				t.Fatalf("woken %d times while waiting", r.port.wakes)
+			}
+			r.port.vip = standby
+			r.step(t)
+			r.want(t, "a standby came", KindKeepalived, "updating", "updating")
+			if r.port.wakes != 1 {
+				t.Errorf("wakes = %d, want 1", r.port.wakes)
+			}
+		})
+		t.Run("does not come: "+name, func(t *testing.T) {
+			r := vipRigOf(t, v)
+			r.step(t)
+			r.at(t, r.clock.Now(), KeepalivedBefore)
+			r.step(t)
+			r.want(t, "at the limit", KindKeepalived, "failed no_standby unchanged", "failed no_standby unchanged")
+			if r.run(t).State != RunHalted || r.port.wakes != 0 || len(r.port.rollBacks) != 0 {
+				t.Errorf("run %s, wakes %d, roll backs %v", r.run(t).State, r.port.wakes, r.port.rollBacks)
+			}
+		})
+	}
+
+	t.Run("one possible node", func(t *testing.T) {
+		r := vipRigOf(t, VIPState{Possible: 1})
+		r.step(t)
+		r.want(t, "at once", KindKeepalived, "updating", "updating")
+	})
+
+	t.Run("switched off meanwhile", func(t *testing.T) {
+		r := vipRigOf(t, VIPState{})
+		r.port.loop = LoopOff
+		r.step(t)
+		r.want(t, "switched off", KindKeepalived, "skipped removed", "skipped removed")
+	})
+
+	t.Run("the verdict cannot be read", func(t *testing.T) {
+		r := vipRigOf(t, standby)
+		r.port.vipErr = ErrUnreachable
+		r.step(t)
+		begun := r.clock.Now()
+		r.at(t, begun, NotWrittenFor-time.Second)
+		r.want(t, "just before", KindKeepalived, "queued", "queued")
+		r.at(t, begun, NotWrittenFor)
+		r.want(t, "at the limit", KindKeepalived, "skipped unreachable", "skipped unreachable")
+	})
+
+	// keepalived of proxies that were left goes on only when they answer on the version that it needs.
+	for name, c := range map[string]struct {
+		version string
+		want    string
+	}{
+		"they answer on the new version": {"v0.5.1", "updating"},
+		"they are on the old version":    {"v0.5.0", "skipped unreachable"},
+	} {
+		t.Run("its proxies were left and "+name, func(t *testing.T) {
+			r := newStageRig(t, site{id: "a", name: "a", proxies: []string{"n1", "n2"}, vips: []string{"n1", "n2"}})
+			r.port.facts[KindKeepalived], r.port.vip = swarmAt(keepalivedOld, 10, UpdateNone, c.version), standby
+			r.port.errs = map[Kind]error{KindProxy: ErrUnreachable}
+			r.step(t)
+			r.at(t, r.clock.Now(), NotWrittenFor)
+			r.step(t)
+			r.want(t, "the proxies", KindProxy, "skipped unreachable", "skipped unreachable")
+			r.want(t, "keepalived", KindKeepalived, c.want, c.want)
+		})
+	}
+}
+
+// openedVIP is a keepalived part that was opened and whose write the loop claimed, and when.
+func openedVIP(t *testing.T) (*stageRig, time.Time) {
+	t.Helper()
+	r := vipRigOf(t, standby)
+	r.step(t)
+	r.want(t, "opened", KindKeepalived, "updating", "updating")
+	r.claim(t, KindKeepalived, 10)
+	r.port.facts[KindKeepalived] = updated()
+	return r, r.clock.Now()
+}
+
+// TestStageKeepalivedVerifies: keepalived is done only with the update completed, one settled holder and every node
+// heard since the write (D-19).
+func TestStageKeepalivedVerifies(t *testing.T) {
+	limit := KeepalivedAfter + 2*KeepalivedPerNode
+	unsettled := map[string]VIPState{
+		"a node not heard":       {Known: true, Holder: "n1", HolderSettled: true, Possible: 2},
+		"the holder not settled": {Known: true, Holder: "n1", Heard: true, Possible: 2},
+		"two holders":            {Known: true, Heard: true, Possible: 2},
+		"nothing known":          {Possible: 2},
+	}
+
+	t.Run("done once settled", func(t *testing.T) {
+		r, written := openedVIP(t)
+		for _, v := range unsettled {
+			r.port.vip = v
+			r.passes(t, 2)
+			r.want(t, "unsettled", KindKeepalived, "verifying", "verifying")
+		}
+		r.port.vip = settled
+		r.step(t)
+		r.want(t, "settled", KindKeepalived, "done", "done")
+		if last := r.port.vipSince[len(r.port.vipSince)-1]; !last.Equal(written) {
+			t.Errorf("the verdict was asked about since %v, want since the write at %v", last, written)
+		}
+		if r.run(t).State != RunDone {
+			t.Errorf("the run is %s", r.run(t).State)
+		}
+	})
+
+	t.Run("the update not completed", func(t *testing.T) {
+		r, _ := openedVIP(t)
+		r.port.vip = settled
+		r.port.facts[KindKeepalived] = with(updated(), func(f *ServiceFacts) { f.Update = UpdateUpdating })
+		r.passes(t, 3)
+		r.want(t, "updating", KindKeepalived, "updating", "updating")
+	})
+
+	for name, v := range unsettled {
+		t.Run("past the limit: "+name, func(t *testing.T) {
+			r, written := openedVIP(t)
+			r.port.vip = v
+			r.passes(t, 2)
+			r.at(t, written, limit-time.Second)
+			r.want(t, "just before", KindKeepalived, "verifying", "verifying")
+			r.at(t, written, limit)
+			r.want(t, "at the limit", KindKeepalived, "failed holder_unsettled not_done", "failed holder_unsettled not_done")
+		})
+	}
+
+	t.Run("past the limit: the verdict cannot be read", func(t *testing.T) {
+		r, written := openedVIP(t)
+		r.port.vipErr = ErrUnreachable
+		r.clock.advance(limit - time.Second)
+		if err := r.c.Step(testsupport.Context(t)); err == nil {
+			t.Error("a read that failed was not told")
+		}
+		r.want(t, "just before", KindKeepalived, "updating", "updating")
+		r.at(t, written, limit)
+		r.want(t, "at the limit", KindKeepalived, "failed holder_unsettled not_done", "failed holder_unsettled not_done")
+	})
+
+	t.Run("swarm took it back", func(t *testing.T) {
+		r, _ := openedVIP(t)
+		r.port.facts[KindKeepalived] = with(held(), func(f *ServiceFacts) {
+			f.Version, f.Update = 13, UpdateRolledBack
+			f.Tasks = append(f.Tasks, task("n1", keepalivedNew, TaskExited, false))
+		})
+		r.passes(t, 2)
+		r.want(t, "taken back", KindKeepalived, "failed not_started done", "failed not_started done")
+	})
 }
