@@ -102,9 +102,9 @@ file, or your next `docker stack deploy` takes it away again.
 ### A service that rolled back by itself
 
 The state reads `rollback_completed` and every node runs the version it had. There is nothing to put
-back. Find the cause with `docker service ps`, then update again, with **Update agent** in the node
-list or **Try again** on the progress page. TierPlan does not send the same version again by itself.
-Do not run
+back. Find the cause with `docker service ps`. While the update of TierPlan is stopped, choose
+**Try again** on the progress page: **Update agent** is refused until you have decided about the
+part. Otherwise update again with **Update agent** in the node list. Do not run
 `docker service rollback` now: after an automatic rollback there is nothing for it to go back to, and
 Docker answers that the service "does not have a previous spec".
 
