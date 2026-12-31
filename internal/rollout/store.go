@@ -213,6 +213,13 @@ func (s *Store) RecordRow(ctx context.Context, tx *sql.Tx, r Row) (bool, error) 
 	}))
 }
 
+// PlaceRow names the node of a row that stood for its environment as a whole, and reports false when it names one.
+func (s *Store) PlaceRow(ctx context.Context, tx *sql.Tx, id, nodeID string) (bool, error) {
+	return changed("name a row's node")(s.queries(tx).PlaceRolloutComponent(ctx, sqlc.PlaceRolloutComponentParams{
+		NodeID: nodeID, ID: id,
+	}))
+}
+
 // RequeuePart queues the failed rows of a part for a new attempt, without claim, reason, way back and end.
 func (s *Store) RequeuePart(ctx context.Context, tx *sql.Tx, k PartKey) (bool, error) {
 	return changed("try a part again")(s.queries(tx).RequeueRolloutPart(ctx, sqlc.RequeueRolloutPartParams{

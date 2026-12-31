@@ -38,6 +38,8 @@ type observations struct {
 	looks map[PartKey][]observation
 	// waiting is since when a part has been told to wait.
 	waiting map[PartKey]time.Time
+	// more says that a stage is still to be opened, whose list may hold what is not in the rows yet.
+	more bool
 }
 
 // rowChange is one row as a pass leaves it.
@@ -206,6 +208,7 @@ func openable(run Run, parts []part) []part {
 func decide(run Run, rows []Row, seen observations, now time.Time, limits Limits) decision {
 	limits = limits.orDefaults()
 	parts := partsOf(run, rows, seen.perHost)
+	leaveUnknown(parts, now)
 	next := openable(run, parts)
 	var d decision
 	failedBefore := map[PartKey]bool{}
@@ -253,12 +256,26 @@ func decide(run Run, rows []Row, seen observations, now time.Time, limits Limits
 		return d
 	}
 	switch {
-	case !failed && finished(parts):
+	case !failed && !seen.more && finished(parts):
 		d.run = RunDone
 	case failed && len(d.back) == 0 && !slices.ContainsFunc(parts, part.underWay):
 		d.run = RunHalted
 	}
 	return d
+}
+
+// leaveUnknown skips what is left of the parts of a kind that this version does not have: a newer release wrote their
+// rows, nothing here can carry them out, and the run goes on without them (D-47).
+func leaveUnknown(parts []part, now time.Time) {
+	for _, p := range parts {
+		for i := range p.Rows {
+			r := &p.Rows[i]
+			left := r.State == StateQueued || r.State == StateUpdating || r.State == StateVerifying
+			if left && stageOf(p.Key.Kind) == 0 {
+				set(r, StateSkipped, ReasonRemoved, "", now)
+			}
+		}
+	}
 }
 
 // finished says that no row is left to do.

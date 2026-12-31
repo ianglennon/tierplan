@@ -52,6 +52,12 @@ type Coordinator struct {
 	backs   map[PartKey]*wayBack
 	// wake asks Run for a pass soon; it holds at most one.
 	wake chan struct{}
+	// planner makes the list again when a stage opens. born is when this process started, and openedRun and openedStage
+	// say for which stage of which run it has made it last.
+	planner     *Planner
+	born        time.Time
+	openedRun   string
+	openedStage int
 }
 
 // NewCoordinator builds a coordinator.
@@ -74,7 +80,7 @@ func NewCoordinator(o Options) *Coordinator {
 	}
 	return &Coordinator{
 		store: o.Store, audit: o.Audit, clock: o.Clock, limits: o.Limits.orDefaults(), log: o.Log, drivers: o.drivers,
-		backs: map[PartKey]*wayBack{}, wake: make(chan struct{}, 1),
+		backs: map[PartKey]*wayBack{}, wake: make(chan struct{}, 1), planner: o.Planner, born: o.Clock.Now(),
 	}
 }
 
@@ -119,7 +125,7 @@ func (c *Coordinator) Run(ctx context.Context) {
 	}
 }
 
-// Step is one pass: it reads the open run and its rows, looks at the parts under way and asks about those that may be
+// Step is one pass: it reads the open run and its rows, makes the list of a stage that is about to open again, looks at the parts under way and asks about those that may be
 // opened, decides, commits every change in one transaction and only then asks the drivers to act. A failure is so on
 // record, and the gate shut, before anything is put back (D-14). A part that cannot be read is left as it is and reported,
 // and the others go on. It is not for concurrent use.
@@ -132,6 +138,13 @@ func (c *Coordinator) Step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	rows, more, wait, err := c.openStages(ctx, run, rows)
+	if err != nil || wait {
+		if errors.Is(err, ErrMovedOn) {
+			err = nil
+		}
+		return err
+	}
 	now := c.clock.Now()
 	perHost, err := c.perHost(ctx, rows)
 	if err != nil {
@@ -142,6 +155,7 @@ func (c *Coordinator) Step(ctx context.Context) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	seen.more = more
 	d := decide(run, rows, seen, now, c.limits)
 	if d.writes() {
 		if err := c.commit(ctx, run, d, now); err != nil {
@@ -229,32 +243,48 @@ func (c *Coordinator) observe(ctx context.Context, run Run, rows []Row, perHost 
 	return seen, errs
 }
 
-// commit writes what was decided, in one transaction.
-func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.Time) error {
-	return c.store.InTx(ctx, func(tx *sql.Tx) error {
-		cur, open, err := c.store.OpenRun(ctx, tx)
+// unmoved is ErrMovedOn when the open run is not run any more, in the state that run was read in.
+func (c *Coordinator) unmoved(ctx context.Context, tx *sql.Tx, run Run) error {
+	cur, open, err := c.store.OpenRun(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !open || cur.ID != run.ID || cur.State != run.State {
+		return ErrMovedOn
+	}
+	return nil
+}
+
+// writeRow writes what changed of one row.
+func (c *Coordinator) writeRow(ctx context.Context, tx *sql.Tx, ch rowChange, now time.Time) error {
+	if ch.moved {
+		moved, err := c.store.MoveRow(ctx, tx, ch.row.ID, ch.from, RowMove{
+			To: ch.row.State, Reason: ch.row.Reason, Note: ch.row.Note, Rollback: ch.row.Rollback, At: now,
+		})
 		if err != nil {
 			return err
 		}
-		if !open || cur.ID != run.ID || cur.State != run.State {
+		if !moved {
 			return ErrMovedOn
 		}
+	}
+	if ch.recorded {
+		if _, err := c.store.RecordRow(ctx, tx, ch.row); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// commit writes what was decided, in one transaction.
+func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.Time) error {
+	return c.store.InTx(ctx, func(tx *sql.Tx) error {
+		if err := c.unmoved(ctx, tx, run); err != nil {
+			return err
+		}
 		for _, ch := range d.rows {
-			if ch.moved {
-				moved, err := c.store.MoveRow(ctx, tx, ch.row.ID, ch.from, RowMove{
-					To: ch.row.State, Reason: ch.row.Reason, Note: ch.row.Note, Rollback: ch.row.Rollback, At: now,
-				})
-				if err != nil {
-					return err
-				}
-				if !moved {
-					return ErrMovedOn
-				}
-			}
-			if ch.recorded {
-				if _, err := c.store.RecordRow(ctx, tx, ch.row); err != nil {
-					return err
-				}
+			if err := c.writeRow(ctx, tx, ch, now); err != nil {
+				return err
 			}
 		}
 		for _, p := range d.failed {

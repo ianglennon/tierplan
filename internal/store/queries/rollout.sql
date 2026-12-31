@@ -92,6 +92,10 @@ UPDATE rollout_components SET
     scanner = sqlc.arg(scanner)
 WHERE id = sqlc.arg(id);
 
+-- name: PlaceRolloutComponent :execrows
+-- Names the node of a row that stood for its environment as a whole. It changes nothing once the row names one.
+UPDATE rollout_components SET node_id = sqlc.arg(node_id) WHERE id = sqlc.arg(id) AND node_id = '';
+
 -- name: RequeueRolloutPart :execrows
 -- Try again: the failed rows of a part are queued for a new attempt, without claim, reason, way back and end.
 UPDATE rollout_components SET

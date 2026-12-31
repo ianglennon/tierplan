@@ -343,6 +343,24 @@ func (q *Queries) MoveRolloutRun(ctx context.Context, arg MoveRolloutRunParams) 
 	return result.RowsAffected()
 }
 
+const placeRolloutComponent = `-- name: PlaceRolloutComponent :execrows
+UPDATE rollout_components SET node_id = ?1 WHERE id = ?2 AND node_id = ''
+`
+
+type PlaceRolloutComponentParams struct {
+	NodeID string
+	ID     string
+}
+
+// Names the node of a row that stood for its environment as a whole. It changes nothing once the row names one.
+func (q *Queries) PlaceRolloutComponent(ctx context.Context, arg PlaceRolloutComponentParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, placeRolloutComponent, arg.NodeID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const recordRolloutComponent = `-- name: RecordRolloutComponent :execrows
 UPDATE rollout_components SET
     node_name = ?1,
