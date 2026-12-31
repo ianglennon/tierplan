@@ -937,6 +937,13 @@ on_probation() {
   echo "NOTE: ${samples} looks during the update, nothing of the parts changed"
 }
 
+# hold_over: the server holds no change for its own update any more. It does so until it has read
+# the helper's result, which is a moment after the helper is gone, and a sign-in is a change.
+hold_over() {
+  api GET /api/version
+  [ "${CODE}" != curl-failed ] && [ -s "${WORK}/answer-headers" ] && ! held
+}
+
 # update_to FROM TO updates the server as the page does and checks that the rollout waits.
 update_to() {
   local before
@@ -955,6 +962,7 @@ update_to() {
   result_is updated "" || { bad "the server was not updated to $2"; return 1; }
   server_up "${SERVER}" || { bad "TierPlan $2 does not answer"; return 1; }
   ROLLOUT_BEGAN="${SECONDS}"
+  until_true 120 hold_over || { bad "TierPlan $2 still holds its changes after 120 seconds"; return 1; }
   sign_in || { bad "the admin could not sign in"; return 1; }
   check "the server is $2" is_version "$2"
 }
