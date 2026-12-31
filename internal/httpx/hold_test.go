@@ -197,6 +197,55 @@ func TestHoldRefusesTheNamedReads(t *testing.T) {
 	}
 }
 
+// The list of what an update covers reaches every host, so a held server refuses it, and no Drain waits for it: an
+// update's own start must not stand behind a slow host's answer. The progress of an update beside it reads the database
+// alone and is served (D-31).
+func TestRolloutPlanIsHeld(t *testing.T) {
+	const progress, list = "/api/settings/self-update/rollout", "/api/settings/self-update/rollout/plan"
+	h := NewHold()
+	f := newFixture(t, func(o *Options) { o.Hold = h })
+	var reached atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	answer := func(w http.ResponseWriter, r *http.Request) {
+		reached.Add(1)
+		if r.URL.Query().Has("block") {
+			entered <- struct{}{}
+			<-release
+		}
+		_, _ = w.Write([]byte("done"))
+	}
+	f.r.Guarded(http.MethodGet, progress, rbac.Public, http.HandlerFunc(answer))
+	f.r.Guarded(http.MethodGet, list, rbac.Public, http.HandlerFunc(answer))
+	handler := f.r.Handler()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		do(handler, http.MethodGet, list+"?block=1", as("admin-user"))
+	}()
+	// wall-clock: only bounds a test that would else hang.
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the list did not reach its handler")
+	}
+	if err := drainNow(h, 0); err != nil {
+		t.Errorf("Drain with a list being made = %v, want nil: it is not waited for", err)
+	}
+	close(release)
+	<-done
+
+	h.Begin()
+	before := reached.Load()
+	wantRefused(t, "GET "+list, do(handler, http.MethodGet, list, as("admin-user")))
+	if n := reached.Load() - before; n != 0 {
+		t.Errorf("the held list reached its handler %d times", n)
+	}
+	if rec := do(handler, http.MethodGet, progress, as("admin-user")); rec.Code != http.StatusOK {
+		t.Errorf("GET %s while held: status = %d, want 200", progress, rec.Code)
+	}
+}
+
 // TestHoldServesReads: every other GET, HEAD and OPTIONS, the probes, the version and the web UI
 // answer as they did, with the header (D-13, D-70).
 func TestHoldServesReads(t *testing.T) {

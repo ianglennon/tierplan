@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/stackops"
@@ -78,6 +79,12 @@ type SettingsAgents interface {
 	Pins() []string
 }
 
+// SettingsRolloutPlanner makes the list of what an update covers beside the server. *rollout.Planner is one.
+type SettingsRolloutPlanner interface {
+	// Plan makes the list of an update from one version to another. It asks the hosts and writes nothing.
+	Plan(ctx context.Context, from, to string) (rollout.Plan, error)
+}
+
 // SettingsDeps are the dependencies of the settings routes.
 type SettingsDeps struct {
 	Instance *instance.Instance
@@ -99,6 +106,8 @@ type SettingsDeps struct {
 	FileFacts *selfupdate.FileFacts
 	// UpdateDriver starts a one-click update of TierPlan. Nil means none: the route that starts one answers 409.
 	UpdateDriver UpdateStarter
+	// RolloutPlanner lists what an update covers beside the server. Nil means none: the route of the list answers 409.
+	RolloutPlanner SettingsRolloutPlanner
 	// UpdateDownloads downloads the image of the release on offer. Nil means none: its routes answer 409.
 	UpdateDownloads UpdateDownloader
 	// Starts is what the routes that start a job share. Nil means the download takes its wait and its key without the

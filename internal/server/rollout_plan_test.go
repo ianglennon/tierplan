@@ -4,7 +4,9 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +18,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stacks"
+	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -95,6 +98,28 @@ func TestPlanOfThisServer(t *testing.T) {
 	}
 	if !slices.Equal(rows, want) {
 		t.Errorf("rows:\n got %q\nwant %q", rows, want)
+	}
+	// The route of the list is given this planner, and asks it for the release on offer.
+	check(t, srv.Store().Q.RecordReleaseSeen(ctx, "v0.5.1"))
+	check(t, srv.Store().Q.SaveReleaseCheck(ctx, sqlc.SaveReleaseCheckParams{CheckedAt: 1, OfferedVersion: "v0.5.1"}))
+	ts := serve(t, srv)
+	cookie, _ := signInAdmin(t, srv, ts)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/settings/self-update/rollout/plan", nil)
+	check(t, err)
+	req.AddCookie(cookie)
+	resp, err := ts.Client().Do(req)
+	check(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	var listed struct {
+		Environments []struct {
+			Name       string `json:"name"`
+			ProxyNodes int    `json:"proxyNodes"`
+		} `json:"environments"`
+	}
+	check(t, json.NewDecoder(resp.Body).Decode(&listed))
+	if resp.StatusCode != http.StatusOK || len(listed.Environments) != 1 || listed.Environments[0].Name != "Local" ||
+		listed.Environments[0].ProxyNodes != 1 {
+		t.Errorf("the route of the list answers %d %+v", resp.StatusCode, listed)
 	}
 	if got := fake.Writes()[writes:]; len(got) != 0 {
 		t.Errorf("making the list wrote %v", got)

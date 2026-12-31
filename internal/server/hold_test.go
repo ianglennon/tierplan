@@ -213,7 +213,7 @@ var routeParam = regexp.MustCompile(`\{[^}]*\}|\*`)
 var changingReads = []string{
 	httpx.AgentConnectPath, httpx.IngressConnectPath, "/api/env/{envId}/shell-sessions/{sessionId}/ws",
 	"/api/env/{envId}/git/repos/{repoId}/refs", "/api/env/{envId}/git/repos/{repoId}/tree",
-	"/api/settings/update-readiness",
+	"/api/settings/update-readiness", "/api/settings/self-update/rollout/plan",
 }
 
 // letThrough asks every registered route that can change something, and every named read, and returns those that did
