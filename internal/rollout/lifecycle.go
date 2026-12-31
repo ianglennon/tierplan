@@ -83,7 +83,7 @@ func (s *Store) Begin(ctx context.Context, tx *sql.Tx, st Start) error {
 			return err
 		}
 	}
-	return nil
+	return s.viewJob(ctx, tx, id)
 }
 
 // ServerEnded records how the server's update with updateID ended, in the transaction that tells the outcome. Updated

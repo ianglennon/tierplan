@@ -59,6 +59,8 @@ type Coordinator struct {
 	born        time.Time
 	openedRun   string
 	openedStage int
+	// viewed says that the first pass has written the run's job over, which the start of the server marked interrupted.
+	viewed bool
 	// woken says that the first pass has woken the writers, and resumed of which parts a claim of an earlier process has
 	// been looked into.
 	woken   bool
@@ -143,6 +145,9 @@ func (c *Coordinator) Step(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := c.viewFirst(ctx, run); err != nil {
+		return err
+	}
 	rows, more, wait, err := c.openStages(ctx, run, rows)
 	if err != nil || wait {
 		if errors.Is(err, ErrMovedOn) {
@@ -189,6 +194,19 @@ func (c *Coordinator) Step(ctx context.Context) error {
 		errs = append(errs, c.putBack(ctx, p))
 	}
 	return errors.Join(errs...)
+}
+
+// viewFirst writes the run's job over in the first pass of the process: a start marks every running job as interrupted,
+// and the rollout goes on (D-29).
+func (c *Coordinator) viewFirst(ctx context.Context, run Run) error {
+	if c.viewed || run.JobID == "" {
+		return nil
+	}
+	if err := c.store.InTx(ctx, func(tx *sql.Tx) error { return c.store.viewJob(ctx, tx, run.ID) }); err != nil {
+		return err
+	}
+	c.viewed = true
+	return nil
 }
 
 // perHost asks which environments have one part of agents for each host.
@@ -312,7 +330,7 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.
 			}
 		}
 		if d.run == "" {
-			return nil
+			return c.store.viewJob(ctx, tx, run.ID)
 		}
 		moved, err := c.store.MoveRun(ctx, tx, run.ID, run.State, RunMove{To: d.run, At: now})
 		if err != nil {
@@ -320,6 +338,9 @@ func (c *Coordinator) commit(ctx context.Context, run Run, d decision, now time.
 		}
 		if !moved {
 			return ErrMovedOn
+		}
+		if err := c.store.viewJob(ctx, tx, run.ID); err != nil {
+			return err
 		}
 		if d.run != RunDone {
 			return nil

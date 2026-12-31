@@ -237,6 +237,6 @@ func (c *Coordinator) writeList(ctx context.Context, run Run, list relisted, now
 				return err
 			}
 		}
-		return nil
+		return c.store.viewJob(ctx, tx, run.ID)
 	})
 }

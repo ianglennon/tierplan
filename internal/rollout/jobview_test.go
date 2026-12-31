@@ -11,12 +11,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
 // The job of a rollout, on a real database: it follows the run and its rows, and nothing goes by it.
+
+// admin is who decides about a halted rollout.
+var admin = By{Actor: audit.Actor{Type: audit.ActorUser, ID: "u-1", Name: "alice"}}
 
 // jobRows are the parts of the rollouts below: the proxies of two environments, one of two nodes, and an agent that the
 // start of the update found it cannot update.
@@ -174,13 +178,13 @@ func TestJobViewFollows(t *testing.T) {
 			failed = row
 		}
 	}
-	if err := r.s.Retry(testsupport.Context(t), run.ID, failed.ID, By{}); err != nil {
+	if err := r.s.Retry(testsupport.Context(t), run.ID, failed.ID, admin); err != nil {
 		t.Fatal(err)
 	}
 	wantJob(t, r, "tried again", "job-1", "running, Proxy: alpha done, Proxy: beta waiting, Agent: gamma skipped too_old")
 	r.passes(t, 4)
 	wantJob(t, r, "failed again", "job-1", halted)
-	if err := r.s.Skip(testsupport.Context(t), run.ID, failed.ID, By{}); err != nil {
+	if err := r.s.Skip(testsupport.Context(t), run.ID, failed.ID, admin); err != nil {
 		t.Fatal(err)
 	}
 	r.passes(t, 2)
@@ -189,8 +193,9 @@ func TestJobViewFollows(t *testing.T) {
 	t.Run("all done", func(t *testing.T) {
 		r := newMachineRig(t)
 		ctx := testsupport.Context(t)
+		r.s.WithAudit(r.options.Audit)
 		rows := jobRows()[:3]
-		start := Start{UpdateID: "u1", JobID: "job-1", From: "v0.5.0", To: "v0.5.1", Rows: rows}
+		start := Start{UpdateID: "u1", JobID: "job-1", Actor: selfupdatewire.Actor{ID: "u-1", Name: "alice"}, From: "v0.5.0", To: "v0.5.1", Rows: rows}
 		if err := r.s.InTx(ctx, func(tx *sql.Tx) error { return r.s.Begin(ctx, tx, start) }); err != nil {
 			t.Fatal(err)
 		}
@@ -198,6 +203,9 @@ func TestJobViewFollows(t *testing.T) {
 		r.drivers[KindProxy].look = done
 		r.passes(t, 8)
 		wantJob(t, r, "finished", "job-1", "done, Proxy: alpha done, Proxy: beta done")
+		if job, _, err := jobstore.New(r.db, r.clock.Now, nil).Get(ctx, "job-1"); err != nil || job.Owner != "user:u-1" {
+			t.Errorf("the job's owner is %q, %v", job.Owner, err)
+		}
 	})
 	t.Run("ended by an admin", func(t *testing.T) {
 		r := newMachineRig(t)
@@ -206,7 +214,7 @@ func TestJobViewFollows(t *testing.T) {
 		serverEnded(t, r, "u1", selfupdatewire.OutcomeUpdated)
 		r.drivers[KindProxy].look = func(p part) ([]observation, error) { return all(p, StateFailed, ReasonNotStarted), nil }
 		r.passes(t, 4)
-		if err := r.s.End(testsupport.Context(t), run.ID, By{}); err != nil {
+		if err := r.s.End(testsupport.Context(t), run.ID, admin); err != nil {
 			t.Fatal(err)
 		}
 		wantJob(t, r, "ended", "job-1", "cancelled, Proxy: alpha failed not_started, Proxy: beta cancelled, Agent: gamma skipped too_old")
@@ -235,6 +243,7 @@ func TestJobViewFollows(t *testing.T) {
 	})
 	t.Run("the job is written with the rows or not at all", func(t *testing.T) {
 		r := newMachineRig(t)
+		r.s.WithAudit(r.options.Audit)
 		ctx := testsupport.Context(t)
 		stop := errors.New("stop")
 		start := Start{UpdateID: "u1", JobID: "job-1", From: "v0.5.0", To: "v0.5.1", Rows: jobRows()}
@@ -269,7 +278,10 @@ func TestJobViewIsAView(t *testing.T) {
 		serverEnded(t, r, "u1", selfupdatewire.OutcomeUpdated)
 		r.drivers[KindProxy].look = done
 		for range 10 {
-			if meddle != "" {
+			// The job is written when something changes, so it is meddled with only while something can still change.
+			if before, _, err := r.s.RunByID(testsupport.Context(t), nil, run.ID); err != nil {
+				t.Fatal(err)
+			} else if meddle != "" && before.State.Open() {
 				if _, err := r.db.Write.Exec(meddle); err != nil {
 					t.Fatal(err)
 				}

@@ -90,11 +90,14 @@ func constants(t *testing.T) map[string][]string {
 	return found
 }
 
-// auditWord is the value that internal/audit gives the constant sel names.
+// otherWords are the files of the other packages whose words a constant of contract.go may name.
+var otherWords = map[string]string{"audit": "../audit/audit.go", "jobstore": "../jobstore/rollout.go"}
+
+// auditWord is the value that the package sel names, internal/audit or internal/jobstore, gives the constant.
 func auditWord(t *testing.T, sel *ast.SelectorExpr) ast.Expr {
 	t.Helper()
-	if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "audit" {
-		file, err := parser.ParseFile(token.NewFileSet(), "../audit/audit.go", nil, 0)
+	if pkg, ok := sel.X.(*ast.Ident); ok && otherWords[pkg.Name] != "" {
+		file, err := parser.ParseFile(token.NewFileSet(), otherWords[pkg.Name], nil, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

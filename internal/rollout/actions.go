@@ -87,10 +87,14 @@ func (s *Store) decidePart(ctx context.Context, runID, rowID string, by By, acti
 		if err := decide(tx, k, failed); err != nil {
 			return err
 		}
-		if !others {
-			if err := s.move(ctx, tx, run, RunMove{To: RunRunning, At: s.clock.Now()}); err != nil {
-				return err
-			}
+		// The rows changed, whether or not the run goes on with them.
+		if others {
+			err = s.viewJob(ctx, tx, run.ID)
+		} else {
+			err = s.move(ctx, tx, run, RunMove{To: RunRunning, At: s.clock.Now()})
+		}
+		if err != nil {
+			return err
 		}
 		return s.writeEntry(ctx, tx, actionEntry(run, by, action, map[string]string{
 			"environment_id": k.EnvID, "kind": string(k.Kind), "to": run.ToVersion, "update_id": run.UpdateID,
@@ -166,7 +170,7 @@ func (s *Store) move(ctx context.Context, tx *sql.Tx, run Run, m RunMove) error 
 	if !moved {
 		return ErrMovedOn
 	}
-	return nil
+	return s.viewJob(ctx, tx, run.ID)
 }
 
 // writeEntry writes an audit entry of a rollout in the transaction of what it tells of (D-34). Without a log there is no

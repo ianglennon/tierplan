@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 )
 
 // The words below are a contract between neighbouring versions (D-47): the older server writes them into the rows, the
@@ -124,7 +125,7 @@ const (
 )
 
 // JobKind is the kind of the job that shows a rollout.
-const JobKind = "fleet.update"
+const JobKind = jobstore.RolloutJobKind
 
 // The audit actions of a rollout (D-34). internal/audit holds their words.
 const (

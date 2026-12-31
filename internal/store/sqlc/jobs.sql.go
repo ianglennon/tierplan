@@ -467,7 +467,7 @@ func (q *Queries) UpsertRestoreRolledBack(ctx context.Context, arg UpsertRestore
 	return err
 }
 
-const upsertUpdateEnded = `-- name: UpsertUpdateEnded :exec
+const upsertWrittenJob = `-- name: UpsertWrittenJob :exec
 INSERT INTO jobs (id, kind, env_id, owner, token_id, state, created_at, finished_at, items, shortened)
 VALUES (?, ?, NULL, ?, '', ?, ?, ?, ?, 0)
 ON CONFLICT (id) DO UPDATE SET
@@ -475,7 +475,7 @@ ON CONFLICT (id) DO UPDATE SET
 WHERE jobs.kind = excluded.kind
 `
 
-type UpsertUpdateEndedParams struct {
+type UpsertWrittenJobParams struct {
 	ID         string
 	Kind       string
 	Owner      string
@@ -485,11 +485,12 @@ type UpsertUpdateEndedParams struct {
 	Items      string
 }
 
-// The end of the job of an update of TierPlan, written into whichever database is live afterwards: its row reads running
-// or interrupted, or is not there (Phase 52, D-39). An ended row is written over too, since the helper can have a second
-// word. A row of another kind with the ID is left as it is.
-func (q *Queries) UpsertUpdateEnded(ctx context.Context, arg UpsertUpdateEndedParams) error {
-	_, err := q.db.ExecContext(ctx, upsertUpdateEnded,
+// A job that is written into the record directly, never started in a hub. The end of the job of an update of TierPlan goes
+// into whichever database is live afterwards, where its row reads running or interrupted, or is not there (Phase 52, D-39);
+// an ended row is written over too, since the helper can have a second word. The job of a rollout is written over at each
+// change of the rollout, running again after interrupted (Phase 54). A row of another kind with the ID is left as it is.
+func (q *Queries) UpsertWrittenJob(ctx context.Context, arg UpsertWrittenJobParams) error {
+	_, err := q.db.ExecContext(ctx, upsertWrittenJob,
 		arg.ID,
 		arg.Kind,
 		arg.Owner,

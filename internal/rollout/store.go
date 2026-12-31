@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 )
@@ -93,10 +94,14 @@ type Store struct {
 	wake  func()
 	// committed is called after each commit of InTx. Only a test of this package sets it, to stop the process there.
 	committed func()
+	// jobs is the record that the job of a rollout is written into.
+	jobs *jobstore.Store
 }
 
 // NewStore returns the store of the rollouts in db.
-func NewStore(db *store.Store) *Store { return &Store{db: db, clock: wallClock{}} }
+func NewStore(db *store.Store) *Store {
+	return &Store{db: db, clock: wallClock{}, jobs: jobstore.New(db, nil, nil)}
+}
 
 // WithAudit sets the audit log that the changes of a run are recorded in, and returns the store. Without one no run
 // begins, moves or is acted on.

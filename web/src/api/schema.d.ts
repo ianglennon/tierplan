@@ -13826,7 +13826,7 @@ export interface components {
             id: string;
             /** @description The job's items, in order */
             items: components["schemas"]["JobItemBody"][] | null;
-            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan) or self_update (an update of TierPlan itself) */
+            /** @description What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan), self_update (an update of TierPlan itself) or fleet.update (the update of the proxies, keepalived and agents that follows it) */
             kind: string;
             /** @description True when the stored job was too large and the detail texts, and then the results, of its items were left out */
             shortened?: boolean;

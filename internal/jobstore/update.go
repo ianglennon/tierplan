@@ -99,7 +99,7 @@ func (s *Store) UpdateEnded(ctx context.Context, tx *sql.Tx, job UpdateJob, res 
 	if started.IsZero() {
 		started = finished
 	}
-	if err := s.st.Q.WithTx(tx).UpsertUpdateEnded(ctx, sqlc.UpsertUpdateEndedParams{
+	if err := s.st.Q.WithTx(tx).UpsertWrittenJob(ctx, sqlc.UpsertWrittenJobParams{
 		ID: job.ID, Kind: SelfUpdateJobKind, Owner: job.Owner, State: state,
 		CreatedAt: started.UnixNano(), FinishedAt: nullTime(finished), Items: items,
 	}); err != nil {
