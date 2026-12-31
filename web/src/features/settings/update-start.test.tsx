@@ -19,6 +19,7 @@ import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import "@/i18n";
 import { resetUpdatingForTests } from "@/lib/updating";
 import { makeMe } from "@/test-me";
+import { TestRouter } from "@/test-router";
 import { settled } from "@/test-settle";
 
 // The password, the start and every refusal of it (SELF-03, SELF-09; D-01 to D-04, D-09; the UI
@@ -169,10 +170,12 @@ const starts = () => count("/api/settings/self-update/start");
 async function open() {
   render(
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <TierPlanUpdates />
-        <Watcher />
-      </TooltipProvider>
+      <TestRouter>
+        <TooltipProvider>
+          <TierPlanUpdates />
+          <Watcher />
+        </TooltipProvider>
+      </TestRouter>
     </QueryClientProvider>,
   );
   const button = await screen.findByRole("button", { name: "Update to v0.5.1" });
@@ -529,6 +532,47 @@ describe("a refusal", () => {
     expect(footer()).toEqual(["Close"]);
     expect(readinessReads()).toBe(before + 1);
     expect(document.activeElement).toBe(button("Close"));
+  });
+});
+
+describe("a start refused while the last update still runs", () => {
+  const SAYS =
+    "The last update is still running on your proxies and agents. Nothing was started. You can update again when it has finished.";
+
+  it("is told with its link, without a password, and leaves only Close", async () => {
+    startAnswer = problem(409, "rollout_running");
+    await open();
+    await start();
+    const alert = dialog().querySelector('[data-slot="alert"]') as HTMLElement;
+    expect(alert.querySelector('[data-slot="alert-description"]')?.textContent).toBe(
+      `${SAYS}View update progress`,
+    );
+    expect(alerts()).toHaveLength(1);
+    expect(document.activeElement).toBe(alert);
+    expect(field()).toBeNull();
+    expect(footer()).toEqual(["Close"]);
+    // Nothing else of the dialog speaks of a start.
+    expect(within(dialog()).queryByText("An update is already running.")).toBeNull();
+    expect(dialog().querySelector('[data-slot="update-rest"]')).toBeNull();
+    expect(dialog().querySelector('[data-slot="update-checks"]')).toBeNull();
+    expect(starts()).toBe(1);
+  });
+
+  it("links to the progress page, and the link closes the dialog", async () => {
+    startAnswer = problem(409, "rollout_running");
+    await open();
+    await start();
+    const link = within(dialog()).getByRole("link", { name: "View update progress" });
+    expect(link.getAttribute("href")).toBe("/settings/about/update-progress#update-progress");
+    fireEvent.click(link);
+    await closed();
+  });
+
+  it("has no such link after another refusal", async () => {
+    startAnswer = problem(409, "busy");
+    await open();
+    await start();
+    expect(within(dialog()).queryByRole("link", { name: "View update progress" })).toBeNull();
   });
 });
 

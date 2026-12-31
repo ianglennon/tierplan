@@ -13,6 +13,7 @@ import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import { updateButtonView } from "@/features/settings/update-button";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { TestRouter } from "@/test-router";
 import { settled } from "@/test-settle";
 
 // The button that updates TierPlan and the line under it (SELF-03, SELF-09; D-01, D-04, D-09;
@@ -53,7 +54,15 @@ const RUNNING = {
 };
 const UPDATING: SelfUpdateInfo = { ...IDLE, button: "hidden", inProgress: RUNNING };
 
+// An update of the proxies and agents in one of its states, with the server's own update over.
+const rest = (state: string): SelfUpdateInfo => ({
+  ...IDLE,
+  progress: { state, hasRows: true, to: "v0.5.0" },
+});
+
 const BUTTON = "Update to v0.5.1";
+const REST =
+  "TierPlan is still updating proxies and agents. You can update again when that has finished.";
 const IN_PROGRESS = "An update to v0.5.1 is in progress.";
 
 let me: typeof ADMIN;
@@ -97,9 +106,11 @@ afterEach(() => {
 function renderSection() {
   return render(
     <QueryClientProvider client={queryClient}>
-      <TooltipProvider>
-        <TierPlanUpdates />
-      </TooltipProvider>
+      <TestRouter>
+        <TooltipProvider>
+          <TierPlanUpdates />
+        </TooltipProvider>
+      </TestRouter>
     </QueryClientProvider>,
   );
 }
@@ -111,7 +122,12 @@ const button = () => within(section()).queryByRole("button", { name: /^Update to
 const lines = () =>
   Array.from(section().querySelectorAll("p"))
     .map((p) => p.textContent ?? "")
-    .filter((text) => text.startsWith("An update to ") || text.includes("in one click"));
+    .filter(
+      (text) =>
+        text.startsWith("An update to ") ||
+        text.startsWith("TierPlan is still updating") ||
+        text.includes("in one click"),
+    );
 
 // What is on the page once every read that can put the button there has ended.
 async function loaded() {
@@ -155,6 +171,43 @@ describe("when the button is drawn", () => {
       lines: [IN_PROGRESS],
     },
     {
+      name: "proxies and agents are still updating",
+      releases: OFFERED,
+      state: rest("running"),
+      me: ADMIN,
+      lines: [`${REST} View update progress`],
+    },
+    {
+      name: "the record still says that the server is updating",
+      releases: OFFERED,
+      state: rest("server"),
+      me: ADMIN,
+      lines: [`${REST} View update progress`],
+    },
+    {
+      name: "proxies and agents are updating and nothing newer is offered",
+      releases: UP_TO_DATE,
+      state: rest("running"),
+      me: ADMIN,
+      lines: [],
+    },
+    {
+      name: "the update is stopped",
+      releases: OFFERED,
+      state: rest("halted"),
+      me: ADMIN,
+      button: true,
+      lines: [],
+    },
+    {
+      name: "the last update is done",
+      releases: OFFERED,
+      state: rest("done"),
+      me: ADMIN,
+      button: true,
+      lines: [],
+    },
+    {
       name: "the server says hidden",
       releases: OFFERED,
       state: { ...IDLE, button: "hidden" },
@@ -172,6 +225,14 @@ describe("when the button is drawn", () => {
     // Never a disabled button: it is drawn or it is not.
     expect(button()?.hasAttribute("disabled") ?? false).toBe(false);
     expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+  });
+
+  it("links from that line to the progress page", async () => {
+    stateAnswer = answer(rest("running"));
+    renderSection();
+    await loaded();
+    const link = within(section()).getByRole("link", { name: "View update progress" });
+    expect(link.getAttribute("href")).toBe("/settings/about/update-progress#update-progress");
   });
 
   it("is first in the action row, the only filled one, and names the offered version", async () => {
@@ -261,6 +322,26 @@ describe("updateButtonView", () => {
       { kind: "inProgress", version: "v0.5.1" },
     ],
     ["show", { state: IDLE, offer, mayUpdate: true }, { kind: "button", version: "v0.5.1" }],
+    [
+      "a rollout that runs",
+      { state: rest("running"), offer, mayUpdate: true },
+      { kind: "restRunning" },
+    ],
+    [
+      "a rollout that runs and a skipped version",
+      { state: rest("running"), offer: { ...offer, skipped: true }, mayUpdate: true },
+      { kind: "none" },
+    ],
+    [
+      "a rollout that stopped",
+      { state: rest("halted"), offer, mayUpdate: true },
+      { kind: "button", version: "v0.5.1" },
+    ],
+    [
+      "a rollout in a state the page lacks",
+      { state: rest("a_new_state"), offer, mayUpdate: true },
+      { kind: "button", version: "v0.5.1" },
+    ],
     ["hidden", { state: { ...IDLE, button: "hidden" }, offer, mayUpdate: true }, { kind: "none" }],
   ] as const)("says of %s", (_name, given, view) => {
     expect(updateButtonView(given)).toEqual(view);
