@@ -655,12 +655,16 @@ state_says() {
   return 1
 }
 
+# bell_says OUTCOME: the bell tells once of this update. When the proxies and agents of an update that succeeded are
+# done, which takes one pass where there are none, "rollout_finished" for GOOD_VERSION stands in the place of the item
+# that says updated.
 bell_says() {
   api GET /api/warnings
-  [ "${CODE}" = 200 ] && jq -e --arg u "${UPDATE_ID}" --arg o "$1" \
-    '[.items[] | select(.id == "update_outcome") | .update | select(.updateId == $u and .outcome == $o)] | length == 1' \
+  [ "${CODE}" = 200 ] && jq -e --arg u "${UPDATE_ID}" --arg o "$1" --arg t "${GOOD_VERSION}" \
+    '[.items[] | select((.id == "update_outcome" and .update.updateId == $u and .update.outcome == $o)
+        or ($o == "updated" and .id == "rollout_finished" and .rollout.to == $t))] | length == 1' \
     "${WORK}/api.out" >/dev/null && return 0
-  echo "  status ${CODE}, $(answer '[.items[] | {id, update}] | tojson' | cut -c1-600)"
+  echo "  status ${CODE}, $(answer '[.items[] | {id, update, rollout}] | tojson' | cut -c1-600)"
   return 1
 }
 
