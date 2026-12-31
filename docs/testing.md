@@ -227,6 +227,7 @@ One swarm leg took 62 to 78 CI minutes against an 80-minute `go test` limit, so 
 - `swarm-rest` runs even when `swarm` failed, so both shards report. A run that is cancelled stops it, and a docs-only change skips it.
 - Each leg uploads its JSON on every outcome as `go-test-json-swarm-ENGINE-SHARD` (kept 7 days), so `scripts/test-timings.sh` over those files gives each leg's time.
 - A release needs both shards green on both engines (see [release-checklist.md](release-checklist.md)).
+- On Engine 29, alone on one 4-core build machine (2026-12-31), `make test-swarm SWARM_SHARD=shared` took 47 minutes of `go test` and `SWARM_SHARD=rest` 51 minutes, of the 80 that each may take; with the image builds the two targets took 50 and 52 minutes.
 
 ### The network and address-space cases
 
