@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/acme/acmetest"
+	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/httpx"
@@ -58,8 +59,11 @@ type heldScene struct {
 	// workers is the clock of the certificate refresh, a loop that only a server with its workers runs.
 	workers *armedClock
 	log     *lockedBuffer
-	// arrange, when change set it, runs once the admin has signed in and before the update begins.
+	// arrange, when change set it, runs once the server before the update has been and before the update begins.
 	arrange func()
+	// unattended, when change set it, leaves the admin's sign-in out: for a test that asks nothing of the HTTP API,
+	// which need not pay for the password's hash and check.
+	unattended bool
 }
 
 // armedClock says when something waits on it, and never fires.
@@ -147,6 +151,13 @@ func (s *heldScene) writes() []string { return s.fake.Writes()[s.writesBefore:] 
 func (s *heldScene) before(t *testing.T) {
 	t.Helper()
 	srv := buildOn(t, s.dir, s.fake, observersOnly(), WithSelfContainerID(s.selfID))
+	if s.unattended {
+		env, err := srv.envs.AddLocal(t.Context(), audit.SystemCLI, "", false, "", "")
+		check(t, err)
+		s.envID = env.ID
+		check(t, srv.Close())
+		return
+	}
 	ts := httptest.NewTLSServer(srv.Handler())
 	defer ts.Close()
 	s.cookie, s.csrf = signInAdmin(t, srv, ts)

@@ -29,6 +29,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
+	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/selfupdatewire"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -101,11 +102,12 @@ type proxyFleet struct {
 
 // newProxyFleet makes the fleet. seed, when given, writes the rollout the server finds; held leaves the update under way
 // in the data directory.
-func newProxyFleet(t *testing.T, held bool, seed func(f *proxyFleet, srv *Server)) *proxyFleet {
+func newProxyFleet(t *testing.T, held bool, seed func(f *proxyFleet, st *store.Store)) *proxyFleet {
 	t.Helper()
 	// The server asks its swarm and its proxy nothing here that a round of the loops would not: one engine serves both.
 	f := &proxyFleet{hub: &recordingHub{}, rolls: acmetest.NewClock(time.Now()), loops: acmetest.NewClock(time.Now())}
 	f.heldScene = newScene(t, "v0.5.1", func(s *heldScene) {
+		s.unattended = true
 		s.arrange = func() { f.arrange(t, s, seed) }
 	})
 	if !held {
@@ -115,7 +117,7 @@ func newProxyFleet(t *testing.T, held bool, seed func(f *proxyFleet, srv *Server
 	return f
 }
 
-func (f *proxyFleet) arrange(t *testing.T, s *heldScene, seed func(*proxyFleet, *Server)) {
+func (f *proxyFleet) arrange(t *testing.T, s *heldScene, seed func(*proxyFleet, *store.Store)) {
 	t.Helper()
 	f.heldScene = s
 	ctx := testsupport.Context(t)
@@ -158,9 +160,11 @@ func (f *proxyFleet) arrange(t *testing.T, s *heldScene, seed func(*proxyFleet, 
 
 	setServerVersion(t, "v0.5.1")
 	if seed != nil {
-		last := buildOn(t, s.dir, s.fake, observersOnly(), WithSelfContainerID(s.selfID))
-		seed(f, last)
-		check(t, last.Close())
+		// The rows go straight into the database: no server has to be built to write them.
+		st, err := store.Open(ctx, s.dir)
+		check(t, err)
+		seed(f, st)
+		check(t, st.Close())
 	}
 }
 
@@ -323,7 +327,7 @@ func TestShutBeforeTheFirstWorker(t *testing.T) {
 			start = "held start"
 		}
 		t.Run(string(c.state)+", "+start, func(t *testing.T) {
-			f := newProxyFleet(t, c.held, func(f *proxyFleet, srv *Server) {
+			f := newProxyFleet(t, c.held, func(f *proxyFleet, st *store.Store) {
 				proxy := rollout.Row{State: rollout.StateQueued}
 				if !c.opens {
 					proxy = rollout.Row{State: rollout.StateFailed, Rollback: rollout.RolledBackNotDone}
@@ -332,7 +336,7 @@ func TestShutBeforeTheFirstWorker(t *testing.T) {
 				if c.held {
 					run.UpdateID = probationID
 				}
-				seedRollout(t, srv.Store(), run, f.parts(proxy)...)
+				seedRollout(t, st, run, f.parts(proxy)...)
 			})
 			srv, steps := f.build(t)
 			if c.held {
@@ -392,18 +396,18 @@ func TestSettleBeforeTheFirstWorker(t *testing.T) {
 		{"and the run cannot be settled", "v0.5.2", true, rollout.RunRunning, "v0.5.0"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			f := newProxyFleet(t, false, func(f *proxyFleet, srv *Server) {
+			f := newProxyFleet(t, false, func(f *proxyFleet, st *store.Store) {
 				svc, found := f.proxy(t)
 				if !found {
 					t.Fatal("there is no proxy service")
 				}
 				// The one write of the part was claimed at the version the service still has, so it was never made.
-				seedRollout(t, srv.Store(), theRun(rollout.RunRunning), f.parts(rollout.Row{
+				seedRollout(t, st, theRun(rollout.RunRunning), f.parts(rollout.Row{
 					State: rollout.StateUpdating, Attempt: 1, SentAt: sent, ServiceVersion: svc.Version.Index,
 					FromImage: ingressdeploy.IngressImage("v0.5.0"), ToImage: ingressdeploy.IngressImage("v0.5.1"),
 				})...)
 				if c.broken {
-					_, err := srv.Store().Write.Exec(`CREATE TRIGGER no_settle BEFORE UPDATE ON rollout_runs
+					_, err := st.Write.Exec(`CREATE TRIGGER no_settle BEFORE UPDATE ON rollout_runs
 						BEGIN SELECT RAISE(ABORT, 'the run cannot be moved'); END`)
 					check(t, err)
 				}
@@ -420,8 +424,13 @@ func TestSettleBeforeTheFirstWorker(t *testing.T) {
 					t.Error("nothing was logged of the run that cannot be settled")
 				}
 				ts := serve(t, srv)
-				if code, _ := f.ask(t, ts, http.MethodGet, "/api/version", nil); code != http.StatusOK {
-					t.Errorf("the server answers %d", code)
+				req, err := http.NewRequestWithContext(testsupport.Context(t), http.MethodGet, ts.URL+"/api/version", nil)
+				check(t, err)
+				resp, err := ts.Client().Do(req)
+				check(t, err)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Errorf("the server answers %d", resp.StatusCode)
 				}
 			} else {
 				f.converged(t, c.image)
