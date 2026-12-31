@@ -688,7 +688,8 @@ is refused until the proxies and virtual IPs of every environment are done and t
 has come.
 
 A restart of TierPlan does not matter: the progress is in its database, and it carries on where it
-was. The time it was not running counts against no time limit.
+was. The time it was not running counts against no time limit, and neither does the time in which it
+let no agent or proxy connect because its own update was not over yet.
 
 **Settings > About** has **View update progress**, which opens the progress page. The bell tells
 instance admins when the update stops, is ended or is finished, and the jobs list has a row

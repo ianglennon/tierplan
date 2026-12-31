@@ -3,16 +3,20 @@
 
 package rollout
 
-import "time"
+import (
+	"sync"
+	"time"
+)
 
 // The time limits of a rollout (D-22), all on the injected clock. None is a setting. The times named as measured are the
 // longest that the rollout run saw on a dev swarm of four nodes and a standalone host (make rollout-smoke, on Engine 29);
 // TestLimitsFitWhatWasMeasured holds each limit to at least four times its own.
 const (
-	// SettleAfterStart is how long after the process started no time limit is applied: after a restart, which is what an
-	// update of the server is, the agents and proxies connect one after another, each within its longest reconnect delay of a
-	// minute, and a host that has not yet is not one that is gone. The limits of what was under way then run from the start
-	// of the process (limitPassed).
+	// SettleAfterStart is how long after the hosts may connect again no time limit is applied: after a restart, which is what
+	// an update of the server is, the agents and proxies connect one after another, each within its longest reconnect delay of
+	// a minute, and a host that has not yet is not one that is gone. A server that was just updated refuses them until its
+	// probation is over, so this does not count from the start of the process (reach). The limits of what was under way then
+	// run from the same moment (limitPassed).
 	SettleAfterStart = 90 * time.Second
 	// NotWrittenFor is how long an opened part may stay unwritten before what the loop ran into stands as its outcome. The
 	// loop passes every few seconds once woken, so two minutes leave room for many passes and a short outage. Measured:
@@ -54,16 +58,42 @@ const (
 	AgentPerNode = 30 * time.Second
 )
 
-// counted is from, or born when that is later: time in which no server ran counts against nothing (D-29).
-func counted(born, from time.Time) time.Time {
-	if born.After(from) {
-		return born
+// reach is since when the agents and proxies may connect to this process. The coordinator and its drivers share one.
+type reach struct {
+	mu sync.Mutex
+	at time.Time
+}
+
+func (r *reach) set(now time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.at = now
+}
+
+// since is when they may connect since, zero while they may not yet.
+func (r *reach) since() time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.at
+}
+
+// counted is from, or since when the hosts may connect when that is later: time in which no server ran, or in which it
+// refused them, counts against nothing (D-29).
+func (r *reach) counted(from time.Time) time.Time {
+	if at := r.since(); at.After(from) {
+		return at
 	}
 	return from
 }
 
-// limitPassed reports whether limit has passed since since, as a process that was started at born may hold it against a
-// host: the limit runs from the later of the two, and not within SettleAfterStart. A time that is not on record has not.
-func limitPassed(now, born, since time.Time, limit time.Duration) bool {
-	return !since.IsZero() && now.Sub(counted(born, since)) >= limit && now.Sub(born) >= SettleAfterStart
+// settled reports whether the hosts have had SettleAfterStart to connect.
+func (r *reach) settled(now time.Time) bool {
+	at := r.since()
+	return !at.IsZero() && now.Sub(at) >= SettleAfterStart
+}
+
+// limitPassed reports whether limit has passed since since, as this process may hold it against a host: the limit runs
+// from when the hosts may connect at the earliest, and not before they are settled. A time that is not on record has not.
+func (r *reach) limitPassed(now, since time.Time, limit time.Duration) bool {
+	return !since.IsZero() && r.settled(now) && now.Sub(r.counted(since)) >= limit
 }

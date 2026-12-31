@@ -53,10 +53,12 @@ type Coordinator struct {
 	backs   map[PartKey]*wayBack
 	// wake asks Run for a pass soon; it holds at most one.
 	wake chan struct{}
-	// planner makes the list again when a stage opens. born is when this process started, and openedRun and openedStage
-	// say for which stage of which run it has made it last.
+	// planner makes the list again when a stage opens. born is when this process started, which tells the claims of an
+	// earlier one apart, reach since when hosts may connect to it, and openedRun and openedStage say for which stage of
+	// which run it has made the list last.
 	planner     *Planner
 	born        time.Time
+	reach       *reach
 	openedRun   string
 	openedStage int
 	// viewed says that the first pass has written the run's job over, which the start of the server marked interrupted.
@@ -69,7 +71,7 @@ type Coordinator struct {
 	released string
 }
 
-// NewCoordinator builds a coordinator.
+// NewCoordinator builds a coordinator. It opens and judges nothing before HostsMayConnect.
 func NewCoordinator(o Options) *Coordinator {
 	if o.Clock == nil {
 		o.Clock = wallClock{}
@@ -77,24 +79,37 @@ func NewCoordinator(o Options) *Coordinator {
 	if o.Log == nil {
 		o.Log = slog.New(slog.DiscardHandler)
 	}
+	may := &reach{}
 	if o.drivers == nil {
 		o.drivers = map[Kind]driver{}
 		if o.Ingress != nil {
-			stage := ingressStage{ingress: o.Ingress, clock: o.Clock, born: o.Clock.Now(), standalone: o.Limits.ProxyStandalone}
+			stage := ingressStage{ingress: o.Ingress, clock: o.Clock, reach: may, standalone: o.Limits.ProxyStandalone}
 			o.drivers[KindProxy], o.drivers[KindKeepalived] = stage, stage
 		}
 		if o.Agents != nil {
-			o.drivers[KindAgent] = agentStage{agents: o.Agents, clock: o.Clock, born: o.Clock.Now()}
+			o.drivers[KindAgent] = agentStage{agents: o.Agents, clock: o.Clock, reach: may}
 		}
 	}
 	return &Coordinator{
 		store: o.Store, audit: o.Audit, clock: o.Clock, limits: o.Limits.orDefaults(), log: o.Log, drivers: o.drivers,
 		backs: map[PartKey]*wayBack{}, resumed: map[PartKey]bool{}, wake: make(chan struct{}, 1), planner: o.Planner, born: o.Clock.Now(),
+		reach: may,
 	}
 }
 
 // Limits are the limits the coordinator goes by, each default filled in.
 func (c *Coordinator) Limits() Limits { return c.limits }
+
+// HostsMayConnect says that the server takes the connections of agents and proxies from now on. The time they have to come
+// back, and every limit of what was under way, counts from here (SettleAfterStart). A server that has held them off once
+// more says it again when it lets them in. A nil coordinator does nothing.
+func (c *Coordinator) HostsMayConnect() {
+	if c == nil {
+		return
+	}
+	c.reach.set(c.clock.Now())
+	c.Wake()
+}
 
 // Wake asks Run for a pass soon. It never blocks, and a wake that is already waiting absorbs another.
 func (c *Coordinator) Wake() {
@@ -120,6 +135,10 @@ func (c *Coordinator) Run(ctx context.Context) {
 			c.log.Warn("the rollout could not go on and is looked at again", "error", err)
 		}
 	}
+	select {
+	case <-c.wake: // the first pass answers a wake from before
+	default:
+	}
 	for ctx.Err() == nil {
 		pass()
 		timer := c.clock.After(CoordinatorPoll)
@@ -139,9 +158,12 @@ func (c *Coordinator) Run(ctx context.Context) {
 
 // Step is one pass: it reads the open run and its rows, makes the list of a stage that is about to open again, looks at the parts under way and asks about those that may be
 // opened, decides, commits every change in one transaction and only then asks the drivers to act. A failure is so on
-// record, and the gate shut, before anything is put back (D-14). A part that cannot be read is left as it is and reported,
+// record, and the gate shut, before anything is put back (D-14). While the hosts cannot connect yet it does nothing. A part that cannot be read is left as it is and reported,
 // and the others go on. Without an open run it only tells of one that an admin ended. It is not for concurrent use.
 func (c *Coordinator) Step(ctx context.Context) error {
+	if c.reach.since().IsZero() {
+		return nil
+	}
 	// The run the gate answers by (D-48): the open one when there is one, so that one read serves both.
 	run, found, err := c.store.Latest(ctx, nil)
 	if err != nil || !found {

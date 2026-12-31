@@ -74,7 +74,7 @@ func (c *Coordinator) openStages(ctx context.Context, run Run, rows []Row) (_ []
 }
 
 // openStage makes the list again for one stage and writes what changed, in one transaction. It reports true, and writes
-// nothing, when it is too early to tell: the process started less than SettleAfterStart ago and something that was there
+// nothing, when it is too early to tell: the hosts may connect since less than SettleAfterStart and something that was there
 // before is not back, or someone would be called away (D-29).
 func (c *Coordinator) openStage(ctx context.Context, run Run, rows []Row, stage int) (bool, error) {
 	reads, err := c.planner.read(ctx, run.ToVersion, 0)
@@ -83,7 +83,7 @@ func (c *Coordinator) openStage(ctx context.Context, run Run, rows []Row, stage 
 	}
 	now := c.clock.Now()
 	list := listAgain(rows, reads, stage)
-	if list.awaits && now.Sub(c.born) < SettleAfterStart {
+	if list.awaits && !c.reach.settled(now) {
 		return true, nil
 	}
 	return false, c.writeList(ctx, run, list, now)

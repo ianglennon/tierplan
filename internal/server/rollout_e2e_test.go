@@ -381,6 +381,9 @@ func (f *e2eFleet) begin() selfupdatewire.Plan {
 	u.stop()
 	check(t, testsupport.Await(t, "the old server's process to end", ended))
 	check(t, u.srv.unlock())
+	// The old process left its last wait on the clock, which is as long as the new server's: it goes, so that final does
+	// not take it for that one.
+	f.uclock.Advance(time.Second)
 	plan, there, err := u.folder.ReadPlan()
 	if err != nil || !there {
 		t.Fatalf("no plan: %t %v", there, err)
@@ -599,6 +602,85 @@ func TestRolloutEndToEnd(t *testing.T) {
 	if got := f.audited(); !slices.Equal(got, want) {
 		t.Errorf("the audit log holds\n%q\nwant\n%q", got, want)
 	}
+}
+
+// waits fails unless the progress page has the rows want.
+func (f *e2eFleet) waits(when string, want []string) {
+	f.t.Helper()
+	if got := f.parts(); !slices.Equal(got, want) {
+		f.t.Fatalf("%s the rows are %q, want %q", when, got, want)
+	}
+}
+
+// The hosts can connect to the new server only once its probation is over, so the time they are waited for counts from
+// then and not from the start of the process, however long the probation took. It is the same after a plain restart.
+func TestRolloutWaitsForTheHostsToComeBack(t *testing.T) {
+	queued := []string{"proxy queued", "agent queued"}
+	// longest is close to the longest wait of an agent before it dials again.
+	const longest = 58 * time.Second
+	// later moves the clock on by d and lets the coordinator look.
+	later := func(f *e2eFleet, d time.Duration) {
+		f.clock.AwaitTimer(f.t, rollout.CoordinatorPoll)
+		f.clock.Advance(d)
+		f.clock.AwaitTimer(f.t, rollout.CoordinatorPoll)
+	}
+	updated := func(f *e2eFleet) {
+		f.t.Helper()
+		f.until("the proxy on v0.4.0", func() bool { return f.proxyOn("v0.4.0") })
+		f.roll(f.tellsAgent(), "0.4.0")
+		f.until("the update to be done", func() bool { return f.runState() == "done" })
+		f.waits("in the end", []string{"proxy done", "agent done"})
+	}
+	for _, c := range []struct {
+		name       string
+		held, away time.Duration
+	}{
+		{"after a probation longer than the settle time", rollout.SettleAfterStart + 5*time.Second, 0},
+		{"after a normal probation, by an agent that dials again late", 36 * time.Second, longest},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newE2EFleet(t, false)
+			update := f.begin()
+			f.bootNew(update)
+			f.clock.Advance(c.held)
+			f.final(update)
+			later(f, c.away)
+			f.waits("before the agent is back", queued)
+			f.connect("0.3.0")
+			updated(f)
+		})
+	}
+
+	t.Run("after a restart with nothing held", func(t *testing.T) {
+		f := newE2EFleet(t, false)
+		update := f.begin()
+		f.bootNew(update)
+		f.final(update)
+		check(t, f.srv.Close())
+		f.clock.Advance(time.Hour)
+		f.boot("v0.4.0", newServerID)
+		later(f, longest)
+		f.waits("before the agent is back", queued)
+		f.connect("0.3.0")
+		updated(f)
+	})
+
+	t.Run("on the old server, after the probation ended in a rollback", func(t *testing.T) {
+		f := halted(t)
+		update := f.begin()
+		f.bootNew(update)
+		f.clock.Advance(rollout.SettleAfterStart + 5*time.Second)
+		check(t, f.srv.Close())
+		f.finish(update, selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited)
+		f.u.fake.Reconfigure(f.u.cfg)
+		f.boot("v0.3.0", oldServerID)
+		f.swarm.RefuseServiceUpdates(ingress.ServiceName, "")
+		f.decide("retry", "proxy")
+		later(f, longest)
+		f.waits("before the agent is back", queued)
+		f.connect("0.2.0")
+		f.until("the proxy on v0.3.0", func() bool { return f.proxyOn("v0.3.0") })
+	})
 }
 
 // halted leaves the fleet where an earlier update of TierPlan stopped: the run from v0.2.0 to the server's v0.3.0 found

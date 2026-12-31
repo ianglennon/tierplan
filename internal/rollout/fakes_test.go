@@ -265,12 +265,18 @@ func newMachineRig(t *testing.T) *machineRig {
 	for kind, d := range r.drivers {
 		r.options.drivers[kind] = d
 	}
-	r.c = NewCoordinator(r.options)
+	r.restart()
 	return r
 }
 
-// restart is a new process on the same database: nothing it held in memory is left.
-func (r *machineRig) restart() { r.c = NewCoordinator(r.options) }
+// restart is a new process on the same database, which hosts may connect to at once: nothing it held in memory is left.
+func (r *machineRig) restart() {
+	r.restartHeld()
+	r.c.HostsMayConnect()
+}
+
+// restartHeld is a new process that refuses the hosts, as one that was just updated does.
+func (r *machineRig) restartHeld() { r.c = NewCoordinator(r.options) }
 
 // plan forgets every rollout and writes run with rows.
 func (r *machineRig) plan(t *testing.T, run Run, rows ...Row) {

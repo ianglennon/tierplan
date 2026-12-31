@@ -90,6 +90,7 @@ func (f *stageFleet) boot(t *testing.T) {
 		Store: store, Agents: f.upd, Audit: audit.NewWriter(f.st, f.vlt, slog.New(slog.DiscardHandler), f.clock.Now),
 		Clock: f.clock,
 	})
+	f.coord.HostsMayConnect()
 	f.runs = store
 }
 

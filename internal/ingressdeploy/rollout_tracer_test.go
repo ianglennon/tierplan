@@ -218,6 +218,7 @@ func TestRolloutTracer(t *testing.T) {
 			Store: r.store, Ingress: port, Clock: newManualClock(),
 			Audit: audit.NewWriter(r.st, v, slog.New(slog.DiscardHandler), nil),
 		})
+		c.HostsMayConnect()
 		step := func() {
 			t.Helper()
 			if err := c.Step(testsupport.Context(t)); err != nil {

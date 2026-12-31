@@ -154,7 +154,8 @@ func (s *Server) startWorkers(bg context.Context, d backgroundDeps) {
 
 // startHeld runs what a server runs only while it holds every change: it waits for the result of the update and looks
 // after the helper meanwhile, writing to nothing but the helper's container and the restart policy of its own. Once the
-// result is told and the rollout settled it starts the workers and lifts the hold, in this order (D-34, D-39). The start
+// result is told and the rollout settled it starts the workers and lifts the hold, in this order (D-34, D-39). The rollout
+// opens nothing before the hold is lifted. The start
 // of jobs is released before the workers, whose first round can start one; nobody else can ask for one before the hold
 // is lifted.
 func (s *Server) startHeld(bg context.Context, d backgroundDeps) {
@@ -168,6 +169,8 @@ func (s *Server) startHeld(bg context.Context, d backgroundDeps) {
 			s.startWorkers(bg, d)
 			s.update.reached("workers")
 			s.hold.Lift()
+			// Hosts were refused until now, so their time to come back starts here.
+			d.rollout.HostsMayConnect()
 			s.update.reached("lifted")
 		})
 		s.update.follow(bg, st)

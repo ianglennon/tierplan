@@ -1712,7 +1712,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	fileFacts := selfupdate.NewFileFacts(ctx, selfUpdate.Install, time.Now)
 	// What starts a one-click update of this server, and carries it on once the server has closed.
 	updateDriver := buildUpdateDriver(driver.Options{
-		Install: selfUpdate, Releases: releases, Gate: hold, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
+		Install: selfUpdate, Releases: releases, Gate: updateGate{hold, roll.coordinator}, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
 		JobStore: jobStore, DataDir: info.Path, SocketPath: socketPath, SelfID: selfID, DatabaseSize: st.DiskSize,
 		Restart: func(drive func(context.Context) error) bool { return restart.request(RestartRequest{Drive: drive}) },
 		Clock:   updateClock, Log: log, Rollout: roll.driver,
@@ -2005,7 +2005,10 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		srv.startHeld(bg, work)
 	case !bo.observersOnly:
 		// Build starts them, once it has told how an update ended and settled the rollout.
-		srv.startWork = func() { srv.startWorkers(bg, work) }
+		srv.startWork = func() {
+			work.rollout.HostsMayConnect()
+			srv.startWorkers(bg, work)
+		}
 	}
 	return srv, nil
 }

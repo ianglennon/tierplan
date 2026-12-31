@@ -610,7 +610,7 @@ func TestStageStandalone(t *testing.T) {
 	// Bringing a project up on the recorded image is the same whether it is done once or twice (54-08).
 	t.Run("asked again after a restart", func(t *testing.T) {
 		port := &stagePort{alone: true, answer: RolledBackDone}
-		d := ingressStage{ingress: port, clock: &handClock{now: begin}, born: begin}
+		d := ingressStage{ingress: port, clock: &handClock{now: begin}, reach: &reach{at: begin}}
 		p := part{
 			Key:  PartKey{RunID: "run", EnvID: "a", Kind: KindProxy},
 			Rows: []Row{{Kind: KindProxy, NodeID: "host", State: StateFailed, FromImage: hostRef, ToImage: proxyNew, SentAt: begin}},

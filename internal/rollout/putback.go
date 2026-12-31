@@ -59,7 +59,7 @@ func (c *Coordinator) putBack(ctx context.Context, p part) error {
 			}
 			delete(c.backs, p.Key)
 		}
-		if !errors.Is(err, ErrRefused) && c.clock.Now().Sub(counted(c.born, p.failedAt())) < c.limits.PutBackRetry {
+		if !errors.Is(err, ErrRefused) && c.clock.Now().Sub(c.reach.counted(p.failedAt())) < c.limits.PutBackRetry {
 			return fmt.Errorf("%s could not be sent: %w", what, err)
 		}
 		return c.answer(ctx, p, RolledBackNotDone)

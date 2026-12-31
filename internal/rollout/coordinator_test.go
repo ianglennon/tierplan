@@ -140,6 +140,13 @@ func rowState(t *testing.T, s *rollout.Store) rollout.RowState {
 	return rows[0].State
 }
 
+// serving is a coordinator whose hosts may connect.
+func serving(o rollout.Options) *rollout.Coordinator {
+	c := rollout.NewCoordinator(o)
+	c.HostsMayConnect()
+	return c
+}
+
 // running runs c until the test ends, and returns how to stop it and the channel that is closed once Run returned.
 func running(t *testing.T, c *rollout.Coordinator) (stop func(), done chan struct{}) {
 	t.Helper()
@@ -179,7 +186,7 @@ func TestCoordinatorRuns(t *testing.T) {
 		_, s := openRun(t, rollout.StateUpdating)
 		p, clock := &port{}, newStepClock()
 		entered, release := gated(p)
-		c := rollout.NewCoordinator(rollout.Options{Store: s, Ingress: p, Clock: clock})
+		c := serving(rollout.Options{Store: s, Ingress: p, Clock: clock})
 		running(t, c)
 		pass := func(what string) {
 			t.Helper()
@@ -231,7 +238,7 @@ func TestCoordinatorRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 		p, clock := &port{}, newStepClock()
-		running(t, rollout.NewCoordinator(rollout.Options{Store: s, Ingress: p, Clock: clock}))
+		running(t, serving(rollout.Options{Store: s, Ingress: p, Clock: clock}))
 		for i := range int32(3) {
 			testsupport.Await(t, "the timer", clock.armed)
 			if got := counted.n.Load(); got != i+1 {
@@ -258,7 +265,7 @@ func TestCoordinatorKeepsGoing(t *testing.T) {
 		}
 		return rollout.ServiceFacts{Update: rollout.UpdateNone}, nil
 	}
-	running(t, rollout.NewCoordinator(rollout.Options{
+	running(t, serving(rollout.Options{
 		Store: s, Ingress: p, Clock: clock, Log: slog.New(slog.NewTextHandler(log, nil)),
 	}))
 	exec := func(q string) {
@@ -320,7 +327,7 @@ func TestCoordinatorStops(t *testing.T) {
 	t.Run("between passes", func(t *testing.T) {
 		_, s := openRun(t, rollout.StateUpdating)
 		clock := newStepClock()
-		stop, done := running(t, rollout.NewCoordinator(rollout.Options{Store: s, Ingress: &port{}, Clock: clock}))
+		stop, done := running(t, serving(rollout.Options{Store: s, Ingress: &port{}, Clock: clock}))
 		testsupport.Await(t, "the timer", clock.armed)
 		stop()
 		testsupport.Await(t, "Run to return", done)
@@ -331,7 +338,7 @@ func TestCoordinatorStops(t *testing.T) {
 		_, s := openRun(t, rollout.StateQueued)
 		p, log := &port{}, &logged{}
 		entered, _ := gated(p)
-		stop, done := running(t, rollout.NewCoordinator(rollout.Options{
+		stop, done := running(t, serving(rollout.Options{
 			Store: s, Ingress: p, Clock: newStepClock(), Log: slog.New(slog.NewTextHandler(log, nil)),
 		}))
 		testsupport.Await(t, "the port's call", entered)

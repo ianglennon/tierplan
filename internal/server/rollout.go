@@ -10,6 +10,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
+	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
@@ -66,7 +67,8 @@ type rolloutParts struct {
 }
 
 // newRollout builds the store, the planner and the coordinator with its drivers. It reads and writes nothing. The
-// coordinator counts from the moment it is built (D-29), so this runs before anything that writes to a host does.
+// coordinator takes what was claimed before it was built for an earlier process's (D-29), so this runs before anything
+// that writes to a host does. It opens nothing until it is told that the hosts may connect (HostsMayConnect).
 func newRollout(d rolloutDeps) rolloutParts {
 	runs := rollout.NewStore(d.store).WithAudit(d.audit)
 	if d.clock != nil {
@@ -92,6 +94,18 @@ func (p rolloutParts) wake() func() {
 		return nil
 	}
 	return p.coordinator.Wake
+}
+
+// updateGate is the hold as the driver of an update closes it. An update that does not begin after all opens it again, and
+// the hosts then get their time to connect anew.
+type updateGate struct {
+	*httpx.Hold
+	coordinator *rollout.Coordinator
+}
+
+func (g updateGate) Lift() {
+	g.Hold.Lift()
+	g.coordinator.HostsMayConnect()
 }
 
 // rolloutDriver is the rollout as the driver of an update asks it: the store, and the list the planner makes.

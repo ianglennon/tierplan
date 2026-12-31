@@ -15,13 +15,13 @@ import (
 
 // agentStage is the driver of the agents (D-20). The updater does the updating (D-02): the driver has it send once a part
 // is open, and judges by what the agents say and by the swarm's agent service. The updater's own word only names a
-// failure. born is when this process started: see SettleAfterStart.
+// failure. reach is since when hosts may connect: see SettleAfterStart.
 //
 // A part is the agents of a swarm, which are one service, or the agent of one standalone host, whose key names it.
 type agentStage struct {
 	agents AgentPort
 	clock  Clock
-	born   time.Time
+	reach  *reach
 }
 
 // The codes an agent refuses with that are about the image it was sent. Every other one says that nothing was written.
@@ -68,7 +68,7 @@ func agentLimit(p part) time.Duration {
 }
 
 func (d agentStage) waited(since time.Time, limit time.Duration) bool {
-	return limitPassed(d.clock.Now(), d.born, since, limit)
+	return d.reach.limitPassed(d.clock.Now(), since, limit)
 }
 
 func (d agentStage) PerHost(ctx context.Context, envID string) (bool, error) {
@@ -94,7 +94,7 @@ func (d agentStage) Before(ctx context.Context, p part) (readiness, error) {
 	}
 	alone := p.Key.NodeID != ""
 	late := d.waited(p.Since, NotWrittenFor)
-	starting := d.clock.Now().Sub(d.born) < SettleAfterStart
+	starting := !d.reach.settled(d.clock.Now())
 	answer := readiness{say: sayGo}
 	awaited, unread := false, false
 	var behind []string // the rows of the agents that are to be written

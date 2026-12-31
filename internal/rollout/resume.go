@@ -12,7 +12,7 @@ import (
 // What a new process does with the parts that are under way (D-29). Everything a rollout goes by is in the database or is
 // read anew from the hosts, so there is little: it wakes whatever does the work, and it gives back a claim whose write
 // never happened. A way back that is claimed and has no answer is taken up by putBack, which tells its driver that it was
-// claimed before. Time limits run from the start of the process (limitPassed).
+// claimed before. Time limits run from when the hosts may connect again (limitPassed).
 
 // resumer is a driver that can tell from a host that the claimed write of a part was never made.
 type resumer interface {
@@ -60,7 +60,7 @@ func (c *Coordinator) resume(ctx context.Context, run Run, parts []part) (aside 
 			continue
 		}
 		aside[p.Key] = true
-		if c.clock.Now().Sub(c.born) < SettleAfterStart {
+		if !c.reach.settled(c.clock.Now()) {
 			continue
 		}
 		err = c.store.InTx(ctx, func(tx *sql.Tx) error {

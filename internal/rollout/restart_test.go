@@ -681,3 +681,91 @@ func TestLimitsAcrossARestart(t *testing.T) {
 		r.want(t, "the time to try over", KindProxy, "failed timeout not_done")
 	})
 }
+
+// The time hosts get to come back counts from when the server lets them in, and not from when it started: a server that
+// was just updated refuses them until its probation is over.
+func TestSettleCountsFromWhenHostsMayConnect(t *testing.T) {
+	// proxy is a standalone host's proxy, whose agent was connected before the update.
+	newRig := func(t *testing.T, state RowState) (*machineRig, *stagePort) {
+		t.Helper()
+		r := newMachineRig(t)
+		p := &stagePort{alone: true, facts: map[Kind]ServiceFacts{}, answer: RolledBackDone, factsErr: ErrUnreachable}
+		r.options.drivers, r.options.Ingress = nil, p
+		r.options.Planner = nil
+		row := Row{
+			ID: "r", RunID: "run", Ordinal: 1, EnvID: "a", EnvName: "a", Kind: KindProxy, NodeID: "n1", State: state,
+			ConnectedBefore: true, FromImage: proxyOld, ToImage: proxyNew, ToVersion: "v0.5.1",
+		}
+		if state == StateUpdating {
+			row.StartedAt, row.SentAt = begin, begin
+		}
+		r.plan(t, aRun(RunRunning), row)
+		return r, p
+	}
+
+	for name, held := range map[string]time.Duration{
+		"a hold longer than the settle time": SettleAfterStart + 5*time.Second,
+		"a normal hold":                      36 * time.Second,
+	} {
+		t.Run(name+": a part is not opened before the hosts may connect", func(t *testing.T) {
+			r, p := newRig(t, StateQueued)
+			r.restartHeld()
+			r.clock.advance(held)
+			r.step(t)
+			r.want(t, "held", KindProxy, "queued")
+			lifted := r.clock.Now()
+			r.c.HostsMayConnect()
+			// A host that is not back yet is waited for, for all the time that a reconnect may take.
+			for _, d := range []time.Duration{0, 58 * time.Second, SettleAfterStart - time.Second} {
+				r.at(t, lifted, d)
+				r.want(t, fmt.Sprintf("%v after the lift", d), KindProxy, "queued")
+			}
+			p.factsErr = nil
+			p.reference, p.digest = proxyOld+"@"+digestA, digestA
+			p.facts[KindProxy] = ServiceFacts{Image: proxyOld, Update: UpdateNone, Nodes: []NodeFact{up("n1", "v0.5.0")}}
+			r.step(t)
+			r.want(t, "the host is back", KindProxy, "updating")
+		})
+		t.Run(name+": the limit of a part under way counts from the lift", func(t *testing.T) {
+			r, _ := newRig(t, StateUpdating)
+			r.clock.advance(time.Hour)
+			r.restartHeld()
+			r.clock.advance(held)
+			r.step(t)
+			r.want(t, "held", KindProxy, "updating")
+			lifted := r.clock.Now()
+			r.c.HostsMayConnect()
+			_ = r.c.Step(testsupport.Context(t)) // says that the host cannot be read
+			r.clock.advance(ProxyStandalone - time.Second)
+			_ = r.c.Step(testsupport.Context(t))
+			r.want(t, "a limit less a second after the lift", KindProxy, "updating")
+			r.at(t, lifted, ProxyStandalone)
+			r.want(t, "a limit after the lift", KindProxy, "failed timeout done")
+		})
+	}
+
+	// A held server that is taken back never lets hosts in: it wrote nothing about them.
+	t.Run("a hold that ends in a rollback", func(t *testing.T) {
+		r, p := newRig(t, StateQueued)
+		r.restartHeld()
+		r.clock.advance(time.Hour)
+		r.passes(t, 3)
+		r.want(t, "held", KindProxy, "queued")
+		if p.wakes != 0 || r.run(t).State != RunRunning {
+			t.Errorf("a server that holds its hosts off woke the loop %d times and the run is %s", p.wakes, r.run(t).State)
+		}
+	})
+
+	// A server that held its hosts off again, for an update that then did not begin, gives them their time once more.
+	t.Run("held off once more", func(t *testing.T) {
+		r, _ := newRig(t, StateQueued)
+		r.restart()
+		r.clock.advance(time.Hour)
+		r.c.HostsMayConnect()
+		again := r.clock.Now()
+		for _, d := range []time.Duration{0, SettleAfterStart - time.Second, NotWrittenFor - time.Second} {
+			r.at(t, again, d)
+			r.want(t, fmt.Sprintf("%v after hosts were let in again", d), KindProxy, "queued")
+		}
+	})
+}

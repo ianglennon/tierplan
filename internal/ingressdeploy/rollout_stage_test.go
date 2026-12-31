@@ -284,6 +284,7 @@ func newStage(t *testing.T) *stage {
 	s.audit = audit.NewWriter(db, vlt, slog.New(slog.DiscardHandler), clock.Now)
 	s.store.WithAudit(s.audit)
 	s.c = rollout.NewCoordinator(rollout.Options{Store: s.store, Ingress: ports, Clock: clock, Audit: s.audit})
+	s.c.HostsMayConnect()
 
 	// The helpers of the virtual IP have elected a holder and a standby, and the reader has read and settled it.
 	for i, node := range nodes {

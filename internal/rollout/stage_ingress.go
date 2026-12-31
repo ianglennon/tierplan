@@ -16,19 +16,19 @@ import (
 // keepalived. The ensure loop does the updating (D-02): the driver opens its way, wakes it and judges what it did (D-18,
 // D-19).
 //
-// A time limit is applied to a row as failed, skipped or manual, since a driver's error changes nothing. born is when this
-// process started: see SettleAfterStart.
+// A time limit is applied to a row as failed, skipped or manual, since a driver's error changes nothing. reach is since
+// when hosts may connect: see SettleAfterStart.
 type ingressStage struct {
 	ingress IngressPort
 	clock   Clock
-	born    time.Time
+	reach   *reach
 	// standalone is Limits.ProxyStandalone, 0 for the default.
 	standalone time.Duration
 }
 
 // waited reports whether limit has passed since since.
 func (d ingressStage) waited(since time.Time, limit time.Duration) bool {
-	return limitPassed(d.clock.Now(), d.born, since, limit)
+	return d.reach.limitPassed(d.clock.Now(), since, limit)
 }
 
 func (d ingressStage) PerHost(context.Context, string) (bool, error) { return false, nil }
@@ -462,7 +462,7 @@ func (d ingressStage) PutBack(ctx context.Context, p part, _ bool) (Rollback, er
 	f, err := d.facts(ctx, p)
 	switch {
 	case err != nil:
-		if d.clock.Now().Sub(counted(d.born, p.failedAt())) >= PutBackRetryFor {
+		if d.clock.Now().Sub(d.reach.counted(p.failedAt())) >= PutBackRetryFor {
 			return RolledBackUnknown, nil
 		}
 		return "", nil
