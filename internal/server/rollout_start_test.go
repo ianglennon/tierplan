@@ -24,6 +24,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
@@ -217,6 +218,21 @@ func (f *proxyFleet) untouched(t *testing.T, when string) {
 	}
 }
 
+// onlyClaimed fails when the swarm or the agent was written to without a claim of the rollout, which only a part has that
+// the coordinator opened. A coordinator that finds every host in place opens the first part without waiting. A claim comes
+// before its write, so the writes are read first.
+func (f *proxyFleet) onlyClaimed(t *testing.T, srv *Server, when string) {
+	t.Helper()
+	image, w, sent := f.proxyImage(t), f.swarmWrites(), f.hub.messages()
+	_, rows := latest(t, srv)
+	if rows[0].SentAt.IsZero() && (len(w) != 0 || image != ingressdeploy.IngressImage("v0.5.0")) {
+		t.Fatalf("%s: the proxy runs %q and the engine was written %q before the coordinator opened it", when, image, w)
+	}
+	if rows[1].SentAt.IsZero() && len(sent) != 0 {
+		t.Fatalf("%s: the agents were sent %q before the coordinator opened them", when, sent)
+	}
+}
+
 // build starts the server under test, whose start stops right before and right after the rollout is settled to see that
 // nothing was written by then and that no worker runs.
 func (f *proxyFleet) build(t *testing.T, opts ...Option) (*Server, *[]string) {
@@ -242,27 +258,66 @@ func (f *proxyFleet) final(t *testing.T, srv *Server) {
 	testsupport.Await(t, "the hold to be lifted", srv.update.lifted)
 }
 
-// rounds waits until the ingress loop has made a round and lets the updater look at the standalone host's agent, as the
-// hub does when it connects.
+// looped waits until there is true, and lets the ingress loop take another round for as long as it is not: a round that
+// comes before the server has found its host to answer sees and changes nothing.
+func (f *proxyFleet) looped(t *testing.T, srv *Server, there func() bool) error {
+	t.Helper()
+	f.online(t, srv)
+	ctx, cancel := context.WithTimeout(testsupport.Context(t), time.Minute)
+	defer cancel()
+	for {
+		round, done := context.WithTimeout(ctx, 250*time.Millisecond) // wall-clock: only paces how often the loop's clock is moved; what comes out holds whatever the timing
+		err := f.fake.Await(round, there)
+		done()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		f.loops.Advance(ingressdeploy.EnsureTick)
+	}
+}
+
+// rounds waits until the ingress loop has made a round from now on that read the swarm, and lets the updater look at the
+// standalone host's agent, as the hub does when it connects.
 func (f *proxyFleet) rounds(t *testing.T, srv *Server) {
 	t.Helper()
-	f.loops.AwaitTimer(t, ingressdeploy.EnsureTick)
+	f.online(t, srv)
+	f.loops.Advance(ingressdeploy.EnsureTick)
+	from := f.loops.Now()
+	var seen string
+	if err := f.looped(t, srv, func() bool {
+		st, err := srv.Store().RQ.GetIngressDeployState(testsupport.Context(t), f.envID)
+		check(t, err)
+		seen = st.EnsureError
+		return st.EnsureAt >= from.UnixNano() && seen != ingressdeploy.EnsureUnreachable && seen != ingressdeploy.EnsureLocked
+	}); err != nil {
+		t.Fatalf("the ingress loop made no round over the swarm, the last came to %q: %v", seen, err)
+	}
 	srv.updater.OnConnected(f.agent)
 }
 
-// coordinate lets the coordinator make a pass after the time a start waits for the hosts to come back.
-func (f *proxyFleet) coordinate(t *testing.T) {
+// online waits until the server has found its own host to answer.
+func (f *proxyFleet) online(t *testing.T, srv *Server) {
 	t.Helper()
+	online := func(st envs.Status) bool { return st.State == envs.StateOnline }
+	if st, err := srv.monitor.AwaitStatus(testsupport.Context(t), f.envID, online); err != nil {
+		t.Fatalf("the environment never came online: %+v: %v", st, err)
+	}
+}
+
+// coordinate lets the coordinator make a pass after the time a start waits for the hosts to come back. The host is back by
+// then: the coordinator goes on without one that is not.
+func (f *proxyFleet) coordinate(t *testing.T, srv *Server) {
+	t.Helper()
+	f.online(t, srv)
 	f.rolls.AwaitTimer(t, rollout.CoordinatorPoll)
 	f.rolls.Advance(rollout.SettleAfterStart)
 }
 
 // converged waits until the proxy runs the image of version.
-func (f *proxyFleet) converged(t *testing.T, version string) {
+func (f *proxyFleet) converged(t *testing.T, srv *Server, version string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(testsupport.Context(t), time.Minute)
-	defer cancel()
-	if err := f.fake.Await(ctx, func() bool { return f.proxyImage(t) == ingressdeploy.IngressImage(version) }); err != nil {
+	there := func() bool { return f.proxyImage(t) == ingressdeploy.IngressImage(version) }
+	if err := f.looped(t, srv, there); err != nil {
 		t.Fatalf("the proxy runs %q, want the image of %s: %v", f.proxyImage(t), version, err)
 	}
 }
@@ -347,19 +402,15 @@ func TestShutBeforeTheFirstWorker(t *testing.T) {
 				t.Fatalf("the start settled the rollout at %q", *steps)
 			}
 			f.rounds(t, srv)
-			f.untouched(t, "after a round of the loops")
-			if got := f.proxyImage(t); got != ingressdeploy.IngressImage("v0.5.0") {
-				t.Fatalf("the proxy runs %q before the coordinator opened it", got)
-			}
+			f.onlyClaimed(t, srv, "after a round of the loops")
 
-			f.coordinate(t)
+			f.coordinate(t, srv)
 			if c.opens {
-				f.converged(t, "v0.5.1")
+				f.converged(t, srv, "v0.5.1")
 				return
 			}
 			// A halted rollout opens nothing of the failed part, however long it takes.
 			f.rolls.AwaitTimer(t, rollout.CoordinatorPoll)
-			f.loops.Advance(ingressdeploy.EnsureTick)
 			f.rounds(t, srv)
 			if got := f.proxyImage(t); got != ingressdeploy.IngressImage("v0.5.0") || len(f.hub.messages()) != 0 {
 				t.Errorf("a halted rollout let the proxy run %q and the agents be sent %q", got, f.hub.messages())
@@ -372,7 +423,7 @@ func TestShutBeforeTheFirstWorker(t *testing.T) {
 func TestTheFleetIsWrittenToWithoutARollout(t *testing.T) {
 	f := newProxyFleet(t, false, nil)
 	srv := f.start(t, append(noSchedules(), f.hub.option(), rolloutClock(f.rolls), WithJanitorClock(f.loops))...)
-	f.converged(t, "v0.5.1")
+	f.converged(t, srv, "v0.5.1")
 	srv.updater.OnConnected(f.agent)
 	want := []string{"update a1 " + agents.AgentImage("v0.5.1")}
 	if got := f.hub.messages(); !slices.Equal(got, want) {
@@ -433,20 +484,23 @@ func TestSettleBeforeTheFirstWorker(t *testing.T) {
 					t.Errorf("the server answers %d", resp.StatusCode)
 				}
 			} else {
-				f.converged(t, c.image)
+				f.converged(t, srv, c.image)
 			}
 			run, rows := latest(t, srv)
 			if run.State != c.state {
 				t.Errorf("the run is %s, want %s", run.State, c.state)
 			}
-			if c.name == "on the version of the run" && (rows[0].Attempt != 1 || !rows[0].SentAt.Equal(sent)) {
+			// The claim was confirmed once for the write that was never made, which moves its time by the smallest step
+			// (ConfirmRolloutWrite). A claim taken anew would have the time of this start.
+			if c.name == "on the version of the run" && (rows[0].Attempt != 1 || !rows[0].SentAt.Equal(sent.Add(time.Nanosecond))) {
 				t.Errorf("the part did not go on under its claim: attempt %d, claimed %v", rows[0].Attempt, rows[0].SentAt)
 			}
 		})
 	}
 }
 
-// What a real start makes of the rollout it finds, by the version that runs and by how the server's update ended.
+// What a real start makes of the rollout it finds, by the version that runs and by how the server's update ended. No worker
+// runs: the first pass of a coordinator would go on with the run, whose environment is not there, before it is looked at.
 func TestSettleAtAStart(t *testing.T) {
 	proxy := rollout.Row{ID: "r1", EnvID: "env-1", EnvName: "One", Kind: rollout.KindProxy, NodeID: "n1", State: rollout.StateQueued}
 	seeded := func(t *testing.T, version string, run rollout.Run, row rollout.Row) string {
@@ -464,9 +518,6 @@ func TestSettleAtAStart(t *testing.T) {
 		check(t, err)
 		return v.Held
 	}
-	// A clock that never moves: the coordinator of the server opens nothing.
-	frozen := func() Option { return rolloutClock(acmetest.NewClock(time.Now())) }
-
 	for _, c := range []struct {
 		name, version string
 		want          rollout.RunState
@@ -478,7 +529,7 @@ func TestSettleAtAStart(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := seeded(t, c.version, theRun(rollout.RunServer), proxy)
-			srv := buildOn(t, dir, emptyEngine(t), frozen())
+			srv := buildOn(t, dir, emptyEngine(t), observersOnly())
 			if got := runState(t, srv, "run-1"); got != c.want {
 				t.Errorf("the run is %s, want %s", got, c.want)
 			}
@@ -510,7 +561,7 @@ func TestSettleAtAStart(t *testing.T) {
 		writeClaim(t, f, selfupdatewire.PartyHelper)
 		writeResult(t, f, helperResult(selfupdatewire.OutcomeRolledBack, selfupdatewire.ReasonExited))
 
-		next, err := Build(context.Background(), testConfig(t, engineEnv(dir, emptyEngine(t))), slog.New(slog.DiscardHandler), frozen())
+		next, err := Build(context.Background(), testConfig(t, engineEnv(dir, emptyEngine(t))), slog.New(slog.DiscardHandler), observersOnly())
 		check(t, err)
 		t.Cleanup(func() { _ = next.Close() })
 		run, _ := latest(t, next)
