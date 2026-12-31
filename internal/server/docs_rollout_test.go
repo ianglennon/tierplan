@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -462,6 +466,160 @@ func TestDocsAgentRollback(t *testing.T) {
 		}
 		if len(checkAgentRollbackGuides(bad[0], bad[1], bad[2], f)) == 0 {
 			t.Errorf("known bad: %s was accepted", name)
+		}
+	}
+}
+
+// docFrozenRollout are the words of internal/rollout/contract.go as the first release with a rollout has them, by the
+// name of their constant (D-47). The server of the version before writes them into the rows, so none of them changes. A
+// release that adds a word adds it here.
+var docFrozenRollout = map[string]string{
+	"RunServer": "server", "RunRunning": "running", "RunHalted": "halted", "RunDone": "done", "RunEnded": "ended",
+	"RunFailed": "failed", "RunSuperseded": "superseded",
+
+	"KindProxy": "proxy", "KindKeepalived": "keepalived", "KindAgent": "agent",
+
+	"StateQueued": "queued", "StateUpdating": "updating", "StateVerifying": "verifying", "StateDone": "done",
+	"StateFailed": "failed", "StateSkipped": "skipped", "StateManual": "manual",
+
+	"NoteWaitingStandby": "waiting_standby", "NoteWaitingReconnect": "waiting_reconnect", "NoteRollingBack": "rolling_back",
+
+	"ReasonOffline": "offline", "ReasonUnreachable": "unreachable", "ReasonAutoOff": "auto_off",
+	"ReasonAfterFailure": "after_failure", "ReasonBusy": "busy", "ReasonRemoved": "removed",
+	"ReasonVersionWindow": "version_window", "ReasonTooOld": "too_old", "ReasonSelfUpdateOff": "self_update_off",
+	"ReasonNotAllowed": "not_allowed", "ReasonNotStarted": "not_started", "ReasonNotConnected": "not_connected",
+	"ReasonWrongVersion": "wrong_version", "ReasonNotReady": "not_ready", "ReasonNotFinished": "not_finished",
+	"ReasonNoStandby": "no_standby", "ReasonHolderUnsettled": "holder_unsettled",
+	"ReasonScannerDiffers": "scanner_differs", "ReasonImageUnavailable": "image_unavailable",
+	"ReasonWriteFailed": "write_failed", "ReasonTimeout": "timeout",
+
+	"RolledBackDone": "done", "RolledBackUnchanged": "unchanged", "RolledBackNotDone": "not_done",
+	"RolledBackUnknown": "unknown",
+}
+
+const docContractFile = "internal/rollout/contract.go"
+
+// docContractWords are the string constants of contract.go that have a type of their own, by name.
+func docContractWords(t *testing.T) map[string]string {
+	t.Helper()
+	parsed, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", filepath.FromSlash(docContractFile)), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := map[string]string{}
+	ast.Inspect(parsed, func(n ast.Node) bool {
+		spec, ok := n.(*ast.ValueSpec)
+		if !ok || spec.Type == nil || len(spec.Names) != len(spec.Values) {
+			return true
+		}
+		for i, value := range spec.Values {
+			if lit, ok := value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+				s, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				words[spec.Names[i].Name] = s
+			}
+		}
+		return false
+	})
+	return words
+}
+
+func checkContractWords(words map[string]string) []string {
+	var bad []string
+	for name, word := range docFrozenRollout {
+		if got, ok := words[name]; !ok {
+			bad = append(bad, fmt.Sprintf("%s no longer has %s (%q): the version before writes that word", docContractFile, name, word))
+		} else if got != word {
+			bad = append(bad, fmt.Sprintf("%s is %q and was %q: the version before writes the old word", name, got, word))
+		}
+	}
+	for name, word := range words {
+		if _, ok := docFrozenRollout[name]; !ok {
+			bad = append(bad, fmt.Sprintf("%s (%q) is new: add it to docFrozenRollout", name, word))
+		}
+	}
+	slices.Sort(bad)
+	return bad
+}
+
+// docRolloutLines are what the release checklist asks of every release for a rollout, by the bold start of the line.
+var docRolloutLines = map[string][]string{
+	"A new proxy or keepalived template accepts settings written onto the live spec of the version before.": {
+		"`go test ./internal/ingressdeploy -run 'TestHoldSwarmProxy|TestHoldKeepalivedApart'`",
+	},
+	"A new standalone template runs with the previous image.": {
+		"docker tag ghcr.io/ianglennon/tierplan-ingress:X.Y.Z tierplan-ingress:dev",
+		"go test -tags=integration ./internal/ingressdeploy -run '^(TestStandaloneEnableOnAgentHost|TestStandaloneStackLifecycleOnIngress)$'",
+		"make ingress-image",
+	},
+	"The words of a rollout are only added to.": {
+		"`" + docContractFile + "`", "never renames one or gives one another meaning",
+	},
+	"The rollout run passed on the release commit.": {"`make rollout-smoke` ends with `ROLLOUT PASS`"},
+}
+
+func checkRolloutChecklist(checklist string, tests map[string]bool, makefile string) []string {
+	var bad []string
+	items := strings.Split(checklist, "\n- [ ] ")
+	for title, want := range docRolloutLines {
+		at := slices.IndexFunc(items, func(item string) bool { return strings.HasPrefix(item, "**"+title+"**") })
+		if at < 0 {
+			bad = append(bad, fmt.Sprintf("the release checklist has no line %q", title))
+			continue
+		}
+		item := docWords(items[at])
+		bad = append(bad, docLacks(title, item, want)...)
+		for _, name := range regexp.MustCompile(`Test\w+`).FindAllString(item, -1) {
+			if !tests[name] {
+				bad = append(bad, fmt.Sprintf("the line %q names %s, which no test file defines", title, name))
+			}
+		}
+	}
+	if !regexp.MustCompile(`(?m)^rollout-smoke:`).MatchString(makefile) {
+		bad = append(bad, "the Makefile has no target rollout-smoke")
+	}
+	slices.Sort(bad)
+	return bad
+}
+
+// TestDocsRolloutChecklist: the release checklist holds the next release to what a rollout between two versions needs,
+// and no word of the contract is renamed, given another value or dropped (D-37, D-43, D-47).
+func TestDocsRolloutChecklist(t *testing.T) {
+	t.Parallel()
+	words := docContractWords(t)
+	for _, p := range checkContractWords(words) {
+		t.Error(p)
+	}
+	doc, tests := docText(t, "release-checklist.md"), definedTests(t)
+	raw, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	makefile := string(raw)
+	for _, p := range checkRolloutChecklist(doc, tests, makefile) {
+		t.Error(p)
+	}
+
+	dropped := maps.Clone(words)
+	delete(dropped, "ReasonNoStandby")
+	renamed := maps.Clone(words)
+	renamed["StateManual"] = "by_hand"
+	added := maps.Clone(words)
+	added["ReasonNew"] = "new"
+	for name, changed := range map[string]map[string]string{"a dropped word": dropped, "a renamed word": renamed, "an unlisted word": added} {
+		if len(checkContractWords(changed)) == 0 {
+			t.Errorf("known bad: %s was accepted", name)
+		}
+	}
+	for title, want := range docRolloutLines {
+		if len(checkRolloutChecklist(strings.Replace(doc, "**"+title+"**", "**Something.**", 1), tests, makefile)) == 0 {
+			t.Errorf("known bad: a checklist without %q was accepted", title)
+		}
+		gone := strings.ReplaceAll(doc, want[0], "something")
+		if gone == doc || len(checkRolloutChecklist(gone, tests, makefile)) == 0 {
+			t.Errorf("known bad: the line %q without %s was accepted", title, want[0])
 		}
 	}
 }
