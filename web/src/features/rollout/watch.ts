@@ -19,6 +19,7 @@ export const STOPPED_EVERY_MS = 10_000;
 
 // The states of a run that changes no more.
 const CLOSED = new Set(["done", "ended", "failed", "superseded"]);
+export const isClosed = (state: string) => CLOSED.has(state);
 
 // How often the page, and the jobs indicator, ask of a run in this state, or false for not at all. A state that they do
 // not know is asked about as a stopped one.

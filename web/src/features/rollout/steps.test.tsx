@@ -151,6 +151,34 @@ describe("the rows", () => {
     ).toBeTruthy();
   });
 
+  it.each(["ended", "superseded", "failed"])(
+    "says Not updated of a row that a run which is %s left queued",
+    async (state) => {
+      const rows = [
+        rowOf({ kind: "keepalived", node: "a", note: "waiting_standby" }),
+        agent({ node: "b" }),
+        agent({ node: "c", environmentId: "env-2", environment: "Beta", state: "done" }),
+      ];
+      const { again } = await shows({ state: "halted" }, ...rows);
+      expect(rowsOf(STEP3)[0]).toEqual(["b", "v0.5.0", "Queued"]);
+      await again({ state }, ...rows);
+      // It waits for nothing any more, so its note is gone too.
+      expect(rowsOf(STEP2)).toEqual([["a, virtual IP", "v0.5.0", "Not updated"]]);
+      expect(rowsOf(STEP3)[0]).toEqual(["b", "v0.5.0", "Not updated"]);
+      const icon = step(STEP3).querySelector("li svg")?.getAttribute("class");
+      expect(icon).toContain("lucide-circle-minus");
+      expect(icon).toContain("text-muted-foreground");
+      expect(within(step(STEP3)).getByRole("button", { name: /^Alpha/ }).textContent).toBe(
+        "AlphaNot updated · 0 of 1 done",
+      );
+      expect(document.body.textContent).not.toContain("Queued");
+      expect([statusOf(STEP2), statusOf(STEP3)]).toEqual([
+        "Not started",
+        "Done, with parts not updated",
+      ]);
+    },
+  );
+
   it("notes what a row under way waits for", async () => {
     await shows(
       { state: "running" },

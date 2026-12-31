@@ -175,6 +175,12 @@ describe("words", () => {
     }
   });
 
+  it("has a word of its own for a row that a closed update left", () => {
+    expect(say(rowLook("notUpdated").key)).toBe("Not updated");
+    expect(rowLook("notUpdated").icon.displayName).toBe("CircleMinus");
+    expect(rowLook("notUpdated").version).toBe("from");
+  });
+
   it("names the icon and the version rule of a state", () => {
     const looks = Object.fromEntries(
       [...ROW_STATES, "new_word"].map((state) => {

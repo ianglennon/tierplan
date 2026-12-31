@@ -55,6 +55,7 @@
       "failed": "Failed",
       "skipped": "Skipped",
       "manual": "Manual",
+      "notUpdated": "Not updated",
       "unknown": "Unknown"
     },
     "name": {

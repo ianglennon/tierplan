@@ -8,6 +8,7 @@ import type { RolloutRow, RolloutRun } from "@/api/rollout";
 import { CopyableCode } from "@/components/copyable-code";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { useServerResult } from "@/features/rollout/summary";
+import { isClosed } from "@/features/rollout/watch";
 import {
   failedKey,
   manualKey,
@@ -49,7 +50,7 @@ function Row({
   const t = useT();
   const { icon: Icon, key, tone } = rowLook(state);
   const strong = state === "failed" || state === "manual";
-  const quiet = state === "queued" || state === "skipped" || state === "done";
+  const quiet = ["queued", "notUpdated", "skipped", "done"].includes(state);
   return (
     <li className={cn("flex min-w-0 gap-2", quiet && "text-muted-foreground")}>
       <span className="flex h-5 shrink-0 items-center">
@@ -177,7 +178,17 @@ const isService = (row: RolloutRow) => row.kind === "proxy" || row.kind === "kee
 
 // The word of an environment is the first of these that any of its rows has. A state without words stands behind those
 // that need a look.
-const PRECEDENCE = ["failed", "updating", "verifying", "manual", "", "queued", "skipped", "done"];
+const PRECEDENCE = [
+  "failed",
+  "updating",
+  "verifying",
+  "manual",
+  "",
+  "queued",
+  "notUpdated",
+  "skipped",
+  "done",
+];
 const NEEDS_A_LOOK = new Set(["failed", "updating", "verifying", "manual", ""]);
 const KNOWN = new Set(PRECEDENCE);
 
@@ -355,6 +366,13 @@ export function currentStep(run: RolloutRun, rows: RolloutRow[]) {
   return { number, title: `${KEY}.step.${title}`, status: `${KEY}.status.${status}` };
 }
 
+// The rows as they are drawn. A closed update takes none of those that it left queued, so they are not in a queue. They
+// were not updated by it, whatever became of them since.
+function drawn(run: RolloutRun, rows: RolloutRow[]): RolloutRow[] {
+  if (!isClosed(run.state)) return rows;
+  return rows.map((row) => (row.state === "queued" ? { ...row, state: "notUpdated" } : row));
+}
+
 // The three steps of an update: TierPlan, then the proxies and virtual IPs, then the agents with their scanner.
 export function Steps({ run, rows }: { run: RolloutRun; rows: RolloutRow[] }) {
   const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -362,7 +380,7 @@ export function Steps({ run, rows }: { run: RolloutRun; rows: RolloutRow[] }) {
   const { services, agents } = byStep(rows);
 
   const step = (number: number, title: string, list: RolloutRow[]) => {
-    const environments = environmentsOf(list);
+    const environments = environmentsOf(drawn(run, list));
     return (
       <Step
         number={number}

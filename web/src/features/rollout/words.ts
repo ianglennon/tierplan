@@ -85,6 +85,8 @@ const ROW_LOOKS = new Map<string, RowLook>([
   ["failed", look("failed", CircleX, "kept", "text-status-offline-text")],
   ["skipped", look("skipped", CircleMinus, "from", "text-muted-foreground")],
   ["manual", look("manual", Wrench, "from", "text-status-warning-text")],
+  // No word of the server: the page's own for a row that a closed update left queued.
+  ["notUpdated", look("notUpdated", CircleMinus, "from", "text-muted-foreground")],
 ]);
 const UNKNOWN_LOOK = look("unknown", TriangleAlert, "none", "text-muted-foreground");
 
