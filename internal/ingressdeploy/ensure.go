@@ -259,6 +259,7 @@ func (s *Service) ensureSwarm(ctx context.Context, envID string, state ingressst
 		return p.class(), true
 	}
 	held2, err := s.repair(ctx, envID, state, p.l, sp)
+	s.noteWrite(envID, err)
 	if err != nil {
 		s.log().Warn("the ingress ensure loop could not put the ingress objects right", "environment", envID, "error", err)
 		return EnsureWriteFailed, true
@@ -687,6 +688,7 @@ func (s *Service) ensureVIPClass(ctx context.Context, envID string) (class strin
 		return p.class(), true
 	}
 	held2, err := s.repairVIP(ctx, envID, cfg, p)
+	s.noteWrite(envID, err)
 	if err != nil {
 		s.log().Warn("the ingress ensure loop could not put the virtual IP right", "environment", envID, "error", err)
 		return EnsureWriteFailed, true

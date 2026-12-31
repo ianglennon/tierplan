@@ -11,6 +11,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/rollout"
@@ -137,7 +138,9 @@ func (s *Service) ensureStandalonePass(ctx context.Context, envID string, state 
 		s.forgetOutstanding(envID)
 	}
 	s.log().Info("the ingress ensure loop is putting a standalone proxy right", "environment", envID, "reason", plan.Reason, "token", plan.Token)
-	if err := s.redeployStandalone(ctx, envID, info, state, l, plan, want, sp.net.attach); err != nil {
+	err = s.redeployStandalone(ctx, envID, info, state, l, plan, want, sp.net.attach)
+	s.noteWrite(envID, err)
+	if err != nil {
 		// Job starts are held (D-10), or the pass is to stop: no up began, so there is nothing to record or to take
 		// down. A token made for it is kept for the next pass (ensureToken).
 		if errors.Is(err, jobs.ErrHeld) || errors.Is(err, errStopped) {
@@ -329,6 +332,9 @@ func (s *Service) redeployStandalone(ctx context.Context, envID string, info Env
 		return err
 	}
 	if !res.OK() {
+		if res.Code == stackops.CodeHostReadOnly {
+			return errors.Join(errSystemFailed, envs.ErrHostReadOnly)
+		}
 		return errSystemFailed
 	}
 	s.forgetOutstanding(envID)

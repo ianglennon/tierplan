@@ -6,7 +6,6 @@ package rollout
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 )
@@ -82,85 +81,54 @@ type observation struct {
 	facts *Row
 }
 
-// proxyDriver is the driver of the ingress proxies of a swarm. The ensure loop does the updating (D-02); the driver opens
-// its way, wakes it and watches what it did.
-type proxyDriver struct{ ingress IngressPort }
-
-func (d proxyDriver) PerHost(context.Context, string) (bool, error) { return false, nil }
-
-func (d proxyDriver) facts(ctx context.Context, p part) (ServiceFacts, error) {
-	f, err := d.ingress.Facts(ctx, p.Key.EnvID, KindProxy)
-	if err != nil {
-		return ServiceFacts{}, fmt.Errorf("rollout: read the proxy of environment %s: %w", p.Key.EnvID, err)
-	}
-	return f, nil
-}
-
-// Before opens every part whose environment answers.
-func (d proxyDriver) Before(ctx context.Context, p part) (readiness, error) {
-	if _, err := d.facts(ctx, p); err != nil {
-		return readiness{}, err
-	}
-	return readiness{say: sayGo}, nil
-}
-
-func (d proxyDriver) Open(_ context.Context, p part) error {
-	d.ingress.Wake(p.Key.EnvID)
-	return nil
-}
-
-// Look takes a row from updating to verifying once the service is rolled out on the node, and to done once TierPlan sees
-// the node again. A node without an enrolled proxy stays in verifying.
-func (d proxyDriver) Look(ctx context.Context, p part) ([]observation, error) {
-	f, err := d.facts(ctx, p)
-	if err != nil {
-		return nil, err
-	}
-	var seen []observation
-	for _, r := range p.Rows {
-		o := observation{rowID: r.ID, state: r.State}
-		switch {
-		case !rolledOut(f, r.ToImage) || !runsOn(f, r.NodeID):
-		case r.State == StateUpdating:
-			o.state = StateVerifying
-		case r.State == StateVerifying && isBack(f, r.NodeID, p.Run.ToVersion):
-			o.state = StateDone
-		}
-		seen = append(seen, o)
-	}
-	return seen, nil
-}
-
-// PutBack is not reached: this driver reports no failure. Plan 54-15 reads what the swarm did.
-func (d proxyDriver) PutBack(context.Context, part, bool) (Rollback, error) {
-	return RolledBackUnknown, nil
-}
-
-// rolledOut reports whether the service names image, the swarm is done with its update and every task that should run
-// does, on that image. The swarm's word alone is not enough: right after a write it can be missing or the one before.
-func rolledOut(f ServiceFacts, image string) bool {
-	if !SameImage(f.Image, image) || (f.Update != UpdateNone && f.Update != UpdateCompleted) {
-		return false
-	}
-	for _, t := range f.Tasks {
-		if t.WantedRunning && (!t.Running || !SameImage(t.Image, image)) {
-			return false
-		}
-	}
-	return true
-}
-
-// runsOn reports whether the node has a task that should run. After rolledOut it does, on the new image.
+// runsOn reports whether the node has a task that should run.
 func runsOn(f ServiceFacts, swarmNodeID string) bool {
 	return slices.ContainsFunc(f.Tasks, func(t TaskFact) bool { return t.NodeID == swarmNodeID && t.WantedRunning })
 }
 
-// isBack reports whether TierPlan sees the node again, on version and ready.
-func isBack(f ServiceFacts, swarmNodeID, version string) bool {
-	return slices.ContainsFunc(f.Nodes, func(n NodeFact) bool {
-		return n.SwarmNodeID == swarmNodeID && n.Connected && n.Version == version && n.Ready
-	})
+// nodeOf is the host of a row among the hosts of the facts.
+func nodeOf(f ServiceFacts, swarmNodeID string) (NodeFact, bool) {
+	i := slices.IndexFunc(f.Nodes, func(n NodeFact) bool { return n.SwarmNodeID == swarmNodeID })
+	if i < 0 {
+		return NodeFact{}, false
+	}
+	return f.Nodes[i], true
 }
 
-// failedReason names a failure from what the tasks of the new image show.
-func failedReason(Kind, []TaskFact, bool, bool) Reason { return "" }
+// tasksOn are the tasks of the image: what the others say is about something else than the update.
+func tasksOn(f ServiceFacts, image string) []TaskFact {
+	var on []TaskFact
+	for _, t := range f.Tasks {
+		if SameImage(t.Image, image) {
+			on = append(on, t)
+		}
+	}
+	return on
+}
+
+// failedReason names a failure from what the tasks of the new image show, for every kind (54-04): the first of its words
+// that any task has. gaveUp says that swarm itself stopped, by pausing the update or taking it back, and wrongVersion that
+// a host came back on another version than the wanted one.
+func failedReason(kind Kind, tasks []TaskFact, gaveUp, wrongVersion bool) Reason {
+	has := func(state TaskState) bool {
+		return slices.ContainsFunc(tasks, func(t TaskFact) bool { return t.State == state })
+	}
+	switch {
+	case has(TaskPullFailed):
+		return ReasonImageUnavailable
+	case has(TaskExited):
+		return ReasonNotStarted
+	case has(TaskNeverHealthy):
+		if kind == KindAgent {
+			return ReasonNotConnected // an agent is healthy once it is connected (D-41)
+		}
+		return ReasonNotReady
+	case has(TaskStarting):
+		return ReasonTimeout
+	case gaveUp:
+		return ReasonNotFinished
+	case wrongVersion:
+		return ReasonWrongVersion
+	}
+	return ReasonNotConnected
+}

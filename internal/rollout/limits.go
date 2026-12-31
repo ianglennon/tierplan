@@ -5,17 +5,43 @@ package rollout
 
 import "time"
 
-// The time limits of the stages.
+// The time limits of a rollout (D-22), all on the injected clock. None is a setting.
 const (
-	SettleAfterStart  time.Duration = 0
-	NotWrittenFor     time.Duration = 0
-	ProxySwarm        time.Duration = 0
-	ProxyPerNode      time.Duration = 0
-	ProxyStandalone   time.Duration = 0
-	KeepalivedBefore  time.Duration = 0
-	KeepalivedAfter   time.Duration = 0
-	KeepalivedPerNode time.Duration = 0
-	AgentStandalone   time.Duration = 0
-	AgentSwarm        time.Duration = 0
-	AgentPerNode      time.Duration = 0
+	// SettleAfterStart is how long after the process started no time limit is applied: after a restart, which is what an
+	// update of the server is, the agents and proxies connect one after another, each within its longest reconnect delay of a
+	// minute, and a host that has not yet is not one that is gone.
+	SettleAfterStart = 90 * time.Second
+	// NotWrittenFor is how long an opened part may stay unwritten before what the loop ran into stands as its outcome. The
+	// loop passes every few seconds once woken, so two minutes leave room for many passes and a short outage.
+	NotWrittenFor = 2 * time.Minute
+	// BusyFor is how long a part that something else holds (a lock, a paused environment) is waited for before it is skipped
+	// as busy: a deploy of a large stack ends well within it.
+	BusyFor = 10 * time.Minute
+	// PutBackRetryFor is how long a way back that could not be sent, or whose outcome cannot be read, is tried again.
+	PutBackRetryFor = 5 * time.Minute
+
+	// ProxySwarm and ProxyPerNode are the limit of a swarm's proxies, the second once per row. Swarm gives a proxy up only
+	// after its health check did (a start period of 10 minutes and 3 tries 30 seconds apart) and then takes it back, so the
+	// limit for one node is well past that. Each further node adds one stop, start and reconnect.
+	ProxySwarm   = 15 * time.Minute
+	ProxyPerNode = 2 * time.Minute
+	// ProxyStandalone is the limit of a standalone host's proxy: one container on a host whose network is up starts and
+	// connects in seconds, and it is the server that takes it back, so a broken one is not left down for long.
+	ProxyStandalone = 5 * time.Minute
+
+	// KeepalivedBefore is how long keepalived waits for a node that could take the virtual IP over, which is time for a node
+	// that has just been restarted by the proxies' update to come back.
+	KeepalivedBefore = 5 * time.Minute
+	// KeepalivedAfter and KeepalivedPerNode are the limit after the write, the second once per row: a helper starts in
+	// seconds and an election settles in a few, and the reader reads the logs every 2 seconds.
+	KeepalivedAfter   = 3 * time.Minute
+	KeepalivedPerNode = 30 * time.Second
+
+	// AgentStandalone is the limit of the agent of one host: longer than the 150 seconds the updater gives the new container
+	// to be confirmed, so that the updater's own word comes first.
+	AgentStandalone = 150*time.Second + time.Minute
+	// AgentSwarm and AgentPerNode are the limit of a swarm's agent service, the second once per row: longer than the 15
+	// minutes the updater waits.
+	AgentSwarm   = 15 * time.Minute
+	AgentPerNode = 30 * time.Second
 )

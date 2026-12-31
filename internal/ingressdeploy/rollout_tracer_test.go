@@ -85,17 +85,13 @@ func (n *rolloutNode) ListNodes(context.Context, string) ([]ingresshub.Node, err
 
 // rolloutPort is the deployer as the coordinator asks it. It counts the wakes.
 type rolloutPort struct {
-	svc   *ingressdeploy.Service
+	rollout.IngressPort
 	wakes int
 }
 
-func (p *rolloutPort) Facts(ctx context.Context, envID string, kind rollout.Kind) (rollout.ServiceFacts, error) {
-	return p.svc.RolloutFacts(ctx, envID, kind)
-}
-
-func (p *rolloutPort) Wake(string) {
+func (p *rolloutPort) Wake(envID string) {
 	p.wakes++
-	p.svc.Wake()
+	p.IngressPort.Wake(envID)
 }
 
 // rolloutRig is a swarm with ingress on, whose live proxy service runs the older image, and whose deployer asks the gate
@@ -213,7 +209,7 @@ func TestRolloutTracer(t *testing.T) {
 	t.Run("held, opened, updated and verified", func(t *testing.T) {
 		r := newRolloutRig(t, true)
 		want := ingressdeploy.IngressImage(testServerVersion)
-		port := &rolloutPort{svc: r.svc}
+		port := &rolloutPort{IngressPort: r.svc.RolloutPort()}
 		v, err := vault.New(bytes.Repeat([]byte{7}, 32), "test")
 		if err != nil {
 			t.Fatalf("vault: %v", err)
@@ -268,6 +264,7 @@ func TestRolloutTracer(t *testing.T) {
 
 		// Every task runs the new image.
 		r.fake.SetServiceTasks(ingress.ServiceName)
+		r.fake.SetUpdateState(ingress.ServiceName, "completed", "update completed")
 		step()
 		r.wantStates(rollout.RunRunning, rollout.StateVerifying)
 		step() // the node still says it runs the older version
