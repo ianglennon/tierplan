@@ -216,10 +216,13 @@ describe("another version than the page's", () => {
   });
 
   it("is not offered while the page's own version answers", async () => {
-    renderPage({ beside: createElement(UpdatingBanner) });
     s.rollout = rolloutOf({ state: "running" });
-    await until(() => expect(probes()).toBe(1));
-    await pass(5000);
+    renderPage({ beside: createElement(UpdatingBanner) });
+    await until(() => expect(sentence()).toBeTruthy());
+    // The banner asked for the version as the page loaded; the next two questions are the watch's.
+    await asked();
+    await asked();
+    expect(probes()).toBe(3);
     expect(screen.queryByRole("button", { name: "Reload page" })).toBeNull();
   });
 });
