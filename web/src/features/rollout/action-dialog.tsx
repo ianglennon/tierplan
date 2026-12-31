@@ -43,6 +43,7 @@ export type Action = { runId: string; to: string } & (
   | {
       action: "skip";
       rowId: string;
+      kind: string;
       // The heading of the part's block.
       part: string;
       // The version that the part runs and stays on, or "" where that cannot be said.
@@ -73,12 +74,14 @@ function useWords(action: Action): Words {
       };
     }
     case "skip": {
-      const { part, staysOn } = action;
+      const { kind, part, staysOn } = action;
+      // As of the note of a skipped row (skippedKey): only agents have a button to update them by hand.
+      const stays = kind === "agent" ? "staysAgent" : "stays";
       return {
         title: t(`${KEY}.skip.title`),
         paragraphs: [
           staysOn
-            ? t(`${KEY}.skip.stays`, { part, from: staysOn })
+            ? t(`${KEY}.skip.${stays}`, { part, from: staysOn })
             : t(`${KEY}.skip.left`, { part }),
           t(`${KEY}.skip.after`),
         ],

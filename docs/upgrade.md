@@ -954,9 +954,13 @@ Only an instance admin can choose, in the browser, with their password. Each fai
   they are. You cannot pick the update up again. Choose it when you want the rest to move now, and
   you will look after what fails yourself.
 
-To update a skipped part by hand: for agents, use **Update agent** in the environment's node list. For
-a proxy or virtual IP of a swarm, run the command above with the version that TierPlan now runs. The
-proxy of a standalone host waits for the next TierPlan update.
+To update a skipped part by hand:
+
+- **Agents:** open the environment's settings and turn off **Update agents automatically**. Only then
+  does its node list offer **Update agent**. Use it, and turn the setting on again once the agents are
+  updated.
+- **A proxy or virtual IP of a swarm:** run the command above with the version that TierPlan now runs.
+- **The proxy of a standalone host** waits for the next TierPlan update.
 
 ### A newer update, or another version
 

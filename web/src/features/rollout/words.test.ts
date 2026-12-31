@@ -101,11 +101,14 @@ const SKIPPED_WORDS: Record<string, string> = {
   offline: "It was offline. It updates by itself after it's back and this update has finished.",
   unreachable: "TierPlan couldn't reach it.",
   auto_off: "Automatic agent updates are off for this environment.",
-  after_failure:
-    "Skipped after it failed. It stays on v0.5.0 until the next update, or until you update it by hand.",
+  after_failure: "Skipped after it failed. It stays on v0.5.0 until the next update.",
   busy: "Something else was changing this environment for too long.",
   removed: "It isn't there any more.",
 };
+// Update agent is there only while the environment's automatic updates are off (node-table.tsx), and an agent that the
+// update took had them on.
+const AGENT_STAYS =
+  "Skipped after it failed. It stays on v0.5.0 until the next update. To update it sooner, turn off automatic agent updates in the environment's settings, then choose Update agent there.";
 const MANUAL_WORDS: Record<string, string> = {
   version_window: "Its agent is too many versions away for TierPlan to update it.",
   too_old: "Its agent is too old to update itself.",
@@ -149,15 +152,20 @@ describe("words", () => {
     expectWords(STATES, (code) => rowLook(code).key);
     expectWords(NAMES, nameKey);
     expectWords(NOTE_WORDS, noteKey);
-    expectWords(SKIPPED_WORDS, (code) => skippedKey(code, false));
+    expectWords(SKIPPED_WORDS, (code) => skippedKey(code, false, "proxy"));
+    expectWords({ ...SKIPPED_WORDS, after_failure: AGENT_STAYS }, (code) =>
+      skippedKey(code, false, "agent"),
+    );
     expectWords(MANUAL_WORDS, manualKey);
     expectWords(FAILED_WORDS, failedKey);
     expectWords(ROLLBACK_WORDS, rollbackKey);
   });
 
   it("says less of a part skipped after a failure once the hold is gone", () => {
-    expect(say(skippedKey("after_failure", true))).toBe("Skipped after it failed.");
-    expect(say(skippedKey("offline", true))).toBe(SKIPPED_WORDS.offline);
+    for (const kind of KINDS) {
+      expect(say(skippedKey("after_failure", true, kind))).toBe("Skipped after it failed.");
+      expect(say(skippedKey("offline", true, kind))).toBe(SKIPPED_WORDS.offline);
+    }
   });
 
   it("falls to the any other row for a code it does not know, also one that names an object's own", () => {

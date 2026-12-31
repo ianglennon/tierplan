@@ -214,13 +214,21 @@ describe("the rows", () => {
       "(It was offline. It updates by itself after it's back and this update has finished.)",
       "(TierPlan couldn't reach it.)",
       "(Automatic agent updates are off for this environment.)",
-      "(Skipped after it failed. It stays on v0.5.0 until the next update, or until you update it by hand.)",
+      "(Skipped after it failed. It stays on v0.5.0 until the next update. To update it sooner, turn off automatic agent updates in the environment's settings, then choose Update agent there.)",
       "(Something else was changing this environment for too long.)",
       "(It isn't there any more.)",
       "(It was skipped.)",
     ]);
     await again({ state: "ended" }, ...rows);
     expect(notes()[3]).toBe("(Skipped after it failed.)");
+    // A proxy has no such button.
+    await again(
+      { state: "running" },
+      rowOf({ kind: "proxy", state: "skipped", reason: "after_failure" }),
+    );
+    expect(rowsOf(STEP2)[0]?.[3]).toBe(
+      "(Skipped after it failed. It stays on v0.5.0 until the next update.)",
+    );
   });
 
   it("gives a manual row its reason, and a command block exactly when the server sent one", async () => {

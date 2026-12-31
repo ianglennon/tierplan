@@ -76,7 +76,8 @@
       "offline": "It was offline. It updates by itself after it's back and this update has finished.",
       "unreachable": "TierPlan couldn't reach it.",
       "auto_off": "Automatic agent updates are off for this environment.",
-      "after_failure": "Skipped after it failed. It stays on {{from}} until the next update, or until you update it by hand.",
+      "after_failure": "Skipped after it failed. It stays on {{from}} until the next update.",
+      "afterFailureAgent": "Skipped after it failed. It stays on {{from}} until the next update. To update it sooner, turn off automatic agent updates in the environment's settings, then choose Update agent there.",
       "afterFailureReleased": "Skipped after it failed.",
       "busy": "Something else was changing this environment for too long.",
       "removed": "It isn't there any more.",
@@ -204,7 +205,8 @@
       },
       "skip": {
         "title": "Skip this and continue?",
-        "stays": "{{part}}. It stays on {{from}} until the next TierPlan update, or until you update it by hand.",
+        "stays": "{{part}}. It stays on {{from}} until the next TierPlan update.",
+        "staysAgent": "{{part}}. It stays on {{from}} until the next TierPlan update. To update it sooner, turn off automatic agent updates in the environment's settings, then choose Update agent there.",
         "left": "{{part}}. TierPlan leaves it as it is now and doesn't try it again in this update.",
         "after": "TierPlan carries on with the rest, which starts updates on other hosts."
       },

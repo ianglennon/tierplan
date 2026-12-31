@@ -119,7 +119,9 @@ function noteOf(t: ReturnType<typeof useT>, row: RolloutRow, released: boolean):
       return t(`${KEY}.note.${row.scanner ? "scannerPinned" : "scannerNone"}`);
     case "skipped":
       // Without the version it would stay on, only that it was skipped is said.
-      return t(skippedKey(row.reason, released || !row.fromVersion), { from: row.fromVersion });
+      return t(skippedKey(row.reason, released || !row.fromVersion, row.kind), {
+        from: row.fromVersion,
+      });
     case "manual":
       return t(manualKey(row.reason));
     case "failed":

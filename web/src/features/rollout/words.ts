@@ -99,11 +99,14 @@ export const nameKey = (kind: string) => keyOf("name", KINDS, kind);
 export const noteKey = (note: string) => (NOTES.has(note) ? `${KEY}.note.${note}` : null);
 
 // Why a row was skipped. released is whether the update was closed so that nothing is held any more: then a part
-// skipped after a failure does not stay on its old version. The other sentence about it names {{from}}.
-export const skippedKey = (reason: string, released: boolean) =>
-  released && reason === "after_failure"
-    ? `${KEY}.skipped.afterFailureReleased`
-    : keyOf("skipped", SKIPPED, reason);
+// skipped after a failure does not stay on its old version. The other sentences about it name {{from}}, and the one of
+// an agent says how to update it by hand: TierPlan has a button for agents only, and only while the environment's
+// automatic updates are off, which they were not when the update took the agent.
+export const skippedKey = (reason: string, released: boolean, kind = "") => {
+  if (reason !== "after_failure") return keyOf("skipped", SKIPPED, reason);
+  if (released) return `${KEY}.skipped.afterFailureReleased`;
+  return `${KEY}.skipped.${kind === "agent" ? "afterFailureAgent" : "after_failure"}`;
+};
 
 export const manualKey = (reason: string) => keyOf("manual", MANUAL, reason);
 

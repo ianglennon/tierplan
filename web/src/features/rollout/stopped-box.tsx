@@ -234,6 +234,7 @@ function Box({
               ask(event.currentTarget, {
                 action: "skip",
                 rowId: part.rows[0].id,
+                kind: kindOf(part.kind),
                 part: headingOf(part),
                 staysOn: staysOn(part.rows),
               })

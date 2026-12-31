@@ -181,7 +181,7 @@ describe("what each confirmation says", () => {
     expect(s.sent).toEqual([]);
   });
 
-  const STAYS = `${AGENTS}. It stays on ${FROM} until the next TierPlan update, or until you update it by hand.`;
+  const STAYS = `${AGENTS}. It stays on ${FROM} until the next TierPlan update. To update it sooner, turn off automatic agent updates in the environment's settings, then choose Update agent there.`;
   const LEFT = `${AGENTS}. TierPlan leaves it as it is now and doesn't try it again in this update.`;
   it.each([
     ["rolled back", [{}], STAYS],
@@ -197,6 +197,19 @@ describe("what each confirmation says", () => {
     expect(title()).toBe("Skip this and continue?");
     expect(consequences()).toEqual([first, OTHER_HOSTS]);
     expect(footer()).toEqual(["Keep it stopped", "Skip and continue"]);
+  });
+
+  it.each([
+    ["proxy", "The proxy update in Alpha failed"],
+    ["keepalived", "The virtual IP update in Alpha failed"],
+    ["dns", "Part of the update in Alpha failed"],
+  ])("of skipping a %s part, for which TierPlan has no button", async (kind, part) => {
+    await shows(halted(failed({ kind })));
+    open(`Skip and continue: ${part}`);
+    expect(consequences()).toEqual([
+      `${part}. It stays on ${FROM} until the next TierPlan update.`,
+      OTHER_HOSTS,
+    ]);
   });
 
   it("of ending the update", async () => {
