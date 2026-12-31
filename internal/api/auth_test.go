@@ -138,6 +138,8 @@ type authFixture struct {
 	hold *httpx.Hold
 	// rolloutPlanner lists what an update covers beside the server; nil means none.
 	rolloutPlanner api.SettingsRolloutPlanner
+	// rolloutWake is what a decision about a halted rollout wakes; nil means none.
+	rolloutWake func()
 	// updateStarter is what the start of an update of TierPlan itself is made with; nil means none.
 	updateStarter api.UpdateStarter
 	// selfUpdate is what the server reads its own install and its readiness with; nil means none.
@@ -577,7 +579,7 @@ func (f *authFixture) build(t *testing.T) http.Handler {
 	if f.settingsChecker != nil {
 		settingsAccess.Checker = f.settingsChecker
 	}
-	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: settingsAccess, SelfUpdate: f.selfUpdate, FileFacts: f.fileFacts, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), TLSPin: func() string { return settingsTestPin }, RolloutPlanner: f.rolloutPlanner, Log: log})
+	api.RegisterSettings(r, api.SettingsDeps{Instance: f.inst, Store: f.st, Audit: f.aud, Agents: f.settingsAgents, IngressHosts: f.settingsIngressHosts, Releases: f.releaseCheck(log), Access: settingsAccess, SelfUpdate: f.selfUpdate, FileFacts: f.fileFacts, UpdateDriver: f.updateStarter, UpdateDownloads: f.updateDownloads, UpdateFiles: f.updateFiles, Starts: f.settingsStarts(checker, log), TLSPin: func() string { return settingsTestPin }, RolloutPlanner: f.rolloutPlanner, RolloutWake: f.rolloutWake, Log: log})
 	if f.vulndb != nil {
 		vd := *f.vulndb
 		if vd.Store == nil {

@@ -108,6 +108,9 @@ type SettingsDeps struct {
 	UpdateDriver UpdateStarter
 	// RolloutPlanner lists what an update covers beside the server. Nil means none: the route of the list answers 409.
 	RolloutPlanner SettingsRolloutPlanner
+	// RolloutWake wakes what carries a rollout on, after an admin decided about a halted one. Nil means none: the
+	// decision is written all the same.
+	RolloutWake func()
 	// UpdateDownloads downloads the image of the release on offer. Nil means none: its routes answer 409.
 	UpdateDownloads UpdateDownloader
 	// Starts is what the routes that start a job share. Nil means the download takes its wait and its key without the
