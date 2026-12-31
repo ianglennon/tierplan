@@ -2510,6 +2510,10 @@ rollout_dev_swarm_only() {
   ! grep -nE 'tierplan-dev-[a-z][0-9]' "$1" || return 1
   grep -qF '${DEV_SWARM_PREFIX:-tierplan-dev}' "$1"
 }
+# rollout_addresses_of NET CALLS: every address of a dev swarm that the calls name is of NET.
+rollout_addresses_of() {
+  ! grep -oE '172\.31\.[0-9]+\.[0-9]+' "$2" | grep -vE "^${1//./\\.}\."
+}
 # rollout_asks PREFIX NET [VARIABLE=VALUE...]: an interrupted run execs into the four nodes named by
 # PREFIX and into nothing else of a swarm, and every address it names is of NET.
 rollout_asks() {
@@ -2521,11 +2525,13 @@ rollout_asks() {
   ! grep -oE 'tierplan-[a-z0-9]+-[mw][0-9]' "${scratch}/rollout-calls" | grep -v "^${prefix}-" || return 1
   grep -qE "^create --name tierplan-p54-rollout-registry-nodes .*--network ${prefix}-swarm --ip ${net//./\\.}\.200 " \
     "${scratch}/rollout-calls" || return 1
-  ! grep -oE '172\.31\.[0-9]+\.[0-9]+' "${scratch}/rollout-calls" | grep -vE "^${net//./\\.}\." || return 0
+  rollout_addresses_of "${net}" "${scratch}/rollout-calls"
 }
 expect pass "rollout-smoke without a setting takes the usual dev swarm" rollout_asks tierplan-dev 172.31.250
 expect pass "rollout-smoke takes the swarm that the settings name, and no other" rollout_asks tierplan-p54 172.31.251 \
   DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24
+printf 'exec tierplan-p54-m1 docker login 172.31.251.200:5000\nexec tierplan-p54-m1 ping 172.31.250.200\n' >"${scratch}/rollout-foreign"
+expect fail "rollout-smoke-address-of-another-swarm-is-caught" rollout_addresses_of 172.31.251 "${scratch}/rollout-foreign"
 expect pass "rollout-smoke reaches the dev swarm only" rollout_dev_swarm_only scripts/rollout-smoke.sh
 expect fail "rollout-smoke-other-host-is-caught" rollout_dev_swarm_only "${scratch}/elsewhere.sh"
 
