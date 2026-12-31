@@ -718,7 +718,7 @@ func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in servi
 			}
 			// The claim of an attempt's write takes the place of the wait after a rollback, or trying a part again would
 			// wait for UpdateRetryAfter.
-			if !w.claims(cur.Image) && s.updateHeld(in.envID, &cur, w.spec) {
+			if !w.claims(cur.Image) && s.updateHeld(in.envID, &cur, w.spec, w.verdict) {
 				return cur.Image, false, errUpdateHeld
 			}
 		}
@@ -736,7 +736,7 @@ func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in servi
 			}
 			return "", false, err
 		}
-		s.noteWritten(in.envID, w.spec)
+		s.noteWritten(in.envID, w.spec, w.verdict.Once)
 		return w.image(), true, nil
 	case errors.Is(err, dockerx.ErrServiceNotFound):
 		w, err := s.wantedProxy(ctx, in, nil, nil)
@@ -754,7 +754,7 @@ func (s *Service) ensureService(ctx context.Context, c *dockerx.Client, in servi
 		if _, _, err = c.ServiceCreate(ctx, raw, auth); err != nil {
 			return "", false, err
 		}
-		s.noteWritten(in.envID, w.spec)
+		s.noteWritten(in.envID, w.spec, w.verdict.Once)
 		return w.image(), true, nil
 	default:
 		return "", false, err

@@ -408,7 +408,7 @@ func (e *vipChangeRun) roll(ctx context.Context) error {
 		}
 		if err == nil {
 			// The loop must know the spec, or it would write one again that swarm rolled back after the save.
-			e.s.noteWritten(vipHeldKey(e.envID), w.spec)
+			e.s.noteWritten(vipHeldKey(e.envID), w.spec, w.opened)
 		}
 		return err
 	})
@@ -486,7 +486,7 @@ func (e *vipChangeRun) replace(ctx context.Context) error {
 		}
 		var err error
 		if e.serviceID, _, err = c.ServiceCreate(ctx, ready.raw, ready.auth); err == nil {
-			s.noteWritten(vipHeldKey(e.envID), ready.spec)
+			s.noteWritten(vipHeldKey(e.envID), ready.spec, ready.opened)
 		}
 		return err
 	})

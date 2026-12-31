@@ -26,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
@@ -389,7 +390,7 @@ func (s *Service) needsWrite(ctx context.Context, envID string, state ingresssto
 			return p, err
 		}
 		if len(changes) > 0 {
-			if w.claims(l.service.Image) || !s.updateHeld(envID, l.service, w.spec) {
+			if w.claims(l.service.Image) || !s.updateHeld(envID, l.service, w.spec, w.verdict) {
 				p.work = true
 				return p, nil
 			}
@@ -515,6 +516,8 @@ func liveSecretNames(d *dockerx.ServiceDetail) []string {
 type updateMemo struct {
 	hash string
 	at   time.Time
+	// opened says that the write was of a part that a rollout had opened.
+	opened bool
 }
 
 // specHash identifies a wanted proxy spec: the swarm's defaults applied and the force-update counter, which the swarm owns,
@@ -530,20 +533,22 @@ func specHash(spec swarm.ServiceSpec) string {
 }
 
 // noteWritten remembers the spec just written to the environment's proxy service, so a later pass can tell a service the
-// swarm rolled back from one that is simply behind.
-func (s *Service) noteWritten(envID string, spec swarm.ServiceSpec) {
+// swarm rolled back from one that is simply behind. opened says that a rollout had opened the part for the write.
+func (s *Service) noteWritten(envID string, spec swarm.ServiceSpec, opened bool) {
 	s.heldMu.Lock()
 	defer s.heldMu.Unlock()
 	if s.written == nil {
 		s.written = map[string]updateMemo{}
 	}
-	s.written[envID] = updateMemo{hash: specHash(spec), at: s.d.Clock.Now()}
+	s.written[envID] = updateMemo{hash: specHash(spec), at: s.d.Clock.Now(), opened: opened}
 }
 
 // updateHeld is whether writing spec to the service would repeat an update the swarm rolled back: the last update ended
 // rolled back (or paused), the spec is the one the loop wrote last, and UpdateRetryAfter has not passed since. The memory is
-// the process's own, so a restart of the server allows one more try.
-func (s *Service) updateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec) bool {
+// the process's own, so a restart of the server allows one more try. v is the gate's answer for the service: once an admin
+// has ended the rollout, what was written for it holds nothing (D-50). The write that follows is noted as one of no rollout,
+// so one that is rolled back too is waited for as ever.
+func (s *Service) updateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec, v rollout.Verdict) bool {
 	if d == nil || d.UpdateStatus == nil {
 		return false
 	}
@@ -552,6 +557,10 @@ func (s *Service) updateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.
 	}
 	s.heldMu.Lock()
 	memo, ok := s.written[envID]
+	if ok && v.Released && memo.opened {
+		delete(s.written, envID)
+		ok = false
+	}
 	s.heldMu.Unlock()
 	if !ok || memo.hash == "" || memo.hash != specHash(spec) {
 		return false
@@ -794,7 +803,7 @@ func (s *Service) vipSurvey(ctx context.Context, envID string, cfg ingressstore.
 		return vipPlan{}, EnsureWriteFailed
 	}
 	if !w.leave && (len(changes) > 0 || vipRollbackStuck(p.service)) {
-		if w.claims(p.service.Image) || !s.vipUpdateHeld(envID, p.service, w.spec) {
+		if w.claims(p.service.Image) || !s.vipUpdateHeld(envID, p.service, w.spec, w.verdict) {
 			p.work = true
 			return p, ""
 		}
@@ -839,13 +848,13 @@ func vipRollbackStuck(d *dockerx.ServiceDetail) bool {
 }
 
 // vipUpdateHeld is updateHeld for the keepalived service, where a rollback that stopped holds the spec it was written for too.
-func (s *Service) vipUpdateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec) bool {
+func (s *Service) vipUpdateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec, v rollout.Verdict) bool {
 	if vipRollbackStuck(d) {
 		stopped := *d
 		stopped.UpdateStatus = &dockerx.ServiceUpdateStatus{State: updatePaused}
 		d = &stopped
 	}
-	return s.updateHeld(vipHeldKey(envID), d, spec)
+	return s.updateHeld(vipHeldKey(envID), d, spec, v)
 }
 
 // staleVIPSecrets are the key secrets of the environment other than the current one and the ones in keep, which the live service
@@ -954,7 +963,7 @@ func (s *Service) ensureKeepalived(ctx context.Context, c *dockerx.Client, envID
 			return false, nil
 		}
 		// The claim of an attempt's write takes the place of the wait after a rollback.
-		if !w.claims(cur.Image) && s.vipUpdateHeld(envID, &cur, w.spec) {
+		if !w.claims(cur.Image) && s.vipUpdateHeld(envID, &cur, w.spec, w.verdict) {
 			return false, errUpdateHeld
 		}
 		auth, err := s.authFor(ctx, envID, w.image())
@@ -975,7 +984,7 @@ func (s *Service) ensureKeepalived(ctx context.Context, c *dockerx.Client, envID
 			}
 			return false, err
 		}
-		s.noteWritten(vipHeldKey(envID), w.spec)
+		s.noteWritten(vipHeldKey(envID), w.spec, w.verdict.Once)
 		return true, nil
 	case errors.Is(err, dockerx.ErrServiceNotFound):
 		w, err := s.wantedKeepalived(ctx, envID, desired, nil, nil)
@@ -993,7 +1002,7 @@ func (s *Service) ensureKeepalived(ctx context.Context, c *dockerx.Client, envID
 		if _, _, err = c.ServiceCreate(ctx, raw, auth); err != nil {
 			return false, err
 		}
-		s.noteWritten(vipHeldKey(envID), w.spec)
+		s.noteWritten(vipHeldKey(envID), w.spec, w.verdict.Once)
 		return true, nil
 	default:
 		return false, err

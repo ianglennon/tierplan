@@ -130,6 +130,8 @@ type keepalivedWrite struct {
 	raw      json.RawMessage
 	auth     string
 	giveBack func()
+	// opened says that a rollout had opened the part for the write.
+	opened bool
 }
 
 // prepareKeepalived makes ready a write of the keepalived service for a switch or a change made by hand. cur is the live
@@ -149,7 +151,7 @@ func (s *Service) prepareKeepalived(ctx context.Context, c *dockerx.Client, code
 	if err != nil {
 		return keepalivedWrite{}, err
 	}
-	out := keepalivedWrite{spec: w.spec, giveBack: func() {}}
+	out := keepalivedWrite{spec: w.spec, giveBack: func() {}, opened: w.verdict.Once}
 	if cur != nil {
 		giveBack, ok, err := s.claimWrite(ctx, w.verdict, cur.Version, cur.Image, w.image())
 		switch {

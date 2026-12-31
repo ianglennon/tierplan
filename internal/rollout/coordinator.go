@@ -65,6 +65,8 @@ type Coordinator struct {
 	// been looked into.
 	woken   bool
 	resumed map[PartKey]bool
+	// released is the ended rollout that the writers have been told of (releaseEnded).
+	released string
 }
 
 // NewCoordinator builds a coordinator.
@@ -138,11 +140,19 @@ func (c *Coordinator) Run(ctx context.Context) {
 // Step is one pass: it reads the open run and its rows, makes the list of a stage that is about to open again, looks at the parts under way and asks about those that may be
 // opened, decides, commits every change in one transaction and only then asks the drivers to act. A failure is so on
 // record, and the gate shut, before anything is put back (D-14). A part that cannot be read is left as it is and reported,
-// and the others go on. It is not for concurrent use.
+// and the others go on. Without an open run it only tells of one that an admin ended. It is not for concurrent use.
 func (c *Coordinator) Step(ctx context.Context) error {
-	run, found, err := c.store.OpenRun(ctx, nil)
-	if err != nil || !found || (run.State != RunRunning && run.State != RunHalted) {
+	// The run the gate answers by (D-48): the open one when there is one, so that one read serves both.
+	run, found, err := c.store.Latest(ctx, nil)
+	if err != nil || !found {
 		return err
+	}
+	switch run.State {
+	case RunRunning, RunHalted:
+	case RunEnded:
+		return c.releaseEnded(ctx, run)
+	default:
+		return nil
 	}
 	rows, err := c.store.Rows(ctx, nil, run.ID)
 	if err != nil {
