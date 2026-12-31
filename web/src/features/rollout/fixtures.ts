@@ -77,6 +77,10 @@ export interface Server {
   rolloutStatus: number;
   // What GET /api/settings/self-update says of the last update.
   last: object | null;
+  // The bodies of the decisions about a stopped update that were sent, in their order.
+  sent: { path: string; body: Record<string, unknown> }[];
+  // The answer to each of them.
+  decide: () => Response | Promise<Response>;
   fetch: (input: Request | string) => Promise<Response>;
 }
 
@@ -89,6 +93,8 @@ export function server(rollout: Rollout): Server {
     rollout,
     rolloutStatus: 200,
     last: null,
+    sent: [],
+    decide: () => new Response(null, { status: 204 }),
     fetch: async (input) => {
       const url = new URL(typeof input === "string" ? input : input.url, window.location.origin);
       const path = url.pathname;
@@ -98,6 +104,10 @@ export function server(rollout: Rollout): Server {
       if (s.down === "page") return new Response("<h1>Bad gateway</h1>", { status: 200 });
       const headers: Record<string, string> = s.held ? { "X-TierPlan-Updating": "true" } : {};
       const answer = (body: unknown, status = 200) => Response.json(body, { status, headers });
+      if (typeof input !== "string" && input.method === "POST") {
+        s.sent.push({ path, body: await input.clone().json() });
+        return s.decide();
+      }
       if (path === "/api/version") {
         return answer({
           version: s.version,
