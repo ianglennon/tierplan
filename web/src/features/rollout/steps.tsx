@@ -256,15 +256,20 @@ function EnvironmentRows({
 // The states of a run that goes on.
 const OPEN_RUNS = new Set(["server", "running", "halted"]);
 
+// Whether a row was worked on. One that was left alone from the start was not, and one that was skipped after it failed
+// was.
+const begun = (row: RolloutRow) =>
+  ["updating", "verifying", "done", "failed"].includes(row.state) ||
+  (row.state === "skipped" && row.reason === "after_failure");
+
 // Where a step stands, from its rows and whether the run goes on.
-function statusOf(run: string, states: string[]): string {
-  if (states.length === 0) return "nothing";
-  const some = (...wanted: string[]) => states.some((state) => wanted.includes(state));
-  const every = (...wanted: string[]) => states.every((state) => wanted.includes(state));
+function statusOf(run: string, rows: RolloutRow[]): string {
+  if (rows.length === 0) return "nothing";
+  const some = (...wanted: string[]) => rows.some((row) => wanted.includes(row.state));
+  const every = (...wanted: string[]) => rows.every((row) => wanted.includes(row.state));
   const goesOn = OPEN_RUNS.has(run);
   if (run === "halted" && some("failed")) return "stopped";
-  // Nothing was worked on: rows that are left alone from the start do not begin a step.
-  if (some("queued") && !some("updating", "verifying", "done", "failed")) return "notStarted";
+  if (some("queued") && !rows.some(begun)) return "notStarted";
   if (every("done", "skipped", "failed", "manual") && !(goesOn && some("failed"))) {
     return every("done") ? "done" : "doneSome";
   }
@@ -356,13 +361,7 @@ export function currentStep(run: RolloutRun, rows: RolloutRow[]) {
   ) {
     [number, title, list] = [2, "two", services];
   }
-  const status =
-    number === 1
-      ? "inProgress"
-      : statusOf(
-          run.state,
-          list.map((row) => row.state),
-        );
+  const status = number === 1 ? "inProgress" : statusOf(run.state, list);
   return { number, title: `${KEY}.step.${title}`, status: `${KEY}.status.${status}` };
 }
 
@@ -382,14 +381,7 @@ export function Steps({ run, rows }: { run: RolloutRun; rows: RolloutRow[] }) {
   const step = (number: number, title: string, list: RolloutRow[]) => {
     const environments = environmentsOf(drawn(run, list));
     return (
-      <Step
-        number={number}
-        title={title}
-        status={statusOf(
-          run.state,
-          list.map((row) => row.state),
-        )}
-      >
+      <Step number={number} title={title} status={statusOf(run.state, list)}>
         {environments.length > 0 ? (
           <div className="flex min-w-0 flex-col gap-4">
             {environments.map((environment) => {

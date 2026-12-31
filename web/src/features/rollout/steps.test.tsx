@@ -5,10 +5,11 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setCsrfToken } from "@/api/client";
-import { type RolloutRow, rolloutQuery } from "@/api/rollout";
+import { type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
 import { renderPage, rolloutOf, rowOf, type Server, server, TO } from "@/features/rollout/fixtures";
+import { currentStep } from "@/features/rollout/steps";
+import i18n from "@/i18n";
 import { reportAnswer, resetUpdatingForTests } from "@/lib/updating";
-import "@/i18n";
 import { settled } from "@/test-settle";
 
 // The three steps of the progress page, their environments and rows (FLEET-02; D-21, D-31; the UI spec's "The three
@@ -412,6 +413,30 @@ describe("the steps", () => {
     expect(statusOf(STEP2)).toBe(status);
     expect(statusOf(STEP3)).toBe("Nothing to update");
   });
+
+  it.each([
+    ["In progress", "running", "after_failure"],
+    ["Done, with parts not updated", "ended", "after_failure"],
+    ["Done, with parts not updated", "superseded", "after_failure"],
+    // Left alone from the start, so nothing was worked on.
+    ["Not started", "running", "offline"],
+    ["Not started", "ended", "unreachable"],
+  ])(
+    "say %s in a run that is %s once a part was skipped as %s and the others wait",
+    async (status, state, reason) => {
+      const rows = [
+        rowOf({ kind: "proxy", state: "skipped", reason }),
+        rowOf({ kind: "proxy", environmentId: "env-2", environment: "Beta" }),
+      ];
+      await shows({ state }, ...rows);
+      expect(statusOf(STEP2)).toBe(status);
+      // What is spoken of the step says the same.
+      const { run, rows: read } = rolloutOf({ state }, ...rows);
+      expect(i18n.t(currentStep(run as RolloutRun, read).status, { ns: "updateprogress" })).toBe(
+        status,
+      );
+    },
+  );
 
   it.each([
     ["server", ["TierPlan server", "v0.5.0 to v0.5.1", "Updating"], "In progress"],
