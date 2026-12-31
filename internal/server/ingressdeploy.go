@@ -85,12 +85,6 @@ func hubLive(h *ingresshub.Hub) func(nodeID string) bool {
 	return h.Live
 }
 
-// newIngressDeploy builds the deployer from the server's parts. A nil Stacks leaves the deployer listing no stacks to
-// redeploy.
-func newIngressDeploy(d ingressDeployDeps) *ingressdeploy.Service {
-	return ingressdeploy.New(ingressDeployOf(d))
-}
-
 // ingressLoop is one loop the deployer runs for as long as the server does.
 type ingressLoop struct {
 	// Name says what the loop does, for a log line and a test.
@@ -109,7 +103,7 @@ func ingressDeployLoops(svc *ingressdeploy.Service) []ingressLoop {
 }
 
 // ingressDeployOf maps the server's parts to the deployer's dependencies. Its Managers is the cluster reader, whose manager
-// table the virtual IP's gate and status read (D-19).
+// table the virtual IP's gate and status read (D-19). A nil Stacks leaves the deployer listing no stacks to redeploy.
 func ingressDeployOf(d ingressDeployDeps) ingressdeploy.Deps {
 	var events func(ctx context.Context) (<-chan envs.HealthEvent, func())
 	if d.Broker != nil {

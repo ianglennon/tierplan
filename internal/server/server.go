@@ -1667,7 +1667,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		},
 		Gate: imageGate,
 	}
-	ingressDeploy := newIngressDeploy(ingressDeps)
+	ingressDeployParts := ingressDeployOf(ingressDeps)
+	ingressDeploy := ingressdeploy.New(ingressDeployParts)
 	// Every observation of a self network reaches the holder, which keeps only TierPlan's own environment's.
 	ingressDeploy.OnSelfObserved(selfRt.Observe)
 	// The environment's route list derives TierPlan's own route's row from the deployer's facts (A-07).
@@ -1949,7 +1950,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressCertStore: certStore,
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
-		ingressGate:      ingressDeployOf(ingressDeps).Hold,
+		ingressGate:      ingressDeployParts.Hold,
 		rolloutPlanner:   roll.planner,
 		rollout:          roll,
 		hold:             hold,
