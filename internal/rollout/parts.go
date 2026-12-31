@@ -108,6 +108,11 @@ func tasksOn(f ServiceFacts, image string) []TaskFact {
 	return on
 }
 
+// imageRuns reports whether a node has a task of the image that should run.
+func imageRuns(f ServiceFacts, image string) bool {
+	return slices.ContainsFunc(tasksOn(f, image), func(t TaskFact) bool { return t.WantedRunning })
+}
+
 // failedReason names a failure from what the tasks of the new image show, for every kind (54-04): the first of its words
 // that any task has. gaveUp says that swarm itself stopped, by pausing the update or taking it back, and wrongVersion that
 // a host came back on another version than the wanted one.

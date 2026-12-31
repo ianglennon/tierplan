@@ -421,6 +421,16 @@ func TestStageAgentsFails(t *testing.T) {
 		once(t, r)
 	})
 
+	t.Run("a way back is done once no agent of the new version runs", func(t *testing.T) {
+		r, _ := openedSwarm(t)
+		stays := altered(takenBack(TaskNeverHealthy), func(f *AgentFacts) { f.Service.Tasks = append(f.Service.Tasks, runs("s-n2", agentNew)) })
+		r.port.facts["a"] = stays
+		r.passes(t, 2)
+		r.want(t, "one still runs", KindAgent, "failed not_connected rolling_back", "failed not_connected rolling_back")
+		r.at(t, r.clock.Now(), twoAgents)
+		r.want(t, "at the limit", KindAgent, "failed not_connected not_done", "failed not_connected not_done")
+	})
+
 	t.Run("a paused roll that stays is not done", func(t *testing.T) {
 		r, asked := pausedPart(t)
 		r.at(t, asked, twoAgents-time.Second)

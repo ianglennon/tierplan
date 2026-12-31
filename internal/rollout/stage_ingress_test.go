@@ -328,6 +328,26 @@ func TestStageProxyFails(t *testing.T) {
 			t.Errorf("the run is %s, want it halted for a person", got)
 		}
 	})
+	t.Run("a way back of swarm is done once no proxy of the new version runs", func(t *testing.T) {
+		r, _ := opened(t)
+		stays := with(rolledBack(TaskExited), func(f *ServiceFacts) { f.Tasks = append(f.Tasks, runs("n2", proxyNew)) })
+		r.port.facts[KindProxy] = stays
+		r.passes(t, 2)
+		r.want(t, "one still runs", KindProxy, "failed not_started rolling_back", "failed not_started rolling_back")
+		failed := r.clock.Now()
+		r.at(t, failed, twoNodes-time.Second)
+		r.want(t, "just before the limit", KindProxy, "failed not_started rolling_back", "failed not_started rolling_back")
+		r.port.facts[KindProxy] = rolledBack(TaskExited)
+		r.step(t)
+		r.want(t, "none runs", KindProxy, "failed not_started done", "failed not_started done")
+	})
+	t.Run("a proxy of the new version that stays", func(t *testing.T) {
+		r, _ := opened(t)
+		r.port.facts[KindProxy] = with(rolledBack(TaskExited), func(f *ServiceFacts) { f.Tasks = append(f.Tasks, runs("n2", proxyNew)) })
+		r.step(t)
+		r.at(t, r.clock.Now(), twoNodes)
+		r.want(t, "at the limit", KindProxy, "failed not_started not_done", "failed not_started not_done")
+	})
 	t.Run("a way back of swarm that ends after the part failed", func(t *testing.T) {
 		r, written := opened(t)
 		r.port.facts[KindProxy] = with(rolledBack(TaskExited), func(f *ServiceFacts) { f.Update = UpdateRollingBack })

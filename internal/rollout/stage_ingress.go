@@ -502,15 +502,16 @@ func (d ingressStage) PutBack(ctx context.Context, p part, _ bool) (Rollback, er
 			return RolledBackUnknown, nil
 		}
 		return "", nil
-	case f.Update == UpdateRollingBack:
-		if d.waited(p.failedAt(), d.limitOf(p, false)) {
-			return RolledBackNotDone, nil
-		}
-		return "", nil
+	case f.Update == UpdateRollingBack: // waited for below
 	case f.Update == UpdatePaused || SameImage(f.Image, row.ToImage):
 		return RolledBackNotDone, nil
 	case !w.claimed || f.Version == w.version:
 		return RolledBackUnchanged, nil
+	case !imageRuns(f, row.ToImage):
+		return RolledBackDone, nil
 	}
-	return RolledBackDone, nil
+	if d.waited(p.failedAt(), d.limitOf(p, false)) {
+		return RolledBackNotDone, nil
+	}
+	return "", nil
 }

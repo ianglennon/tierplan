@@ -417,6 +417,7 @@ func (d agentStage) PutBack(ctx context.Context, p part, again bool) (Rollback, 
 		switch {
 		case svc.Version == w.version:
 			return RolledBackUnchanged, nil
+		case imageRuns(svc, row.ToImage):
 		case !again || svc.Update == UpdateRolledBack || (rolledOut(svc, svc.Image, true) && oldAgentsBack(p, f)):
 			return RolledBackDone, nil
 		}
