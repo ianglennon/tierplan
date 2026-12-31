@@ -44,7 +44,9 @@ edit: TierPlan shows them read-only and refuses to remove or change them while i
 
 The proxy image is `ghcr.io/ianglennon/tierplan-ingress`, at the same version as TierPlan. When TierPlan is
 upgraded, TierPlan updates the service to the new image on its own: one node at a time, stopping the old task before
-it starts the new one, and rolling back if the new task does not become healthy.
+it starts the new one, and rolling back if the new task does not become healthy. After an update of TierPlan started
+with the button, each environment waits for its turn, and TierPlan checks the proxy before it goes on (see
+[What else gets updated](upgrade.md#what-else-gets-updated)).
 
 ## Switching on
 
@@ -405,6 +407,11 @@ certificate pin and channel binding would not hold. Three places make sure:
 - **The handshake refuses it.** A connect that reaches TierPlan from the self network is refused with `self_network_peer`, which
   the agent's or the proxy's log shows. Point agents at the agent URL.
 
+**During an update of TierPlan.** An update started with the button restarts the proxies, one node at a time, and then
+the agents. Requests through a proxy that restarts fail for a moment, this route's included. Until its turn comes, a
+swarm's proxies keep their image and template and still get new settings, and a standalone host's proxy keeps its image.
+If the update stops, see [When an update stops](upgrade.md#when-an-update-stops).
+
 ### Sign-in
 
 Cookies are per host: a session made on the route host is not sent to the direct address, or the other way round, so you sign
@@ -443,7 +450,8 @@ again. It also reports the result of the last pass that checks the objects, the 
 waiting to be wiped (see below) and the stacks to redeploy.
 
 TierPlan checks the objects once a minute and whenever the ingress state changes, and puts right what differs: a
-missing secret, network or service, or a service that runs a different image than TierPlan's version. It writes only
+missing secret, network or service, or a service that runs a different image than TierPlan's version. While an update
+of TierPlan has not reached the environment, the image stays. It writes only
 when something differs, and never while another operation holds the environment. It reads the switches and the swarm again
 once it holds the environment, so a switch-off or a restore's pause that comes in while it waits is not written over.
 
@@ -844,6 +852,9 @@ advert interval at one second, and once on a real switch.
   `docker service update --force tierplan-ingress`. Each move costs every route about one to two seconds of failed requests at
   the address. In the release UAT on three nodes every switch of the route moved it twice: 2 misses in 20 probes at one
   switch-on, 3 in 150 one-second probes at another.
+- **An update of TierPlan.** It updates the proxies first, which moves the address as above, and then keepalived, one
+  node at a time. With only one node that can hold the address, it is unreachable for a few seconds. In a test on four
+  nodes the address did not answer for at most 3.4 seconds at a time.
 
 ### The router ID, and other routers on the segment
 

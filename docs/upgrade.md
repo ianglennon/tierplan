@@ -586,6 +586,11 @@ a manager, with 1 replica and a placement constraint that keeps it on its node;
 [What a one-click update needs](#what-a-one-click-update-needs) has the whole list. A TierPlan on a
 swarm worker is updated by hand.
 
+One click updates everything TierPlan runs: TierPlan itself first, then its ingress proxies and
+virtual IPs, then its agents and their scanner. [What else gets updated](#what-else-gets-updated)
+says how the second part goes, and [When an update stops](#when-an-update-stops) what to do when
+one of them fails.
+
 When a newer release is on offer, **Settings > About** shows **Update to** that version to instance
 admins. TierPlan never starts an update on its own, and nothing else starts one for you: an API token
 cannot, and there is no schedule. About says which kind your install is, whether it can be updated in
@@ -644,10 +649,74 @@ And it ends the same way:
 4. When it passes, the helper removes the old container, where there is one, and itself. Of the copies
    of the database it made for updates, it keeps the newest three.
 
-Your stacks, containers and proxies keep running all the while. Open shells and log views end, and
-agents reconnect by themselves.
+Your stacks and containers keep running all the while. Until the new TierPlan has passed its checks,
+so do your proxies. Open shells and log views end, and agents reconnect by themselves.
+
+### What else gets updated
+
+Before **Update now** the dialog shows **What else gets updated**:
+
+- the proxies and virtual IPs, by environment;
+- the agents and their scanner, by environment;
+- **Skipped**: what this update leaves out, and why, such as a host that is offline or an
+  environment with automatic agent updates off;
+- **Needs a command from you**: the agents that TierPlan cannot update, each with its command. Run
+  such a command after TierPlan itself has been updated, not before: it brings the agent to the new
+  version, which the old server may refuse.
+
+The list is how things stand now. TierPlan looks again before each step, so a node that has joined
+meanwhile is updated too. With slow hosts the list can take up to 30 seconds to appear.
+
+The order, after the new TierPlan has passed its checks:
+
+1. **Proxies and virtual IPs, one environment at a time.** In each environment the proxy comes first,
+   on a swarm one node at a time, and then the virtual IP. The environments go by name, and the one
+   that serves TierPlan's own route goes last, so that you can watch the page for as long as possible.
+2. **Agents and scanner, up to 2 environments at a time.** On a swarm the agents go one node at a
+   time.
+
+Each part is checked before the next one starts: a proxy has to connect again on the new version and
+be ready, a virtual IP has to settle on one node, and an agent has to connect again.
+
+The proxies restart, and connections that go through them are cut briefly. Where only one node can
+hold a virtual IP, the address is unreachable for a few seconds. Open shells and log views on a node
+end when its agent restarts.
+
+Until a part's turn comes, TierPlan leaves its image alone. A proxy or virtual IP that waits still
+gets new settings, and one that is missing is made at the server's version. **Update agent** by hand
+is refused until the proxies and virtual IPs of every environment are done and the agent's own turn
+has come.
+
+A restart of TierPlan does not matter: the progress is in its database, and it carries on where it
+was. The time it was not running counts against no time limit.
+
+**Settings > About** has **View update progress**, which opens the progress page. The bell tells
+instance admins when the update stops, is ended or is finished, and the jobs list has a row
+**TierPlan update to X.Y.Z**. Only instance admins see the progress page.
+
+Each part has a time limit. When it has passed, the part has failed, and
+[the update stops](#when-an-update-stops).
+
+| Part | Time limit |
+| --- | --- |
+| Proxies of a swarm | 15 minutes, plus 2 minutes for each node |
+| Proxy of a standalone host | 5 minutes |
+| Virtual IP | 3 minutes, plus 45 seconds for each node. Before it starts, up to 5 minutes for another node to be ready to take the address |
+| Agents of a swarm | 15 minutes, plus 30 seconds for each node |
+| Agent of a standalone host | 3 minutes 30 seconds |
+
+An environment that something else is changing is waited for up to 10 minutes and then skipped. A
+host that cannot be reached is waited for 2 minutes and then skipped. A skipped part is not a
+failure: the update goes on.
+
+The step from 0.4.x to 0.5.0 is not ordered, because 0.4.x knows nothing of this: the proxies and
+agents follow by themselves, in no set order. The first update you start with the button from 0.5.0
+on is ordered. An update made by hand is not ordered either.
 
 ### While the update runs
+
+This is about TierPlan's own step. Once the new version has passed its checks, TierPlan accepts
+changes again while it updates the proxies and agents.
 
 TierPlan accepts no change until the update has ended. That includes signing in, scripts, webhooks,
 connections of agents, and scheduled work: a task that falls due meanwhile may wait until its next
@@ -789,6 +858,110 @@ the snapshot an update writes itself. Two are for the new version, which needs t
 size free when it [starts on an older database](#what-happens-on-start) and refuses to start without
 it, by which time the old one has stopped. `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP` does not change this
 check.
+
+## When an update stops
+
+This is about the proxies, virtual IPs and agents, after TierPlan itself was updated. If TierPlan's
+own new version does not work, see [If the new version does not work](#if-the-new-version-does-not-work).
+
+When a part fails, the update stops. A part is the proxy, the virtual IP or the agents of one
+environment, all its nodes together. Nothing new starts. Work that is already under way finishes.
+Then the update waits for you, for as long as it takes. What was not updated yet stays on its old
+version, so your hosts run mixed versions until you decide.
+
+### What to do first
+
+1. Open the progress page: **View progress** on the bell, or **View update progress** in
+   **Settings > About**. The box **The update stopped** has a block for each failed part: what
+   failed, on which nodes, and whether it was rolled back. The steps below the box show which
+   version each part is on.
+2. Find the cause. The server's log has more. On a swarm, `docker service ps SERVICE --no-trunc` on a
+   manager shows why a task failed, where `SERVICE` is `tierplan-ingress`, `tierplan-keepalived` or
+   `tierplan-agent` (`<stack>_tierplan-agent` for an install from the stack file).
+3. Where the box shows a command, see [Put a part back by hand](#put-a-part-back-by-hand).
+4. Choose what happens next: see [Choose what happens next](#choose-what-happens-next).
+
+### What was rolled back
+
+The box says one of these about each failed part:
+
+| The box says | What it means |
+| --- | --- |
+| It was rolled back and runs X.Y.Z again. | The part is on the version it had. |
+| Nothing was changed. | The part never got the new version. |
+| It wasn't rolled back. | The part may run the new version, or be only partly updated. |
+| TierPlan can't tell whether it was rolled back. Check it on the host. | TierPlan could not read the host. |
+
+Who rolls back depends on the part:
+
+- **Proxies and virtual IPs of a swarm:** swarm does, when a new task does not start, stops or
+  turns unhealthy. TierPlan does not write the old version itself. A proxy that is healthy but cannot
+  connect to TierPlan is therefore not put back.
+- **The proxy of a standalone host:** TierPlan does, onto the image it had. A standalone proxy that
+  never becomes ready is reported as **It didn't finish in time.**
+- **Agents of a swarm:** swarm does, when a new agent has not connected (the agent's
+  [health check](agent.md#the-health-check)). An agent service
+  [that still pauses](agent-updates.md#a-swarm-update-that-paused) is put back by TierPlan, through
+  an agent on a manager. New agents that connected and are healthy stay, also when the part failed
+  for another reason, such as their scanner version.
+- **The agent of a standalone host:** the helper that updates it does, when the new agent does not
+  connect.
+
+### Put a part back by hand
+
+Where a swarm part was not rolled back, the box can show a command for a manager. It names the exact
+image the part had, with its digest, so copy it from the page. It has this form. Run only the line
+for the part that failed:
+
+```sh
+# the proxy
+docker service update --image 'ghcr.io/ianglennon/tierplan-ingress:<version>' 'tierplan-ingress'
+# the virtual IP
+docker service update --image 'ghcr.io/ianglennon/tierplan-keepalived:<version>' 'tierplan-keepalived'
+# the agents, installed with the command
+docker service update --image 'ghcr.io/ianglennon/tierplan-agent:<version>' 'tierplan-agent'
+# the agents, installed from the stack file
+docker service update --image 'ghcr.io/ianglennon/tierplan-agent:<version>' '<stack>_tierplan-agent'
+```
+
+TierPlan leaves what you put back alone while the update is stopped, and after **Skip and continue**.
+After **End the update** it updates the part again.
+
+A standalone host gets no such command. For its proxy, mend the cause and choose **Try again**. For an
+agent that did not come back, see
+[Recovering an interrupted standalone update](agent-updates.md#recovering-an-interrupted-standalone-update).
+
+### Choose what happens next
+
+Only an instance admin can choose, in the browser, with their password. Each failed part has its own
+**Try again** and **Skip and continue**, and the update goes on once each has been decided.
+**End the update** is for the whole update.
+
+- **Try again** updates that part to the new version once more. If it works, the update carries on
+  with the rest. If it fails, the update stops again. Choose it when you have mended the cause.
+- **Skip and continue** leaves that part out. It stays on the version it has until the next TierPlan
+  update, or until you update it by hand. TierPlan goes on with the rest, which starts updates on
+  other hosts. Choose it when the part can wait and the rest cannot. If none of an environment's
+  proxies was updated and you skip them, its virtual IP is skipped too, unless those proxies already
+  answer on the new version.
+- **End the update** releases everything at once, what failed and what you skipped after a failure
+  included. Everything not updated yet then updates by itself, in no set order, and nothing stops if
+  one fails. What failed can fail again. Agents in environments with automatic updates off stay as
+  they are. You cannot pick the update up again. Choose it when you want the rest to move now, and
+  you will look after what fails yourself.
+
+To update a skipped part by hand: for agents, use **Update agent** in the environment's node list. For
+a proxy or virtual IP of a swarm, run the command above with the version that TierPlan now runs. The
+proxy of a standalone host waits for the next TierPlan update.
+
+### A newer update, or another version
+
+While an update is stopped, you can still update TierPlan to a newer release. The dialog says that an
+update is waiting and lists what it did not update. Starting it closes the stopped one. If the new
+TierPlan does not work and TierPlan goes back, the stopped update is back and waits for you again.
+
+If you put another version of TierPlan on by hand, newer or older, an update that is running or
+stopped is closed. Nothing is held any more, and the proxies and agents follow by themselves.
 
 ## When your file names an older version
 
@@ -1090,7 +1263,8 @@ older image and restore it there.
 
 This part is for an update that seems stuck, or a TierPlan that doesn't come back after one. It is
 written to be read while TierPlan is down. Everything here is done on the host where TierPlan runs,
-with Docker alone. Your stacks, containers and proxies keep running meanwhile.
+with Docker alone. Your stacks and containers keep running meanwhile, and so do your proxies: they
+are updated only after TierPlan itself has passed its checks.
 
 Don't remove or prune containers on this host, and don't remove any volume.
 
