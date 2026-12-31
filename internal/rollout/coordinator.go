@@ -62,7 +62,7 @@ func NewCoordinator(o Options) *Coordinator {
 		o.drivers = map[Kind]driver{}
 		if o.Ingress != nil {
 			stage := ingressStage{ingress: o.Ingress, clock: o.Clock, born: o.Clock.Now()}
-			o.drivers[KindProxy] = stage
+			o.drivers[KindProxy], o.drivers[KindKeepalived] = stage, stage
 		}
 	}
 	return &Coordinator{

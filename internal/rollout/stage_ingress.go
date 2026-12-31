@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// ingressStage is the driver of the ingress proxies, of a swarm's service and of a standalone host's project. The ensure
-// loop does the updating (D-02): the driver opens its way, wakes it and judges what it did (D-18).
+// ingressStage is the driver of the ingress proxies, of a swarm's service and of a standalone host's project, and of
+// keepalived. The ensure loop does the updating (D-02): the driver opens its way, wakes it and judges what it did (D-18,
+// D-19).
 //
 // A time limit is applied to a row as failed, skipped or manual, since a driver's error changes nothing. born is when this
 // process started: see SettleAfterStart.
@@ -47,9 +48,16 @@ func unreadable(p part, err error) error {
 	return fmt.Errorf("rollout: read the %s of environment %s: %w", p.Key.Kind, p.Key.EnvID, err)
 }
 
-// Before records what is there and asks nothing else. A part whose environment does not answer is waited for, and then
-// skipped, or left to the user when the host refuses.
+// Before records what is there, and of keepalived asks whether the virtual IP has somewhere to go. A part whose
+// environment does not answer is waited for, and then skipped, or left to the user when the host refuses.
 func (d ingressStage) Before(ctx context.Context, p part) (readiness, error) {
+	loop, err := d.ingress.LoopState(ctx, p.Key.EnvID, p.Key.Kind, time.Time{})
+	if err != nil {
+		return readiness{}, unreadable(p, err)
+	}
+	if loop == LoopOff {
+		return readiness{say: saySkip, reason: ReasonRemoved}, nil
+	}
 	f, err := d.facts(ctx, p)
 	if err != nil {
 		return d.cannot(p, err)
@@ -93,7 +101,43 @@ func (d ingressStage) Before(ctx context.Context, p part) (readiness, error) {
 		}
 		answer.facts = append(answer.facts, r)
 	}
-	return answer, nil
+	if p.Key.Kind != KindKeepalived {
+		return answer, nil
+	}
+	return d.standby(ctx, p, answer, proxiesAnswer(f, p.Run.ToVersion))
+}
+
+// standby is Before's answer for keepalived (D-19): it is written only while one node holds the address and another could
+// take it over, which is waited for. With one possible node there is no other to wait for, and the address is away while it
+// restarts.
+func (d ingressStage) standby(ctx context.Context, p part, answer readiness, answering bool) (readiness, error) {
+	v, err := d.ingress.VIPVerdict(ctx, p.Key.EnvID, time.Time{})
+	switch {
+	case err != nil:
+		answer, err = d.cannot(p, unreadable(p, err))
+	case v.Possible == 1 || (v.Known && v.Holder != "" && v.Standby != ""):
+	case d.waited(p.Since, KeepalivedBefore):
+		answer.say, answer.reason = sayFail, ReasonNoStandby
+	default:
+		answer = readiness{say: sayWait, note: NoteWaitingStandby}
+	}
+	answer.proxiesAnswer = answering
+	return answer, err
+}
+
+// proxiesAnswer reports whether every proxy that could be asked is back on version and ready.
+func proxiesAnswer(f ServiceFacts, version string) bool {
+	answering := false
+	for _, n := range f.Nodes {
+		if n.Away {
+			continue
+		}
+		if !n.Connected || n.Version != version || !n.Ready {
+			return false
+		}
+		answering = true
+	}
+	return answering
 }
 
 // digestOf is the digest of an image of the service: the one it names, else the service's when it is the service's own.
@@ -151,7 +195,10 @@ func writeOf(p part) write {
 
 // limitOf is how long the part may take from its write, or from being opened while nothing was written.
 func limitOf(p part, alone bool) time.Duration {
-	if alone {
+	switch {
+	case p.Key.Kind == KindKeepalived:
+		return KeepalivedAfter + time.Duration(len(p.Rows))*KeepalivedPerNode
+	case alone:
 		return ProxyStandalone
 	}
 	return ProxySwarm + time.Duration(len(p.Rows))*ProxyPerNode
@@ -179,8 +226,9 @@ func as(p part, note Note) []observation {
 	return seen
 }
 
-// Look judges a part under way by what runs now. A row is verifying once the whole service is on the wanted image, and
-// done once its host, if it was connected before, is back on the wanted version and ready.
+// Look judges a part under way by what runs now. A row is verifying once the whole service is on the wanted image. A
+// proxy's is done once its host, if it was connected before, is back on the wanted version and ready; keepalived's once
+// the address has one settled holder and every node was heard since the write.
 func (d ingressStage) Look(ctx context.Context, p part) ([]observation, error) {
 	w := writeOf(p)
 	loop, err := d.ingress.LoopState(ctx, p.Key.EnvID, p.Key.Kind, w.since)
@@ -216,7 +264,59 @@ func (d ingressStage) Look(ctx context.Context, p part) ([]observation, error) {
 	case f.Update == UpdatePaused:
 		return every(p, StateFailed, failedReason(p.Key.Kind, tasksOn(f, to), true, false)), nil
 	}
-	return d.verify(p, f, w, alone, limit), nil
+	written := !alone && w.claimed && w.version != 0
+	if p.Key.Kind == KindKeepalived {
+		return d.heard(ctx, p, f, w, written, limit)
+	}
+	late := d.waited(w.since, limit)
+	return judged(p, f, written, late, func(r Row, node NodeFact) (o observation) {
+		here := node.Connected && node.Version == p.Run.ToVersion
+		back := here && node.Ready
+		switch {
+		case late && !back && r.ConnectedBefore:
+			o.state = StateFailed
+			if here {
+				o.reason = ReasonNotReady
+			} else {
+				o.reason = failedReason(p.Key.Kind, nil, false, node.Connected)
+			}
+		case r.State == StateUpdating:
+			o.state = StateVerifying
+		case back || !r.ConnectedBefore:
+			o.state = StateDone
+		default:
+			o.state = StateVerifying
+		}
+		if o.state == StateVerifying && r.ConnectedBefore && !here {
+			o.note = NoteWaitingReconnect
+		}
+		return o
+	}), nil
+}
+
+// heard judges a keepalived that names the wanted image by what its helpers say (D-19).
+func (d ingressStage) heard(ctx context.Context, p part, f ServiceFacts, w write, written bool, limit time.Duration) ([]observation, error) {
+	late := d.waited(w.since, limit)
+	settled := false
+	if rolledOut(f, p.Rows[0].ToImage, written) {
+		v, err := d.ingress.VIPVerdict(ctx, p.Key.EnvID, w.since)
+		if err != nil {
+			if late {
+				return every(p, StateFailed, ReasonHolderUnsettled), nil
+			}
+			return nil, unreadable(p, err)
+		}
+		settled = v.Known && v.Holder != "" && v.HolderSettled && v.Heard
+	}
+	return judged(p, f, written, late, func(r Row, _ NodeFact) observation {
+		switch {
+		case late && !settled:
+			return observation{state: StateFailed, reason: ReasonHolderUnsettled}
+		case r.State == StateVerifying && settled:
+			return observation{state: StateDone}
+		}
+		return observation{state: StateVerifying}
+	}), nil
 }
 
 // unread is what a part that could not be read has come to, nil while nothing yet.
@@ -271,17 +371,18 @@ func rolledOut(f ServiceFacts, image string, written bool) bool {
 	return true
 }
 
-// verify judges the rows of a service that names the wanted image.
-func (d ingressStage) verify(p part, f ServiceFacts, w write, alone bool, limit time.Duration) []observation {
-	to, version := p.Rows[0].ToImage, p.Run.ToVersion
-	rolled := rolledOut(f, to, !alone && w.claimed && w.version != 0)
-	late := d.waited(w.since, limit)
+// judged gives each row under way of a service that names the wanted image its observation: failed when the service is not
+// rolled out by its limit, skipped for a node that is away or gone, and else what judge says of a row whose node has its
+// task.
+func judged(p part, f ServiceFacts, written, late bool, judge func(Row, NodeFact) observation) []observation {
+	to := p.Rows[0].ToImage
+	rolled := rolledOut(f, to, written)
 	var seen []observation
 	for _, r := range p.Rows {
 		if r.State != StateUpdating && r.State != StateVerifying {
 			continue
 		}
-		o := observation{rowID: r.ID, state: r.State}
+		o := observation{state: r.State}
 		node, found := nodeOf(f, r.NodeID)
 		switch {
 		case !rolled:
@@ -297,24 +398,7 @@ func (d ingressStage) verify(p part, f ServiceFacts, w write, alone bool, limit 
 				o.state, o.reason = StateFailed, ReasonTimeout
 			}
 		default:
-			here := node.Connected && node.Version == version
-			back := here && node.Ready
-			switch {
-			case late && !back && r.ConnectedBefore:
-				o.state = StateFailed
-				if here {
-					o.reason = ReasonNotReady
-				} else {
-					o.reason = failedReason(p.Key.Kind, nil, false, node.Connected)
-				}
-			case r.State == StateUpdating:
-				o.state = StateVerifying
-			case back || !r.ConnectedBefore:
-				o.state = StateDone
-			}
-			if o.state == StateVerifying && r.ConnectedBefore && !here {
-				o.note = NoteWaitingReconnect
-			}
+			o = judge(r, node)
 			facts := r
 			for _, t := range tasksOn(f, to) {
 				if t.NodeID == r.NodeID && t.WantedRunning {
@@ -325,6 +409,7 @@ func (d ingressStage) verify(p part, f ServiceFacts, w write, alone bool, limit 
 			}
 			o.facts = &facts
 		}
+		o.rowID = r.ID
 		seen = append(seen, o)
 	}
 	return seen
