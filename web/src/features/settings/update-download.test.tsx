@@ -179,6 +179,10 @@ beforeEach(() => {
       }
       if (path === "/api/settings/self-update") return stateAnswer();
       if (path === "/api/settings/update-readiness") return readinessAnswer();
+      // Nothing else to update: what the list says is update-rest.test.tsx's.
+      if (path === "/api/settings/self-update/rollout/plan") {
+        return Response.json({ environments: [], skipped: [], manual: [] });
+      }
       if (path === "/api/settings/self-update/download") return startAnswer();
       if (path.endsWith("/cancel")) return cancelAnswer();
       if (path.startsWith("/api/jobs/")) return jobAnswer();

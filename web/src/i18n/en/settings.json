@@ -236,9 +236,9 @@
           "happensHeading": "What happens",
           "happens": {
             "restarts": "TierPlan saves a copy of its database, then restarts on {{version}}. It's away for about a minute.",
-            "keepsRunning": "Your stacks, containers and proxies keep running.",
+            "keepsRunning": "Your stacks and containers keep running.",
             "sessions": "Open shells and log views end. Agents reconnect by themselves, which can take another minute.",
-            "paused": "Changes are paused until the update is done. That includes signing in, scripts, webhooks and scheduled work."
+            "paused": "Changes are paused until TierPlan itself is updated. That includes signing in, scripts, webhooks and scheduled work."
           },
           "wrongHeading": "If it goes wrong",
           "wrong": {
@@ -277,7 +277,45 @@
           "notOneClick": "This install can't be updated in one click. See How TierPlan was installed.",
           "installUnread": "Docker didn't answer, so TierPlan couldn't read how it's installed. Choose Check again.",
           "close": "Close",
-          "keep": "Keep {{from}}"
+          "keep": "Keep {{from}}",
+          "stopped": {
+            "stopped": "The update to {{previous}} stopped and is waiting for you.",
+            "closes": "Starting this one closes it. What it didn't update is listed below.",
+            "back": "If {{version}} doesn't work, the stopped update is back and waits for you again.",
+            "view": "View the stopped update"
+          },
+          "rest": {
+            "heading": "What else gets updated",
+            "intro": "After TierPlan itself, in this order. Each step is checked before the next one starts. If something fails, it's rolled back where possible, the update stops and TierPlan asks you what to do.",
+            "proxiesHeading": "Proxies and virtual IPs, one environment at a time",
+            "agentsHeading": "Agents and scanner, up to two environments at a time",
+            "proxy_one": "Proxy on {{count}} node",
+            "proxy_other": "Proxy on {{count}} nodes",
+            "proxyAndVip_one": "Proxy and virtual IP on {{count}} node",
+            "proxyAndVip_other": "Proxy and virtual IP on {{count}} nodes",
+            "vip": "Virtual IP",
+            "agents_one": "Agents on {{count}} node",
+            "agents_other": "Agents on {{count}} nodes",
+            "nodeName": "{{environment}}, {{node}}",
+            "vipSingleNode": "Only one node can hold this virtual IP. The address is unreachable for a few seconds while it updates.",
+            "servesTierplan": "This environment serves TierPlan, so it goes last. This page can be away for a moment.",
+            "nothingHere": "Nothing to update here.",
+            "nothing": "There are no proxies or agents to update. Only TierPlan itself changes.",
+            "proxiesIn_one": "Proxies and virtual IPs in {{count}} environment.",
+            "proxiesIn_other": "Proxies and virtual IPs in {{count}} environments.",
+            "agentsIn_one": "Agents in {{count}} environment.",
+            "agentsIn_other": "Agents in {{count}} environments.",
+            "show": "Show what gets updated",
+            "hide": "Hide what gets updated",
+            "skippedHeading": "Skipped",
+            "manualHeading": "Needs a command from you",
+            "manualIntro": "TierPlan can't update these. Run each command yourself, after TierPlan itself has been updated.",
+            "command": "the update command for {{node}} in {{environment}}",
+            "commandAll": "the update command for the agents in {{environment}}",
+            "asOfNow": "This is how things stand now. TierPlan checks again before each step.",
+            "loading": "Working out what else gets updated…",
+            "failed": "Couldn't work out what else gets updated. Choose Check again."
+          }
         },
         "download": {
           "needed": "TierPlan needs to download the image first. Nothing changes until you start the update.",

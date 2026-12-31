@@ -197,6 +197,9 @@ async function serve(input: Request | string): Promise<Response> {
   if (path === "/api/settings/releases") return json(RELEASES);
   if (path === "/api/settings/releases/notes") return json({ releases: [], olderOmitted: false });
   if (path === "/api/settings/update-readiness") return json(ready);
+  if (path === "/api/settings/self-update/rollout/plan") {
+    return json({ environments: [], skipped: [], manual: [] });
+  }
   if (path === "/api/environments") return json({ items: [] });
   return Response.json({}, { status: 404 });
 }

@@ -42,6 +42,7 @@ const RELEASES = {
   lastOkAt: CHECKED_AT,
 };
 const IDLE: SelfUpdateInfo = { button: "show", inProgress: null, download: null, last: null };
+const NO_PLAN = { environments: [], skipped: [], manual: [] };
 
 type Check = ReadinessInfo["checks"][number];
 
@@ -129,6 +130,8 @@ beforeEach(() => {
       }
       if (path === "/api/settings/self-update") return Response.json(IDLE);
       if (path === "/api/settings/update-readiness") return readinessAnswer();
+      // Nothing else to update: what the list says is update-rest.test.tsx's.
+      if (path === "/api/settings/self-update/rollout/plan") return Response.json(NO_PLAN);
       if (path === "/api/settings/self-update/start") {
         sent.push(await req.clone().json());
         return startAnswer();
@@ -544,6 +547,8 @@ describe("an offer that changes while a password is typed", () => {
       });
     await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
     await waitFor(() => expect(alerts()).toEqual([OFFER_CHANGED]));
+    // The field is back once what else gets updated has been read for that release.
+    await idle();
     expect(password().value === "").toBe(true);
     await start("another one");
     await closed();
@@ -557,6 +562,7 @@ describe("an offer that changes while a password is typed", () => {
     readinessAnswer = () => Response.json({ ...READY, confirmation: "confirm-2" });
     await act(() => queryClient.refetchQueries({ queryKey: readinessQuery.queryKey }));
     await waitFor(() => expect(alerts()).toEqual([OFFER_CHANGED]));
+    await idle();
     startAnswer = WRONG_PASSWORD;
     await start("wrong");
     expect(alerts()).toEqual([]);
