@@ -409,8 +409,6 @@ export interface AuditSearch {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
-// The kinds of item a person keeps out of cleanup, and what a run reports removing. Both come from the details of an
-// entry, so only these words ever become part of a copy key.
 // The entries of an update of proxies and agents whose label names the release it was to. A part tried again or skipped
 // has a label of its own that needs none.
 const ROLLOUT_WITH_VERSION: readonly string[] = [
@@ -421,6 +419,8 @@ const ROLLOUT_WITH_VERSION: readonly string[] = [
   "rollout.superseded",
   "rollout.reopened",
 ];
+// The kinds of item a person keeps out of cleanup, and what a run reports removing. Both come from the details of an
+// entry, so only these words ever become part of a copy key.
 const KEPT_KINDS: readonly string[] = ["container", "image", "network"];
 
 /** The reasons an image update can fail with that the audit page words; any other reads "other". */
