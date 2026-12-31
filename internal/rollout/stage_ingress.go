@@ -4,6 +4,7 @@
 package rollout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,8 @@ type ingressStage struct {
 	ingress IngressPort
 	clock   Clock
 	born    time.Time
+	// standalone is Limits.ProxyStandalone, 0 for the default.
+	standalone time.Duration
 }
 
 // waited reports whether limit has passed since since.
@@ -193,12 +196,12 @@ func writeOf(p part) write {
 }
 
 // limitOf is how long the part may take from its write, or from being opened while nothing was written.
-func limitOf(p part, alone bool) time.Duration {
+func (d ingressStage) limitOf(p part, alone bool) time.Duration {
 	switch {
 	case p.Key.Kind == KindKeepalived:
 		return KeepalivedAfter + time.Duration(len(p.Rows))*KeepalivedPerNode
 	case alone:
-		return ProxyStandalone
+		return cmp.Or(d.standalone, ProxyStandalone)
 	}
 	return ProxySwarm + time.Duration(len(p.Rows))*ProxyPerNode
 }
@@ -241,7 +244,7 @@ func (d ingressStage) Look(ctx context.Context, p part) ([]observation, error) {
 	if err != nil {
 		return nil, unreadable(p, err)
 	}
-	limit := limitOf(p, alone)
+	limit := d.limitOf(p, alone)
 	f, err := d.facts(ctx, p)
 	if err != nil {
 		if seen := d.unread(p, w, limit, err); seen != nil {

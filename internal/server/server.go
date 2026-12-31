@@ -455,6 +455,8 @@ type buildOptions struct {
 	rolloutClock rollout.Clock
 	settleStep   func(string)
 	updateHub    func(agents.UpdateHub) agents.UpdateHub
+	// rolloutLimits replaces limits of the rollout (WithRolloutLimits); a zero field keeps the constant.
+	rolloutLimits rollout.Limits
 	// updateStart is what Build found in the update folder.
 	updateStart updateStart
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
@@ -1696,7 +1698,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	roll := newRollout(rolloutDeps{
 		releases: releases.Checks(), store: st, audit: aud,
 		fleet:   rolloutFleet{envs: envSvc, aggregator: aggregator, claim: ingressStore.SystemClaim},
-		ingress: ingressDeploy.RolloutPort(), agents: updater, clock: bo.rolloutClock, log: log,
+		ingress: ingressDeploy.RolloutPort(), agents: updater, clock: bo.rolloutClock, limits: bo.rolloutLimits, log: log,
 	})
 	if wake := roll.wake(); wake != nil {
 		// The coordinator looks again when an agent connects and when a proxy node reports.

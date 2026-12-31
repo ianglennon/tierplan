@@ -78,7 +78,7 @@ func NewCoordinator(o Options) *Coordinator {
 	if o.drivers == nil {
 		o.drivers = map[Kind]driver{}
 		if o.Ingress != nil {
-			stage := ingressStage{ingress: o.Ingress, clock: o.Clock, born: o.Clock.Now()}
+			stage := ingressStage{ingress: o.Ingress, clock: o.Clock, born: o.Clock.Now(), standalone: o.Limits.ProxyStandalone}
 			o.drivers[KindProxy], o.drivers[KindKeepalived] = stage, stage
 		}
 		if o.Agents != nil {
@@ -90,6 +90,9 @@ func NewCoordinator(o Options) *Coordinator {
 		backs: map[PartKey]*wayBack{}, resumed: map[PartKey]bool{}, wake: make(chan struct{}, 1), planner: o.Planner, born: o.Clock.Now(),
 	}
 }
+
+// Limits are the limits the coordinator goes by, each default filled in.
+func (c *Coordinator) Limits() Limits { return c.limits }
 
 // Wake asks Run for a pass soon. It never blocks, and a wake that is already waiting absorbs another.
 func (c *Coordinator) Wake() {

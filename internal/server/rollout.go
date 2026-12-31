@@ -28,6 +28,13 @@ func newRolloutGate(st *store.Store, log *slog.Logger, clock rollout.Clock) *rol
 	return gate
 }
 
+// WithRolloutLimits replaces how long a rollout waits, where a field is set; a zero field keeps the constant of
+// internal/rollout (servertest.Options.RolloutLimits). It exists for tests that try a proxy that never gets ready: it is a
+// Go option only, with no flag, variable or row behind it, so a production build always goes by the constants.
+func WithRolloutLimits(l rollout.Limits) Option {
+	return func(o *buildOptions) { o.rolloutLimits = l }
+}
+
 // rolloutDeps are what newRollout makes the rollout of a server from.
 type rolloutDeps struct {
 	// releases says whether this build can be updated to a release at all (release.Service.Checks).
@@ -39,9 +46,10 @@ type rolloutDeps struct {
 	fleet   rolloutFleet
 	ingress rollout.IngressPort
 	agents  rollout.AgentPort
-	// clock dates and paces the rollout; nil is the time as it is.
-	clock rollout.Clock
-	log   *slog.Logger
+	// clock dates and paces the rollout; nil is the time as it is. A zero limit is the default.
+	clock  rollout.Clock
+	limits rollout.Limits
+	log    *slog.Logger
 }
 
 // rolloutParts is what a built server holds of the rollout.
@@ -69,7 +77,8 @@ func newRollout(d rolloutDeps) rolloutParts {
 		return parts
 	}
 	parts.coordinator = rollout.NewCoordinator(rollout.Options{
-		Store: runs, Ingress: d.ingress, Agents: d.agents, Planner: parts.planner, Audit: d.audit, Clock: d.clock, Log: d.log,
+		Store: runs, Ingress: d.ingress, Agents: d.agents, Planner: parts.planner, Audit: d.audit, Clock: d.clock, Limits: d.limits,
+		Log: d.log,
 	})
 	runs.WithWake(parts.coordinator.Wake)
 	parts.outcome = runs

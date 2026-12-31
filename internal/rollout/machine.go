@@ -22,10 +22,15 @@ const agentEnvironmentsAtOnce = 2
 // that goes on past a failed part (D-14).
 type Limits struct {
 	Busy, PutBackRetry time.Duration
+	// ProxyStandalone is the limit of a standalone host's proxy, which the server takes back itself.
+	ProxyStandalone time.Duration
 }
 
 func (l Limits) orDefaults() Limits {
-	return Limits{Busy: cmp.Or(l.Busy, BusyFor), PutBackRetry: cmp.Or(l.PutBackRetry, PutBackRetryFor)}
+	return Limits{
+		Busy: cmp.Or(l.Busy, BusyFor), PutBackRetry: cmp.Or(l.PutBackRetry, PutBackRetryFor),
+		ProxyStandalone: cmp.Or(l.ProxyStandalone, ProxyStandalone),
+	}
 }
 
 // observations is what one pass read beside the rows.

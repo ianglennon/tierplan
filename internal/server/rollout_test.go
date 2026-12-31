@@ -7,11 +7,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/audit"
+	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/proto/testsupport"
@@ -122,5 +125,36 @@ func TestTheServersUpdaterAsks(t *testing.T) {
 	seedRollout(t, srv.Store(), rollout.Run{ID: "run-1", UpdateID: "up-1", ToVersion: "v0.5.1", State: rollout.RunServer})
 	if err := update(); !errors.Is(err, agents.ErrRolloutHolds) {
 		t.Errorf("under a rollout: %v, want ErrRolloutHolds", err)
+	}
+}
+
+// A server built without WithRolloutLimits goes by the constants of internal/rollout: the shorter limit of a test is an
+// option in Go alone, with no setting behind it that an install could reach (T-54-74).
+func TestRolloutLimitsAreNoSetting(t *testing.T) {
+	prev := buildinfo.Version
+	buildinfo.Version = "v0.5.0" // a release server, so that it has a coordinator
+	t.Cleanup(func() { buildinfo.Version = prev })
+
+	limits := func(opts ...Option) rollout.Limits {
+		t.Helper()
+		cfg := testConfig(t, map[string]string{"TIERPLAN_DATA_DIR": t.TempDir() + "/data"})
+		srv, err := Build(testsupport.Context(t), cfg, slog.New(slog.DiscardHandler), append(noSchedules(), opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = srv.Close() })
+		if srv.rollout.coordinator == nil {
+			t.Fatal("the server has no coordinator")
+		}
+		return srv.rollout.coordinator.Limits()
+	}
+	want := rollout.Limits{Busy: rollout.BusyFor, PutBackRetry: rollout.PutBackRetryFor, ProxyStandalone: rollout.ProxyStandalone}
+	if got := limits(); got != want {
+		t.Errorf("the limits of a built server = %+v, want the constants %+v", got, want)
+	}
+	// The option is what changes them, and only what it names.
+	want.ProxyStandalone = time.Second
+	if got := limits(WithRolloutLimits(rollout.Limits{ProxyStandalone: time.Second})); got != want {
+		t.Errorf("the limits of a server built with the option = %+v, want %+v", got, want)
 	}
 }

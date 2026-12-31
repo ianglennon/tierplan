@@ -22,7 +22,7 @@ ifneq ($(SOURCE_URL),)
 LDFLAGS += -X $(PKG).SourceURL=$(SOURCE_URL)
 endif
 
-.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-shapes-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
+.PHONY: web build gen gen-check tidy-check test test-go test-web test-stress test-recheck test-offline test-summary test-int test-swarm smoke dev dev-go dev-web dev-cert dev-tls-check dev-swarm dev-swarm-down spdx licences web-sbom api-reference api-reference-browser dco hooks test-selfupdate test-scripts docs-check lint-config lint actionlint release-check image image-smoke agent-image agent-release-images agent-image-smoke ingress-image ingress-release-images ingress-image-smoke keepalived-image keepalived-image-smoke scanner-context scanner-image scanner-image-multiarch scanner-image-smoke scanner-db-seed edge-context e2e e2e-down e2e-image e2e-copy homepage-smoke proxy-smoke upgrade-smoke restore-smoke install-shape-smoke manual-steps-smoke self-update-smoke self-update-route-smoke self-update-shapes-smoke self-update-reboot self-update-test-images ci-clean ci-preflight uat-https
 
 web:
 	pnpm -C web install --frozen-lockfile
@@ -325,7 +325,7 @@ endif
 SWARM_JSON := swarm-$(SWARM_SHARD).json
 SWARM_SHARD_FLAG := '$(SWARM_FLAGS)'
 endif
-test-swarm: agent-image agent-release-images ingress-image keepalived-image scanner-image self-update-test-images
+test-swarm: agent-image agent-release-images ingress-image ingress-release-images keepalived-image scanner-image self-update-test-images
 	@set -e; pkgs="$(shell scripts/tagged-packages.sh swarm)"; \
 	if [ -z "$$pkgs" ]; then echo "test-swarm: no package has swarm-tagged tests" >&2; exit 1; fi; \
 	echo "test-swarm: shard $(if $(SWARM_SHARD),$(SWARM_SHARD),all): $$pkgs"; \
@@ -617,6 +617,19 @@ ingress-image:
 		-ldflags "-s -w $(if $(INGRESS_VERSION),-X $(INGRESS_VERSION_PKG).Version=$(INGRESS_VERSION))" \
 		-o $(abspath $(INGRESS_CTX))/linux/$(INGRESS_ARCH)/tierplan-ingress ./cmd/tierplan-ingress
 	docker buildx build --platform linux/$(INGRESS_ARCH) -f ingress/Dockerfile -t $(INGRESS_TAG) --load $(INGRESS_CTX)
+
+# The proxy images the rollout tests run (54-28), in the versions of the agent's test releases:
+# tierplan-ingress:v0.2.0 and :v0.2.1, and :broken, which is v0.2.1 made never to get ready. The build
+# caches leave an image as it is while its inputs are unchanged. The broken one starts from a local
+# image, which only the default builder sees. Local tags only: nothing pushes them.
+INGRESS_TEST_RELEASES := v0.2.0 v0.2.1
+BROKEN_PROXY_DIR := internal/agents/testdata/broken-proxy
+ingress-release-images:
+	@set -e; for v in $(INGRESS_TEST_RELEASES); do \
+		$(MAKE) --no-print-directory ingress-image INGRESS_TAG=tierplan-ingress:$$v INGRESS_VERSION=$$v; \
+	done
+	docker buildx build --builder default --platform linux/$(INGRESS_ARCH) -f $(BROKEN_PROXY_DIR)/Dockerfile \
+		--build-arg BASE=tierplan-ingress:v0.2.1 -t tierplan-ingress:broken --load $(BROKEN_PROXY_DIR)
 
 # The keepalived image for this machine's architecture (D-26), tagged KEEPALIVED_TAG
 # (default tierplan-keepalived:dev) and loaded into the local engine. keepalived is
