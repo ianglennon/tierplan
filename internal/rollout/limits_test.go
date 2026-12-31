@@ -47,7 +47,7 @@ func TestLimitsFitTheHealthCheck(t *testing.T) {
 // lengthIn is the duration constant name of a source file, which this package cannot import.
 func lengthIn(t *testing.T, file, name string) time.Duration {
 	t.Helper()
-	raw, err := os.ReadFile(file)
+	raw, err := os.ReadFile(file) //nolint:gosec // G304: a source file of this repository, named by the test
 	if err != nil {
 		t.Fatal(err)
 	}
