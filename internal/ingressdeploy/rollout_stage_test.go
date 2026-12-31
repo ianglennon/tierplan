@@ -141,6 +141,7 @@ type stageEnv struct {
 	// standalone and helpers are set for the environment that is a standalone host and the one with a virtual IP.
 	standalone *standaloneRig
 	helpers    map[string]*dockertest.Fake
+	managers   *fakeManagers
 	// updates and deploys are how many writes of the engine are already on record.
 	updates, deploys int
 }
@@ -216,6 +217,7 @@ func newStage(t *testing.T) *stage {
 	managers := &fakeManagers{rows: []envs.ManagerPolicyRow{
 		{NodeID: vipNodeA, Hostname: "node-a", State: envs.ManagerAllows}, {NodeID: vipNodeB, Hostname: "node-b", State: envs.ManagerAllows},
 	}}
+	alpha.managers = managers
 	alpha.rig = newRig(t, rigOptions{
 		config: func(c *dockertest.FakeConfig) {
 			c.TasksFollowWrites = true
@@ -497,6 +499,34 @@ func TestRolloutStageOnTheSwarm(t *testing.T) {
 			t.Errorf("after an hour the rows are %q", got)
 		}
 	})
+}
+
+// TestRolloutGoesOnWithoutAManager: a manager without a connected agent keeps the loop from writing keepalived for as long
+// as it is away, while the engine answers every read. That is no failure: the part is skipped and the rest goes on (D-10).
+func TestRolloutGoesOnWithoutAManager(t *testing.T) {
+	proxy := ingress.ServiceName
+	s := newStage(t)
+	s.onWrite = s.good
+	s.envs[0].managers.set([]envs.ManagerPolicyRow{
+		{NodeID: vipNodeA, Hostname: "node-a", State: envs.ManagerAllows}, {NodeID: vipNodeB, Hostname: "node-b", State: envs.ManagerAllows},
+		{NodeID: "node-away", Hostname: "node-c", State: envs.ManagerUnknown},
+	}, nil)
+	for range 80 {
+		if s.run() == rollout.RunDone {
+			break
+		}
+		s.pass()
+	}
+	want := []string{
+		"aardvark proxy done", "alpha keepalived skipped unreachable", "alpha keepalived skipped unreachable",
+		"alpha proxy done", "alpha proxy done", "beta proxy done",
+	}
+	if got := s.rows(); s.run() != rollout.RunDone || !slices.Equal(got, want) {
+		t.Fatalf("the run is %s with %q, want %q", s.run(), got, want)
+	}
+	if want := []string{"alpha " + proxy, "beta project", "aardvark " + proxy}; !slices.Equal(s.wrote, want) {
+		t.Errorf("the writes = %q, want %q", s.wrote, want)
+	}
 }
 
 // good is what the engines and the nodes make of a write that works.

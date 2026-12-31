@@ -15,8 +15,10 @@ import (
 	"github.com/ianglennon/tierplan/internal/agents"
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/buildinfo"
+	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/store"
+	"github.com/ianglennon/tierplan/internal/store/storetest"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
 
@@ -156,5 +158,40 @@ func TestRolloutLimitsAreNoSetting(t *testing.T) {
 	want.ProxyStandalone = time.Second
 	if got := limits(WithRolloutLimits(rollout.Limits{ProxyStandalone: time.Second})); got != want {
 		t.Errorf("the limits of a server built with the option = %+v, want %+v", got, want)
+	}
+}
+
+// askedIngress counts how often the coordinator asks it about an environment, and answers that it cannot be reached.
+type askedIngress struct {
+	rollout.IngressPort
+	asked int
+}
+
+func (p *askedIngress) LoopState(context.Context, string, rollout.Kind, time.Time) (rollout.LoopState, error) {
+	p.asked++
+	return "", rollout.ErrUnreachable
+}
+
+// An update that does not begin after all lets the hosts in again, and the coordinator is told so: it does nothing before,
+// and what it holds against a host counts from then.
+func TestLiftTellsTheCoordinator(t *testing.T) {
+	st := storetest.New(t)
+	seedRollout(t, st, rollout.Run{ID: "run-1", UpdateID: "up-1", FromVersion: "v0.5.0", ToVersion: "v0.5.1", State: rollout.RunRunning},
+		rollout.Row{ID: "r1", EnvID: "env-swarm", EnvName: "Swarm", Kind: rollout.KindProxy, NodeID: "n1", State: rollout.StateQueued})
+	port := &askedIngress{}
+	gate := updateGate{httpx.NewHold(), rollout.NewCoordinator(rollout.Options{Store: rollout.NewStore(st), Ingress: port})}
+
+	gate.Begin()
+	check(t, gate.coordinator.Step(t.Context()))
+	if port.asked != 0 {
+		t.Fatalf("asked %d times while the hosts are held off", port.asked)
+	}
+	gate.Lift()
+	if gate.Held() {
+		t.Error("the hold is still closed")
+	}
+	_ = gate.coordinator.Step(t.Context()) // the port's refusal, which is not looked at here
+	if port.asked == 0 {
+		t.Error("the coordinator was not told that the hosts may connect")
 	}
 }

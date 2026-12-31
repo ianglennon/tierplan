@@ -409,8 +409,7 @@ func TestStageProxyFails(t *testing.T) {
 		after time.Duration
 		want  string
 	}{
-		// The engine has just answered, so the word is of an earlier pass of the loop, which then goes on trying.
-		"unreachable":    {LoopUnreachable, twoNodes, "failed timeout unchanged"},
+		"unreachable":    {LoopUnreachable, NotWrittenFor, "skipped unreachable"},
 		"not allowed":    {LoopNotAllowed, NotWrittenFor, "manual not_allowed"},
 		"write failed":   {LoopWriteFailed, NotWrittenFor, "failed write_failed unchanged"},
 		"locked":         {LoopBusy, BusyFor, "skipped busy"},

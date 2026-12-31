@@ -377,9 +377,9 @@ func (d ingressStage) unread(p part, w write, limit time.Duration, err error) []
 
 // notWritten is what a part whose service does not have the wanted image has come to: what the loop ran into says why.
 // sent says that the one write may have reached the engine: then a refused or failed write is told at once, since the loop
-// does not send a second one. Else the loop goes on trying, and has NotWrittenFor to get through. That it could not reach
-// the environment is of an earlier pass of it, since the engine has just answered: the loop will get through, and has the
-// part's limit for it.
+// does not send a second one. Else the loop goes on trying, and has NotWrittenFor to get through. It can say that it does
+// not reach the environment although the engine has just answered here: keepalived waits for every manager's agent. A part
+// that is written after it was read is not skipped by this, since its row then has another claim (RowMove).
 func (d ingressStage) notWritten(p part, w write, sent bool, loop LoopState, limit time.Duration) []observation {
 	tried := sent || d.waited(w.since, NotWrittenFor)
 	switch {
@@ -391,6 +391,8 @@ func (d ingressStage) notWritten(p part, w write, sent bool, loop LoopState, lim
 		if d.waited(w.since, BusyFor) {
 			return every(p, StateSkipped, ReasonBusy)
 		}
+	case loop == LoopUnreachable && !sent && tried:
+		return every(p, StateSkipped, ReasonUnreachable)
 	case d.waited(w.since, limit):
 		return every(p, StateFailed, ReasonTimeout)
 	}
