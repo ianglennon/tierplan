@@ -20,6 +20,8 @@ import { StoppedBox } from "@/features/rollout/stopped-box";
 import { resetUpdatingForTests } from "@/lib/updating";
 import "@/i18n";
 
+declare const __TIERPLAN_SOURCE_URL__: string;
+
 // The box of a stopped update: what failed and why, what became of it and what comes next (FLEET-03; D-15, D-33, D-49;
 // the UI spec's "The box"). The sentences are the UI spec's, written out in full.
 
@@ -48,6 +50,7 @@ function show(rows: RolloutRow[], { state = "halted", lost = false } = {}) {
 
 const box = () => screen.getByRole("region", { name: "The update stopped" });
 const blocks = () => Array.from(box().querySelectorAll<HTMLElement>("[data-slot=update-failed]"));
+const block = () => blocks()[0] as HTMLElement;
 const headings = () =>
   within(box())
     .queryAllByRole("heading", { level: 4 })
@@ -148,13 +151,13 @@ describe("why a part failed", () => {
     ["a_later_code", "TierPlan has no description for what went wrong. The server log has more."],
   ])("says the sentence of %s", (reason, sentence) => {
     show([failed({ reason })]);
-    expect(said(blocks()[0])).toContain(sentence);
+    expect(said(block())).toContain(sentence);
     expect(box().textContent).not.toContain(reason);
   });
 
   it("names the nodes that the server names", () => {
     show([failed({ node: "node-1" }), failed({ node: "node-2" })]);
-    expect(said(blocks()[0])).toEqual([
+    expect(said(block())).toEqual([
       "The new version didn't start.",
       "Failed on node-1, node-2.",
       `It was rolled back and runs ${FROM} again.`,
@@ -172,7 +175,7 @@ describe("why a part failed", () => {
       failed({ node: "node-2", reason: "timeout" }),
       failed({ node: "node-3" }),
     ]);
-    expect(said(blocks()[0])).toEqual([
+    expect(said(block())).toEqual([
       "The new version didn't start.",
       "Failed on node-1, node-3.",
       "It didn't finish in time.",
@@ -193,22 +196,22 @@ describe("what became of it", () => {
     ["a_later_word", "TierPlan can't tell whether it was rolled back. Check it on the host."],
   ])("says the way back %s from the server's word", (rollback, sentence) => {
     show([failed({ node: "", rollback })]);
-    expect(said(blocks()[0])).toEqual(["The new version didn't start.", sentence]);
+    expect(said(block())).toEqual(["The new version didn't start.", sentence]);
     expect(within(box()).queryByRole("button", { name: /^Copy/ })).toBeNull();
   });
 
   it("names no version that was not recorded", () => {
     show([failed({ node: "", fromVersion: "" })]);
-    expect(said(blocks()[0])).toContain("It was rolled back.");
+    expect(said(block())).toContain("It was rolled back.");
   });
 
   it("gives the command once where it was not put back, with the version it goes back to", () => {
     const row = { rollback: "not_done", command: COMMAND };
     show([failed({ ...row, node: "node-1" }), failed({ ...row, node: "node-2" })]);
-    expect(said(blocks()[0])).toContain("It wasn't rolled back.");
-    expect(said(blocks()[0])).toContain(`Run this to put ${FROM} back:`);
-    expect(blocks()[0].querySelectorAll("code")).toHaveLength(1);
-    expect(blocks()[0].querySelector("code")?.textContent).toBe(COMMAND);
+    expect(said(block())).toContain("It wasn't rolled back.");
+    expect(said(block())).toContain(`Run this to put ${FROM} back:`);
+    expect(block().querySelectorAll("code")).toHaveLength(1);
+    expect(block().querySelector("code")?.textContent).toBe(COMMAND);
     expect(
       screen.getByRole("button", { name: "Copy the rollback command for Alpha" }),
     ).toBeTruthy();
@@ -216,7 +219,7 @@ describe("what became of it", () => {
 
   it("says it without a version where none was recorded", () => {
     show([failed({ rollback: "not_done", command: COMMAND, fromVersion: "" })]);
-    expect(said(blocks()[0])).toContain("Run this to put the old version back:");
+    expect(said(block())).toContain("Run this to put the old version back:");
   });
 
   it("names the copy buttons of two parts of one environment apart", () => {
@@ -237,7 +240,7 @@ describe("what comes next", () => {
   it("links to the guide, in a new tab, and says so in its name", () => {
     show([failed()]);
     const link = screen.getByRole("link", {
-      name: "What to do when an update stops (opens in a new tab)",
+      name: /^What to do when an update stops ?\(opens in a new tab\)$/,
     });
     expect(link.getAttribute("href")).toBe(
       `${__TIERPLAN_SOURCE_URL__}/blob/main/docs/upgrade.md#when-an-update-stops`,
@@ -250,9 +253,7 @@ describe("what comes next", () => {
     const fetched = vi.fn();
     vi.stubGlobal("fetch", fetched);
     show([failed(), failed({ kind: "proxy" })], { lost: true });
-    expect(actions().map((b) => b.getAttribute("aria-disabled"))).toEqual(
-      Array(5).fill("true"),
-    );
+    expect(actions().map((b) => b.getAttribute("aria-disabled"))).toEqual(Array(5).fill("true"));
     for (const button of actions()) fireEvent.click(button);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(fetched).not.toHaveBeenCalled();

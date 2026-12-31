@@ -145,6 +145,34 @@
       "other": "Lost touch with TierPlan. Trying again…",
       "long": "TierPlan isn't answering. The steps below are as last seen."
     },
+    "stopped": {
+      "title": "The update stopped",
+      "heading": {
+        "proxy": "The proxy update in {{environment}} failed",
+        "keepalived": "The virtual IP update in {{environment}} failed",
+        "agent": "The agent update in {{environment}} failed",
+        "other": "Part of the update in {{environment}} failed"
+      },
+      "failedOn": "Failed on {{nodes}}.",
+      "rolledBack": "It was rolled back.",
+      "runThis": "Run this to put {{from}} back:",
+      "runThisNoVersion": "Run this to put the old version back:",
+      "copy": "the rollback command for {{environment}}",
+      "copyOf": {
+        "proxy": "the rollback command for the proxy in {{environment}}",
+        "keepalived": "the rollback command for the virtual IP in {{environment}}",
+        "agent": "the rollback command for the agents in {{environment}}",
+        "other": "the rollback command for another part in {{environment}}"
+      },
+      "tryAgain": "Try again",
+      "skip": "Skip and continue",
+      "named": "{{action}}: {{part}}",
+      "end": "End the update",
+      "held": "Nothing new starts. Everything not updated yet stays on its old version. The steps below show which version each part is on.",
+      "more": "The update continues when each failed part has been tried again or skipped.",
+      "guide": "What to do when an update stops",
+      "newTab": "(opens in a new tab)"
+    },
     "announce": {
       "step": "{{step}}: {{status}}",
       "part": "{{name}} in {{environment}}: {{state}}"

@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { currentStep, Steps } from "@/features/rollout/steps";
+import { StoppedBox } from "@/features/rollout/stopped-box";
 import { Summary, toldOf } from "@/features/rollout/summary";
 import { type Lost, useRolloutWatch } from "@/features/rollout/watch";
 import { nameKey, rowLook } from "@/features/rollout/words";
@@ -175,6 +176,7 @@ function Body({
           {lost ? <NoAnswer lost={lost} long={long} /> : null}
           <Summary run={run} rows={rows} />
         </div>
+        <StoppedBox run={run} rows={rows} lost={lost !== null} />
         {/* What a person opened or closed belongs to this run. */}
         <Steps key={run.id} run={run} rows={rows} />
       </>
