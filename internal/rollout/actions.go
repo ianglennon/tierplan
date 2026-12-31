@@ -44,9 +44,13 @@ func (s *Store) Skip(ctx context.Context, runID, rowID string, by By) error {
 	return s.decidePart(ctx, runID, rowID, by, audit.ActionRolloutSkipped, func(tx *sql.Tx, _ PartKey, failed []Row) error {
 		now := s.clock.Now()
 		for _, r := range failed {
-			move := RowMove{To: StateSkipped, Reason: ReasonAfterFailure, At: now}
-			if _, err := s.MoveRow(ctx, tx, r.ID, StateFailed, move); err != nil {
+			move := RowMove{To: StateSkipped, Reason: ReasonAfterFailure, At: now, ClaimedAt: r.SentAt}
+			moved, err := s.MoveRow(ctx, tx, r.ID, StateFailed, move)
+			if err != nil {
 				return err
+			}
+			if !moved {
+				return ErrMovedOn
 			}
 		}
 		return nil

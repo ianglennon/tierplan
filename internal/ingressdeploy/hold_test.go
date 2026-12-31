@@ -463,7 +463,7 @@ func (r *rolloutRig) again() {
 	err := r.store.InTx(ctx, func(tx *sql.Tx) error {
 		steps := []func() (bool, error){
 			func() (bool, error) {
-				return r.store.MoveRow(ctx, tx, row.ID, rollout.StateUpdating, rollout.RowMove{To: rollout.StateFailed, Reason: rollout.ReasonNotStarted, At: at})
+				return r.store.MoveRow(ctx, tx, row.ID, rollout.StateUpdating, rollout.RowMove{To: rollout.StateFailed, Reason: rollout.ReasonNotStarted, At: at, ClaimedAt: row.SentAt})
 			},
 			func() (bool, error) {
 				return r.store.RequeuePart(ctx, tx, rollout.PartKey{RunID: row.RunID, EnvID: row.EnvID, Kind: row.Kind})

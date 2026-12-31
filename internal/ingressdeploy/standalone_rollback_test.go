@@ -451,7 +451,7 @@ func (r *rolloutRig) failAndClaim() {
 	_, row := r.states()
 	err := r.store.InTx(ctx, func(tx *sql.Tx) error {
 		failed, err := r.store.MoveRow(ctx, tx, row.ID, rollout.StateUpdating,
-			rollout.RowMove{To: rollout.StateFailed, Reason: rollout.ReasonNotReady, At: at})
+			rollout.RowMove{To: rollout.StateFailed, Reason: rollout.ReasonNotReady, At: at, ClaimedAt: row.SentAt})
 		if err != nil || !failed {
 			return errors.Join(errors.New("the row did not fail"), err)
 		}

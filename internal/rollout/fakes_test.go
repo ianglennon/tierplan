@@ -438,8 +438,10 @@ type agentPort struct {
 	// errs fails the facts of an environment.
 	errs map[string]error
 	// outside is why an agent of a version cannot be updated.
-	outside    map[string]Reason
-	send       func(envID string)
+	outside map[string]Reason
+	send    func(envID string)
+	// onFacts, when set, is called once by the next read of facts, after which the port has the facts it answers.
+	onFacts    func()
 	putBackErr error
 	sweeps     []string
 	putBacks   []putBackCall
@@ -452,7 +454,12 @@ func (p *agentPort) Swarm(_ context.Context, envID string) (bool, error) {
 func (p *agentPort) AgentFacts(_ context.Context, envID string) (AgentFacts, error) {
 	f := p.facts[envID]
 	f.Agents = slices.Clone(f.Agents)
-	return f, p.errs[envID]
+	err := p.errs[envID]
+	if then := p.onFacts; then != nil {
+		p.onFacts = nil
+		then()
+	}
+	return f, err
 }
 
 func (p *agentPort) Outside(_, version string) Reason { return p.outside[version] }

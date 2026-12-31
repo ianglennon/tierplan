@@ -637,6 +637,29 @@ func TestStageAgentsFails(t *testing.T) {
 		})
 	}
 
+	// The updater claims and sends between the coordinator's read of the rows and its commit.
+	t.Run("sent while it was judged", func(t *testing.T) {
+		r := newAgentRig(t, twoNodeSwarm)
+		r.mute = true
+		r.port.facts["a"] = atStart()
+		r.step(t)
+		r.mute = false
+		r.port.onFacts = func() {
+			r.updaterSends(t, "a")
+			r.port.facts["a"] = swarmOf(agentNew, 11, UpdatePaused, wereOn()...)
+		}
+		r.port.facts["a"] = altered(atStart(), func(f *AgentFacts) { f.AutoUpdateOff = true })
+		r.step(t)
+		r.want(t, "automatic updates went off", KindAgent, "updating", "updating")
+		if len(r.sent) != 1 {
+			t.Fatalf("sent %v, want one message", r.sent)
+		}
+		r.passes(t, 1)
+		if got := r.row(t, "a-agent-n1"); got.State != StateFailed || got.Reason != ReasonNotFinished {
+			t.Errorf("the row is %s %s, want the paused roll told", got.State, got.Reason)
+		}
+	})
+
 	t.Run("an update that is still running is waited for", func(t *testing.T) {
 		r := newAgentRig(t, twoNodeSwarm)
 		r.mute = true

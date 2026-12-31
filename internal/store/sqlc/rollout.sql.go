@@ -269,7 +269,7 @@ UPDATE rollout_components SET
     attempt = CASE WHEN CAST(?5 AS INTEGER) > attempt THEN CAST(?5 AS INTEGER) ELSE attempt END,
     started_at = CASE WHEN started_at = 0 THEN CAST(?6 AS INTEGER) ELSE started_at END,
     ended_at = ?7
-WHERE id = ?8 AND state = ?9
+WHERE id = ?8 AND state = ?9 AND sent_at = CAST(?10 AS INTEGER)
 `
 
 type MoveRolloutComponentParams struct {
@@ -282,10 +282,12 @@ type MoveRolloutComponentParams struct {
 	EndedAt   int64
 	ID        string
 	FromState string
+	ClaimedAt int64
 }
 
 // Moves a row from one state to another, or changes its note or reason in the same state. It changes nothing when the row
-// is not in from_state any more. The claims are not written here: only the claims' own statements write them. An empty
+// is not in from_state any more, or when its write was claimed or given back since it was read (claimed_at): what was
+// decided of a row that was not written does not hold for one that is. The claims are not written here: only the claims' own statements write them. An empty
 // rollback keeps the one the row has, and the first start stays. The attempt only goes up.
 func (q *Queries) MoveRolloutComponent(ctx context.Context, arg MoveRolloutComponentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, moveRolloutComponent,
@@ -298,6 +300,7 @@ func (q *Queries) MoveRolloutComponent(ctx context.Context, arg MoveRolloutCompo
 		arg.EndedAt,
 		arg.ID,
 		arg.FromState,
+		arg.ClaimedAt,
 	)
 	if err != nil {
 		return 0, err

@@ -183,8 +183,11 @@ func TestTransitionsSayWhetherTheyChanged(t *testing.T) {
 	later := facts
 	later.ServiceVersion = 99
 	must(t, r.s, true, "facts after the claim", record(later))
+	must(t, r.s, false, "failed, decided before the claim", rowMove(rollout.StateUpdating, rollout.RowMove{
+		To: rollout.StateFailed, Reason: rollout.ReasonTimeout, At: at(3),
+	}))
 	must(t, r.s, true, "failed", rowMove(rollout.StateUpdating, rollout.RowMove{
-		To: rollout.StateFailed, Reason: rollout.ReasonNotReady, Rollback: rollout.RolledBackUnchanged, At: at(3),
+		To: rollout.StateFailed, Reason: rollout.ReasonNotReady, Rollback: rollout.RolledBackUnchanged, At: at(3), ClaimedAt: time.Unix(0, 1),
 	}))
 	got := rowsOf(t, r.s, "run1")[0]
 	if got.ServiceVersion != 41 {

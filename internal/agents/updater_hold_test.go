@@ -121,7 +121,17 @@ func (r *holdRig) moveRun(t *testing.T, from, to rollout.RunState) {
 func (r *holdRig) moveRow(t *testing.T, id string, from, to rollout.RowState, reason rollout.Reason) {
 	t.Helper()
 	err := r.runs.InTx(r.ctx, func(tx *sql.Tx) error {
-		ok, err := r.runs.MoveRow(r.ctx, tx, id, from, rollout.RowMove{To: to, Reason: reason, At: holdAt})
+		rows, err := r.runs.Rows(r.ctx, tx, "run-1")
+		if err != nil {
+			return err
+		}
+		move := rollout.RowMove{To: to, Reason: reason, At: holdAt}
+		for _, row := range rows {
+			if row.ID == id {
+				move.ClaimedAt = row.SentAt
+			}
+		}
+		ok, err := r.runs.MoveRow(r.ctx, tx, id, from, move)
 		if err == nil && !ok {
 			t.Errorf("row %s was not in %s", id, from)
 		}

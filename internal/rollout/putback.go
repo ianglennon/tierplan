@@ -81,12 +81,19 @@ func (c *Coordinator) answer(ctx context.Context, p part, answer Rollback) error
 		if err != nil || !first {
 			return err
 		}
-		for _, r := range p.Rows {
+		// The rows as they are now: what was sent under a claim that its writer has given back since is no longer claimed.
+		rows, err := c.store.partRows(ctx, tx, p.Key.RunID, p.Key.EnvID, p.Key.Kind, p.Key.NodeID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
 			if r.State != StateFailed || r.Note != NoteRollingBack {
 				continue
 			}
 			// The row stays as it is but for the note, so it keeps the time it failed at.
-			if _, err := c.store.MoveRow(ctx, tx, r.ID, StateFailed, RowMove{To: StateFailed, Reason: r.Reason, At: r.EndedAt}); err != nil {
+			if _, err := c.store.MoveRow(ctx, tx, r.ID, StateFailed, RowMove{
+				To: StateFailed, Reason: r.Reason, At: r.EndedAt, ClaimedAt: r.SentAt,
+			}); err != nil {
 				return err
 			}
 		}

@@ -48,6 +48,8 @@ type stagePort struct {
 	// errs fails the reads of one kind.
 	errs map[Kind]error
 	loop LoopState
+	// onFacts, when set, is called once by the next read of facts, after which the port has the facts it answers.
+	onFacts func()
 	// since is what LoopState was asked about last.
 	since  time.Time
 	vip    VIPState
@@ -63,7 +65,12 @@ type stagePort struct {
 }
 
 func (p *stagePort) Facts(_ context.Context, _ string, kind Kind) (ServiceFacts, error) {
-	return p.facts[kind], cmp.Or(p.errs[kind], p.factsErr)
+	facts, err := p.facts[kind], cmp.Or(p.errs[kind], p.factsErr)
+	if then := p.onFacts; then != nil {
+		p.onFacts = nil
+		then()
+	}
+	return facts, err
 }
 
 func (p *stagePort) Wake(string) { p.wakes++ }
@@ -376,7 +383,8 @@ func TestStageProxyFails(t *testing.T) {
 		after time.Duration
 		want  string
 	}{
-		"unreachable":    {LoopUnreachable, NotWrittenFor, "skipped unreachable"},
+		// The engine has just answered, so the word is of an earlier pass of the loop, which then goes on trying.
+		"unreachable":    {LoopUnreachable, twoNodes, "failed timeout unchanged"},
 		"not allowed":    {LoopNotAllowed, NotWrittenFor, "manual not_allowed"},
 		"write failed":   {LoopWriteFailed, NotWrittenFor, "failed write_failed unchanged"},
 		"locked":         {LoopBusy, BusyFor, "skipped busy"},
@@ -395,6 +403,40 @@ func TestStageProxyFails(t *testing.T) {
 			r.at(t, begun, c.after)
 			r.step(t)
 			r.want(t, "at the limit", KindProxy, c.want, c.want)
+		})
+	}
+
+	// The loop claims and writes between the coordinator's read of the row and its commit: what was decided is of a part
+	// that was not written, so it is not recorded, and the next pass looks at what the write did.
+	for name, c := range map[string]struct {
+		loop  LoopState
+		err   error
+		after time.Duration
+	}{
+		"unreachable":  {LoopUnreachable, ErrUnreachable, NotWrittenFor},
+		"not allowed":  {LoopNotAllowed, nil, NotWrittenFor},
+		"write failed": {LoopWriteFailed, nil, NotWrittenFor},
+		"locked":       {LoopBusy, nil, BusyFor},
+		"time ran out": {LoopQuiet, nil, twoNodes},
+	} {
+		t.Run("written while it was judged: "+name, func(t *testing.T) {
+			r := newStageRig(t, swarmProxy)
+			r.port.facts[KindProxy] = before()
+			r.step(t)
+			begun := r.clock.Now()
+			r.port.loop, r.port.factsErr = c.loop, c.err
+			r.port.onFacts = func() {
+				r.claim(t, KindProxy, 10)
+				r.port.loop, r.port.factsErr = LoopQuiet, nil
+				r.port.facts[KindProxy] = with(after(), func(f *ServiceFacts) { f.Update = UpdatePaused })
+			}
+			r.at(t, begun, c.after)
+			r.want(t, "at the limit", KindProxy, "updating", "updating")
+			r.passes(t, 2)
+			r.want(t, "the write is judged", KindProxy, "failed not_finished not_done", "failed not_finished not_done")
+			if got := r.run(t).State; got != RunHalted {
+				t.Errorf("the run is %s, want it halted", got)
+			}
 		})
 	}
 

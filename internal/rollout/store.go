@@ -76,6 +76,8 @@ type RowMove struct {
 	Rollback Rollback
 	Attempt  int64
 	At       time.Time
+	// ClaimedAt is the row's SentAt as it was read. A row that a writer has claimed since is not moved.
+	ClaimedAt time.Time
 }
 
 // PartKey names one part of a run. NodeID is only for the agent of a standalone host, and empty else.
@@ -201,7 +203,8 @@ func (s *Store) MoveRun(ctx context.Context, tx *sql.Tx, id string, from RunStat
 	}))
 }
 
-// MoveRow moves a row from a state, and reports false when it is not in that state any more. It writes no claim.
+// MoveRow moves a row from a state, and reports false when it is not in that state any more or when its write was claimed
+// or given back since it was read. It writes no claim.
 func (s *Store) MoveRow(ctx context.Context, tx *sql.Tx, id string, from RowState, m RowMove) (bool, error) {
 	var started, ended int64
 	switch m.To {
@@ -212,7 +215,7 @@ func (s *Store) MoveRow(ctx context.Context, tx *sql.Tx, id string, from RowStat
 	}
 	return changed("move a row")(s.queries(tx).MoveRolloutComponent(ctx, sqlc.MoveRolloutComponentParams{
 		State: string(m.To), Reason: string(m.Reason), Note: string(m.Note), Rollback: string(m.Rollback), Attempt: m.Attempt,
-		StartedAt: started, EndedAt: ended, ID: id, FromState: string(from),
+		StartedAt: started, EndedAt: ended, ID: id, FromState: string(from), ClaimedAt: nanos(m.ClaimedAt),
 	}))
 }
 

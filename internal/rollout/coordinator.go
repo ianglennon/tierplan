@@ -329,6 +329,7 @@ func (c *Coordinator) writeRow(ctx context.Context, tx *sql.Tx, ch rowChange, no
 	if ch.moved {
 		moved, err := c.store.MoveRow(ctx, tx, ch.row.ID, ch.from, RowMove{
 			To: ch.row.State, Reason: ch.row.Reason, Note: ch.row.Note, Rollback: ch.row.Rollback, Attempt: ch.row.Attempt, At: now,
+			ClaimedAt: ch.row.SentAt,
 		})
 		if err != nil {
 			return err

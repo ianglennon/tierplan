@@ -83,7 +83,15 @@ func moveRow(t *testing.T, s *rollout.Store, id string, from, to rollout.RowStat
 	t.Helper()
 	ctx := context.Background()
 	err := s.InTx(ctx, func(tx *sql.Tx) error {
-		ok, err := s.MoveRow(ctx, tx, id, from, rollout.RowMove{To: to, At: t0})
+		var claimed int64
+		if err := tx.QueryRowContext(ctx, `SELECT sent_at FROM rollout_components WHERE id = ?`, id).Scan(&claimed); err != nil {
+			return err
+		}
+		move := rollout.RowMove{To: to, At: t0}
+		if claimed != 0 {
+			move.ClaimedAt = time.Unix(0, claimed)
+		}
+		ok, err := s.MoveRow(ctx, tx, id, from, move)
 		if err == nil && !ok {
 			t.Fatalf("row %s was not in %s", id, from)
 		}
