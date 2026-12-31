@@ -88,8 +88,8 @@ func TestLimitsFitWhatWasMeasured(t *testing.T) {
 	}{
 		{"a part's write, from its opening (NotWrittenFor)", 100 * time.Millisecond, NotWrittenFor, host},
 		{"a node to take the virtual IP over (KeepalivedBefore)", 100 * time.Millisecond, KeepalivedBefore, host},
-		{"the proxies of a swarm, from the write", 112 * time.Second, ProxySwarm + nodes*ProxyPerNode, swarm},
-		{"the proxy of a standalone host, from the write", 23 * time.Second, ProxyStandalone, host},
+		{"the proxies of a swarm, from the write", 119 * time.Second, ProxySwarm + nodes*ProxyPerNode, swarm},
+		{"the proxy of a standalone host, from the write", 15 * time.Second, ProxyStandalone, host},
 		{"the virtual IP, from the write to one holder and one standby", 76 * time.Second, KeepalivedAfter + nodes*KeepalivedPerNode, swarm},
 		{"the agents of a swarm, from the message to all back", 83 * time.Second, AgentSwarm + nodes*AgentPerNode, swarm},
 		{"the agent of a standalone host, from the message to it back", 3 * time.Second, AgentStandalone, host},

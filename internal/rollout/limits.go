@@ -26,13 +26,13 @@ const (
 
 	// ProxySwarm and ProxyPerNode are the limit of a swarm's proxies, the second once per row. Swarm gives a proxy up only
 	// after its health check did (a start period of 10 minutes and 3 tries 30 seconds apart) and then takes it back, so the
-	// limit for one node is well past that. Each further node adds one stop, start and reconnect. Measured: 112 s from the
+	// limit for one node is well past that. Each further node adds one stop, start and reconnect. Measured: 119 s from the
 	// write on four nodes.
 	ProxySwarm   = 15 * time.Minute
 	ProxyPerNode = 2 * time.Minute
 	// ProxyStandalone is the limit of a standalone host's proxy: one container on a host whose network is up starts and
 	// connects in seconds, and it is the server that takes it back, so a broken one is not left down for long. Measured:
-	// 23 s from the write.
+	// 15 s from the write.
 	ProxyStandalone = 5 * time.Minute
 
 	// KeepalivedBefore is how long keepalived waits for a node that could take the virtual IP over, which is time for a node
