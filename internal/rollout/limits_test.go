@@ -72,3 +72,33 @@ func TestLimitsOfTheAgents(t *testing.T) {
 		t.Errorf("a swarm's agents on one node are waited for %v, the updater waits %v", got, updater)
 	}
 }
+
+// TestLimitsFitWhatWasMeasured holds every limit that a rollout which goes well runs against to the times the rollout run
+// took on a dev swarm of four nodes and a standalone host (make rollout-smoke, on Engine 29), each the longest seen, from
+// the rows' own times. A limit is at least four times its time, so that a slower host is not called failed. None is longer
+// than a broken part may be left unsaid: for a swarm, the proxies' limit, which outlasts their health check, and for a
+// host of its own, the five minutes of its proxy. BusyFor and PutBackRetryFor are not here: a run that goes well has
+// nothing to wait for that they bound.
+func TestLimitsFitWhatWasMeasured(t *testing.T) {
+	const nodes = 4
+	const swarm, host = 15*time.Minute + nodes*2*time.Minute, 5 * time.Minute
+	for _, w := range []struct {
+		wait                  string
+		measured, limit, most time.Duration
+	}{
+		{"a part's write, from its opening (NotWrittenFor)", 100 * time.Millisecond, NotWrittenFor, host},
+		{"a node to take the virtual IP over (KeepalivedBefore)", 100 * time.Millisecond, KeepalivedBefore, host},
+		{"the proxies of a swarm, from the write", 112 * time.Second, ProxySwarm + nodes*ProxyPerNode, swarm},
+		{"the proxy of a standalone host, from the write", 23 * time.Second, ProxyStandalone, host},
+		{"the virtual IP, from the write to one holder and one standby", 76 * time.Second, KeepalivedAfter + nodes*KeepalivedPerNode, swarm},
+		{"the agents of a swarm, from the message to all back", 83 * time.Second, AgentSwarm + nodes*AgentPerNode, swarm},
+		{"the agent of a standalone host, from the message to it back", 3 * time.Second, AgentStandalone, host},
+	} {
+		if w.limit < 4*w.measured {
+			t.Errorf("%s: measured %v, and the limit %v is under four times that", w.wait, w.measured, w.limit)
+		}
+		if w.limit > w.most {
+			t.Errorf("%s: the limit %v is longer than the %v a broken one may go unsaid", w.wait, w.limit, w.most)
+		}
+	}
+}
