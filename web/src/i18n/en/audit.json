@@ -104,13 +104,19 @@
       },
       "rollout": {
         "started": "Started updating proxies and agents",
+        "started_named": "Started updating proxies and agents to {{version}}",
         "part_failed": "A proxy or agent failed to update",
+        "part_failed_named": "A proxy or agent failed to update to {{version}}",
         "retried": "Tried a failed part of an update again",
         "skipped": "Skipped a failed part of an update",
         "ended": "Ended an update",
+        "ended_named": "Ended an update to {{version}}",
         "completed": "Finished updating proxies and agents",
+        "completed_named": "Finished updating proxies and agents to {{version}}",
         "superseded": "Closed an update because of another version",
-        "reopened": "An update is waiting again"
+        "superseded_named": "Closed an update to {{version}} because of another version",
+        "reopened": "An update is waiting again",
+        "reopened_named": "An update to {{version}} is waiting again"
       },
       "environment": {
         "added": "Added environment",

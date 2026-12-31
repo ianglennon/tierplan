@@ -1239,9 +1239,7 @@ describe("actionLabel (update of proxies and agents)", () => {
   it("is an instance event, listed with the updates of TierPlan: all eight are filterable, none per environment", () => {
     const actions = LABELS.map(([key]) => key);
     const first = KNOWN_ACTIONS.indexOf("update.failed") + 1;
-    expect(KNOWN_ACTIONS.slice(first, first + actions.length).toSorted()).toEqual(
-      actions.toSorted(),
-    );
+    expect(KNOWN_ACTIONS.slice(first, first + actions.length).sort()).toEqual([...actions].sort());
     for (const key of actions) expect(ENV_SCOPED_ACTIONS, key).not.toContain(key);
   });
 });

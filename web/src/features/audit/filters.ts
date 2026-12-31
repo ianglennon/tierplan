@@ -411,6 +411,16 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
 
 // The kinds of item a person keeps out of cleanup, and what a run reports removing. Both come from the details of an
 // entry, so only these words ever become part of a copy key.
+// The entries of an update of proxies and agents whose label names the release it was to. A part tried again or skipped
+// has a label of its own that needs none.
+const ROLLOUT_WITH_VERSION: readonly string[] = [
+  "rollout.started",
+  "rollout.part_failed",
+  "rollout.ended",
+  "rollout.completed",
+  "rollout.superseded",
+  "rollout.reopened",
+];
 const KEPT_KINDS: readonly string[] = ["container", "image", "network"];
 
 /** The reasons an image update can fail with that the audit page words; any other reads "other". */
@@ -596,6 +606,10 @@ export function actionLabel(key: string, t: Translate, details?: Record<string, 
   if (key.startsWith("update.") && KNOWN_ACTIONS.includes(key)) {
     const version = key === "update.rolled_back" ? details?.from : details?.to;
     if (version) return t(`audit.actions.${key}_named`, { version });
+  }
+  // What followed on proxies and agents names it the same way. A refused decision that names no run has no version.
+  if (ROLLOUT_WITH_VERSION.includes(key) && details?.to) {
+    return t(`audit.actions.${key}_named`, { version: details.to });
   }
   if (key === "settings.updated" && details?.release_check_to === "on") {
     return t("audit.actions.settings.release_check_on");
