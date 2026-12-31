@@ -67,6 +67,8 @@ const BANNER_ASKS_MS = 5000;
 const JOB_READ_MS = 1000;
 const CALM_MS = 30_000;
 const LOST_CALM_MS = 3 * 60_000;
+// How often the bell asks (components/warnings.tsx).
+const WARNINGS_ASKED_MS = 60_000;
 
 const PAUSED = "TierPlan is being updated, changes are paused.";
 const REFUSED = "Changes are paused while TierPlan is updated. This change was refused.";
@@ -580,7 +582,7 @@ for (const { width, viewport } of [
       await expect(other).toHaveURL(/\/settings\/access\/teams$/);
     }
 
-    test("updated: one reload onto Last update, and the second page offers one", async ({
+    test("updated: one reload onto the progress, and the second page offers one", async ({
       page,
       tracker,
     }) => {
@@ -670,9 +672,16 @@ for (const { width, viewport } of [
       expect(loads, "no reload before the end").toBe(0);
       server.end("updated");
       await page.clock.runFor(PROBE_EVERY_MS);
-      await expectArrived(page, PLAIN.to);
-      await expect(lastUpdate(page)).toContainText(`TierPlan was updated to ${PLAIN.to}.`);
+      // There are proxies and agents to follow, so the one reload is onto their progress.
+      await expect(page).toHaveURL(/\/settings\/about\/update-progress#update-progress$/);
+      await expect(
+        page.getByRole("heading", { level: 2, name: "TierPlan update progress", exact: true }),
+      ).toBeFocused();
       await expect(card(page)).toHaveCount(0);
+      const crumbs = page.getByRole("navigation", { name: "Breadcrumb" });
+      await crumbs.getByRole("link", { name: "About", exact: true }).click();
+      await expect(lastUpdate(page)).toContainText(`TierPlan was updated to ${PLAIN.to}.`);
+      await expect(lastUpdate(page)).toContainText("Proxies and agents are still updating.");
       await page.clock.runFor(BANNER_ASKS_MS);
       const reload = button(banner(other), "Reload page");
       await expect(banner(other)).toContainText(
@@ -687,6 +696,14 @@ for (const { width, viewport } of [
       await expect(entry).toContainText(`TierPlan was updated to ${PLAIN.to}`);
       await expectScreen("updated: the bell", first([popover(page)]));
       await picture(page, "6-bell-updated");
+
+      // Once the proxies and agents have followed, that entry takes the outcome's place.
+      server.finish();
+      await page.clock.fastForward(WARNINGS_ASKED_MS);
+      await expect(popover(page).locator('[data-warning="rollout_finished"]')).toContainText(
+        `Everything was updated to ${PLAIN.to}`,
+      );
+      await expect(entry).toHaveCount(0);
 
       await page.clock.runFor(2 * BANNER_ASKS_MS);
       expect(loads, "the first page reloads once").toBe(1);

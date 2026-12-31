@@ -612,10 +612,12 @@ test("Check again keeps the focus and only reads", async ({ page }) => {
   });
   const again = section.getByRole("button", { name: "Check again: update readiness" });
   await again.focus();
-  // The state of updates is read again too: the button of TierPlan updates follows it.
+  // The state of updates is read again too: the button of TierPlan updates follows it, and Last
+  // update follows the record of the proxies and agents.
   const read = Promise.all([
     page.waitForResponse(/\/api\/settings\/install$/),
     page.waitForResponse(/\/api\/settings\/self-update$/),
+    page.waitForResponse(/\/api\/settings\/self-update\/rollout$/),
     page.waitForResponse(/\/api\/settings\/update-readiness$/),
   ]);
   await page.keyboard.press("Enter");
@@ -627,6 +629,7 @@ test("Check again keeps the focus and only reads", async ({ page }) => {
   expect(sent.sort()).toEqual([
     "GET /api/settings/install",
     "GET /api/settings/self-update",
+    "GET /api/settings/self-update/rollout",
     "GET /api/settings/update-readiness",
   ]);
 });
