@@ -259,6 +259,8 @@ Two integration-tagged tests prove the standalone half on real engines (`make te
 
 The Docker Hub `toomanyrequests` failure can appear in these runs. It is the registry's limit and not a defect; run the step again.
 
+`make test-int` as a whole took 2750 s on Engine 24 and 3660 s on Engine 29 (2026-12-31, two 4-core build machines of unlike speed, one run on each). The longest package is `internal/ingressdeploy`, 44 and 54 minutes of the 70 that its test binary may take.
+
 ## The self-update runs
 
 TierPlan's update of itself is tried on throwaway engines: each is one privileged `docker:NN-dind` container that a script starts and removes, and every call goes into it. The exceptions are the run of the four install shapes and [the rollout run](#the-rollout-run), which need the dev swarm. The images are builds of this tree. No run is part of CI; [the release checklist](release-checklist.md) asks for the first two.
