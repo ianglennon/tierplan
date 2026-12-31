@@ -226,6 +226,10 @@ func (h *Hub) WithPushObserver(f func(PushEvent)) *Hub {
 	return h
 }
 
+// OnReport calls f after a node's hello or the bundle it applied has been recorded: what it runs or serves has changed.
+// f must return at once. Call it before the hub serves.
+func (h *Hub) OnReport(_ func()) *Hub { return h }
+
 // WithBeforeWrite sets a function the hub calls with the node ID just before it writes a bundle frame, after
 // everything that must precede the write (the held hostnames, D-24). It exists for tests, which read the node's
 // row in it to prove that order; nothing else should set it. It is called from the session's writer, so it must

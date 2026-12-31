@@ -8,6 +8,8 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/buildinfo"
 	"github.com/ianglennon/tierplan/internal/rollout"
+	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
+	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
 	"github.com/ianglennon/tierplan/internal/store"
 )
 
@@ -15,4 +17,11 @@ import (
 // updates an agent (D-05). It answers from the rollout's tables and by the version that runs. Without a rollout it is open.
 func newRolloutGate(st *store.Store, log *slog.Logger) *rollout.Holds {
 	return rollout.NewHolds(st, buildinfo.Get().Version, log)
+}
+
+// rolloutParts is what a built server holds of the rollout.
+type rolloutParts struct {
+	coordinator *rollout.Coordinator
+	outcome     outcome.Rollout
+	driver      driver.Rollout
 }

@@ -58,6 +58,8 @@ type heldScene struct {
 	// workers is the clock of the certificate refresh, a loop that only a server with its workers runs.
 	workers *armedClock
 	log     *lockedBuffer
+	// arrange, when change set it, runs once the admin has signed in and before the update begins.
+	arrange func()
 }
 
 // armedClock says when something waits on it, and never fires.
@@ -127,6 +129,9 @@ func newScene(t *testing.T, version string, change func(*heldScene)) *heldScene 
 	}
 	s.fake.Reconfigure(s.cfg)
 	s.before(t)
+	if s.arrange != nil {
+		s.arrange()
+	}
 	beginUpdate(t, s.dir, s.plan.UpdateID, s.plan.JobID, s.plan.Server.Service != nil)
 	check(t, s.folder.WritePlan(s.plan))
 	writeClaim(t, s.folder, selfupdatewire.PartyHelper)

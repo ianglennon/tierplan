@@ -204,6 +204,7 @@ type Server struct {
 	ingressGate ingressdeploy.Hold
 	// rolloutPlanner makes the list of what an update covers beside the server (Phase 54).
 	rolloutPlanner *rollout.Planner
+	rollout        rolloutParts
 
 	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
 	probation *probation
@@ -445,6 +446,12 @@ type buildOptions struct {
 	passwordClock func() time.Time
 	// heldStep is called at each step of the end of a hold. Only a test of this package sets it.
 	heldStep func(string)
+	// rolloutClock replaces the clock the rollout is dated and paced by, settleStep is called before and after a start
+	// settles the rollout, and updateHub stands between the agent updater and the tunnel hub. Only a test of this package
+	// sets them.
+	rolloutClock rollout.Clock
+	settleStep   func(string)
+	updateHub    func(agents.UpdateHub) agents.UpdateHub
 	// updateStart is what Build found in the update folder.
 	updateStart updateStart
 	// wrapAuth is the test-only seam around the session authenticator (WithAuthenticatorWrap).
