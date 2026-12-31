@@ -693,3 +693,49 @@ func TestRolloutLostAnswer(t *testing.T) {
 		r.quietRounds("with a claim of an earlier version")
 	})
 }
+
+// TestRolloutEndReleasesTheHold: End releases everything at once (D-50). What the swarm took back under the ended rollout is
+// written once more on the loop's next pass, without the hour's wait, and when the swarm takes that back too it is waited for
+// as ever.
+func TestRolloutEndReleasesTheHold(t *testing.T) {
+	for kind, service := range map[rollout.Kind]string{rollout.KindProxy: ingress.ServiceName, rollout.KindKeepalived: ingress.ServiceNameKeepalived} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newStage(t)
+			s.onWrite = func(e *stageEnv, written string) {
+				if e.name == "alpha" && written == service {
+					s.takenBack(e, written)
+					return
+				}
+				s.good(e, written)
+			}
+			s.passes(rollout.RunHalted)
+			before := slices.Clone(s.wrote)
+			for range 5 {
+				s.pass()
+			}
+			if !slices.Equal(s.wrote, before) {
+				t.Fatalf("written while halted: %q after %q", s.wrote, before)
+			}
+
+			asked := s.clock.Now()
+			if err := s.store.End(testsupport.Context(t), "run-1", rollout.By{Actor: testActor}); err != nil {
+				t.Fatalf("End: %v", err)
+			}
+			for range 3 {
+				s.pass()
+			}
+			if n := count(s.wrote[len(before):], "alpha "+service); n != 1 {
+				t.Fatalf("after End the writes = %q, want one of %s of alpha", s.wrote[len(before):], service)
+			}
+			for range 20 {
+				s.pass()
+			}
+			if passed := s.clock.Now().Sub(asked); passed >= ingressdeploy.UpdateRetryAfter {
+				t.Fatalf("the test took %v, past the hour the loop holds the spec for", passed)
+			}
+			if n := count(s.wrote[len(before):], "alpha "+service); n != 1 {
+				t.Errorf("taken back again, the writes after End = %q, want still one of %s", s.wrote[len(before):], service)
+			}
+		})
+	}
+}

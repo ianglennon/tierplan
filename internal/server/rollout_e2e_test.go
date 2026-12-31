@@ -752,9 +752,9 @@ func TestRolloutHaltAndGoOn(t *testing.T) {
 
 		f.swarm.RefuseServiceUpdates(ingress.ServiceName, "")
 		f.decide("end", "")
-		// The loops take what is behind along, the part that was skipped among it (D-50).
+		// The loops take what is behind along, the part that was skipped among it (D-50). The agent is connected all the
+		// while: it is sent its update without connecting again.
 		f.until("the proxy to follow", func() bool { return f.proxyOn("v0.3.0") })
-		f.connect("0.2.0")
 		f.roll(f.tellsAgent(), "0.3.0")
 		if got := f.bell(); len(got) != 1 || !strings.HasPrefix(got[0], "rollout_ended") {
 			t.Errorf("the bell holds %q, want the ended rollout", got)
