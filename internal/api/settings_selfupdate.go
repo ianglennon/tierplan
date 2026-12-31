@@ -413,6 +413,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 	registerSelfUpdateNotice(r, d)
 	registerSelfUpdateRollout(r, d)
 	registerSelfUpdateRolloutPlan(r, d)
+	registerSelfUpdateRolloutActions(r, d)
 	unavailable := func() error {
 		return httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
 	}

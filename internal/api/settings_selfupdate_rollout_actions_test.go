@@ -97,12 +97,12 @@ func (f *rolloutActionFix) stored(t *testing.T) string {
 
 const haltedRollout = "halted, r1 done, r2 failed not_ready"
 
-// entries are the audit rows of action, each as its target type, target, result and reason.
+// entries are the audit rows of action, each as its target type, target, result and reason, without the empty ones.
 func (f *rolloutActionFix) entries(t *testing.T, action string) []string {
 	t.Helper()
 	var out []string
 	for _, r := range f.ingressAudit(t, action) {
-		out = append(out, strings.TrimSpace(r.TargetType+" "+r.TargetID+" "+r.Result+" "+r.Reason))
+		out = append(out, strings.Join(strings.Fields(r.TargetType+" "+r.TargetID+" "+r.Result+" "+r.Reason), " "))
 	}
 	return out
 }

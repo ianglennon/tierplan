@@ -6586,6 +6586,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/rollout/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End a halted update
+         * @description Ends a halted update, which cannot be taken up again. Everything it held is released, the parts that were skipped after a failure too, and what is not updated yet then updates by itself, in no set order and without stopping at a failure; agents in environments with automatic updates off stay as they are. 409 rollout_moved_on when the run is not halted; nothing is changed. The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 503 updating while changes are held for an update. Every try is audited, a refused one too. 204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key.
+         */
+        post: operations["endSelfUpdateRollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/self-update/rollout/plan": {
         parameters: {
             query?: never;
@@ -6600,6 +6620,46 @@ export interface paths {
         get: operations["getSelfUpdateRolloutPlan"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/rollout/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try a failed part of an update again
+         * @description Queues the failed rows of a part of a halted update for a new attempt. The update goes on once no failed part is left undecided; rows that are done stay done. A part is the proxy, the virtual IP or the agents of one environment, all its nodes together, and rowId names any failed row of it. 409 rollout_moved_on when the run is not halted or the row is not a failed one of it; nothing is changed. The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 503 updating while changes are held for an update. Every try is audited, a refused one too. 204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key.
+         */
+        post: operations["retrySelfUpdateRollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/self-update/rollout/skip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Skip a failed part of an update and continue
+         * @description Records the failed rows of a part of a halted update as skipped after a failure and lets the update go on once no failed part is left undecided. The part is not tried again in this update: it stays on the version it has until the next update of TierPlan, or until it is updated by hand. A part is the proxy, the virtual IP or the agents of one environment, all its nodes together, and rowId names any failed row of it. 409 rollout_moved_on when the run is not halted or the row is not a failed one of it; nothing is changed. The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 503 updating while changes are held for an update. Every try is audited, a refused one too. 204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key.
+         */
+        post: operations["skipSelfUpdateRollout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -15784,6 +15844,20 @@ export interface components {
              * @description Tasks that should run and are running on the service's current task template: the new version after an update, the earlier one after a rollback
              */
             updated: number;
+        };
+        RolloutEndBody: {
+            /** @description The caller's own password, asked for again. At most 1024 bytes */
+            currentPassword: string;
+            /** @description run.id of GET /api/settings/self-update/rollout */
+            runId: string;
+        };
+        RolloutPartBody: {
+            /** @description The caller's own password, asked for again. At most 1024 bytes */
+            currentPassword: string;
+            /** @description The id of a failed row. It stands for every row of its part: its environment and its kind */
+            rowId: string;
+            /** @description run.id of GET /api/settings/self-update/rollout */
+            runId: string;
         };
         RotateBody: {
             /** @description The ID of the new object */
@@ -37290,6 +37364,37 @@ export interface operations {
             };
         };
     };
+    endSelfUpdateRollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolloutEndBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
     getSelfUpdateRolloutPlan: {
         parameters: {
             query?: never;
@@ -37308,6 +37413,68 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SelfUpdatePlanBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    retrySelfUpdateRollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolloutPartBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    skipSelfUpdateRollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolloutPartBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
