@@ -31,7 +31,7 @@ type driver interface {
 	// PerHost says that the parts of this kind in the environment are one per host.
 	PerHost(ctx context.Context, envID string) (bool, error)
 	// Before is asked of a queued part that may be opened, at every pass until it is. p.Since is since when it has been told
-	// to wait. A sayWait with ReasonBusy is skipped as busy after Limits.Busy; any other wait ends when Before says so.
+	// to wait. The wait ends when Before says so.
 	Before(ctx context.Context, p part) (readiness, error)
 	// Open wakes whatever does the work of a part that was just recorded as updating.
 	Open(ctx context.Context, p part) error

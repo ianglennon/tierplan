@@ -21,14 +21,14 @@ const agentEnvironmentsAtOnce = 2
 // Limits are how long the machine waits for what can pass by itself; a zero field takes the default. There is no setting
 // that goes on past a failed part (D-14).
 type Limits struct {
-	Busy, PutBackRetry time.Duration
+	PutBackRetry time.Duration
 	// ProxyStandalone is the limit of a standalone host's proxy, which the server takes back itself.
 	ProxyStandalone time.Duration
 }
 
 func (l Limits) orDefaults() Limits {
 	return Limits{
-		Busy: cmp.Or(l.Busy, BusyFor), PutBackRetry: cmp.Or(l.PutBackRetry, PutBackRetryFor),
+		PutBackRetry:    cmp.Or(l.PutBackRetry, PutBackRetryFor),
 		ProxyStandalone: cmp.Or(l.ProxyStandalone, ProxyStandalone),
 	}
 }
@@ -205,13 +205,12 @@ func openable(run Run, parts []part) []part {
 	return next
 }
 
-// decide is what one pass changes. It goes by the run, its rows in their order, what was read, the time and the limits.
+// decide is what one pass changes. It goes by the run, its rows in their order, what was read and the time.
 // What may be opened is judged by the rows as they were read, so a part that finishes makes room in the next pass.
 //
 // A failure anywhere stops every opening; what is under way is followed to its end, and the run is halted once nothing is
 // under way and no way back is without an answer (D-13).
-func decide(run Run, rows []Row, seen observations, now time.Time, limits Limits) decision {
-	limits = limits.orDefaults()
+func decide(run Run, rows []Row, seen observations, now time.Time) decision {
 	parts := partsOf(run, rows, seen.perHost)
 	leaveUnknown(parts, now)
 	next := openable(run, parts)
@@ -232,10 +231,6 @@ func decide(run Run, rows []Row, seen observations, now time.Time, limits Limits
 			continue
 		}
 		i := slices.IndexFunc(parts, func(o part) bool { return o.Key == p.Key })
-		busy := answer.say == sayWait && answer.reason == ReasonBusy
-		if since, waited := seen.waiting[p.Key]; busy && waited && now.Sub(since) >= limits.Busy {
-			answer = readiness{say: saySkip, reason: ReasonBusy, facts: answer.facts}
-		}
 		open(parts, parts[i], answer, now)
 		if parts[i].underWay() {
 			d.opened = append(d.opened, parts[i])

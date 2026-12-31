@@ -531,33 +531,17 @@ func TestMachineUnreachableIsNotAFailure(t *testing.T) {
 		})
 	}
 
-	t.Run("locked or paused", func(t *testing.T) {
-		r := newMachineRig(t)
-		r.plan(t, aRun(RunRunning), proxies...)
-		d := r.drivers[KindProxy]
-		d.before = answers(readiness{say: sayWait, reason: ReasonBusy})
-		r.step(t)
-		r.clock.advance(BusyFor - time.Second)
-		r.step(t)
-		if got := r.row(t, "a-proxy-n1"); got.State != StateQueued || len(d.opened) != 0 {
-			t.Fatalf("just before the 10 minutes a is %s and opened %v", got.State, d.opened)
-		}
-		if !d.since[0].IsZero() || !d.since[1].Equal(begin) {
-			t.Errorf("the driver was told it waits since %v", d.since)
-		}
-		r.clock.advance(time.Second)
-		r.step(t)
-		left(t, r, StateSkipped, ReasonBusy)
-	})
-
 	t.Run("a wait that the driver ends itself", func(t *testing.T) {
 		r := newMachineRig(t)
 		r.plan(t, aRun(RunRunning), proxies...)
 		d := r.drivers[KindProxy]
 		d.before = answers(readiness{say: sayWait, note: NoteWaitingStandby})
 		r.step(t)
-		r.clock.advance(2 * BusyFor)
+		r.clock.advance(time.Hour)
 		r.step(t)
+		if !d.since[0].IsZero() || !d.since[1].Equal(begin) {
+			t.Errorf("the driver was told it waits since %v", d.since)
+		}
 		if got := r.row(t, "a-proxy-n1"); got.State != StateQueued || got.Note != NoteWaitingStandby {
 			t.Errorf("a is %s with note %q", got.State, got.Note)
 		}

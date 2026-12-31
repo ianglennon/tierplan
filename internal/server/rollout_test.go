@@ -148,7 +148,7 @@ func TestRolloutLimitsAreNoSetting(t *testing.T) {
 		}
 		return srv.rollout.coordinator.Limits()
 	}
-	want := rollout.Limits{Busy: rollout.BusyFor, PutBackRetry: rollout.PutBackRetryFor, ProxyStandalone: rollout.ProxyStandalone}
+	want := rollout.Limits{PutBackRetry: rollout.PutBackRetryFor, ProxyStandalone: rollout.ProxyStandalone}
 	if got := limits(); got != want {
 		t.Errorf("the limits of a built server = %+v, want the constants %+v", got, want)
 	}

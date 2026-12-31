@@ -211,7 +211,7 @@ func (c *Coordinator) Step(ctx context.Context) error {
 		return ctx.Err()
 	}
 	seen.more = more
-	d := decide(run, rows, seen, now, c.limits)
+	d := decide(run, rows, seen, now)
 	if d.writes() {
 		if err := c.commit(ctx, run, d, now); err != nil {
 			if errors.Is(err, ErrMovedOn) {

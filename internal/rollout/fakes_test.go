@@ -140,7 +140,7 @@ func (s *sim) pass() decision {
 			seen.ready[p.Key] = readiness{say: sayGo, proxiesAnswer: true}
 		}
 	}
-	d := decide(s.run, s.rows, seen, s.now, Limits{})
+	d := decide(s.run, s.rows, seen, s.now)
 	for _, ch := range d.rows {
 		i := slices.IndexFunc(s.rows, func(r Row) bool { return r.ID == ch.row.ID })
 		s.rows[i] = ch.row
