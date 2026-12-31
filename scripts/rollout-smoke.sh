@@ -285,6 +285,7 @@ RUN_ID=""
 RESTART_IN_AGENTS=""
 RESTARTED=""
 ORDER_BROKEN=""
+ROLLOUT_BEGAN=0
 
 # ---- clean-up ----
 
@@ -952,6 +953,7 @@ update_to() {
   wait_helper_gone || { bad "the update's helper did not end"; return 1; }
   result_is updated "" || { bad "the server was not updated to $2"; return 1; }
   server_up "${SERVER}" || { bad "TierPlan $2 does not answer"; return 1; }
+  ROLLOUT_BEGAN="${SECONDS}"
   sign_in || { bad "the admin could not sign in"; return 1; }
   check "the server is $2" is_version "$2"
 }
@@ -959,6 +961,27 @@ update_to() {
 read_rollout() {
   api GET /api/settings/self-update/rollout
   [ "${CODE}" = 200 ]
+}
+
+# note_parts keeps at which looks a part of the rollout was still waiting and at which it was settled.
+note_parts() {
+  jq -r --arg now "${SECONDS}" '.run.to as $to | .rows | group_by([.environment, .kind])[]
+    | (if all(.[]; .state == "queued") then "queued"
+       elif all(.[]; .state == "done" or .state == "failed" or .state == "skipped" or .state == "manual") then "settled"
+       else empty end) as $seen
+    | [$now, $seen, $to, .[0].kind + " in " + .[0].environment] | @tsv' "${WORK}/api.out" >>"${WORK}/times"
+}
+
+# part_times TO tells how long each part of the rollout to TO took, from the last look that had it
+# waiting, or else from the server's answer after its update, to the first that had it settled. It
+# checks nothing: the numbers are what the coordinator's limits are compared with.
+part_times() {
+  awk -F'\t' -v to="$1" -v began="${ROLLOUT_BEGAN}" '
+    $3 != to { next }
+    $2 == "queued" { queued[$4] = $1; next }
+    !($4 in settled) { settled[$4] = $1 }
+    END { for (part in settled) printf "NOTE: %s: %s took at most %d s\n", to, part, settled[part] - (part in queued ? queued[part] : began) }
+  ' "${WORK}/times" | sort
 }
 
 # rows_in_order: of the proxies and keepalived at most one part is under way, and no agent while one
@@ -991,7 +1014,8 @@ wait_rollout() {
         RESTARTED=yes
         continue
       fi
-      [ "${state}" != "$2" ] || return 0
+      note_parts
+      [ "${state}" != "$2" ] || { part_times "$1"; return 0; }
       case "${state}" in
         halted | done | ended | failed | superseded)
           echo "  the rollout to $1 is ${state}, not $2: $(rows_now)"
