@@ -224,7 +224,9 @@
       "update": {
         "button": {
           "label": "Update to {{version}}",
-          "inProgress": "An update to {{version}} is in progress."
+          "inProgress": "An update to {{version}} is in progress.",
+          "restRunning": "TierPlan is still updating proxies and agents. You can update again when that has finished.",
+          "viewProgress": "View update progress"
         },
         "dialog": {
           "title": "Update TierPlan to {{version}}",
@@ -395,6 +397,7 @@
           "rate_limited": "Too many password attempts. Wait a minute and try again.",
           "offer_changed": "The release on offer changed while this window was open. Nothing was started. Check the new version, then try again.",
           "already_running": "An update is already running. Nothing more was started.",
+          "rollout_running": "The last update is still running on your proxies and agents. Nothing was started. You can update again when it has finished.",
           "not_ready": "TierPlan isn't ready to update. Nothing was started.",
           "busy": "Some work didn't finish in time, so the update didn't start. Nothing was changed. Wait a moment and try again.",
           "not_verified": "TierPlan couldn't verify the signature of {{version}}, so it won't install it. Nothing was started.",

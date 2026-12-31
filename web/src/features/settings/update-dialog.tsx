@@ -53,6 +53,7 @@ import { formatAbsolute } from "@/lib/format";
 const KEY = "settings.about.update.dialog";
 const DOWNLOAD = "settings.about.update.download";
 const READINESS = "settings.about.readiness";
+const VIEW_PROGRESS = "settings.about.update.button.viewProgress";
 
 // Buttons are 44px high under 768px.
 const TOUCH = "h-11 md:h-8";
@@ -517,7 +518,12 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
         )}
         {alertKey ? (
           <Alert ref={alert} tabIndex={-1} variant="destructive">
-            <AlertDescription>{t(alertKey, { version })}</AlertDescription>
+            <AlertDescription>
+              {t(alertKey, { version })}
+              {alertKey === refusalKey("rollout_running") ? (
+                <UpdateProgressLink label={t(VIEW_PROGRESS)} onClick={onClose} />
+              ) : null}
+            </AlertDescription>
           </Alert>
         ) : null}
         {block}

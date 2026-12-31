@@ -31,7 +31,13 @@ export type LastUpdate = NonNullable<SelfUpdateInfo["last"]>;
 
 // What came of the read of the state.
 export type StateRead =
-  | { kind: "read"; inProgress: SelfUpdateInfo["inProgress"]; last: LastUpdate | null }
+  | {
+      kind: "read";
+      inProgress: SelfUpdateInfo["inProgress"];
+      last: LastUpdate | null;
+      // Left out as the server leaves it out: there is no update of proxies and agents on record.
+      progress?: SelfUpdateInfo["progress"];
+    }
   // TierPlan says that the session is gone, or that this person may not read the state.
   | { kind: "signedOut" }
   | { kind: "forbidden" }
@@ -47,7 +53,8 @@ export type Observation =
 export type Stage = "starting" | "restarting" | "proving" | "back" | "checking";
 
 export type End =
-  | { kind: "updated" }
+  // follow says that proxies or agents are still to be followed (Phase 54, D-32).
+  | { kind: "updated"; follow?: true }
   // Any other result of this update. changed says that another version runs than the page's.
   | { kind: "outcome"; last: LastUpdate; changed: boolean }
   // TierPlan answers, holds nothing and has no result of this update.
@@ -144,7 +151,7 @@ export function nextWatch(was: Watch, seen: Observation, now: number): Watch {
   if (state.kind === "forbidden") return { ...next, end: { kind: "forbidden" } };
 
   if (state.kind === "read") {
-    const { inProgress, last } = state;
+    const { inProgress, last, progress } = state;
     if (next.updateId === null) {
       if (inProgress) {
         next.updateId = inProgress.updateId;
@@ -159,7 +166,10 @@ export function nextWatch(was: Watch, seen: Observation, now: number): Watch {
         return { ...next, end: { kind: "outcome", last, changed } };
       }
       // Done, and said so once the new version answers too.
-      if (seen.version === last.to || moved) return { ...next, end: { kind: "updated" } };
+      if (seen.version === last.to || moved) {
+        const follow = progress?.hasRows ? ({ follow: true } as const) : {};
+        return { ...next, end: { kind: "updated", ...follow } };
+      }
       next.calmSince = null;
     } else if (seen.held || inProgress) {
       next.calmSince = null;
@@ -223,7 +233,8 @@ function stateOf(answer: Answered | null): StateRead {
   const { status, body } = answer;
   if (status === 200 && isRecord(body) && typeof body.button === "string") {
     const state = body as SelfUpdateInfo;
-    return { kind: "read", inProgress: state.inProgress, last: state.last };
+    const { inProgress, last, progress } = state;
+    return { kind: "read", inProgress, last, progress };
   }
   if (!isProblemBody(body)) return { kind: "unread" };
   if (status === 401) return { kind: "signedOut" };

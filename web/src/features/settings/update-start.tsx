@@ -63,6 +63,10 @@ export function refusalOf({
     case "update_in_progress":
     case "updating":
       return { ...alert, focus: "close", closes: "running" };
+    // The last update still goes on on the hosts (D-45). Its sentence comes with a link, so the focus
+    // goes to the alert that holds both.
+    case "rollout_running":
+      return { ...alert, closes: "running" };
     case "shape_unsupported":
       return { ...alert, focus: "close", closes: "closed" };
     case "install_unreadable":
