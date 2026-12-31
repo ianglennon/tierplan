@@ -22,6 +22,7 @@ import { EnvHealthStreamProvider } from "@/features/environments/health-stream";
 import { meQueryOptions } from "@/hooks/use-me";
 import "@/i18n";
 import { Toaster } from "@/components/ui/sonner";
+import { resetUpdatingForTests } from "@/lib/updating";
 import { makeMe } from "@/test-me";
 
 // What the bell says of an update of the proxies, virtual IPs and agents (D-33): one entry while it is stopped, and one
@@ -79,6 +80,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   toast.dismiss();
+  // A refusal for an update that runs is remembered outside React.
+  resetUpdatingForTests();
   vi.unstubAllGlobals();
   queryClient.clear();
   setCsrfToken(null);

@@ -45,6 +45,31 @@
       },
       "view": "View in About"
     },
+    "rollout": {
+      "stopped": {
+        "title": "The TierPlan update stopped",
+        "body_one": "The update to {{to}} failed in {{environment}} and is waiting for you.",
+        "body_other": "The update to {{to}} failed in {{count}} environments and is waiting for you."
+      },
+      "updated": {
+        "title": "Everything was updated to {{to}}",
+        "body": "TierPlan, its proxies and its agents are up to date."
+      },
+      "finished": {
+        "title": "The update to {{to}} finished",
+        "body_one": "{{count}} part wasn't updated.",
+        "body_other": "{{count}} parts weren't updated."
+      },
+      "ended": {
+        "title": "The update to {{to}} was ended",
+        "body": "Ended by {{name}}. What's left now updates by itself.",
+        "bodyNoName": "What's left now updates by itself."
+      },
+      "view": "View progress",
+      "dismiss": "Dismiss",
+      "dismissName": "Dismiss the update progress notice",
+      "dismissFailed": "Couldn't dismiss the notice. Try again."
+    },
     "release": {
       "title": "TierPlan {{version}} is available",
       "body": "The release notes and the upgrade guide are linked in Settings > About.",
