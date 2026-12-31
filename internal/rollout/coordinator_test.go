@@ -67,6 +67,25 @@ func (p *port) Facts(ctx context.Context, _ string, _ rollout.Kind) (rollout.Ser
 
 func (p *port) Wake(string) { p.wakes.Add(1) }
 
+// The proxy of the test is a swarm's, whose loop has nothing to say.
+func (p *port) Standalone(context.Context, string) (bool, error) { return false, nil }
+
+func (p *port) LoopState(context.Context, string, rollout.Kind, time.Time) (rollout.LoopState, error) {
+	return rollout.LoopQuiet, nil
+}
+
+func (p *port) VIPVerdict(context.Context, string, time.Time) (rollout.VIPState, error) {
+	return rollout.VIPState{}, nil
+}
+
+func (p *port) StandaloneImage(context.Context, string, string) (string, string, error) {
+	return "", "", nil
+}
+
+func (p *port) RollBackStandalone(context.Context, string, string, string) (rollout.Rollback, error) {
+	return rollout.RolledBackUnknown, nil
+}
+
 // gated makes a read of the port say that it was entered and wait until the test lets it go.
 func gated(p *port) (entered chan struct{}, release chan struct{}) {
 	entered, release = make(chan struct{}, 64), make(chan struct{})

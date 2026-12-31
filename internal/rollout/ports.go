@@ -21,7 +21,34 @@ type IngressPort interface {
 	Facts(ctx context.Context, envID string, kind Kind) (ServiceFacts, error)
 	// Wake asks the environment's loop for a pass soon. It never blocks.
 	Wake(envID string)
+	// Standalone reports whether the environment is a standalone host, whose proxy is a Compose project and not a service.
+	Standalone(ctx context.Context, envID string) (bool, error)
+	// LoopState is what the loop of the service of kind says: LoopOff and a pause as they stand now, and else what its last
+	// pass ran into, when that pass ended at since or later.
+	LoopState(ctx context.Context, envID string, kind Kind, since time.Time) (LoopState, error)
+	// VIPVerdict says who holds the environment's virtual IP and whether another node could, and whether every node that
+	// could has been heard since since.
+	VIPVerdict(ctx context.Context, envID string, since time.Time) (VIPState, error)
+	// StandaloneImage is the image of the proxy container of a standalone host: a reference that names exactly it, with
+	// its digest, "" for both when there is no container.
+	StandaloneImage(ctx context.Context, envID, nodeID string) (reference, digest string, err error)
+	// RollBackStandalone brings the proxy project of a standalone host up on previous again, and answers one of the four
+	// words. It may be asked any number of times. An error says that nothing was sent (ErrNotSent).
+	RollBackStandalone(ctx context.Context, envID, nodeID, previous string) (Rollback, error)
 }
+
+// LoopState is what the ensure loop says of why the service of a part has not been written.
+type LoopState string
+
+// What the loop can say.
+const (
+	LoopQuiet       LoopState = ""             // nothing that stands in the way
+	LoopOff         LoopState = "off"          // ingress, or the virtual IP, is switched off or gone
+	LoopUnreachable LoopState = "unreachable"  // the engine does not answer
+	LoopNotAllowed  LoopState = "not_allowed"  // the host is read-only or forbids what the service needs
+	LoopWriteFailed LoopState = "write_failed" // a write did not succeed
+	LoopBusy        LoopState = "busy"         // another operation holds the environment, or it is paused
+)
 
 // ServiceFacts is what is known of a proxy or keepalived service of one environment. For the proxy of a standalone host it
 // says the same of the host's container.

@@ -161,3 +161,6 @@ func isBack(f ServiceFacts, swarmNodeID, version string) bool {
 		return n.SwarmNodeID == swarmNodeID && n.Connected && n.Version == version && n.Ready
 	})
 }
+
+// failedReason names a failure from what the tasks of the new image show.
+func failedReason(Kind, []TaskFact, bool, bool) Reason { return "" }
