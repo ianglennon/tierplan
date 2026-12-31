@@ -18,10 +18,13 @@ import (
 
 // The three decisions about an update that stopped at a failure (Phase 54, FLEET-02, FLEET-03; D-15, D-49, D-50). A
 // request names the run, two of them a row of it, and the caller's password. None names what is to run: that is what the
-// update recorded.
+// update recorded. The notice of an update that is over is dismissed here too (D-33).
 
 // problemRolloutMovedOn is the problem type of a decision that comes too late, and the reason it is audited with.
 const problemRolloutMovedOn = "rollout_moved_on"
+
+// targetRolloutNotice is the target type of the audit entry of a dismissed notice; its ID is the run's.
+const targetRolloutNotice = "rollout_notice"
 
 // RolloutEndBody is all a caller says to end a halted update.
 type RolloutEndBody struct {
@@ -36,6 +39,18 @@ type RolloutPartBody struct {
 	RowID string `json:"rowId" maxLength:"64" doc:"The id of a failed row. It stands for every row of its part: its environment and its kind"`
 	// CurrentPassword has no length limit in the schema, so that a refused one is never part of the answer.
 	CurrentPassword string `json:"currentPassword" doc:"The caller's own password, asked for again. At most 1024 bytes"`
+}
+
+// RolloutDismissBody names the finished or ended update whose notice is dismissed.
+type RolloutDismissBody struct {
+	RunID string `json:"runId" maxLength:"64" doc:"rollout.runId of the rollout_finished or rollout_ended warning that was shown"`
+}
+
+// RolloutDismissInput is the request to dismiss that notice.
+type RolloutDismissInput struct {
+	// UserAgent is read only to record it in the audit log; it is not part of the contract.
+	UserAgent string `header:"User-Agent" hidden:"true"`
+	Body      RolloutDismissBody
 }
 
 // RolloutEndInput is the request to end a halted update.
@@ -65,7 +80,8 @@ const rolloutDecisionRefusals = " The password is asked for again. 422 validatio
 
 // registerSelfUpdateRolloutActions registers POST /api/settings/self-update/rollout/retry, /skip and /end. They need
 // the permission that starts an update, which no token ever holds, and ask for the password again, because each one
-// starts updates on hosts (D-15).
+// starts updates on hosts (D-15). It registers POST /api/settings/self-update/rollout/dismiss too, which starts nothing
+// and asks for no password, like the dismissal of an outcome.
 func registerSelfUpdateRolloutActions(r *httpx.Router, d SettingsDeps) {
 	access := d.Access
 	if access.Log == nil {
@@ -117,6 +133,48 @@ func registerSelfUpdateRolloutActions(r *httpx.Router, d SettingsDeps) {
 				return runs.End(ctx, q.runID, by)
 			})
 		})
+
+	registerSelfUpdateRolloutDismiss(r, d, manage)
+}
+
+// registerSelfUpdateRolloutDismiss registers the dismissal of the notice of a finished or ended update.
+func registerSelfUpdateRolloutDismiss(r *httpx.Router, d SettingsDeps, manage rbac.Requirement) {
+	httpx.Register(r, huma.Operation{
+		OperationID: "dismissSelfUpdateRollout",
+		Method:      http.MethodPost,
+		Path:        "/api/settings/self-update/rollout/dismiss",
+		Summary:     "Dismiss the notice of a finished or ended update",
+		Description: "Takes the rollout_finished or rollout_ended warning out of the bell, for every instance admin and also after a restart. " +
+			"It changes nothing else: GET /api/settings/self-update/rollout, the audit log and the job still say how the update ended. " +
+			"The body names the warning that was shown, by its runId. " +
+			"409 " + problemRolloutMovedOn + " when that is not the latest update, or it is not finished or ended, and nothing is dismissed; so a page that shows an older entry never takes a newer one away, and a halted update cannot be dismissed. " +
+			"Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.",
+		DefaultStatus: http.StatusNoContent,
+		Tags:          []string{"settings"},
+	}, manage, func(ctx context.Context, in *RolloutDismissInput) (*struct{}, error) {
+		p := httpx.PrincipalFrom(ctx)
+		if p == nil {
+			return nil, httpx.Problem(http.StatusUnauthorized, "", "Sign in to continue.")
+		}
+		err := rollout.NewStore(d.Store).WithAudit(d.Audit).Dismiss(ctx, in.Body.RunID, audit.Entry{
+			Actor:      p.AuditActor(),
+			Action:     audit.ActionWarningAcknowledged,
+			TargetType: targetRolloutNotice,
+			// The row is written only when this is the ID of the run that is shown.
+			TargetID:  in.Body.RunID,
+			Result:    audit.ResultSuccess,
+			IP:        httpx.ClientIP(ctx),
+			UserAgent: in.UserAgent,
+		})
+		switch {
+		case errors.Is(err, rollout.ErrMovedOn):
+			return nil, httpx.Problem(http.StatusConflict, problemRolloutMovedOn, "That notice is no longer the latest one. Nothing was changed.")
+		case err != nil:
+			d.Log.Error("settings request failed", "step", "dismiss the notice of an update of the proxies and agents", "error", err)
+			return nil, huma.Error500InternalServerError("internal error")
+		}
+		return nil, nil
+	})
 }
 
 // decideRollout checks the password and then does decide, which writes its change and its audit entry together and wakes

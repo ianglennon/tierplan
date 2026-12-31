@@ -6586,6 +6586,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/self-update/rollout/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dismiss the notice of a finished or ended update
+         * @description Takes the rollout_finished or rollout_ended warning out of the bell, for every instance admin and also after a restart. It changes nothing else: GET /api/settings/self-update/rollout, the audit log and the job still say how the update ended. The body names the warning that was shown, by its runId. 409 rollout_moved_on when that is not the latest update, or it is not finished or ended, and nothing is dismissed; so a page that shows an older entry never takes a newer one away, and a halted update cannot be dismissed. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.
+         */
+        post: operations["dismissSelfUpdateRollout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/self-update/rollout/end": {
         parameters: {
             query?: never;
@@ -7625,7 +7645,7 @@ export interface paths {
         };
         /**
          * List the instance warnings that need an admin's attention
-         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. file_outdated is listed, for instance admins only, while the compose or stack file of TierPlan's own install, as it was last applied, named an older version than the one that runs or another image; file says which. It cannot be dismissed and is not stored: it goes once a corrected file has been applied. It is answered from memory, so it may be some minutes behind until GET /api/settings/install is read, and while an update of TierPlan is unfinished it is not listed. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
+         * @description Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. rollout_stopped is listed, for instance admins only, while an update of the proxies, virtual IPs and agents is halted at a failure; rollout.environments names the environments with a failed part, and the item cannot be dismissed: it stays until the update goes on or is ended. rollout_finished is listed, for instance admins only, once that update has finished, until one of them dismisses it with POST /api/settings/self-update/rollout/dismiss; rollout.notUpdated and rollout.needsAttention say what was left. rollout_ended is listed, for instance admins only, once an admin has ended that update, until it is dismissed the same way; rollout.endedBy says who did. An update that failed at its server step, or that a later one superseded, has no rollout_ item. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. Where rollout_finished or rollout_ended tells of the same update, or did before it was dismissed, the outcome updated is not listed: one update has one item. file_outdated is listed, for instance admins only, while the compose or stack file of TierPlan's own install, as it was last applied, named an older version than the one that runs or another image; file says which. It cannot be dismissed and is not stored: it goes once a corrected file has been applied. It is answered from memory, so it may be some minutes behind until GET /api/settings/install is read, and while an update of TierPlan is unfinished it is not listed. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.
          */
         get: operations["listWarnings"];
         put?: never;
@@ -15845,6 +15865,10 @@ export interface components {
              */
             updated: number;
         };
+        RolloutDismissBody: {
+            /** @description rollout.runId of the rollout_finished or rollout_ended warning that was shown */
+            runId: string;
+        };
         RolloutEndBody: {
             /** @description The caller's own password, asked for again. At most 1024 bytes */
             currentPassword: string;
@@ -22504,7 +22528,7 @@ export interface components {
              * @description Which warning this is
              * @enum {string}
              */
-            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "update_outcome" | "file_outdated" | "release_available";
+            id: "data_not_persisted" | "key_backup" | "proxy_untrusted_forwarded" | "proxy_url_mismatch" | "proxy_websocket_failing" | "refusal_burst" | "backup_failed" | "unknown_agents" | "https_cert_fallback" | "https_renewal_failed" | "https_acme_paused" | "https_clock_off" | "https_cert_expiring" | "https_txt_left" | "ingress_cert_expiring" | "ingress_cert_renewal_failed" | "ingress_certs_paused" | "ingress_render_failed" | "vuln_db_stale" | "rollout_stopped" | "rollout_finished" | "rollout_ended" | "update_outcome" | "file_outdated" | "release_available";
             /** @description For the ingress_ warnings: the facts the bell turns into a headline and a sentence */
             ingress?: components["schemas"]["WarningIngressCertBody"];
             /** @description For ingress_render_failed: the route TierPlan could not render and why, as a code */
@@ -22517,11 +22541,13 @@ export interface components {
             reason?: string;
             /** @description For release_available: the newer TierPlan release */
             release?: components["schemas"]["WarningRelease"];
+            /** @description For the rollout_ warnings: how the update of the proxies, virtual IPs and agents stands */
+            rollout?: components["schemas"]["WarningRollout"];
             /** @description For proxy_url_mismatch: the scheme the newest request effectively used, http or https */
             scheme?: string;
             /**
              * Format: date-time
-             * @description For backup_failed: when the last good scheduled backup finished; absent when there has not been one
+             * @description For backup_failed: when the last good scheduled backup finished; absent when there has not been one. For rollout_stopped: when the update stopped. For rollout_finished and rollout_ended: when the update ended
              */
             since?: string;
             /** @description For refusal_burst: the username that was refused. For backup_failed: why the last scheduled backup failed */
@@ -22678,6 +22704,28 @@ export interface components {
         WarningRelease: {
             /** @description The newer release, as vX.Y.Z */
             version: string;
+        };
+        WarningRollout: {
+            /**
+             * Format: int64
+             * @description For rollout_stopped: how many environments that is
+             */
+            count?: number;
+            /** @description For rollout_ended: the user name of who ended the update */
+            endedBy?: string;
+            /** @description For rollout_stopped: the names of the environments with a failed part that nobody has decided about, in the order the progress page shows them */
+            environments?: string[];
+            /** @description For rollout_finished: true when something needs a command by hand or was skipped after a failure */
+            needsAttention?: boolean;
+            /**
+             * Format: int64
+             * @description For rollout_finished: how many parts (the proxy, the virtual IP or the agents of one environment) were not updated, wholly or in part
+             */
+            notUpdated?: number;
+            /** @description For rollout_finished and rollout_ended: run.id of GET /api/settings/self-update/rollout, which POST /api/settings/self-update/rollout/dismiss takes */
+            runId?: string;
+            /** @description The version the update is to, with its v */
+            to: string;
         };
         WarningUpdate: {
             /** @description True when the database from just before the update was put back. False also when that is not known */
@@ -37352,6 +37400,37 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["SelfUpdateRolloutBody"];
                 };
+            };
+            /** @description Error */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ErrorModel"];
+                };
+            };
+        };
+    };
+    dismissSelfUpdateRollout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RolloutDismissBody"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Error */
             default: {
