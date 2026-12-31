@@ -231,7 +231,7 @@ func TestCoordinatorRuns(t *testing.T) {
 	t.Run("no open run", func(t *testing.T) {
 		db := storetest.New(t)
 		s := rollout.NewStore(db)
-		insert(t, s, newRun("run", rollout.RunDone), rollout.Row{EnvID: "env", Kind: rollout.KindProxy, State: rollout.StateQueued})
+		insert(t, s, newRun("run", rollout.RunSuperseded), rollout.Row{EnvID: "env", Kind: rollout.KindProxy, State: rollout.StateQueued})
 		counted := &reads{DBTX: db.Read}
 		db.RQ = sqlc.New(counted)
 		if err := db.Write.Close(); err != nil { // a pass that opened a transaction would fail

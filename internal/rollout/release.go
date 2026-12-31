@@ -9,10 +9,11 @@ import (
 	"slices"
 )
 
-// An ended rollout holds nothing any more (D-50), but what does the updating would not look by itself: the loop of an
-// environment waits for its next round, and the agent updater has no round at all and looks at an agent when it connects.
-// So the coordinator, which is woken by the End, tells them. It goes by the database like everything it does, so a process
-// that started after the End tells them too.
+// A rollout that an admin ended holds nothing any more (D-50), and one that is done only what was skipped after a failure,
+// which the gate goes on holding (D-16). But what does the updating would not look by itself: the loop of an environment
+// waits for its next round, and the agent updater has no round at all and looks at an agent when it connects. A host that
+// was away at its turn and came back while it was held, or that joined since, would wait for its next connection. So the
+// coordinator tells them. It goes by the database like everything it does, so a process that started later tells them too.
 
 // releaser is a driver that can tell what does its work to look at an environment again.
 type releaser interface {
@@ -23,9 +24,9 @@ func (d ingressStage) release(envID string) { d.ingress.Wake(envID) }
 
 func (d agentStage) release(envID string) { d.agents.Sweep(envID) }
 
-// releaseEnded tells the writers about every environment, once for the ended run and process. What they send then, they
+// releaseClosed tells the writers about every environment, once for the run and process. What they send then, they
 // send as without a rollout: once, and after that they wait as ever.
-func (c *Coordinator) releaseEnded(ctx context.Context, run Run) error {
+func (c *Coordinator) releaseClosed(ctx context.Context, run Run) error {
 	if run.ID == c.released {
 		return nil
 	}

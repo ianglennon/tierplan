@@ -5,6 +5,7 @@ package rollout
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 	"testing"
 )
@@ -76,10 +77,57 @@ func TestEndTellsTheWriters(t *testing.T) {
 	}
 }
 
-// TestOnlyAnEndedRunIsTold: a run that finished keeps what was skipped held (D-16), and one that another update closed is
-// that update's: neither releases anything.
-func TestOnlyAnEndedRunIsTold(t *testing.T) {
-	for _, state := range []RunState{RunDone, RunSuperseded, RunServer} {
+// TestDoneTellsTheWriters: a run that finished holds nothing but what was skipped after a failure, which the gate keeps
+// (D-16). A host that came back while it was held, and one that joined since the start, follows without connecting again
+// (D-10).
+func TestDoneTellsTheWriters(t *testing.T) {
+	all := []string{"a", "h", "new"}
+	r, ingress := endRig(t)
+	// The host was away when its turn came, and the swarm is the last part under way.
+	rows := fleet(twoNodeSwarm, oneHostOf)
+	for i := range rows {
+		rows[i].ToImage, rows[i].State = agentNew, StateVerifying
+		if rows[i].EnvID == "h" {
+			rows[i].State, rows[i].Reason, rows[i].EndedAt = StateSkipped, ReasonOffline, begin
+		} else {
+			rows[i].StartedAt, rows[i].SentAt, rows[i].ServiceVersion = begin, begin, 10
+		}
+	}
+	r.plan(t, aRun(RunRunning), rows...)
+	r.port.facts["a"], r.port.facts["h"] = rolled(), hostsOf(agentOn("h1", "0.5.0"))
+	r.port.send = func(envID string) { r.updaterSends(t, envID) }
+	r.updaterSends(t, "h") // it connects, and is held
+	if len(r.sent) != 0 {
+		t.Fatalf("sent %v while the rollout runs", r.sent)
+	}
+	r.step(t)
+	if got := r.run(t).State; got != RunDone {
+		t.Fatalf("the run is %s, want it done", got)
+	}
+	r.port.sweeps, ingress.wakes = nil, 0 // the first pass of a process wakes what is under way
+	r.passes(t, 3)
+	if got := sweptOf(r); !slices.Equal(got, all) || ingress.wakes != len(all) {
+		t.Errorf("after the end: sweeps %v, wakes %d; want %v once", got, ingress.wakes, all)
+	}
+
+	// The gate opens the host as without a rollout, so the updater sends by its own rules; the part skipped after a
+	// failure stays held.
+	holds := NewHolds(r.db, "v0.5.1", slog.New(slog.DiscardHandler))
+	if v, err := holds.Held(context.Background(), "h", KindAgent, "h1"); err != nil || v.Held {
+		t.Errorf("the host that came back is held: %+v, %v", v, err)
+	}
+	if _, err := r.db.Write.Exec(`UPDATE rollout_components SET reason = 'after_failure' WHERE env_id = 'h'`); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := holds.Held(context.Background(), "h", KindAgent, "h1"); err != nil || !v.HeldFor(false) {
+		t.Errorf("a part skipped after a failure is not held: %+v, %v", v, err)
+	}
+}
+
+// TestOnlyAClosedRunIsTold: a run that another update closed is that update's, and one at the server's own stage has not
+// begun: neither releases anything.
+func TestOnlyAClosedRunIsTold(t *testing.T) {
+	for _, state := range []RunState{RunSuperseded, RunServer} {
 		t.Run(string(state), func(t *testing.T) {
 			r, ingress := endRig(t)
 			r.plan(t, aRun(state), fleet(twoNodeSwarm, oneHostOf)...)
