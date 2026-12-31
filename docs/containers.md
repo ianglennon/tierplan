@@ -139,7 +139,7 @@ ticked only one. These are left alone, and the dialog or its results say why:
 
 - A host whose owner set `TIERPLAN_AGENT_READ_ONLY=true` refuses every change, and TierPlan
   says so by name before it sends anything. Lists and logs still work. See
-  [agent.md](agent.md#settings-on-the-host-read-only-and-self-update).
+  [agent.md](agent.md#settings-on-the-host-read-only-self-update-and-privileged-services).
 - An agent from before Phase 4 refuses actions, shells, networks and volumes with
   `agent_policy_denied`. TierPlan then tells you the agent needs an update, and updates it
   itself unless the host turned self-update off. See [agent-updates.md](agent-updates.md).

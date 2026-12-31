@@ -279,7 +279,7 @@ The pages of an update are tried apart from these, by the `self-update` project 
 
 ## The rollout run
 
-`make rollout-smoke` (`scripts/rollout-smoke.sh`) is the update of everything that follows an update of TierPlan, on a real swarm and a real standalone host. The server runs on the first manager of a dev swarm, the swarm is one environment with ingress and a virtual IP, and a throwaway engine with an agent and a proxy is the second. One install is updated up to four times in a row, one click each. It is not part of CI; run it before a release and after a change to the order of a rollout, its gate, its limits or what rolls back.
+`make rollout-smoke` (`scripts/rollout-smoke.sh`) is the update of everything that follows an update of TierPlan, on a real swarm and a real standalone host. The server runs on the first manager of a dev swarm, the swarm is one environment with ingress and a virtual IP, and a throwaway engine with an agent and a proxy is the second. One install is updated up to four times in a row, one click each. It is not part of CI; run it before a release and after a change to the order of a rollout, its gate, its limits or what rolls back. Install nothing else of TierPlan on that swarm while it runs: it refuses to start beside another agent or proxy, but at its end it removes every service, network and secret of TierPlan's that has come since.
 
 | Scenario | From, to | What it shows | Took |
 |---|---|---|---|
