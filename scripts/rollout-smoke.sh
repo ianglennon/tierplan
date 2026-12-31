@@ -317,6 +317,7 @@ record_product() {
   local id
   for id in $(
     ndocker "${M1}" service ls --format '{{.ID}}' --filter label=tierplan.component=ingress
+    ndocker "${M1}" service ls --format '{{.ID}}' --filter label=tierplan.component=keepalived
     ndocker "${M1}" service ls --format '{{.ID}}' --filter label=tierplan.agent=true
   ); do record "service ${id}"; done
   for id in $(ndocker "${M1}" network ls --format '{{.ID}} {{.Name}}' | awk '$2 == "tierplan-ingress" || $2 == "tierplan-self" {print $1}'); do

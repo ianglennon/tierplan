@@ -2529,6 +2529,27 @@ expect pass "rollout-smoke takes the swarm that the settings name, and no other"
 expect pass "rollout-smoke reaches the dev swarm only" rollout_dev_swarm_only scripts/rollout-smoke.sh
 expect fail "rollout-smoke-other-host-is-caught" rollout_dev_swarm_only "${scratch}/elsewhere.sh"
 
+# What the product made carries no label of the run, so the run records it, and only what is recorded
+# is removed: every service of an environment has to be among it, the virtual IP's keepalived too.
+# shellcheck disable=SC2016
+rollout_records_services() {
+  bash -c '
+    eval "$(sed -n "/^record_product() {/,/^}/p" scripts/rollout-smoke.sh)"
+    M1=m1
+    ndocker() {
+      case "$*" in
+        *"service ls"*component=ingress*) echo of-ingress ;;
+        *"service ls"*component=keepalived*) echo of-keepalived ;;
+        *"service ls"*agent=true*) echo of-agent ;;
+      esac
+    }
+    record() { echo "$1"; }
+    record_product' >"${scratch}/recorded"
+  [ "$(sort "${scratch}/recorded" | tr '\n' ' ')" = "service of-agent service of-ingress service of-keepalived " ]
+}
+
+expect pass "rollout-smoke records every service the product made" rollout_records_services
+
 # --- self-update-reboot: what it refuses before it asks docker for anything it would have to remove (52-32) ---
 # The run itself needs a virtual machine: make self-update-reboot.
 reboot_run() {
