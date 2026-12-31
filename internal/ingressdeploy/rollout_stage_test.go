@@ -161,6 +161,8 @@ type stage struct {
 	wrote []string
 	// onWrite is what an engine and its nodes make of a write.
 	onWrite func(e *stageEnv, service string)
+	// audit records what an admin does with the run.
+	audit *audit.Writer
 }
 
 const oldImageTag, newImageTag = ":1.2.2", ":" + testServerVersion
@@ -279,9 +281,9 @@ func newStage(t *testing.T) *stage {
 	if err != nil {
 		t.Fatalf("vault: %v", err)
 	}
-	s.c = rollout.NewCoordinator(rollout.Options{
-		Store: s.store, Ingress: ports, Clock: clock, Audit: audit.NewWriter(db, vlt, slog.New(slog.DiscardHandler), clock.Now),
-	})
+	s.audit = audit.NewWriter(db, vlt, slog.New(slog.DiscardHandler), clock.Now)
+	s.store.WithAudit(s.audit)
+	s.c = rollout.NewCoordinator(rollout.Options{Store: s.store, Ingress: ports, Clock: clock, Audit: s.audit})
 
 	// The helpers of the virtual IP have elected a holder and a standby, and the reader has read and settled it.
 	for i, node := range nodes {
@@ -492,5 +494,202 @@ func TestRolloutStageOnTheSwarm(t *testing.T) {
 		if got := s.rows(); !slices.Equal(got, halted) {
 			t.Errorf("after an hour the rows are %q", got)
 		}
+	})
+}
+
+// good is what the engines and the nodes make of a write that works.
+func (s *stage) good(e *stageEnv, service string) {
+	if e.standalone == nil {
+		e.rig.fake.SetUpdateState(service, "completed", "update completed")
+	}
+	if service != ingress.ServiceNameKeepalived {
+		e.onVersion(rolloutVersion)
+	}
+}
+
+// takenBack is a write whose new task ends at once: the swarm takes the update back.
+func (s *stage) takenBack(e *stageEnv, service string) {
+	s.t.Helper()
+	wrote := e.rig.fake.ServiceUpdates()
+	image := wrote[len(wrote)-1].Spec.TaskTemplate.ContainerSpec.Image
+	if !e.rig.fake.RollBackService(service) {
+		s.t.Fatalf("could not roll %s back", service)
+	}
+	e.rig.fake.SetServiceTasks(service,
+		dockertest.FakeServiceTask{Node: vipNodeA, State: "running"},
+		dockertest.FakeServiceTask{Node: vipNodeB, State: "running"},
+		dockertest.FakeServiceTask{Node: vipNodeA, State: "failed", Desired: "shutdown", Image: image, Err: "task: non-zero exit (1)"},
+	)
+}
+
+// passes takes passes until the run is in state, and then a few more.
+func (s *stage) passes(state rollout.RunState) {
+	s.t.Helper()
+	for range 40 {
+		if s.run() == state {
+			break
+		}
+		s.pass()
+	}
+	for range 3 {
+		s.pass()
+	}
+	if s.run() != state {
+		s.t.Fatalf("the run is %s with %q, want %s", s.run(), s.rows(), state)
+	}
+}
+
+// tryAgain is an admin's Try again of the one failed part of kind.
+func (s *stage) tryAgain(kind rollout.Kind) {
+	s.t.Helper()
+	ctx := testsupport.Context(s.t)
+	rows, err := s.store.Rows(ctx, nil, "run-1")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	i := slices.IndexFunc(rows, func(r rollout.Row) bool { return r.Kind == kind && r.State == rollout.StateFailed })
+	if i < 0 {
+		s.t.Fatalf("no failed %s: %q", kind, s.rows())
+	}
+	if err := s.store.Retry(ctx, "run-1", rows[i].ID, rollout.By{Actor: testActor}); err != nil {
+		s.t.Fatalf("Retry: %v", err)
+	}
+}
+
+// TestRolloutTryAgainWritesAgain: after a rollback of the swarm the loop holds the spec for an hour (WR-07). An admin's Try
+// again takes the place of that wait, for the part it names: the next pass after the part is opened writes it, and nothing
+// is written before the admin asks.
+func TestRolloutTryAgainWritesAgain(t *testing.T) {
+	proxy, keepalived := ingress.ServiceName, ingress.ServiceNameKeepalived
+	for kind, service := range map[rollout.Kind]string{rollout.KindProxy: proxy, rollout.KindKeepalived: keepalived} {
+		t.Run(string(kind), func(t *testing.T) {
+			s := newStage(t)
+			broken := true
+			s.onWrite = func(e *stageEnv, written string) {
+				if broken && e.name == "alpha" && written == service {
+					s.takenBack(e, written)
+					return
+				}
+				s.good(e, written)
+			}
+			s.passes(rollout.RunHalted)
+			before := slices.Clone(s.wrote)
+			if n := count(before, "alpha "+service); n != 1 {
+				t.Fatalf("the writes = %q, want one of %s", before, service)
+			}
+			for range 5 {
+				s.pass()
+			}
+			if !slices.Equal(s.wrote, before) {
+				t.Fatalf("written without being asked: %q after %q", s.wrote, before)
+			}
+
+			broken = false
+			asked := s.clock.Now()
+			s.tryAgain(kind)
+			s.passes(rollout.RunDone)
+			if passed := s.clock.Now().Sub(asked); passed >= ingressdeploy.UpdateRetryAfter {
+				t.Fatalf("the test took %v, past the hour the loop holds the spec for", passed)
+			}
+			after := s.wrote[len(before):]
+			if len(after) == 0 || after[0] != "alpha "+service || count(after, "alpha "+service) != 1 {
+				t.Fatalf("the writes after Try again = %q, want %s of alpha first and once", after, service)
+			}
+		})
+	}
+}
+
+func count(list []string, want string) (n int) {
+	for _, s := range list {
+		if s == want {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRolloutLostAnswer: a write whose answer did not arrive may have been made. It is not made a second time, also when the
+// swarm took it back before the next pass; one that was not made, which the service's version tells, is made (D-29).
+func TestRolloutLostAnswer(t *testing.T) {
+	for kind, service := range map[rollout.Kind]string{rollout.KindProxy: ingress.ServiceName, rollout.KindKeepalived: ingress.ServiceNameKeepalived} {
+		t.Run("taken and rolled back: "+string(kind), func(t *testing.T) {
+			s := newStage(t)
+			alpha := s.envs[0]
+			if !alpha.rig.fake.LoseServiceUpdateAnswers(service, true) {
+				t.Fatal("no such service")
+			}
+			s.onWrite = func(e *stageEnv, written string) {
+				if e.name == "alpha" && written == service {
+					e.rig.fake.AnswerServiceUpdates(service)
+					s.takenBack(e, written)
+					return
+				}
+				s.good(e, written)
+			}
+			s.passes(rollout.RunHalted)
+			if n := count(s.wrote, "alpha "+service); n != 1 {
+				t.Fatalf("the writes = %q: %s was written %d times", s.wrote, service, n)
+			}
+			want := "alpha " + string(kind) + " failed not_started done"
+			if !slices.Contains(s.rows(), want) {
+				t.Errorf("the rows are %q, want %q", s.rows(), want)
+			}
+		})
+
+		t.Run("never taken: "+string(kind), func(t *testing.T) {
+			s := newStage(t)
+			alpha := s.envs[0]
+			if !alpha.rig.fake.LoseServiceUpdateAnswers(service, false) {
+				t.Fatal("no such service")
+			}
+			s.onWrite = s.good
+			// The loop's pass fails for as long as the answers are lost, and the part is not called failed for it at once.
+			for range 8 {
+				s.pass()
+			}
+			if s.run() != rollout.RunRunning || count(s.wrote, "alpha "+service) != 0 {
+				t.Fatalf("the run is %s with %q after %q", s.run(), s.rows(), s.wrote)
+			}
+			alpha.rig.fake.AnswerServiceUpdates(service)
+			s.passes(rollout.RunDone)
+			if n := count(s.wrote, "alpha "+service); n != 1 {
+				t.Fatalf("the writes = %q: %s was written %d times", s.wrote, service, n)
+			}
+		})
+	}
+
+	// The server stopped between the claim and the write: the claim names the version the service still has.
+	claimed := func(t *testing.T) *rolloutRig {
+		t.Helper()
+		r := newRolloutRig(t, true)
+		r.plan(rollout.RunRunning, func(row *rollout.Row) { row.State = rollout.StateUpdating })
+		gate := r.gate.holds()
+		v, err := gate.Held(testsupport.Context(t), r.envID, rollout.KindProxy, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, _ := r.service()
+		if ok, err := gate.Claim(testsupport.Context(t), v, live.Version); err != nil || !ok {
+			t.Fatalf("Claim = %v, %v", ok, err)
+		}
+		return r
+	}
+	t.Run("claimed and never written", func(t *testing.T) {
+		r := claimed(t)
+		r.round()
+		r.wantUpdatedOnce()
+		r.round()
+		r.wantUpdatedOnce()
+		if !r.fake.RollBackService(ingress.ServiceName) {
+			t.Fatal("could not roll the service back")
+		}
+		r.quietRounds("after the swarm rolled the write back")
+	})
+	t.Run("claimed, and the service has moved on since", func(t *testing.T) {
+		r := claimed(t)
+		if !r.fake.ReplaceServiceSpec(ingress.ServiceName, r.liveSpec()) {
+			t.Fatal("could not change the live service")
+		}
+		r.quietRounds("with a claim of an earlier version")
 	})
 }

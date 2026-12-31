@@ -238,6 +238,12 @@ func (f *Fake) serveServiceUpdate(w http.ResponseWriter, r *http.Request, p stri
 		writeJSON(w, http.StatusNotFound, map[string]string{"message": "service " + m[1] + " not found"})
 		return true
 	}
+	f.mu.Lock()
+	taken, lost := f.svcLost[fs.ID]
+	f.mu.Unlock()
+	if lost && !taken && dropConnection(w) {
+		return true
+	}
 	raw, err := io.ReadAll(r.Body)
 	var spec swarm.ServiceSpec
 	if err == nil {
@@ -299,6 +305,9 @@ func (f *Fake) serveServiceUpdate(w http.ResponseWriter, r *http.Request, p stri
 	})
 	f.mu.Unlock()
 	f.serviceWritten(fs.ID)
+	if lost && dropConnection(w) {
+		return true
+	}
 	writeJSON(w, http.StatusOK, swarm.ServiceUpdateResponse{Warnings: fs.UpdateWarnings})
 	return true
 }
@@ -321,6 +330,35 @@ func (f *Fake) RefuseServiceUpdates(service, message string) bool {
 	} else {
 		f.svcRefuse[fs.ID] = message
 	}
+	return true
+}
+
+// LoseServiceUpdateAnswers makes every update of the service of that name end with a dropped connection from now on, so that
+// the caller cannot tell what became of it. taken says that the swarm takes the update all the same, and lists it in
+// ServiceUpdates; else nothing is changed, as when the request never arrives.
+func (f *Fake) LoseServiceUpdateAnswers(service string, taken bool) bool {
+	fs, ok := f.config().resolveService(service)
+	if !ok {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.svcLost == nil {
+		f.svcLost = map[string]bool{}
+	}
+	f.svcLost[fs.ID] = taken
+	return true
+}
+
+// AnswerServiceUpdates undoes LoseServiceUpdateAnswers.
+func (f *Fake) AnswerServiceUpdates(service string) bool {
+	fs, ok := f.config().resolveService(service)
+	if !ok {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.svcLost, fs.ID)
 	return true
 }
 
