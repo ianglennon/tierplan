@@ -5,11 +5,13 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +37,7 @@ const (
 type docProgressWords struct {
 	Rollback map[string]string `json:"rollback"`
 	Reason   map[string]string `json:"reason"`
+	Manual   map[string]string `json:"manual"`
 	Stopped  struct {
 		Title    string `json:"title"`
 		TryAgain string `json:"tryAgain"`
@@ -45,12 +48,12 @@ type docProgressWords struct {
 
 func docProgress(t *testing.T) docProgressWords {
 	t.Helper()
+	var en struct {
+		Page docProgressWords `json:"updateprogress"`
+	}
 	b, err := os.ReadFile(filepath.Join("..", "..", "web", "src", "i18n", "en", "updateprogress.json"))
 	if err != nil {
 		t.Fatal(err)
-	}
-	var en struct {
-		Page docProgressWords `json:"updateprogress"`
 	}
 	if err := json.Unmarshal(b, &en); err != nil {
 		t.Fatal(err)
@@ -292,5 +295,173 @@ func TestDocsRollout(t *testing.T) {
 	}
 	if len(checkRolloutGuide(upgrade, strings.ReplaceAll(ing, "keeps its image", "follows"), f)) == 0 {
 		t.Error("known bad: an ingress guide without the held proxy was accepted")
+	}
+}
+
+const (
+	docPausedSection = "A swarm update that paused"
+	docRolledBack    = "A service that rolled back by itself"
+	docPaused        = "A service that paused"
+	docHealthPart    = "The health check"
+)
+
+// docAgentHealth are the numbers of the agent image's health check, from agent/Dockerfile.
+func docAgentHealth(t *testing.T) (interval, start time.Duration, retries int) {
+	t.Helper()
+	found := regexp.MustCompile(`HEALTHCHECK --interval=(\S+) --timeout=\S+ --start-period=(\S+) --retries=(\d+)`).
+		FindStringSubmatch(docSource(t, "agent", "Dockerfile"))
+	if found == nil {
+		t.Fatal("the agent's Dockerfile has no health check of the form expected")
+	}
+	interval, errI := time.ParseDuration(found[1])
+	start, errS := time.ParseDuration(found[2])
+	retries, errR := strconv.Atoi(found[3])
+	if err := errors.Join(errI, errS, errR); err != nil {
+		t.Fatal(err)
+	}
+	return interval, start, retries
+}
+
+// docFailureFlag is the flag of the install command that says what swarm does when a new agent fails. The stack file has
+// to say the same.
+func docFailureFlag(t *testing.T) (flag, stackKey string) {
+	t.Helper()
+	install, err := agents.BuildInstall(agents.InstallParams{
+		Token: "T", Endpoint: "wss://example.com/agent/connect", ServerVersion: "0.5.0", Generation: 1, EnvID: "e",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := regexp.MustCompile(`--update-failure-action (\w+)`).FindStringSubmatch(install.SwarmCommand)
+	if found == nil {
+		t.Fatal("the install command sets no update failure action")
+	}
+	stackKey = "failure_action: " + found[1]
+	if !strings.Contains(install.SwarmStackFile, stackKey) {
+		t.Fatalf("the stack file does not say %q", stackKey)
+	}
+	return found[0], stackKey
+}
+
+type docAgentFacts struct {
+	paused, health, manual []string
+	// rolledBack are the commands of the part about a service that pauses, and section those of the whole section.
+	pauseCommands, commands []string
+}
+
+func checkAgentRollbackGuides(updates, agent, upgrade string, f docAgentFacts) []string {
+	section := guideSection(updates, docPausedSection)
+	if section == "" {
+		return []string{`the page has no "## ` + docPausedSection + `" section`}
+	}
+	health := docPart(guideSection(agent, "Updates"), docHealthPart)
+	bad := docLacks(docPausedSection, docWords(section), f.paused)
+	bad = append(bad, docLacks(docHealthPart, docWords(health), f.health)...)
+	bad = append(bad, docLacks("When an update is manual", docWords(guideSection(updates, "When an update is manual")), f.manual)...)
+
+	commands := docShellLines(section)
+	paused := docShellLines(docPart(section, docPaused))
+	rolledBack := docShellLines(docPart(section, docRolledBack))
+	for _, c := range f.commands {
+		if !slices.Contains(commands, c) {
+			bad = append(bad, fmt.Sprintf("section %q lacks the command %s", docPausedSection, c))
+		}
+	}
+	for _, c := range f.pauseCommands {
+		if !slices.Contains(paused, c) {
+			bad = append(bad, fmt.Sprintf("part %q lacks the command %s", docPaused, c))
+		}
+	}
+	for _, c := range commands {
+		if !slices.Contains(f.commands, c) && !slices.Contains(f.pauseCommands, c) {
+			bad = append(bad, fmt.Sprintf("section %q has a command that is not expected: %s", docPausedSection, c))
+		}
+		// An update that rolled back by itself leaves nothing for Docker's rollback to go back to, so the command
+		// stands only where the update paused.
+		if strings.HasPrefix(c, "docker service rollback") && !slices.Contains(paused, c) {
+			bad = append(bad, fmt.Sprintf("%q stands outside part %q", c, docPaused))
+		}
+	}
+	for _, c := range rolledBack {
+		bad = append(bad, fmt.Sprintf("part %q asks for a command: %s", docRolledBack, c))
+	}
+	if !strings.Contains(upgrade, "(agent.md#the-health-check)") {
+		bad = append(bad, "docs/upgrade.md does not link to the agent's health check")
+	}
+	return bad
+}
+
+func TestDocsAgentRollback(t *testing.T) {
+	t.Parallel()
+	updates, agent, upgrade := docText(t, "agent-updates.md"), docText(t, "agent.md"), docText(t, "upgrade.md")
+	interval, start, retries := docAgentHealth(t)
+	flag, stackKey := docFailureFlag(t)
+	p := docProgress(t)
+	manual := []string{"**Update agent**", "after TierPlan itself has been updated", "`409 agent_update_waits`"}
+	for _, reason := range []rollout.Reason{rollout.ReasonVersionWindow, rollout.ReasonTooOld, rollout.ReasonSelfUpdateOff} {
+		manual = append(manual, strings.TrimSuffix(p.Manual[string(reason)], "."))
+	}
+	f := docAgentFacts{
+		paused: []string{
+			"(agent.md#the-health-check)",
+			"Services made before 0.5.0",
+			"The update to 0.5.0 itself is made by the old agent",
+			stackKey,
+			`"does not have a previous spec"`,
+			"This works in every state of an update.",
+			"the node list shows",
+		},
+		health: []string{
+			"healthy once **this version** of it has connected to TierPlan from this host",
+			"stays healthy while TierPlan is away",
+			"every " + guideWords(interval),
+			"A start has " + guideWords(start) + " before a failure counts",
+			strconv.Itoa(retries) + " failures in a row",
+			// Both prices of D-41.
+			"A first install that cannot reach TierPlan is restarted by swarm every few minutes.",
+			"away for longer than " + guideWords(start) + " while it updates an environment's agents, swarm rolls " +
+				"that environment back.",
+			"**" + p.Stopped.TryAgain + "**",
+			"`--no-healthcheck`",
+			"You give up the automatic way back",
+			"A standalone host does not depend on the check",
+			"{{.State.Health.Status}}",
+		},
+		manual: manual,
+	}
+	services := []string{agents.ServiceName, "<stack>_" + agents.ServiceName}
+	for _, name := range services {
+		f.commands = append(f.commands, "docker service update "+flag+" "+name)
+		f.pauseCommands = append(f.pauseCommands, "docker service rollback "+name)
+		f.pauseCommands = append(f.pauseCommands, docPreviousImageCommands(t, [][2]string{{agents.ImageRepository, name}})...)
+	}
+	// What only reads, to see which case it is.
+	f.commands = append(f.commands,
+		"docker service inspect -f '{{.Spec.UpdateConfig.FailureAction}}' "+agents.ServiceName,
+		"docker service inspect -f '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' "+agents.ServiceName,
+		"docker service ps "+agents.ServiceName+" --no-trunc      # a failed task says why",
+	)
+	for _, problem := range checkAgentRollbackGuides(updates, agent, upgrade, f) {
+		t.Error(problem)
+	}
+
+	for name, bad := range map[string][3]string{
+		"the rollback command after an automatic rollback": {
+			strings.Replace(updates, "\n### "+docRolledBack+"\n",
+				"\n### "+docRolledBack+"\n\n```sh\ndocker service rollback tierplan-agent\n```\n", 1), agent, upgrade,
+		},
+		"no command for a stack install": {
+			strings.ReplaceAll(updates, "'<stack>_tierplan-agent'", "'tierplan-agent'"), agent, upgrade,
+		},
+		"another start period": {updates, strings.ReplaceAll(agent, "3 minutes", "10 minutes"), upgrade},
+		"one price left out":   {updates, strings.Replace(agent, "restarted by swarm every few minutes", "slow", 1), upgrade},
+		"no link from upgrade": {updates, agent, strings.ReplaceAll(upgrade, "(agent.md#the-health-check)", "(agent.md)")},
+	} {
+		if bad == [3]string{updates, agent, upgrade} {
+			t.Errorf("known bad: %s changes nothing", name)
+		}
+		if len(checkAgentRollbackGuides(bad[0], bad[1], bad[2], f)) == 0 {
+			t.Errorf("known bad: %s was accepted", name)
+		}
 	}
 }

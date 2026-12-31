@@ -751,17 +751,35 @@ Docker refuses to remove a secret a service still uses and prints an error for i
 
 ## Updates
 
-TierPlan updates agents itself after a server upgrade, within a compatibility window (the agent's minor version is the server's or the one before), unless you switch it off for the environment or the host sets `TIERPLAN_AGENT_SELF_UPDATE=false`. A swarm updates one node at a time through a manager; a standalone host updates through a short-lived helper container and keeps its identity. The whole story, including what to do when an update does not finish, is in [Updating and removing agents by hand](agent-updates.md).
+TierPlan updates agents itself after a server upgrade, within a compatibility window (the agent's minor version is the server's or the one before), unless you switch it off for the environment or the host sets `TIERPLAN_AGENT_SELF_UPDATE=false`. A swarm updates one node at a time through a manager; a standalone host updates through a short-lived helper container and keeps its identity. After an update of TierPlan started with the button, the agents follow the proxies and virtual IPs, up to two environments at a time ([What else gets updated](upgrade.md#what-else-gets-updated)). The whole story, including what to do when an update does not finish, is in [Updating and removing agents by hand](agent-updates.md).
 
 Good to know about an update:
 
 - A swarm rolls with Docker's own rolling update, and the service says what happens when a new agent fails: it stops, or it has not connected to TierPlan on its new version within about three minutes (the image's health check). A new install sets the failure action to `rollback`, and the agent's own update sets it too: swarm then puts the service back on the image it ran before, and there is nothing to type.
-- A service made before 0.5.0 has Docker's default, which is to **pause**, not to roll back. This holds until its first update by a 0.5.0 agent, so the update to 0.5.0 itself can still pause: if that image is broken, the first node's agent stops, the update pauses, and the other nodes keep the old agent. Put the service back with `docker service rollback tierplan-agent` (or `<stack>_tierplan-agent`). TierPlan shows the node as disconnected until you do, and after fifteen minutes lists "the agent never came back on the new version". You can give an existing service the same as a new install by hand, on a manager: `docker service update --update-failure-action rollback <service>`.
+- A service made before 0.5.0 has Docker's default, which is to **pause**, not to roll back. This holds until its first update by a 0.5.0 agent, so the update to 0.5.0 itself can still pause: if that image is broken, the first node's agent stops, the update pauses, and the other nodes keep the old agent. TierPlan shows the node as disconnected, and after fifteen minutes lists "the agent never came back on the new version". [A swarm update that paused](agent-updates.md#a-swarm-update-that-paused) says how to put the service back, and how to give an existing service the failure action of a new install.
 - A standalone update that cannot start the new agent leaves the old one running. The node list says "Docker refused the update" and the agent's log says why.
 
 **Changing the swarm's task history limit needs an up-to-date agent on a manager.** The janitor's Janitor page can read and change how many finished tasks per slot the swarm keeps (its task history limit, [janitor.md](janitor.md#the-swarm-task-history-limit)). Reading it works through any agent. Changing it is a `POST /swarm/update`, a call an agent forwards only from the version that introduced it, so an agent from before that answers that its policy does not allow it, and the page says "Update the agent on a manager to change this limit." Update the agents (above) and try again. The agent still never lets the server rotate a join token or the unlock key, or change anything about the swarm except that one number.
 
 Update and uninstall work only over a verified `wss://` session.
+
+### The health check
+
+The agent image has a health check. An agent is healthy once **this version** of it has connected to TierPlan from this host, and it stays healthy while TierPlan is away. Docker runs the check every 5 seconds. A start has 3 minutes before a failure counts, and 3 failures in a row then make the container unhealthy. It is what lets a swarm stop at the first node when a new agent runs but cannot connect, and put the old one back.
+
+It has two prices:
+
+- **A first install that cannot reach TierPlan is restarted by swarm every few minutes.** The agent never becomes healthy, so swarm replaces it, again and again, until it can connect. Its log says why it cannot. On a standalone host Docker restarts nothing for this: the container reads unhealthy and keeps trying.
+- **If TierPlan is away for longer than 3 minutes while it updates an environment's agents, swarm rolls that environment back.** The new agents cannot connect, so they do not become healthy. Once TierPlan is back, choose **Try again** on the progress page.
+
+To read the state, on the host or on a node:
+
+```sh
+docker ps --filter label=tierplan.agent=true                      # (health: starting), (healthy) or (unhealthy)
+docker inspect -f '{{.State.Health.Status}}' tierplan-agent       # a standalone host
+```
+
+If you give a swarm's agent service `--no-healthcheck`, or a health check of your own, swarm no longer waits for a new agent to connect. You give up the automatic way back: an agent that runs and cannot connect can then be rolled out to every node. A standalone host does not depend on the check for this: the helper that updates the agent waits itself for the new one to connect, and puts the old one back when it does not.
 
 ## Uninstall and manual cleanup
 
