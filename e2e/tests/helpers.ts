@@ -20,8 +20,10 @@ export function compose(...args: string[]): string {
   return execFileSync("docker", ["compose", "-f", COMPOSE_FILE, ...args], {
     encoding: "utf8",
     timeout: 120_000,
-    // A proxy's access log runs past the 1 MiB default after a few page loads.
-    maxBuffer: 64 * 1024 * 1024,
+    // A proxy's access log runs past the 1 MiB default after a few page loads. It holds a line for
+    // every file of every load, and a spec that answers requests itself turns the browser's cache
+    // off, so by the agent spec it is near 100 MiB.
+    maxBuffer: 256 * 1024 * 1024,
   });
 }
 
