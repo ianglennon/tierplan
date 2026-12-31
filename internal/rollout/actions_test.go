@@ -509,9 +509,45 @@ func TestDismiss(t *testing.T) {
 	newer.ID, newer.UpdateID, newer.CreatedAt = "newer", "update-2", begin.Add(time.Hour)
 	r.add(t, newer)
 	movedOn(t, r, map[string]func() error{
-		"a run that is not the latest": func() error { return r.s.Dismiss(ctx, "run", seen) },
-		"no run":                       func() error { return r.s.Dismiss(ctx, "no-run", seen) },
+		"a run that is not the one shown": func() error { return r.s.Dismiss(ctx, "run", seen) },
+		"no run":                          func() error { return r.s.Dismiss(ctx, "no-run", seen) },
 	})
+
+	// A later run that failed at the server stage opened this one again (D-48). It then stops last, so it is the one shown.
+	r.plan(t, aRun(RunHalted))
+	move := func(id string, from, to RunState, by string) {
+		t.Helper()
+		r.clock.advance(time.Minute)
+		err := r.s.InTx(ctx, func(tx *sql.Tx) error {
+			ok, err := r.s.MoveRun(ctx, tx, id, from, RunMove{To: to, At: r.clock.Now(), SupersededBy: by})
+			if err == nil && !ok {
+				t.Errorf("run %s was not %s", id, from)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	shown := func(when, id string) {
+		t.Helper()
+		if v, err := r.s.Current(ctx); err != nil || v == nil || v.Run.ID != id {
+			t.Errorf("%s: %+v, %v is shown, want %s", when, v, err, id)
+		}
+	}
+	move("run", RunHalted, RunSuperseded, "newer")
+	newer = aRun(RunServer)
+	newer.ID, newer.UpdateID, newer.CreatedAt = "newer", "update-2", begin.Add(time.Hour)
+	r.add(t, newer)
+	move("newer", RunServer, RunFailed, "")
+	shown("after the later update failed", "newer")
+	move("run", RunSuperseded, RunHalted, "")
+	move("run", RunHalted, RunRunning, "")
+	move("run", RunRunning, RunDone, "")
+	shown("after the older update finished", "run")
+	if err := r.s.Dismiss(ctx, "run", seen); err != nil {
+		t.Errorf("dismiss an older run that finished last: %v", err)
+	}
 
 	// Both or neither.
 	r.plan(t, aRun(RunDone))

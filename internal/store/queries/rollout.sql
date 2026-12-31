@@ -15,8 +15,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 
 SELECT * FROM rollout_runs WHERE state <> 'failed' ORDER BY open DESC, created_at DESC, id DESC LIMIT 1;
 
 -- name: RolloutNewest :one
--- The run a page shows: the open one, else the newest of any state.
-SELECT * FROM rollout_runs ORDER BY open DESC, created_at DESC, id DESC LIMIT 1;
+-- The run a page shows: the open one, else the one of any state that was closed last. That is not always the one that was
+-- created last: a run that was opened again after a later one failed at the server stage (D-48) ends after that one.
+SELECT * FROM rollout_runs ORDER BY open DESC, ended_at DESC, created_at DESC, id DESC LIMIT 1;
 
 -- name: RolloutOpen :one
 SELECT * FROM rollout_runs WHERE open = 1;
@@ -64,8 +65,9 @@ WHERE id = sqlc.arg(id) AND state IN ('done', 'ended') AND dismissed_at = 0;
 -- name: MoveRolloutComponent :execrows
 -- Moves a row from one state to another, or changes its note or reason in the same state. It changes nothing when the row
 -- is not in from_state any more, or when its write was claimed or given back since it was read (claimed_at): what was
--- decided of a row that was not written does not hold for one that is. The claims are not written here: only the claims' own statements write them. An empty
--- rollback keeps the one the row has, and the first start stays. The attempt only goes up.
+-- decided of a row that was not written does not hold for one that is. The claims are not written here: only the claims'
+-- own statements write them. An empty rollback keeps the one the row has, and the first start stays. The attempt only
+-- goes up.
 UPDATE rollout_components SET
     state = sqlc.arg(state),
     reason = sqlc.arg(reason),

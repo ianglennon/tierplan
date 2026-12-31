@@ -42,7 +42,7 @@ func TestCurrent(t *testing.T) {
 	)
 	// A newer run that failed at the server stage, after the halted one was closed and opened again.
 	later := newRun("later", rollout.RunFailed)
-	later.CreatedAt = t0.Add(time.Hour)
+	later.CreatedAt, later.EndedAt = t0.Add(time.Hour), t0.Add(2*time.Hour)
 	insert(t, s, later)
 
 	v := current(t, s)
@@ -70,6 +70,6 @@ func TestCurrent(t *testing.T) {
 	moveRun(t, s, "first", rollout.RunHalted, rollout.RunEnded)
 	v = current(t, s)
 	if v == nil || v.Run.ID != "later" || v.Total != 0 || len(v.Rows) != 0 {
-		t.Fatalf("without an open run: %+v, want the newest", v)
+		t.Fatalf("without an open run: %+v, want the one that stopped last", v)
 	}
 }

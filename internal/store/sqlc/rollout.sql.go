@@ -287,8 +287,9 @@ type MoveRolloutComponentParams struct {
 
 // Moves a row from one state to another, or changes its note or reason in the same state. It changes nothing when the row
 // is not in from_state any more, or when its write was claimed or given back since it was read (claimed_at): what was
-// decided of a row that was not written does not hold for one that is. The claims are not written here: only the claims' own statements write them. An empty
-// rollback keeps the one the row has, and the first start stays. The attempt only goes up.
+// decided of a row that was not written does not hold for one that is. The claims are not written here: only the claims'
+// own statements write them. An empty rollback keeps the one the row has, and the first start stays. The attempt only
+// goes up.
 func (q *Queries) MoveRolloutComponent(ctx context.Context, arg MoveRolloutComponentParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, moveRolloutComponent,
 		arg.State,
@@ -629,10 +630,11 @@ func (q *Queries) RolloutLatest(ctx context.Context) (RolloutRun, error) {
 }
 
 const rolloutNewest = `-- name: RolloutNewest :one
-SELECT id, update_id, job_id, actor_id, actor_name, from_version, to_version, state, open, superseded_by, created_at, started_at, halted_at, updated_at, ended_at, ended_by, dismissed_at FROM rollout_runs ORDER BY open DESC, created_at DESC, id DESC LIMIT 1
+SELECT id, update_id, job_id, actor_id, actor_name, from_version, to_version, state, open, superseded_by, created_at, started_at, halted_at, updated_at, ended_at, ended_by, dismissed_at FROM rollout_runs ORDER BY open DESC, ended_at DESC, created_at DESC, id DESC LIMIT 1
 `
 
-// The run a page shows: the open one, else the newest of any state.
+// The run a page shows: the open one, else the one of any state that was closed last. That is not always the one that was
+// created last: a run that was opened again after a later one failed at the server stage (D-48) ends after that one.
 func (q *Queries) RolloutNewest(ctx context.Context) (RolloutRun, error) {
 	row := q.db.QueryRowContext(ctx, rolloutNewest)
 	var i RolloutRun

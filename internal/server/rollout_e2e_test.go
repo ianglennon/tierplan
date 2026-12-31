@@ -425,7 +425,7 @@ func (f *e2eFleet) finish(plan selfupdatewire.Plan, o selfupdatewire.Outcome, re
 	writeResult(f.t, f.u.folder, selfupdatewire.Result{
 		UpdateID: plan.UpdateID, JobID: plan.JobID, Outcome: o, Reason: reason, By: selfupdatewire.PartyHelper,
 		Step: selfupdatewire.StepObserving, From: plan.From, To: plan.To, Actor: plan.Actor,
-		StartedAt: updateStartedAt, FinishedAt: updateStartedAt.Add(time.Minute),
+		StartedAt: f.clock.Now(), FinishedAt: f.clock.Now(),
 	})
 }
 
@@ -783,9 +783,13 @@ func TestRolloutHaltAndGoOn(t *testing.T) {
 		f.decide("retry", "proxy")
 		f.until("the proxy on v0.3.0", func() bool { return f.proxyOn("v0.3.0") })
 		f.roll(f.tellsAgent(), "0.3.0")
-		// The page shows the newest update once none is open (D-48), which here is the one that was rolled back: the
-		// older one's end is read from the record.
-		f.until("the older update to be done", func() bool { return f.stateOf("run-1") == rollout.RunDone })
+		f.until("the older update to be done", func() bool { return f.runState() == "done" })
+		if state := f.stateOf("run-1"); state != rollout.RunDone {
+			t.Errorf("the older update is %s, want done and shown", state)
+		}
+		if got := f.bell(); !slices.ContainsFunc(got, func(w string) bool { return strings.HasPrefix(w, "rollout_finished") }) {
+			t.Errorf("the bell holds %q, want the older update as finished", got)
+		}
 		if !f.proxyOn("v0.3.0") {
 			t.Errorf("the proxy runs %q", f.image(ingress.ServiceName))
 		}

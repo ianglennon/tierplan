@@ -281,7 +281,7 @@ func (s *Store) Latest(ctx context.Context, tx *sql.Tx) (Run, bool, error) {
 	return oneRun(s.queries(tx).RolloutLatest(ctx))
 }
 
-// Newest is the run a page shows: the open one, else the newest of any state.
+// Newest is the run a page shows: the open one, else the one of any state that was closed last.
 func (s *Store) Newest(ctx context.Context, tx *sql.Tx) (Run, bool, error) {
 	return oneRun(s.queries(tx).RolloutNewest(ctx))
 }
