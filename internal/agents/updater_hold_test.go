@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -329,7 +330,7 @@ func TestUpdaterOpensOnce(t *testing.T) {
 		r.run(t, rollout.RunRunning, r.agentRow("a1", rollout.StateUpdating))
 		old := r.standalone("a1", holdAgent, true)
 
-		r.hub.sendErr = tunnel.ErrAgentGone
+		r.hub.sendErr = fmt.Errorf("%w: %w", tunnel.ErrAgentGone, tunnel.ErrNotWritten)
 		r.connect(old)
 		r.wantSent(t, "the write failed")
 		if r.claimed(t, "row-a1") {
@@ -341,6 +342,22 @@ func TestUpdaterOpensOnce(t *testing.T) {
 		if !r.claimed(t, "row-a1") {
 			t.Fatal("the send is not recorded on the row")
 		}
+	})
+
+	t.Run("a message that may have left is not sent again", func(t *testing.T) {
+		r := newHoldRig(t)
+		r.run(t, rollout.RunRunning, r.agentRow("a1", rollout.StateUpdating))
+		old := r.standalone("a1", holdAgent, true)
+
+		r.hub.sendErr = fmt.Errorf("%w: write: deadline exceeded", tunnel.ErrAgentGone)
+		r.connect(old)
+		if !r.claimed(t, "row-a1") {
+			t.Fatal("the claim was given back although the message may have arrived")
+		}
+		r.hub.sendErr = nil
+		r.upd.Sweep(r.env)
+		r.connect(old)
+		r.wantSent(t, "after a write that failed part-way")
 	})
 
 	t.Run("a time-out keeps the claim", func(t *testing.T) {
