@@ -11,7 +11,7 @@ import { setCsrfToken } from "@/api/client";
 import { followBulkJob } from "@/api/fleet";
 import { type JanitorJobSummary, janitorJobsKey } from "@/api/janitor";
 import { PULLS_POLL_RUNNING_MS, type PullSummary } from "@/api/pulls";
-import type { Rollout, RolloutRow, RolloutRun } from "@/api/rollout";
+import { type Rollout, type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
 import { type StackJobSummary, stackJobsKey } from "@/api/stacks";
 import type { ImageUpdateJobSummary } from "@/api/updates";
 import { Toaster } from "@/components/ui/sonner";
@@ -1159,16 +1159,17 @@ describe("JobsIndicator update of TierPlan", () => {
       case: "done with one not updated",
       run: { state: "done" },
       rows: ["done", "skipped"],
-      line: "Done, 1 not updated",
+      line: "Done, 1 part not updated",
       count: 0,
       stopped: false,
       closed: true,
     },
     {
-      case: "done with several not updated",
+      // One environment's agents are one part, as the bell counts them.
+      case: "done with several rows of one part not updated",
       run: { state: "done" },
       rows: ["done", "skipped", "manual"],
-      line: "Done, 2 not updated",
+      line: "Done, 1 part not updated",
       count: 0,
       stopped: false,
       closed: true,
@@ -1228,7 +1229,23 @@ describe("JobsIndicator update of TierPlan", () => {
     const link = within(item).getByRole("link", { name: "Open the TierPlan update progress" });
     expect(link.getAttribute("href")).toBe(`${PAGE}#update-progress`);
     expect(link.textContent).toBe("Open");
-    expect(screen.queryByText("No jobs running.") !== null).toBe(c.count === 0);
+    expect(screen.queryByText("No jobs running.") !== null).toBe(c.count === 0 && !c.stopped);
+  });
+
+  it("counts the parts that were not updated, one of each environment and kind", async () => {
+    const beta = { environmentId: "env-2", environment: "Beta" };
+    updating(
+      { state: "done", endedAt: ago(MINUTE) },
+      rowOf({ state: "skipped" }),
+      rowOf({ state: "manual" }),
+      rowOf({ kind: "proxy", state: "skipped" }),
+      rowOf({ kind: "proxy", state: "done" }),
+      rowOf({ ...beta, state: "skipped" }),
+      rowOf({ ...beta, kind: "proxy", state: "done" }),
+    );
+    mount();
+    await open("Jobs");
+    expect(within(row()).getByText("Done, 3 parts not updated")).toBeTruthy();
   });
 
   it("is no row without a record, and the indicator behaves as before", async () => {
@@ -1326,6 +1343,19 @@ describe("JobsIndicator update of TierPlan", () => {
     rolloutStatus = 200;
     await vi.advanceTimersByTimeAsync(PROBE_EVERY_MS);
     await waitUnderFakeClock(() => screen.getByText("Updating TierPlan"));
+  });
+
+  it("keeps its word on an update that is over when a later read fails, since nothing asks again", async () => {
+    updating({ state: "done", endedAt: ago(MINUTE) }, rowOf({ state: "done" }));
+    mount();
+    await open("Jobs");
+    rolloutStatus = 500;
+    const before = reads();
+    await act(() => client.refetchQueries({ queryKey: rolloutQuery.queryKey, exact: true }));
+    expect(reads()).toBeGreaterThan(before);
+    await act(() => settled(client));
+    expect(within(row()).getByText("Done")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
   });
 
   it.each([

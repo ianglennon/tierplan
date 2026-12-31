@@ -307,8 +307,8 @@ function useRolloutJob() {
   const listed = run && (!run.endedAt || now - Date.parse(run.endedAt) < ROLLOUT_LISTED_MS);
   return {
     job: listed ? { run, rows: query.data?.rows ?? [] } : undefined,
-    // It was read, and cannot be now.
-    stale: query.isRefetchError,
+    // It was read, and cannot be now. Of one that is over nothing asks again, and what is known of it holds.
+    stale: query.isRefetchError && everyOf(run?.state) !== false,
   };
 }
 
@@ -393,7 +393,8 @@ export function JobsIndicator() {
             }}
           >
             <PopoverTitle>{t("jobs.indicator.title")}</PopoverTitle>
-            {running === 0 ? (
+            {/* A stopped update is no running job, but it waits for a person, so the list is not told as idle. */}
+            {running === 0 && !jobs.some(stoppedOf) ? (
               <p className="text-sm text-muted-foreground">{t("jobs.indicator.empty")}</p>
             ) : null}
             <ScrollArea className="[&_[data-slot=scroll-area-viewport]]:max-h-80 [&_[data-slot=scroll-area-viewport]>div]:block!">
@@ -815,14 +816,16 @@ function JanitorJobRow({
   );
 }
 
-// rolloutLine is where an update of TierPlan stands, in one line. The counts are of the rows, as the progress page
-// counts them. A state that this version has no words for gets the page's sentence for it.
+// rolloutLine is where an update of TierPlan stands, in one line. While it runs it counts rows, as the progress page
+// does, and at the end the parts that were not updated, as the bell does: the rows of one environment and kind are one
+// part. A state that this version has no words for gets the page's sentence for it.
 function rolloutLine(
   run: RolloutRun,
   rows: RolloutRow[],
 ): { key: string; values?: Record<string, unknown> } {
   const key = "jobs.indicator.rollout";
-  const done = rows.filter((r) => r.state === "done").length;
+  const left = rows.filter((r) => r.state !== "done");
+  const done = rows.length - left.length;
   switch (run.state) {
     case "server":
       return { key: `${key}.server` };
@@ -831,9 +834,12 @@ function rolloutLine(
     case "halted":
       return { key: `${key}.stopped` };
     case "done":
-      return done === rows.length
+      return left.length === 0
         ? { key: `${key}.done` }
-        : { key: `${key}.doneSome`, values: { count: rows.length - done } };
+        : {
+            key: `${key}.doneSome`,
+            values: { count: new Set(left.map((r) => `${r.environmentId}:${r.kind}`)).size },
+          };
     case "ended":
       return { key: `${key}.ended` };
     case "superseded":
