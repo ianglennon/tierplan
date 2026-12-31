@@ -172,6 +172,9 @@ function environmentsOf(rows: RolloutRow[]): Environment[] {
   return [...found.values()];
 }
 
+// What step 2 updates. The environment that serves TierPlan is the last of that step; the agents of step 3 go by name.
+const isService = (row: RolloutRow) => row.kind === "proxy" || row.kind === "keepalived";
+
 // The word of an environment is the first of these that any of its rows has. A state without words stands behind those
 // that need a look.
 const PRECEDENCE = ["failed", "updating", "verifying", "manual", "", "queued", "skipped", "done"];
@@ -225,7 +228,7 @@ function EnvironmentRows({
           </span>
         </CollapsibleTrigger>
       </h4>
-      {rows.some((row) => row.servesTierplan) ? (
+      {rows.some((row) => row.servesTierplan && isService(row)) ? (
         <p className="pl-6 text-muted-foreground">{t(`${KEY}.environment.servesTierplan`)}</p>
       ) : null}
       <CollapsibleContent>
@@ -324,8 +327,8 @@ function ServerStep({ run }: { run: RolloutRun }) {
 
 // The rows of steps 2 and 3. A kind that this page does not know is listed with the agents.
 function byStep(rows: RolloutRow[]) {
-  const services = rows.filter((row) => row.kind === "proxy" || row.kind === "keepalived");
-  const agents = rows.filter((row) => row.kind !== "proxy" && row.kind !== "keepalived");
+  const services = rows.filter(isService);
+  const agents = rows.filter((row) => !isService(row));
   return { services, agents };
 }
 

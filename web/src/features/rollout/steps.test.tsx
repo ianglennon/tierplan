@@ -332,20 +332,34 @@ describe("the environments", () => {
     expect([open("^b"), open("^d")]).toEqual(["false", "true"]);
   });
 
-  it("keep the server's order, and say which one serves TierPlan", async () => {
+  it("keep the server's order", async () => {
     await shows(
       { state: "running" },
       agent({ environmentId: "z", environment: "Zulu" }),
       agent({ environmentId: "a", environment: "Alpha" }),
       agent({ environmentId: "z", environment: "Zulu", node: "node-2" }),
-      agent({ environmentId: "m", environment: "Mike", servesTierplan: true }),
+      agent({ environmentId: "m", environment: "Mike" }),
     );
     expect(
       Array.from(step(STEP3).querySelectorAll("h4"), (h4) => h4.textContent?.split("Queued")[0]),
     ).toEqual(["Zulu", "Alpha", "Mike"]);
-    const note = within(step(STEP3)).getByText("Serves TierPlan, so it goes last.");
-    expect(note.previousElementSibling?.textContent).toContain("Mike");
-    expect(within(step(STEP3)).getAllByText("Serves TierPlan, so it goes last.")).toHaveLength(1);
+  });
+
+  it("say that the one that serves TierPlan goes last of the proxies, and nothing of its agents", async () => {
+    const serves = { environmentId: "a", environment: "Alpha", servesTierplan: true };
+    const other = { environmentId: "z", environment: "Zulu" };
+    await shows(
+      { state: "running" },
+      rowOf({ kind: "proxy", ...other }),
+      rowOf({ kind: "proxy", ...serves }),
+      rowOf({ kind: "keepalived", ...serves }),
+      // The agents are updated by name alone.
+      agent(serves),
+      agent(other),
+    );
+    const note = screen.getByText("Serves TierPlan, so it goes last.");
+    expect(step(STEP2).contains(note)).toBe(true);
+    expect(note.previousElementSibling?.textContent).toContain("Alpha");
   });
 });
 
