@@ -815,6 +815,15 @@ A reboot in the middle of an update of a `docker run` install was tried too: a m
 and Docker Engine 29 lost its power at eight points of an update. Each time TierPlan was back about a
 minute later, on the new version or, where the new one had failed, on the old one with its data.
 
+[What else gets updated](#what-else-gets-updated) was tried too, on Engine 29: a swarm of three
+managers and a worker that ran on one machine, as one environment with ingress and a virtual IP and
+with TierPlan on a manager, and one standalone host beside it. The proxies, the virtual IP and the
+agents followed in their order. A proxy that never gets ready and an agent that never connects each
+stopped the update, and **Try again**, **Skip and continue** and **End the update** were each used.
+No scanner ran in it. It was not tried as a whole on Engine 24, nor on a swarm on several machines,
+on a network that is slow or loses packets, on arm64, or with more than two environments on real
+engines.
+
 ### What a one-click update needs
 
 About lists every reason that applies. On a swarm worker TierPlan cannot read its own service, so
