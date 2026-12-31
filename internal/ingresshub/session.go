@@ -304,7 +304,10 @@ func (h *Hub) handle(ctx context.Context, s *Session, msg any, hello *bool) erro
 			return protocolViolation{"second hello"}
 		}
 		*hello = true
-		return h.onHello(ctx, s, m)
+		if err := h.onHello(ctx, s, m); err != nil {
+			return err
+		}
+		h.reported()
 	case ingresswire.Applied:
 		if !*hello {
 			return protocolViolation{"applied before hello"}
@@ -318,6 +321,7 @@ func (h *Hub) handle(ctx context.Context, s *Session, msg any, hello *bool) erro
 			return err
 		}
 		s.setApplied(m.ID)
+		h.reported()
 	case ingresswire.Rejected:
 		if !*hello {
 			return protocolViolation{"rejected before hello"}

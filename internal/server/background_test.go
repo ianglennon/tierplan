@@ -287,7 +287,7 @@ func TestBackgroundLists(t *testing.T) {
 	workers := []string{
 		"acme.Run", "audit.RunNightly", "auth.RunSessionCleanup", "backups.Run", "drift.Start", "gitSync.RunMirrorGC",
 		"gitSync.RunPoller", "hsts.Run", "ingressCerts.Run", "ingressHub.Run", "ingressRecon.Run", "installer.waitIn",
-		"janitor.Run", "jobStore.RunPurge", "loop.Run", "releaseSched.Run", "releases.Run", "runCertRefresh",
+		"janitor.Run", "jobStore.RunPurge", "loop.Run", "releaseSched.Run", "releases.Run", "rollout.Run", "runCertRefresh",
 		"scans.start", "updateRecovery.Run", "updates.Run", "vulnDB.sched.Run",
 	}
 	// The loops of the scan service, which scans.start runs.

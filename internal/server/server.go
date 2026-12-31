@@ -204,7 +204,10 @@ type Server struct {
 	ingressGate ingressdeploy.Hold
 	// rolloutPlanner makes the list of what an update covers beside the server (Phase 54).
 	rolloutPlanner *rollout.Planner
-	rollout        rolloutParts
+	// rollout is what carries an update of the server on to the proxies and agents, and startWork starts the workers of
+	// assemble, nil on a server that starts none itself.
+	rollout   rolloutParts
+	startWork func()
 
 	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
 	probation *probation
@@ -744,9 +747,13 @@ func Build(ctx context.Context, cfg config.Config, log *slog.Logger, opts ...Opt
 			log.Info("restore completed", "snapshot", marker.Snapshot)
 		}
 	}
-	// The restore is settled, so an outcome is told into the database that is live. A held server tells it later.
+	// The restore is settled, so an outcome is told into the database that is live and the rollout is settled on it, both
+	// before the first worker runs. A held server does both later, in its own loop.
 	if bo.updateStart.part != partHeld {
-		srv.update.tell(ctx, bo.updateStart)
+		srv.update.conclude(ctx, bo.updateStart)
+	}
+	if srv.startWork != nil {
+		srv.startWork()
 	}
 	close(srv.update.settled)
 	return srv, nil
@@ -1241,12 +1248,18 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	// through the tunnel, one message per swarm through its leading manager, one per
 	// standalone host, unless the environment or the host switched it off (D-24, D-28).
 	// It hears of each agent's control stream and each update_result from the hub.
-	updater := agents.NewUpdater(agentSvc, agents.HubSource(tunnelHub), func(envID string) (string, bool) {
+	updateHub := agents.HubSource(tunnelHub)
+	if bo.updateHub != nil {
+		updateHub = bo.updateHub(updateHub)
+	}
+	// One gate for every writer of an image (D-05).
+	imageGate := newRolloutGate(st, log, bo.rolloutClock)
+	updater := agents.NewUpdater(agentSvc, updateHub, func(envID string) (string, bool) {
 		id := clusters.LeaderAgent(envID)
 		return id, id != ""
 	}, buildinfo.Get().Version, nil).WithLogger(log).
 		// While a rollout runs it says which agents may be updated, by the updater itself or by hand (D-07).
-		WithHold(newRolloutGate(st, log))
+		WithHold(imageGate)
 	tunnelHub.WithUpdateObserver(updater)
 	// Removing an environment can first have its online agents uninstall themselves,
 	// through the same control streams, and hears their answers the same way (D-30).
@@ -1650,13 +1663,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			b, ok := ingressRecon.Current(envID)
 			return b.ID, ok
 		},
-		// Nothing writes a rollout yet, so the gate is open (D-05).
-		Gate: newRolloutGate(st, log),
+		Gate: imageGate,
 	}
 	ingressDeploy := newIngressDeploy(ingressDeps)
-	// What an update of the server covers beside it (Phase 54).
-	rolloutPlanner := newRolloutPlanner(rolloutFleet{envs: envSvc, aggregator: aggregator, claim: ingressStore.SystemClaim},
-		ingressDeploy.RolloutPort(), updater, log)
 	// Every observation of a self network reaches the holder, which keeps only TierPlan's own environment's.
 	ingressDeploy.OnSelfObserved(selfRt.Observe)
 	// The environment's route list derives TierPlan's own route's row from the deployer's facts (A-07).
@@ -1683,6 +1692,17 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	if err := releases.ForgetInstalledSkip(ctx); err != nil {
 		log.Warn("release check: the skip of an installed release was not removed", "error", err)
 	}
+	// What an update of the server covers beside it, and what carries it out afterwards (Phase 54).
+	roll := newRollout(rolloutDeps{
+		releases: releases.Checks(), store: st, audit: aud,
+		fleet:   rolloutFleet{envs: envSvc, aggregator: aggregator, claim: ingressStore.SystemClaim},
+		ingress: ingressDeploy.RolloutPort(), agents: updater, clock: bo.rolloutClock, log: log,
+	})
+	if wake := roll.wake(); wake != nil {
+		// The coordinator looks again when an agent connects and when a proxy node reports.
+		tunnelHub.WithUpdateObserver(agentArrivals{Updater: updater, wake: wake})
+		ingressHub.OnReport(wake)
+	}
 	selfUpdate := buildSelfUpdate(socketPath, bo.self, info.Path, releases, st.DiskSize, bo.freeBytes, func() []selfupdate.Busy {
 		return busyNow(jobHub, stackLocks, inflight, updater, backups, restart, &restoreApplying, info.Path, log)
 	}, log)
@@ -1693,7 +1713,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Install: selfUpdate, Releases: releases, Gate: hold, Jobs: jobHub, Git: gitDeps.Sync, Store: st, Audit: aud,
 		JobStore: jobStore, DataDir: info.Path, SocketPath: socketPath, SelfID: selfID, DatabaseSize: st.DiskSize,
 		Restart: func(drive func(context.Context) error) bool { return restart.request(RestartRequest{Drive: drive}) },
-		Clock:   updateClock, Log: log,
+		Clock:   updateClock, Log: log, Rollout: roll.driver,
 	})
 	router := NewRouter(RouterDeps{
 		Hold: hold,
@@ -1812,7 +1832,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 			// A committed policy write reloads the cache, so the hub, the mirror and the bell follow it at once (D-19, D-24).
 			Changed: vulnScanSvc.changed,
 		}),
-		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, FileFacts: fileFacts, UpdateDriver: updateDriver, RolloutPlanner: rolloutPlanner, UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), TLSPin: tlsPin, Log: log},
+		Settings: api.SettingsDeps{Instance: inst, Store: st, Audit: aud, Agents: settingsAgents{svc: agentSvc, hub: tunnelHub}, IngressHosts: ingressStore.InstallClaimHosts, Releases: releases, SelfUpdate: selfUpdate, FileFacts: fileFacts, UpdateDriver: updateDriver, RolloutPlanner: roll.planner, RolloutWake: roll.wake(), UpdateDownloads: updateDriver, UpdateFiles: exchange.Open(info.Path), TLSPin: tlsPin, Log: log},
 		HTTPS: api.HTTPSDeps{
 			Served:    func() api.ServedCertificate { return rt.servedWith(trust) },
 			CertFiles: cfg.TLSCertFile != "", CertFile: cfg.TLSCertFile, KeyFile: cfg.TLSKeyFile, AgentTrust: agentTrust, Log: log, ACME: acmeWire.mgr, HSTS: hstsAPI{p: hsts}, Jobs: jobHub, ListenPort: listenPort(cfg.Listen), Audit: aud,
@@ -1928,14 +1948,16 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
 		ingressGate:      ingressDeployOf(ingressDeps).Hold,
-		rolloutPlanner:   rolloutPlanner,
+		rolloutPlanner:   roll.planner,
+		rollout:          roll,
 		hold:             hold,
 		updateDriver:     updateDriver,
 		fileFacts:        fileFacts,
 		update: &updateWatch{
 			starter: starter{folder: exchange.Open(info.Path), version: buildinfo.Get().Version}, start: bo.updateStart,
 			dataDir: info.Path, socketPath: socketPath, containerID: selfID, clock: updateClock, step: bo.heldStep, log: log,
-			deps:    outcome.Deps{Store: st, Audit: aud, Jobs: jobStore, Folder: exchange.Open(info.Path), Version: buildinfo.Get().Version, Log: log},
+			deps:    outcome.Deps{Store: st, Audit: aud, Jobs: jobStore, Folder: exchange.Open(info.Path), Version: buildinfo.Get().Version, Log: log, Rollout: roll.outcome},
+			rollout: roll.store, settleStep: bo.settleStep,
 			settled: make(chan struct{}), lifted: make(chan struct{}), followed: make(chan struct{}),
 		},
 		probation: newProbation(info.Path, bo.updateStart, buildinfo.Get().Version, bo.self.ContainerID, log),
@@ -1958,6 +1980,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		certClock: tlsClock, certs: tlsSrc, installer: acmeWire.installer, ingressDeploy: ingressDeploy,
 		backups: backups, jobStore: jobStore, janitor: janitorSched, updates: updateSched, updateRecovery: updateRecovery,
 		noReleaseSched: bo.noReleaseSched, noJanitorSched: bo.noJanitorSched, noUpdateSched: bo.noUpdateSched,
+		rollout: roll.coordinator,
 	}
 	// The observers first: the workers find the environments being watched.
 	if err := srv.startObservers(bg, work); err != nil {
@@ -1979,7 +2002,8 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 	case held:
 		srv.startHeld(bg, work)
 	case !bo.observersOnly:
-		srv.startWorkers(bg, work)
+		// Build starts them, once it has told how an update ended and settled the rollout.
+		srv.startWork = func() { srv.startWorkers(bg, work) }
 	}
 	return srv, nil
 }
