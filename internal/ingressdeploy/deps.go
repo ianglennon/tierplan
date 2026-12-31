@@ -284,6 +284,8 @@ type Service struct {
 	// vipNodeTimeout and vipPassTimeout bound one node's read and one environment's pass of the virtual IP reader. A test
 	// shortens them (export_test.go).
 	vipNodeTimeout, vipPassTimeout time.Duration
+	// rollBackTimeout bounds the way back that a rollout waits for. A test shortens it (export_test.go).
+	rollBackTimeout time.Duration
 	// selfObs is, by environment, the last SelfObservation of its self network, and selfCb the function each one is handed
 	// to (OnSelfObserved); selfMu guards both.
 	selfMu  sync.Mutex
@@ -314,6 +316,7 @@ func New(d Deps) *Service {
 	return &Service{
 		d: d, wake: make(chan struct{}, 1), vip: newVIPState(),
 		vipNodeTimeout: vipNodeReadTimeout, vipPassTimeout: vipPassReadTimeout,
+		rollBackTimeout: rollBackLimit,
 	}
 }
 

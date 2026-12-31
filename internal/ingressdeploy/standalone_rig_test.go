@@ -39,6 +39,8 @@ type hostFixture struct {
 	Volume        bool
 	// Images are the images the host holds.
 	Images []dockertest.FakeImage
+	// NoImageDetails makes the host fail every inspect of an image.
+	NoImageDetails bool
 }
 
 // proxyFixture is one proxy container of the project.
@@ -197,6 +199,14 @@ func (f *fakeSystem) reconfigure() {
 	cfg.Networks = append([]dockertest.FakeNetwork(nil), f.base.Networks...)
 	cfg.Volumes = append([]dockertest.FakeVolume(nil), f.base.Volumes...)
 	cfg.Images = append(append([]dockertest.FakeImage(nil), f.base.Images...), f.host.Images...)
+	if f.host.NoImageDetails {
+		cfg.FailRead = func(path string) string {
+			if strings.HasPrefix(path, "/images/") {
+				return "the image store is broken"
+			}
+			return ""
+		}
+	}
 	if p := f.host.Proxy; p != nil {
 		labels := ingress.ObjectLabels()
 		labels[stacks.LabelComposeProject] = ingress.ProjectName

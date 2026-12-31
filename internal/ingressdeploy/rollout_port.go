@@ -6,7 +6,6 @@ package ingressdeploy
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/ianglennon/tierplan/internal/envs"
@@ -94,13 +93,24 @@ func (p rolloutPort) VIPVerdict(ctx context.Context, envID string, since time.Ti
 }
 
 func (p rolloutPort) StandaloneImage(ctx context.Context, envID, nodeID string) (string, string, error) {
-	image, err := p.s.StandaloneImage(ctx, envID, nodeID)
+	read, cancel := context.WithTimeout(ctx, rolloutReadLimit)
+	defer cancel()
+	image, err := p.s.StandaloneImage(read, envID, nodeID)
 	if err != nil {
-		return "", "", fmt.Errorf("ingressdeploy: read the proxy's image: %w", err)
+		return "", "", p.s.rolloutReadError(ctx, envID, rollout.KindProxy, err)
 	}
 	return image.Reference, image.Digest, nil
 }
 
+// RollBackStandalone ends after rollBackLimit at the latest: the coordinator waits for it, and no admin can act before it
+// has an answer.
 func (p rolloutPort) RollBackStandalone(ctx context.Context, envID, nodeID, previous string) (rollout.Rollback, error) {
-	return p.s.RollBackStandalone(ctx, envID, nodeID, previous)
+	limited, cancel := context.WithTimeout(ctx, p.s.rollBackTimeout)
+	defer cancel()
+	answer, err := p.s.RollBackStandalone(limited, envID, nodeID, previous)
+	if limited.Err() != nil && ctx.Err() == nil && err != nil {
+		p.s.log().Warn("the way back of a standalone proxy did not end in time", "environment", envID, "waited", p.s.rollBackTimeout)
+		return rollout.RolledBackUnknown, nil
+	}
+	return answer, err
 }

@@ -152,6 +152,40 @@ func TestStandaloneCurrentImage(t *testing.T) {
 	}
 }
 
+// TestRolloutPortStandaloneImage: a host that does not say which image its proxy has is one that cannot be read, which a
+// rollout waits for and then skips. Any other error it would ask about for ever.
+func TestRolloutPortStandaloneImage(t *testing.T) {
+	r := newStandaloneRig(t, standaloneRigOptions{host: hostFixture{
+		Proxy: &proxyFixture{Image: olderImage, ImageID: prevID}, Images: releaseImages(),
+	}})
+	port := r.svc.RolloutPort()
+	if ref, _, err := port.StandaloneImage(testsupport.Context(t), r.envID, testAgentID); err != nil || ref == "" {
+		t.Fatalf("StandaloneImage = %q, %v", ref, err)
+	}
+	r.change(func(h *hostFixture) { h.NoImageDetails = true })
+	if _, _, err := port.StandaloneImage(testsupport.Context(t), r.envID, testAgentID); !errors.Is(err, rollout.ErrUnreachable) {
+		t.Errorf("a host that does not say: err = %v, want %v", err, rollout.ErrUnreachable)
+	}
+}
+
+// TestRolloutPortRollBackEnds: a host that takes the way back and never gets through with it does not hold a rollout for
+// ever, in which no admin could act.
+func TestRolloutPortRollBackEnds(t *testing.T) {
+	r := updatedRig(t, standaloneRigOptions{})
+	r.sys.gate = newGate() // which nobody opens
+	r.svc.SetRollBackTimeout(50 * time.Millisecond)
+	got, err := r.svc.RolloutPort().RollBackStandalone(testsupport.Context(t), r.envID, testAgentID, prevPin)
+	if err != nil || got != rollout.RolledBackUnknown {
+		t.Errorf("RollBackStandalone = %q, %v, want %q", got, err, rollout.RolledBackUnknown)
+	}
+
+	ctx, cancel := context.WithCancel(testsupport.Context(t))
+	cancel()
+	if got, err := r.svc.RolloutPort().RollBackStandalone(ctx, r.envID, testAgentID, prevPin); !errors.Is(err, context.Canceled) {
+		t.Errorf("a server that stops: RollBackStandalone = %q, %v, want its own error", got, err)
+	}
+}
+
 // TestRollBackStandalone: the way back brings the project up once on the recorded image, with the settings of now, and says
 // done only after it has read that image in the running container.
 func TestRollBackStandalone(t *testing.T) {

@@ -28,6 +28,11 @@ const (
 	rollBackLockPoll = time.Second
 )
 
+// rollBackLimit is how long a rollout waits for a way back altogether: the lock, a pull of the previous image that a
+// host no longer has (at most 30 minutes, stackops) and the deploy. Only a host that accepts calls and answers none takes
+// longer.
+const rollBackLimit = 45 * time.Minute
+
 // imageIDText matches a whole image ID, which is the text of a digest too.
 var imageIDText = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 

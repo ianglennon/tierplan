@@ -185,7 +185,7 @@ func (d agentStage) Look(ctx context.Context, p part) ([]observation, error) {
 		}
 	}
 	if w.claimed {
-		if seen := told(p, f, w); seen != nil {
+		if seen := told(p, f, w, d.waited(w.since, agentLimit(p))); seen != nil {
 			return seen, nil
 		}
 	}
@@ -246,17 +246,18 @@ func unsent(p part, f AgentFacts) []observation {
 
 // told is what a part whose update was sent comes to before any limit, nil when nothing says it yet: what the swarm did
 // with its service, and else what an agent answered. A version index that has not moved since the part was opened says
-// that the service was not written, and what it shows is then of an earlier update.
-func told(p part, f AgentFacts, w write) []observation {
+// that the service was not written, and what it shows is then of an earlier update. late says that the limit is over, up to
+// which the swarm's own way back is waited for.
+func told(p part, f AgentFacts, w write, late bool) []observation {
 	to := p.Rows[0].ToImage
 	svc := f.Service
 	onTarget := f.ServiceKnown && SameImage(svc.Image, to)
 	if f.ServiceKnown && svc.Version != w.version {
 		on := tasksOn(svc, to)
-		takenBack := !onTarget && (svc.Update == UpdateRolledBack || svc.Update == UpdatePaused || len(on) > 0)
+		takenBack := !onTarget && (svc.Update == UpdateRollingBack || svc.Update == UpdateRolledBack || svc.Update == UpdatePaused || len(on) > 0)
 		switch {
-		case !onTarget && svc.Update == UpdateRollingBack:
-			return as(p, NoteRollingBack) // waited for to its end
+		case !onTarget && svc.Update == UpdateRollingBack && !late:
+			return as(p, NoteRollingBack)
 		case takenBack || (onTarget && svc.Update == UpdatePaused):
 			return every(p, StateFailed, failedReason(KindAgent, on, true, false))
 		}
@@ -403,7 +404,7 @@ func (d agentStage) PutBack(ctx context.Context, p part, again bool) (Rollback, 
 	case !f.ServiceKnown:
 		return open()
 	case svc.Update == UpdateRollingBack:
-		return "", nil // the swarm's own way back is waited for to its end
+		return open() // the swarm's own way back
 	case !SameImage(svc.Image, row.ToImage) && svc.Update != UpdatePaused: // the service names what it had
 		switch {
 		case svc.Version == w.version:

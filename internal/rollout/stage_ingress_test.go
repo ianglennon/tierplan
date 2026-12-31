@@ -285,15 +285,43 @@ func TestStageProxyFails(t *testing.T) {
 		})
 	}
 
-	t.Run("rolling back is waited for, also past the limit", func(t *testing.T) {
+	t.Run("rolling back is waited for to its end", func(t *testing.T) {
 		r, written := opened(t)
 		r.port.facts[KindProxy] = with(rolledBack(TaskExited), func(f *ServiceFacts) { f.Update = UpdateRollingBack })
 		r.step(t)
 		r.want(t, "rolling back", KindProxy, "updating rolling_back", "updating rolling_back")
-		r.at(t, written, twoNodes+time.Hour)
-		r.want(t, "past the limit", KindProxy, "updating rolling_back", "updating rolling_back")
+		r.at(t, written, twoNodes-time.Second)
+		r.want(t, "just before the limit", KindProxy, "updating rolling_back", "updating rolling_back")
 		r.port.facts[KindProxy] = rolledBack(TaskExited)
 		r.step(t)
+		r.want(t, "rolled back", KindProxy, "failed not_started done", "failed not_started done")
+	})
+
+	// A node that is down, or an old image that is gone, leaves swarm rolling back for ever. No action is possible while
+	// the run goes on, so it has to stop by itself.
+	t.Run("a way back of swarm that does not end", func(t *testing.T) {
+		stuck := with(rolledBack(TaskExited), func(f *ServiceFacts) { f.Update = UpdateRollingBack })
+		r, written := opened(t)
+		r.port.facts[KindProxy] = stuck
+		r.at(t, written, twoNodes)
+		r.want(t, "at the limit", KindProxy, "failed not_started rolling_back", "failed not_started rolling_back")
+		failed := r.clock.Now()
+		r.at(t, failed, twoNodes-time.Second)
+		r.want(t, "just before the limit of the way back", KindProxy, "failed not_started rolling_back", "failed not_started rolling_back")
+		r.at(t, failed, twoNodes)
+		r.passes(t, 1)
+		r.want(t, "at the limit of the way back", KindProxy, "failed not_started not_done", "failed not_started not_done")
+		if got := r.run(t).State; got != RunHalted {
+			t.Errorf("the run is %s, want it halted for a person", got)
+		}
+	})
+	t.Run("a way back of swarm that ends after the part failed", func(t *testing.T) {
+		r, written := opened(t)
+		r.port.facts[KindProxy] = with(rolledBack(TaskExited), func(f *ServiceFacts) { f.Update = UpdateRollingBack })
+		r.at(t, written, twoNodes)
+		r.clock.advance(time.Minute)
+		r.port.facts[KindProxy] = rolledBack(TaskExited)
+		r.passes(t, 2)
 		r.want(t, "rolled back", KindProxy, "failed not_started done", "failed not_started done")
 	})
 
@@ -921,6 +949,21 @@ func TestStageKeepalivedVerifies(t *testing.T) {
 		r.want(t, "just before", KindKeepalived, "updating", "updating")
 		r.at(t, written, limit)
 		r.want(t, "at the limit", KindKeepalived, "failed holder_unsettled not_done", "failed holder_unsettled not_done")
+	})
+
+	t.Run("a way back of swarm that does not end", func(t *testing.T) {
+		r, written := openedVIP(t)
+		r.port.facts[KindKeepalived] = with(held(), func(f *ServiceFacts) {
+			f.Version, f.Update = 12, UpdateRollingBack
+			f.Tasks = append(f.Tasks, task("n1", keepalivedNew, TaskExited, false))
+		})
+		r.at(t, written, limit)
+		r.at(t, r.clock.Now(), limit)
+		r.passes(t, 1)
+		r.want(t, "in the end", KindKeepalived, "failed not_started not_done", "failed not_started not_done")
+		if got := r.run(t).State; got != RunHalted {
+			t.Errorf("the run is %s, want it halted for a person", got)
+		}
 	})
 
 	t.Run("swarm took it back", func(t *testing.T) {

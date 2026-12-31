@@ -350,11 +350,29 @@ func TestStageAgentsFails(t *testing.T) {
 		r.port.facts["a"] = swarmOf(agentOld, 12, UpdateRollingBack, wereOn()...)
 		r.step(t)
 		r.want(t, "rolling back", KindAgent, "updating rolling_back", "updating rolling_back")
-		r.at(t, sent, 2*twoAgents)
-		r.want(t, "past the limit", KindAgent, "updating rolling_back", "updating rolling_back")
+		r.at(t, sent, twoAgents-time.Second)
+		r.want(t, "just before the limit", KindAgent, "updating rolling_back", "updating rolling_back")
 		r.port.facts["a"] = takenBack(TaskNeverHealthy)
 		r.passes(t, 2)
 		r.want(t, "done", KindAgent, "failed not_connected done", "failed not_connected done")
+	})
+
+	t.Run("a way back of the swarm that does not end", func(t *testing.T) {
+		r, sent := openedSwarm(t)
+		r.port.facts["a"] = altered(swarmOf(agentOld, 12, UpdateRollingBack, wereOn()...), func(f *AgentFacts) {
+			f.Service.Tasks = append(f.Service.Tasks, task("s-n1", agentNew, TaskNeverHealthy, false))
+		})
+		r.at(t, sent, twoAgents)
+		r.want(t, "at the limit", KindAgent, "failed not_connected rolling_back", "failed not_connected rolling_back")
+		failed := r.clock.Now()
+		r.at(t, failed, twoAgents-time.Second)
+		r.want(t, "just before the limit of the way back", KindAgent, "failed not_connected rolling_back", "failed not_connected rolling_back")
+		r.at(t, failed, twoAgents)
+		r.passes(t, 1)
+		r.want(t, "at the limit of the way back", KindAgent, "failed not_connected not_done", "failed not_connected not_done")
+		if got := r.run(t).State; got != RunHalted || len(r.port.putBacks) != 0 {
+			t.Errorf("the run is %s and the put backs are %v, want it halted for a person", got, r.port.putBacks)
+		}
 	})
 
 	// paused is a roll that the swarm stopped at the first node: its new agent never connected.

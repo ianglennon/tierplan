@@ -272,7 +272,9 @@ func (d ingressStage) Look(ctx context.Context, p part) ([]observation, error) {
 	// Swarm took the write back. The version index alone is not proof of that: the service also changes without a write.
 	case !SameImage(f.Image, to) && w.claimed && f.Version != w.version &&
 		(f.Update == UpdateRollingBack || f.Update == UpdateRolledBack || f.Update == UpdatePaused || len(tasksOn(f, to)) > 0):
-		if f.Update == UpdateRollingBack {
+		// Swarm's way back is waited for, but not past the limit: a node that is down can keep it from ever ending, and an
+		// admin can act only once the run has halted.
+		if f.Update == UpdateRollingBack && !d.waited(w.since, limit) {
 			return as(p, NoteRollingBack), nil
 		}
 		return every(p, StateFailed, failedReason(p.Key.Kind, tasksOn(f, to), true, false)), nil
@@ -482,6 +484,9 @@ func (d ingressStage) PutBack(ctx context.Context, p part, _ bool) (Rollback, er
 		}
 		return "", nil
 	case f.Update == UpdateRollingBack:
+		if d.waited(p.failedAt(), d.limitOf(p, false)) {
+			return RolledBackNotDone, nil
+		}
 		return "", nil
 	case f.Update == UpdatePaused || SameImage(f.Image, row.ToImage):
 		return RolledBackNotDone, nil
