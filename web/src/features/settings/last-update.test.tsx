@@ -11,6 +11,7 @@ import { queryClient } from "@/api/query-client";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { rowOf, runOf } from "@/features/rollout/fixtures";
 import { LastUpdate } from "@/features/settings/last-update";
+import { meQueryOptions } from "@/hooks/use-me";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
@@ -725,6 +726,14 @@ describe("LastUpdate, the proxies and agents", () => {
   const link = () => section().queryByRole("link", { name: VIEW });
   const lines = () => LINES.filter((line) => section().queryByText(line) !== null);
 
+  // About is drawn with the person known, as in the app, so the progress is asked for when the record is drawn.
+  async function drawn(state = has(result()), asked = 1) {
+    queryClient.setQueryData(meQueryOptions.queryKey, me);
+    await shows(state);
+    await waitFor(() => expect(rolloutReads()).toBe(asked));
+    await act(() => settled(queryClient));
+  }
+
   it.each([
     { of: "a running one", run: "running", rows: ["done", "queued"], line: STILL },
     { of: "a stopped one", run: "halted", rows: ["failed", "queued"], line: STOPPED },
@@ -735,7 +744,7 @@ describe("LastUpdate, the proxies and agents", () => {
     { of: "a superseded one", run: "superseded", rows: ["queued"], line: SUPERSEDED },
   ])("says of $of how far it got, and leads to it", async ({ run, rows, line }) => {
     rolloutAnswer = rolloutOf(run, ...rows);
-    await shows(has(result()));
+    await drawn();
     expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts", line, VIEW]);
     expect(link()?.getAttribute("href")).toBe("/settings/about/update-progress#update-progress");
     expect(section().getByText(line).className).toContain("wrap-anywhere");
@@ -743,7 +752,7 @@ describe("LastUpdate, the proxies and agents", () => {
 
   it("marks a stopped one with a warning sign", async () => {
     rolloutAnswer = rolloutOf("halted", "failed");
-    await shows(has(result()));
+    await drawn();
     const said = section().getByText(STOPPED);
     const paragraph = said.closest("p");
     expect(paragraph?.className).toContain("font-semibold");
@@ -755,7 +764,7 @@ describe("LastUpdate, the proxies and agents", () => {
 
   it("stands after what became of the data", async () => {
     rolloutAnswer = rolloutOf("done", "done");
-    await shows(
+    await drawn(
       has(result({ outcome: "rolled_back", reason: "start_failed", dataRestored: true })),
     );
     expect(blocks().slice(3)).toEqual([RESTORED, TOO, VIEW]);
@@ -768,7 +777,7 @@ describe("LastUpdate, the proxies and agents", () => {
     { of: "a state this page does not know", run: "toString", rows: ["done"] },
   ])("has the link alone for $of", async ({ run, rows }) => {
     rolloutAnswer = rolloutOf(run, ...rows);
-    await shows(has(result()));
+    await drawn();
     expect(link()).toBeTruthy();
     expect(lines()).toEqual([]);
     expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts", VIEW]);
@@ -780,8 +789,7 @@ describe("LastUpdate, the proxies and agents", () => {
     { of: "on no answer", rollout: () => Promise.reject(new TypeError("offline")) },
   ])("has neither line nor link $of", async ({ rollout }) => {
     rolloutAnswer = rollout;
-    await shows(has(result()));
-    expect(rolloutReads()).toBe(1);
+    await drawn();
     expect(link()).toBeNull();
     expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts"]);
   });
@@ -789,8 +797,7 @@ describe("LastUpdate, the proxies and agents", () => {
   it("asks nothing and shows nothing to a person who may not update TierPlan", async () => {
     me = READER;
     rolloutAnswer = rolloutOf("halted", "failed");
-    await shows(has(result()));
-    expect(rolloutReads()).toBe(0);
+    await drawn(has(result()), 0);
     expect(link()).toBeNull();
     expect(lines()).toEqual([]);
   });

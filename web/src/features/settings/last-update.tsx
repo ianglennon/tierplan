@@ -2,19 +2,27 @@
 // SPDX-FileCopyrightText: 2026 The TierPlan Authors
 
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { TriangleAlert } from "lucide-react";
 import { type ReactNode, useRef } from "react";
 
+import { type Rollout, rolloutQuery } from "@/api/rollout";
 import { installQuery, type SelfUpdateInfo, selfUpdateQuery } from "@/api/selfupdate";
 import { RelativeTime } from "@/components/relative-time";
 import { Skeleton } from "@/components/ui/skeleton";
 import { OUTCOME_LOOKS } from "@/components/update-outcome-item";
 import { rich } from "@/features/https/sentence";
-import { LoadFailed, linkClass, UNFINISHED_GUIDE } from "@/features/settings/about-shared";
+import {
+  LoadFailed,
+  linkClass,
+  UNFINISHED_GUIDE,
+  UpdateProgressLink,
+} from "@/features/settings/about-shared";
 import { WarningBox } from "@/features/settings/install-steps";
 import { LastUpdateLog } from "@/features/settings/last-update-log";
 import { dataKey, outcomeKey, outcomeKind, reasonKey } from "@/features/settings/update-words";
 import { useArrival } from "@/features/settings/use-arrival";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
+import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { cn } from "@/lib/utils";
 
@@ -79,6 +87,48 @@ function SettingsLeft() {
   return <WarningBox lines={[t(`${KEY}.settingsLeft.kept`), t(`${KEY}.settingsLeft.${form}`)]} />;
 }
 
+// The states of an update that have a line of their own here. A finished one has two, by its rows.
+const REST_LINES = new Map([
+  ["running", "running"],
+  ["halted", "stopped"],
+  ["ended", "ended"],
+  ["superseded", "superseded"],
+]);
+
+// What is said of the proxies and agents, or null: nothing for an update that failed at the server's step or is still
+// there, for one that has nothing to follow and for a state this page does not know.
+function restWords(state: string, rows: Rollout["rows"]): string | null {
+  if (rows.length === 0) return null;
+  if (state === "done") return rows.every((row) => row.state === "done") ? "done" : "doneSome";
+  return REST_LINES.get(state) ?? null;
+}
+
+// How far the update got on the proxies and agents, and the way to its progress page (D-31). Only who may open that
+// page asks for it and is shown it. Without a record and after a failed read nothing is drawn.
+function Rest() {
+  const t = useT();
+  const mayUpdate = usePermission("self_update.manage");
+  const { data } = useQuery({ ...rolloutQuery, enabled: mayUpdate });
+  if (!mayUpdate || !data?.run) return null;
+  const words = restWords(data.run.state, data.rows);
+  return (
+    <>
+      {words === null ? null : words === "stopped" ? (
+        <p className="flex items-start gap-2 font-semibold">
+          <TriangleAlert
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 text-status-warning-text"
+          />
+          <span className="min-w-0 wrap-anywhere">{t(`${KEY}.rest.${words}`)}</span>
+        </p>
+      ) : (
+        <p className="wrap-anywhere">{t(`${KEY}.rest.${words}`)}</p>
+      )}
+      <UpdateProgressLink label={t(`${KEY}.rest.link`)} />
+    </>
+  );
+}
+
 // How the last update ended: the outcome, the facts, the reason in plain words, what became of the
 // data, what is left to do about it and the log of the version that failed (D-41). Only the server's two statements say anything
 // of the data (D-72).
@@ -104,6 +154,7 @@ function Ended({ last }: { last: Last }) {
       </Facts>
       {kind === "updated" ? null : <p>{t(reasonKey(last.reason, last.service))}</p>}
       {data === null ? null : <p>{t(data)}</p>}
+      <Rest />
       <Snapshot last={last} />
       {last.settingsNotRestored ? <SettingsLeft /> : null}
       {kind === "failed" ? (

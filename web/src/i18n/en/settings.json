@@ -462,6 +462,15 @@
         "retry": "Try again",
         "running": "An update to {{to}} is in progress.",
         "never": "No one-click update has run on this server yet.",
+        "rest": {
+          "running": "Proxies and agents are still updating.",
+          "stopped": "The update stopped on a proxy or agent. It's waiting for you.",
+          "done": "Proxies and agents were updated too.",
+          "doneSome": "Some proxies or agents weren't updated.",
+          "ended": "The update of proxies and agents was ended before it finished.",
+          "superseded": "The last update was closed by a version change.",
+          "link": "View update progress"
+        },
         "from": "From",
         "to": "To",
         "startedBy": "Started by",
