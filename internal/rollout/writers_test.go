@@ -191,7 +191,7 @@ var serverImageUses = []imageUse{
 	{agentsInstall + "HostRouteMountCommand", "AgentImage", 1, "a command an admin runs; the server writes nothing"},
 	{agentsInstall + "UpdateHint", "AgentImage", 1, "a command shown to an admin; the server writes nothing"},
 	{"internal/api/agents.go:AgentsDeps.updates", "AgentImage", 1, "a command shown to an admin; the server writes nothing"},
-	{"internal/api/settings_selfupdate_rollout.go:rolloutCommand", "AgentImage", 1,
+	{"internal/api/settings_selfupdate_rollout.go:manualAgentCommand", "AgentImage", 1,
 		"a command shown to an admin; the server writes nothing"},
 	{"internal/server/rollout_plan.go:rolloutFleet.Images", "IngressImage", 1, plannedImage},
 	{"internal/server/rollout_plan.go:rolloutFleet.Images", "KeepalivedImage", 1, plannedImage},
