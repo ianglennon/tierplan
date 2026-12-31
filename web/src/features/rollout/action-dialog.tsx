@@ -33,6 +33,7 @@ import { useT } from "@/i18n/use-t";
 
 const KEY = "updateprogress.confirm";
 const REFUSAL = "updateprogress.refusal";
+const MORE = "updateprogress.stopped.more";
 
 // Buttons are 44px high under 768px.
 const TOUCH = "h-11 md:h-8";
@@ -59,8 +60,9 @@ interface Words {
   waiting: string;
 }
 
-// The three differ in their texts and in what they send, and in nothing else.
-function useWords(action: Action): Words {
+// The three differ in their texts and in what they send, and in nothing else. more says that other failed parts wait for
+// a decision too, so that the update does not go on after this one.
+function useWords(action: Action, more: boolean): Words {
   const t = useT();
   const { to } = action;
   switch (action.action) {
@@ -68,7 +70,7 @@ function useWords(action: Action): Words {
       const { kind, environment } = action;
       return {
         title: t(`${KEY}.retry.${kind}.title`, { environment }),
-        paragraphs: [t(`${KEY}.retry.${kind}.body`, { to }), t(`${KEY}.retry.after`)],
+        paragraphs: [t(`${KEY}.retry.${kind}.body`, { to }), t(more ? MORE : `${KEY}.retry.after`)],
         send: t("updateprogress.stopped.tryAgain"),
         waiting: t(`${KEY}.starting`),
       };
@@ -83,7 +85,7 @@ function useWords(action: Action): Words {
           staysOn
             ? t(`${KEY}.skip.${stays}`, { part, from: staysOn })
             : t(`${KEY}.skip.left`, { part }),
-          t(`${KEY}.skip.after`),
+          t(more ? MORE : `${KEY}.skip.after`),
         ],
         send: t("updateprogress.stopped.skip"),
         waiting: t(`${KEY}.starting`),
@@ -120,8 +122,9 @@ interface Refusal {
 
 const EMPTY: Refusal = { key: `${REFUSAL}.password_empty`, at: "field", focus: "field" };
 
-// What the dialog shows of each answer that did not do it.
-function refusalOf(answer: Exclude<RolloutAnswer, { kind: "done" }>): Refusal {
+// What the dialog shows of each answer that did not do it. unsure says that an earlier request got no answer: then a
+// refusal of this one does not say that nothing was changed.
+function refusalOf(answer: Exclude<RolloutAnswer, { kind: "done" }>, unsure: boolean): Refusal {
   const alert = (name: string): Refusal => ({
     key: `${REFUSAL}.${name}`,
     at: "alert",
@@ -129,6 +132,7 @@ function refusalOf(answer: Exclude<RolloutAnswer, { kind: "done" }>): Refusal {
   });
   // Nothing says whether it happened, so it is never said to have failed.
   if (answer.kind === "noAnswer") return { ...alert("no_answer"), reread: true };
+  const unchanged = (name: string) => alert(unsure ? `unsure.${name}` : name);
   const { status, type, fields } = answer;
   const wrong = fields.some(
     (f) => f.location === "body.currentPassword" && f.message === "current_password_incorrect",
@@ -136,21 +140,26 @@ function refusalOf(answer: Exclude<RolloutAnswer, { kind: "done" }>): Refusal {
   if (status === 422 && wrong) {
     return { key: `${REFUSAL}.password_wrong`, at: "field", focus: "field" };
   }
-  if (status === 403) return { ...alert("not_allowed"), focus: "close" };
+  if (status === 403) return { ...unchanged("not_allowed"), focus: "close" };
   switch (type) {
     case "rate_limited":
       return { ...alert("rate_limited"), focus: "field" };
     case "rollout_moved_on":
-      return { ...alert("moved_on"), focus: "close", movedOn: true, reread: true };
+      return { ...unchanged("moved_on"), focus: "close", movedOn: true, reread: true };
     case "updating":
-      return alert("updating");
+      return unchanged("updating");
     default:
-      return alert("other");
+      return unchanged("other");
   }
 }
 
 interface FlowProps {
   action: Action;
+  // Other failed parts wait for a decision too.
+  more: boolean;
+  // The run of which a request got no answer, until a later one is done. It is the caller's, so that it outlives the
+  // dialog.
+  unanswered: RefObject<string | null>;
   onClose: () => void;
   // It was done.
   onDone: () => void;
@@ -161,10 +170,10 @@ interface FlowProps {
 }
 
 // Everything inside the dialog. It is mounted when the dialog opens and dropped when it closes.
-function Flow({ action, onClose, onDone, onSend, sending }: FlowProps) {
+function Flow({ action, more, unanswered, onClose, onDone, onSend, sending }: FlowProps) {
   const t = useT();
   const client = useQueryClient();
-  const words = useWords(action);
+  const words = useWords(action, more);
   const form = useId();
   const field = useRef<HTMLInputElement>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
@@ -181,10 +190,12 @@ function Flow({ action, onClose, onDone, onSend, sending }: FlowProps) {
       sending.current = false;
       forget();
       if (answer.kind === "done") {
+        unanswered.current = null;
         onDone();
         return;
       }
-      const told = refusalOf(answer);
+      const told = refusalOf(answer, unanswered.current === action.runId);
+      if (answer.kind === "noAnswer") unanswered.current = action.runId;
       setRefusal(told);
       if (told.reread) refreshRollout(client);
     },
@@ -223,7 +234,8 @@ function Flow({ action, onClose, onDone, onSend, sending }: FlowProps) {
 
   return (
     <>
-      <DialogHeader>
+      {/* A long title scrolls by itself: it must not push the buttons out of a low window. */}
+      <DialogHeader className="max-h-[30svh] shrink-0 overflow-y-auto">
         <DialogTitle className="text-base leading-6 font-semibold wrap-anywhere">
           {words.title}
         </DialogTitle>

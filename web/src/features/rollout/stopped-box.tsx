@@ -297,6 +297,7 @@ export function StoppedBox({
   const [opened, setOpened] = useState<Opened | null>(null);
   // The button that the dialog was opened from, until what it asked for was done.
   const from = useRef<HTMLButtonElement>(null);
+  const unanswered = useRef<string | null>(null);
   const close = () => setOpened((last) => (last ? { ...last, open: false } : last));
   return (
     <>
@@ -315,6 +316,8 @@ export function StoppedBox({
         <ActionDialog
           key={opened.key}
           action={opened.action}
+          more={opened.more}
+          unanswered={unanswered}
           open={opened.open}
           onClose={close}
           onSend={() => announce("")}

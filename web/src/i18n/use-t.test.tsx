@@ -38,6 +38,7 @@ const NOT_GENERAL = [
   "setup.errors.server",
   "updateprogress.reason.other",
   "updateprogress.refusal.other",
+  "updateprogress.refusal.unsure.other",
 ];
 
 function sentences(node: unknown, path: string[]): [string, string][] {

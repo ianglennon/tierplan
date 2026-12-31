@@ -225,7 +225,13 @@
       "updating": "TierPlan is being updated, so this can't be done now. Nothing was changed.",
       "not_allowed": "You don't have permission to do this. Nothing was changed.",
       "no_answer": "TierPlan didn't answer. Close this and check the page to see whether it happened.",
-      "other": "TierPlan couldn't do that. Nothing was changed. The server log has the error."
+      "other": "TierPlan couldn't do that. Nothing was changed. The server log has the error.",
+      "unsure": {
+        "moved_on": "This update has moved on. Your earlier try may have worked. Close this and check the page.",
+        "updating": "TierPlan is being updated, so this can't be done now. Your earlier try may have worked. Close this and check the page.",
+        "not_allowed": "You don't have permission to do this. Your earlier try may have worked. Close this and check the page.",
+        "other": "TierPlan couldn't do that now. Your earlier try may have worked. Close this and check the page. The server log has the error."
+      }
     },
     "announce": {
       "step": "{{step}}: {{status}}",

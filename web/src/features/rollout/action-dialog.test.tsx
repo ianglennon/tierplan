@@ -235,6 +235,33 @@ describe("what each confirmation says", () => {
     expect(body.contains(field())).toBe(true);
     expect(body.contains(main())).toBe(false);
   });
+
+  it("lets a long title scroll by itself, so that the buttons keep their place", async () => {
+    await shows(halted(failed({ environment: "e".repeat(255) })));
+    open(`Try again: The agent update in ${"e".repeat(255)} failed`);
+    const header = within(dialog()).getByRole("heading").parentElement as HTMLElement;
+    for (const name of ["max-h-[30svh]", "shrink-0", "overflow-y-auto"]) {
+      expect(header.className.split(" ")).toContain(name);
+    }
+    const buttons = dialog().querySelector('[data-slot="dialog-footer"]') as HTMLElement;
+    expect(buttons.className.split(" ")).toContain("shrink-0");
+  });
+
+  it("does not promise that the update goes on while another failed part waits", async () => {
+    const MORE = "The update continues when each failed part has been tried again or skipped.";
+    await shows(
+      halted(failed(), failed({ id: "row-b", environmentId: "env-2", environment: "Beta" })),
+    );
+    for (const name of [RETRY, SKIP]) {
+      open(name);
+      expect(consequences()).toHaveLength(2);
+      expect(consequences()[1]).toBe(MORE);
+      fireEvent.click(keep());
+      await closed();
+    }
+    open(END);
+    expect(consequences()).not.toContain(MORE);
+  });
 });
 
 describe("what each confirmation sends", () => {
@@ -506,6 +533,73 @@ describe("when it is refused", () => {
     send();
     await closed();
     expect(s.sent).toHaveLength(2);
+  });
+});
+
+describe("when it is refused after a try that got no answer", () => {
+  const CHECK = "Your earlier try may have worked. Close this and check the page.";
+  const dropped = () => Promise.reject<Response>(new TypeError("Failed to fetch"));
+  const REFUSED: [string, () => Response, string][] = [
+    [
+      "an update that moved on",
+      problem(409, "rollout_moved_on"),
+      `This update has moved on. ${CHECK}`,
+    ],
+    [
+      "a held server",
+      problem(503, "updating"),
+      `TierPlan is being updated, so this can't be done now. ${CHECK}`,
+    ],
+    ["a lost permission", problem(403), `You don't have permission to do this. ${CHECK}`],
+    [
+      "an error",
+      problem(500),
+      `TierPlan couldn't do that now. ${CHECK} The server log has the error.`,
+    ],
+  ];
+
+  async function unanswered() {
+    s.decide = dropped;
+    await shows(halted(failed()));
+    open(RETRY);
+    send();
+    await waitFor(() => expect(alerts()[0]).toContain("TierPlan didn't answer."));
+  }
+
+  it.each(REFUSED)("does not say of %s that nothing was changed", async (_, answer, sentence) => {
+    await unanswered();
+    s.decide = answer;
+    send();
+    await waitFor(() => expect(alerts()).toEqual([sentence]));
+  });
+
+  it.each(REFUSED)("nor of %s once the dialog was opened again", async (_, answer, sentence) => {
+    await unanswered();
+    fireEvent.click(keep());
+    await closed();
+    open(SKIP);
+    // A wrong password on the way changes nothing about it.
+    s.decide = WRONG_PASSWORD;
+    send();
+    await waitFor(() => expect(fieldError()).toBeTruthy());
+    s.decide = answer;
+    send();
+    await waitFor(() => expect(alerts()).toEqual([sentence]));
+  });
+
+  it("says so again once a later try was done", async () => {
+    await unanswered();
+    s.decide = NO_CONTENT;
+    send();
+    await closed();
+    s.decide = problem(500);
+    open(RETRY);
+    send();
+    await waitFor(() =>
+      expect(alerts()).toEqual([
+        "TierPlan couldn't do that. Nothing was changed. The server log has the error.",
+      ]),
+    );
   });
 });
 
