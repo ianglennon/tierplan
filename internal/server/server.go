@@ -52,6 +52,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/registry"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfid"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
@@ -201,6 +202,8 @@ type Server struct {
 	ingressHub *ingresshub.Hub
 	// ingressGate is the rollout's gate as the ingress deployer was given it (Phase 54).
 	ingressGate ingressdeploy.Hold
+	// rolloutPlanner makes the list of what an update covers beside the server (Phase 54).
+	rolloutPlanner *rollout.Planner
 
 	// probation is the report this server makes when an update started it, nil otherwise. serve runs it.
 	probation *probation
@@ -1644,6 +1647,9 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		Gate: newRolloutGate(st, log),
 	}
 	ingressDeploy := newIngressDeploy(ingressDeps)
+	// What an update of the server covers beside it (Phase 54).
+	rolloutPlanner := newRolloutPlanner(rolloutFleet{envs: envSvc, aggregator: aggregator, claim: ingressStore.SystemClaim},
+		ingressDeploy.RolloutPort(), updater, log)
 	// Every observation of a self network reaches the holder, which keeps only TierPlan's own environment's.
 	ingressDeploy.OnSelfObserved(selfRt.Observe)
 	// The environment's route list derives TierPlan's own route's row from the deployer's facts (A-07).
@@ -1915,6 +1921,7 @@ func assemble(ctx context.Context, cfg config.Config, log *slog.Logger, bo build
 		ingressRecon:     ingressRecon,
 		ingressHub:       ingressHub,
 		ingressGate:      ingressDeployOf(ingressDeps).Hold,
+		rolloutPlanner:   rolloutPlanner,
 		hold:             hold,
 		updateDriver:     updateDriver,
 		fileFacts:        fileFacts,

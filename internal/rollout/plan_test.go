@@ -86,9 +86,13 @@ func (w *world) Environments(context.Context) ([]FleetEnvironment, error) {
 	return out, nil
 }
 
-func (w *world) ReadOnly(_ context.Context, envID string) (bool, error) { return w.env(envID).readOnly, nil }
+func (w *world) ReadOnly(_ context.Context, envID string) (bool, error) {
+	return w.env(envID).readOnly, nil
+}
 
-func (w *world) Images(string) Images { return Images{Proxy: proxyNew, Keepalived: vipNew, Agent: agentNew} }
+func (w *world) Images(string) Images {
+	return Images{Proxy: proxyNew, Keepalived: vipNew, Agent: agentNew}
+}
 
 func (w *world) service(envID string, kind Kind) *worldService {
 	if kind == KindKeepalived {
@@ -142,7 +146,9 @@ func (w *world) RollBackStandalone(_ context.Context, envID, _, _ string) (Rollb
 	return RolledBackDone, nil
 }
 
-func (w *world) Swarm(_ context.Context, envID string) (bool, error) { return w.env(envID).agents.Swarm, nil }
+func (w *world) Swarm(_ context.Context, envID string) (bool, error) {
+	return w.env(envID).agents.Swarm, nil
+}
 
 func (w *world) AgentFacts(ctx context.Context, envID string) (AgentFacts, error) {
 	e := w.env(envID)
@@ -202,7 +208,9 @@ func onNodes(image string, nodes ...string) *worldService {
 }
 
 // named is an environment of agents.
-func named(id, name string) FleetEnvironment { return FleetEnvironment{ID: id, Name: name, Agents: true} }
+func named(id, name string) FleetEnvironment {
+	return FleetEnvironment{ID: id, Name: name, Agents: true}
+}
 
 func managed(agents ...AgentFact) AgentFacts {
 	return swarmOf(agentOld, 10, UpdateNone, agents...)

@@ -193,7 +193,13 @@ var serverImageUses = []imageUse{
 	{"internal/api/agents.go:AgentsDeps.updates", "AgentImage", 1, "a command shown to an admin; the server writes nothing"},
 	{"internal/api/settings_selfupdate_rollout.go:rolloutCommand", "AgentImage", 1,
 		"a command shown to an admin; the server writes nothing"},
+	{"internal/server/rollout_plan.go:rolloutFleet.Images", "IngressImage", 1, plannedImage},
+	{"internal/server/rollout_plan.go:rolloutFleet.Images", "KeepalivedImage", 1, plannedImage},
+	{"internal/server/rollout_plan.go:rolloutFleet.Images", "AgentImage", 1, plannedImage},
 }
+
+// plannedImage is why the list of an update names the images.
+const plannedImage = "the image a row of an update is to get, which the server writes nothing with"
 
 // reservedWriters are files outside gatedPackages that name a reserved service and write, each with why that is safe.
 var reservedWriters = map[string]string{}
