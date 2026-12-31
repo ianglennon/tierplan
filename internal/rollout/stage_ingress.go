@@ -459,7 +459,7 @@ func (d ingressStage) PutBack(ctx context.Context, p part, _ bool) (Rollback, er
 	f, err := d.facts(ctx, p)
 	switch {
 	case err != nil:
-		if d.clock.Now().Sub(p.failedAt()) >= PutBackRetryFor {
+		if d.clock.Now().Sub(counted(d.born, p.failedAt())) >= PutBackRetryFor {
 			return RolledBackUnknown, nil
 		}
 		return "", nil

@@ -143,6 +143,16 @@ func (s *Store) queries(tx *sql.Tx) *sqlc.Queries {
 	return s.db.Q.WithTx(tx)
 }
 
+// releaseWrite gives back the claim of one attempt's write of a part, within tx.
+func (s *Store) releaseWrite(ctx context.Context, tx *sql.Tx, key PartKey, attempt int64) error {
+	if _, err := s.queries(tx).ReleaseRolloutWrite(ctx, sqlc.ReleaseRolloutWriteParams{
+		RunID: key.RunID, EnvID: key.EnvID, Kind: string(key.Kind), NodeID: key.NodeID, Attempt: attempt,
+	}); err != nil {
+		return fmt.Errorf("rollout: give the claim back: %w", err)
+	}
+	return nil
+}
+
 // InsertRun writes a new run. A second open one is refused by the database (D-26).
 func (s *Store) InsertRun(ctx context.Context, tx *sql.Tx, r Run) error {
 	err := s.queries(tx).InsertRolloutRun(ctx, sqlc.InsertRolloutRunParams{

@@ -345,6 +345,7 @@ func play(t *testing.T, r *machineRig, d *death, broken ...string) ran {
 			d.act() // a commit that no act followed
 		})
 		if !alive {
+			r.clock.advance(time.Second) // no process is back in the instant it died
 			r.restart()
 			continue
 		}
@@ -386,7 +387,9 @@ func byEnvironment(log []string) []string {
 			rest = append(rest, l)
 		}
 	}
-	slices.SortStableFunc(agents, func(a, b string) int { return strings.Compare(a[strings.LastIndex(a, " "):], b[strings.LastIndex(b, " "):]) })
+	slices.SortStableFunc(agents, func(a, b string) int {
+		return strings.Compare(a[strings.LastIndex(a, " "):], b[strings.LastIndex(b, " "):])
+	})
 	return append(rest, agents...)
 }
 
@@ -498,6 +501,11 @@ func TestRestartDuringAFailure(t *testing.T) {
 						rows = says(rows, hostEnv, KindAgent, "b1", "failed timeout done")
 						log = without(log, "update b/agent")
 					}
+					// Where a waits out the settling time for its message to be sent again, b is through meanwhile, and gamma's
+					// agent, the next in turn, is looked at before anything has failed. Nothing is sent to it.
+					if agents && !after && d.what == "claim a/agent" {
+						rows = says(rows, awayEnv, KindAgent, "c1", "skipped offline")
+					}
 					// A process that died between the claim of the way back and its message sends nothing, and says so: not done.
 					if agents && !slices.Contains(got.log, "put back a/agent") {
 						neverSent++
@@ -547,6 +555,15 @@ func TestClaimWithoutAWrite(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := newMachineRig(t)
 			h := newHosts(t, r)
+			// Everything but the case's part is on the new version already, so that it alone is there to write.
+			for envID, s := range h.proxy {
+				if envID != c.envID || c.kind != KindProxy {
+					s.image = proxyNew
+				}
+			}
+			if c.kind != KindKeepalived {
+				h.vip.image = keepalivedNew
+			}
 			r.options.drivers, r.options.Ingress, r.options.Agents = nil, h, h
 			sentAt := begin
 			r.clock.advance(time.Second)

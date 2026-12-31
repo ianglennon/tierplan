@@ -426,7 +426,8 @@ func TestStageProxyFails(t *testing.T) {
 		r.want(t, "unknown", KindProxy, "failed timeout unknown", "failed timeout unknown")
 	})
 
-	// After a restart of the server nothing has reconnected yet: a limit that ran out meanwhile is not applied at once.
+	// After a restart of the server nothing has reconnected yet: a limit that ran out meanwhile is not applied at once, and
+	// runs again from the start of the process.
 	t.Run("settling after a start", func(t *testing.T) {
 		r, _ := opened(t)
 		r.port.facts[KindProxy] = with(after(), func(f *ServiceFacts) { f.Nodes[1].Connected, f.Nodes[1].Ready = false, false })
@@ -435,10 +436,12 @@ func TestStageProxyFails(t *testing.T) {
 		r.restart()
 		started := r.clock.Now()
 		r.step(t)
-		r.at(t, started, SettleAfterStart-time.Second)
-		r.want(t, "just before", KindProxy, "done", "verifying waiting_reconnect")
-		r.at(t, started, SettleAfterStart)
-		r.want(t, "settled", KindProxy, "done", "failed not_connected not_done")
+		for _, d := range []time.Duration{SettleAfterStart, twoNodes - time.Second} {
+			r.at(t, started, d)
+			r.want(t, fmt.Sprintf("%v after the start", d), KindProxy, "done", "verifying waiting_reconnect")
+		}
+		r.at(t, started, twoNodes)
+		r.want(t, "a limit after the start", KindProxy, "done", "failed not_connected not_done")
 	})
 }
 

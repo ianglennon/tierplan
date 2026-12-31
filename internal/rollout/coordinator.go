@@ -38,7 +38,8 @@ type Options struct {
 
 // Coordinator carries the open rollout out. It opens the parts in their order for the loops, which do the updating
 // (D-02), watches what they did and records it, and halts at the first failure after having it put back. What it goes by is in the database or comes from a port, so a restart
-// changes nothing (D-29); only how long a part has been told to wait is in memory, and begins again after a restart.
+// changes nothing (D-29, see resume.go); only how long a part has been told to wait is in memory, and begins again after a
+// restart.
 type Coordinator struct {
 	store   *Store
 	clock   Clock
@@ -58,6 +59,10 @@ type Coordinator struct {
 	born        time.Time
 	openedRun   string
 	openedStage int
+	// woken says that the first pass has woken the writers, and resumed of which parts a claim of an earlier process has
+	// been looked into.
+	woken   bool
+	resumed map[PartKey]bool
 }
 
 // NewCoordinator builds a coordinator.
@@ -80,7 +85,7 @@ func NewCoordinator(o Options) *Coordinator {
 	}
 	return &Coordinator{
 		store: o.Store, audit: o.Audit, clock: o.Clock, limits: o.Limits.orDefaults(), log: o.Log, drivers: o.drivers,
-		backs: map[PartKey]*wayBack{}, wake: make(chan struct{}, 1), planner: o.Planner, born: o.Clock.Now(),
+		backs: map[PartKey]*wayBack{}, resumed: map[PartKey]bool{}, wake: make(chan struct{}, 1), planner: o.Planner, born: o.Clock.Now(),
 	}
 }
 
@@ -151,7 +156,17 @@ func (c *Coordinator) Step(ctx context.Context) error {
 		// Parts that cannot be told apart are not worked on: two hosts must not be taken for one.
 		return err
 	}
-	seen, errs := c.observe(ctx, run, rows, perHost, now)
+	parts := partsOf(run, rows, perHost)
+	errs := c.wakeFirst(ctx, parts)
+	aside, released, resumeErrs := c.resume(ctx, run, parts)
+	errs = append(errs, resumeErrs...)
+	if released {
+		if rows, err = c.store.Rows(ctx, nil, run.ID); err != nil {
+			return err
+		}
+	}
+	seen, lookErrs := c.observe(ctx, run, rows, perHost, aside, now)
+	errs = append(errs, lookErrs...)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -196,8 +211,9 @@ func (c *Coordinator) perHost(ctx context.Context, rows []Row) (map[string]bool,
 	return out, nil
 }
 
-// observe reads what a decision goes by beside the rows, and returns what could not be read.
-func (c *Coordinator) observe(ctx context.Context, run Run, rows []Row, perHost map[string]bool, now time.Time) (observations, []error) {
+// observe reads what a decision goes by beside the rows, and returns what could not be read. The parts in aside are not
+// looked at in this pass (resume).
+func (c *Coordinator) observe(ctx context.Context, run Run, rows []Row, perHost map[string]bool, aside map[PartKey]bool, now time.Time) (observations, []error) {
 	seen := observations{
 		perHost: perHost, ready: map[PartKey]readiness{}, looks: map[PartKey][]observation{},
 		waiting: map[PartKey]time.Time{},
@@ -206,7 +222,7 @@ func (c *Coordinator) observe(ctx context.Context, run Run, rows []Row, perHost 
 	var errs []error
 	for _, p := range parts {
 		drv, ok := c.drivers[p.Key.Kind]
-		if !ok || !p.underWay() {
+		if !ok || !p.underWay() || aside[p.Key] {
 			continue
 		}
 		looked, err := drv.Look(ctx, p)

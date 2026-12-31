@@ -9,7 +9,8 @@ import "time"
 const (
 	// SettleAfterStart is how long after the process started no time limit is applied: after a restart, which is what an
 	// update of the server is, the agents and proxies connect one after another, each within its longest reconnect delay of a
-	// minute, and a host that has not yet is not one that is gone.
+	// minute, and a host that has not yet is not one that is gone. The limits of what was under way then run from the start
+	// of the process (limitPassed).
 	SettleAfterStart = 90 * time.Second
 	// NotWrittenFor is how long an opened part may stay unwritten before what the loop ran into stands as its outcome. The
 	// loop passes every few seconds once woken, so two minutes leave room for many passes and a short outage.
@@ -46,8 +47,16 @@ const (
 	AgentPerNode = 30 * time.Second
 )
 
+// counted is from, or born when that is later: time in which no server ran counts against nothing (D-29).
+func counted(born, from time.Time) time.Time {
+	if born.After(from) {
+		return born
+	}
+	return from
+}
+
 // limitPassed reports whether limit has passed since since, as a process that was started at born may hold it against a
-// host: see SettleAfterStart. A time that is not on record has not.
+// host: the limit runs from the later of the two, and not within SettleAfterStart. A time that is not on record has not.
 func limitPassed(now, born, since time.Time, limit time.Duration) bool {
-	return !since.IsZero() && now.Sub(since) >= limit && now.Sub(born) >= SettleAfterStart
+	return !since.IsZero() && now.Sub(counted(born, since)) >= limit && now.Sub(born) >= SettleAfterStart
 }
