@@ -569,16 +569,19 @@ func (c *limitClock) After(d time.Duration) <-chan time.Time {
 	return ch
 }
 
-// fire ends every timer armed so far, each of which was asked for d.
+// fire ends every timer armed so far for d. Beside those only the limit on the whole list is armed, which stays.
 func (c *limitClock) fire(t *testing.T, d time.Duration) {
 	t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, ch := range c.timers {
-		if c.asked[i] != d {
+		switch c.asked[i] {
+		case d:
+			ch <- begin
+		case planAllLimit:
+		default:
 			t.Errorf("a timer of %v was armed, want %v", c.asked[i], d)
 		}
-		ch <- begin
 	}
 }
 

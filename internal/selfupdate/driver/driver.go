@@ -170,7 +170,7 @@ func New(o Options) *Driver {
 func (d *Driver) records() outcome.Deps {
 	return outcome.Deps{
 		Store: d.o.Store, Audit: d.o.Audit, Jobs: d.o.JobStore, Folder: d.folder,
-		Now: d.clock.Now, Log: d.log,
+		Now: d.clock.Now, Log: d.log, Rollout: d.o.Rollout,
 	}
 }
 

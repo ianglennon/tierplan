@@ -22,6 +22,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/helper"
@@ -69,7 +70,8 @@ type Started struct {
 // server to close: every change stays held from here on, and Drive does the rest. Start writes no audit row for a
 // refusal; the caller does.
 //
-// What can be told without holding anything is asked first. Then, in this order: changes are held, the requests in
+// What can be told without holding anything is asked first, and the list of what follows the server's update is made
+// then, so that a host that is slow does not prolong the pause. Then, in this order: changes are held, the requests in
 // flight end, the checks of the git repositories end, job starts are held, the readiness checks are made again, the
 // update is recorded and the restart is asked for (D-54).
 func (d *Driver) Start(ctx context.Context, req Request) (Started, error) {
@@ -105,6 +107,12 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	if err != nil {
 		return Started{}, err
 	}
+	var rows []rollout.Row
+	if d.o.Rollout != nil {
+		if rows, err = d.o.Rollout.Plan(ctx, plan.From.Version, plan.To.Version); err != nil {
+			return Started{}, fmt.Errorf("list what the update covers: %w", err)
+		}
+	}
 
 	d.o.Gate.Begin()
 	defer func() {
@@ -126,11 +134,23 @@ func (d *Driver) start(ctx context.Context, req Request) (Started, error) {
 	if err := d.identify(&plan, now); err != nil {
 		return Started{}, err
 	}
-	records := d.records()
-	if err := outcome.Begin(ctx, records, outcome.Start{
+	record := outcome.Start{
 		UpdateID: plan.UpdateID, JobID: plan.JobID, Actor: req.Actor, From: plan.From, To: plan.To, StartedAt: now,
 		IP: req.IP, UserAgent: req.UserAgent, Service: plan.Server.Service != nil,
-	}); err != nil {
+	}
+	if d.o.Rollout != nil {
+		job, err := uuid.NewV7()
+		if err != nil {
+			return Started{}, err
+		}
+		record.Rows, record.RolloutJobID = &rows, job.String()
+	}
+	records := d.records()
+	if err := outcome.Begin(ctx, records, record); err != nil {
+		// The record refuses too: a rollout that began to run after the last question is found here, with nothing written.
+		if errors.Is(err, rollout.ErrRunning) {
+			return Started{}, refuse(CodeRolloutRunning)
+		}
 		return Started{}, err
 	}
 	d.mu.Lock()
@@ -172,6 +192,9 @@ func (d *Driver) prepare(ctx context.Context, req Request) (selfupdatewire.Plan,
 	if err := supported(in); err != nil {
 		return none, err
 	}
+	if err := d.noneRunning(ctx); err != nil {
+		return none, err
+	}
 	target, err := d.confirmed(ctx, req)
 	if err != nil {
 		return none, err
@@ -196,6 +219,22 @@ func (d *Driver) prepare(ctx context.Context, req Request) (selfupdatewire.Plan,
 		return none, refuse(CodeReleaseNotVerified)
 	}
 	return plan, nil
+}
+
+// noneRunning refuses a start while an update of the proxies and agents runs, which a second one would mix a third
+// version into (D-45).
+func (d *Driver) noneRunning(ctx context.Context) error {
+	if d.o.Rollout == nil {
+		return nil
+	}
+	running, err := d.o.Rollout.Running(ctx)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read whether an update of the proxies and agents runs: %w", err)
+	case running:
+		return refuse(CodeRolloutRunning)
+	}
+	return nil
 }
 
 // confirmed is what is offered, when it is what the person confirmed.
@@ -411,6 +450,10 @@ func (d *Driver) checkAgain(ctx context.Context, req Request, plan *selfupdatewi
 	ready := d.o.Install.Preflight(ctx)
 	if !ready.Ready() {
 		return &Refusal{Code: CodeNotReady, Checks: ready.Checks}
+	}
+	// Again with changes held: Try again may have set a halted one running since the first question.
+	if err := d.noneRunning(ctx); err != nil {
+		return err
 	}
 	target, err := d.confirmed(ctx, req)
 	if err != nil {

@@ -73,6 +73,7 @@ var startRefusals = map[driver.Code]string{
 	driver.CodeBusy:                    "Work in progress did not end in time.",
 	driver.CodeNotReady:                "A readiness check did not pass.",
 	driver.CodeUpdateInProgress:        "An update of TierPlan is under way already.",
+	driver.CodeRolloutRunning:          "An update of the proxies and agents is still running.",
 }
 
 // RegisterSelfUpdateStart registers POST /api/settings/self-update/start, the one request that makes TierPlan replace
@@ -97,7 +98,7 @@ func RegisterSelfUpdateStart(r *httpx.Router, d SettingsDeps) {
 			"Changes are held, the work in progress is waited for and the readiness checks are made again; then TierPlan closes and a helper replaces it. " +
 			"202 with the update's job; the server closes right after it. " +
 			"422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. " +
-			"409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or " +
+			"409 offer_changed, update_in_progress, rollout_running (an update of the proxies and agents is still running; one that has halted is closed by this start and does not refuse it), not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or " +
 			problemSelfUpdateUnavailable + "; a start that is refused changes nothing. 503 updating while changes are held for an update. " +
 			"shape_unsupported means that this install cannot be updated in one click, as capability of GET /api/settings/install says, a swarm node demoted meanwhile included. " +
 			"A swarm service on a manager is asked for the check swarm too. " +

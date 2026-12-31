@@ -86,8 +86,12 @@ func (s *Store) Begin(ctx context.Context, tx *sql.Tx, st Start) error {
 	return s.viewJob(ctx, tx, id)
 }
 
-// Running says that a rollout is at the server stage or running, so that no other update can begin (D-45).
-func (s *Store) Running(context.Context) (bool, error) { return false, nil }
+// Running says that a rollout is at the server stage or running, so that no other update can begin (D-45). A halted one
+// does not run: the next update closes it.
+func (s *Store) Running(ctx context.Context) (bool, error) {
+	open, found, err := s.OpenRun(ctx, nil)
+	return found && open.State != RunHalted, err
+}
 
 // ServerEnded records how the server's update with updateID ended, in the transaction that tells the outcome. Updated
 // lets the rollout run. Everything else, a rollback, a failure or a withdrawal, fails it at the server stage, which

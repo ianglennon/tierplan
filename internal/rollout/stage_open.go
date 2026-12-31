@@ -77,7 +77,7 @@ func (c *Coordinator) openStages(ctx context.Context, run Run, rows []Row) (_ []
 // nothing, when it is too early to tell: the process started less than SettleAfterStart ago and something that was there
 // before is not back, or someone would be called away (D-29).
 func (c *Coordinator) openStage(ctx context.Context, run Run, rows []Row, stage int) (bool, error) {
-	reads, err := c.planner.read(ctx, run.ToVersion)
+	reads, err := c.planner.read(ctx, run.ToVersion, 0)
 	if err != nil {
 		return false, err
 	}

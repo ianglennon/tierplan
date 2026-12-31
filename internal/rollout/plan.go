@@ -27,6 +27,9 @@ const (
 	// planReadLimit is how long the hosts of one environment may take to answer, together. One that does not is skipped as
 	// unreachable, and the others are not kept waiting.
 	planReadLimit = 10 * time.Second
+	// planAllLimit is how long the hosts of all environments may take for the list before an update, which a person
+	// waits for. What was not read by then is skipped as unreachable. A stage's opening has no such limit.
+	planAllLimit = 30 * time.Second
 )
 
 // Planner makes the list.
@@ -99,9 +102,11 @@ type reading struct {
 // A component that runs the target already is not in the list. It gets a row, which is verified like any other, only
 // when its environment has another one to update: an environment with nothing to update has no rows at all, and a part
 // without rows is held while the rollout runs, so nothing is written to it.
+//
+// The hosts have planReadLimit for each environment and planAllLimit for all of them together.
 func (p *Planner) Plan(ctx context.Context, from, to string) (Plan, error) {
 	plan := Plan{From: from, To: to}
-	reads, err := p.read(ctx, to)
+	reads, err := p.read(ctx, to, planAllLimit)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -199,8 +204,8 @@ func inOrder(rows []Row) []Row {
 }
 
 // read asks about every environment, planAtOnce at once, for an update to the version to. The readings are in the order
-// the environments were listed in.
-func (p *Planner) read(ctx context.Context, to string) ([]reading, error) {
+// the environments were listed in. within is how long all hosts together may take, or 0 for no such limit.
+func (p *Planner) read(ctx context.Context, to string, within time.Duration) ([]reading, error) {
 	envs, err := p.Fleet.Environments(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("rollout: list the environments: %w", err)
@@ -209,9 +214,16 @@ func (p *Planner) read(ctx context.Context, to string) ([]reading, error) {
 	out := make([]reading, len(envs))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(planAtOnce)
+	// all is what the hosts of every environment are asked under; the database is asked with gctx.
+	all := gctx
+	if within > 0 {
+		var done context.CancelFunc
+		all, done = p.limited(gctx, within)
+		defer done()
+	}
 	for i, env := range envs {
 		g.Go(func() error {
-			r, err := p.environment(gctx, env, to, images)
+			r, err := p.environment(gctx, all, env, to, images)
 			if err != nil {
 				return fmt.Errorf("rollout: read environment %s: %w", env.ID, err)
 			}
@@ -225,14 +237,14 @@ func (p *Planner) read(ctx context.Context, to string) ([]reading, error) {
 	return out, nil
 }
 
-// limited is the context for the hosts of one environment, which ends after planReadLimit of the clock.
-func (p *Planner) limited(ctx context.Context) (context.Context, context.CancelFunc) {
+// limited is a context for hosts, which ends after d of the clock.
+func (p *Planner) limited(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	clock := p.Clock
 	if clock == nil {
 		clock = wallClock{}
 	}
 	hosts, cancel := context.WithCancel(ctx)
-	over := clock.After(planReadLimit)
+	over := clock.After(d)
 	go func() {
 		select {
 		case <-over:
@@ -283,9 +295,11 @@ type gathered struct {
 	alone, readOnly bool
 }
 
-// environment reads one environment and makes its rows.
-func (p *Planner) environment(ctx context.Context, env FleetEnvironment, to string, images Images) (reading, error) {
-	hosts, done := p.limited(ctx)
+// environment reads one environment and makes its rows. Its hosts are asked under all.
+func (p *Planner) environment(
+	ctx, all context.Context, env FleetEnvironment, to string, images Images,
+) (reading, error) {
+	hosts, done := p.limited(all, planReadLimit)
 	defer done()
 
 	var (
