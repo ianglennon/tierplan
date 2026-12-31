@@ -34,6 +34,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -68,6 +69,18 @@ type Deps struct {
 	// Now is nil for time.Now and Log nil for slog.Default().
 	Now func() time.Time
 	Log *slog.Logger
+	// Rollout is told of the start of an update and of how it ended, so that what follows it never disagrees with this
+	// record. Nil means that nothing follows.
+	Rollout Rollout
+}
+
+// Rollout is what follows an update of the server (rollout.Store). Each call is in the transaction of the record it
+// belongs to, so that both are written or neither, and an error of it leaves the record unwritten.
+type Rollout interface {
+	// Begin records what follows the update that starts.
+	Begin(ctx context.Context, tx *sql.Tx, st rollout.Start) error
+	// ServerEnded records how the server's update with updateID ended. It may be told two outcomes of one update.
+	ServerEnded(ctx context.Context, tx *sql.Tx, updateID string, outcome selfupdatewire.Outcome, at time.Time) error
 }
 
 func (d Deps) now() time.Time {
@@ -97,6 +110,11 @@ type Start struct {
 	// IP and UserAgent are the client's, for the audit row of the start only.
 	IP        string `json:"-"`
 	UserAgent string `json:"-"`
+	// Rows are what is to be updated after the server, as the list was made, and RolloutJobID the job that shows it. Both
+	// are passed on to Deps.Rollout and are not part of the note: what follows the update keeps them itself. The list is
+	// held by pointer, so that two of a Start can still be compared.
+	Rows         *[]rollout.Row `json:"-"`
+	RolloutJobID string         `json:"-"`
 }
 
 // Begin writes the start of an update: the job, running, the audit row update.started and the note of the unfinished
