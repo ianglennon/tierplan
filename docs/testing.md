@@ -261,7 +261,7 @@ The Docker Hub `toomanyrequests` failure can appear in these runs. It is the reg
 
 ## The self-update runs
 
-TierPlan's update of itself is tried on throwaway engines: each is one privileged `docker:NN-dind` container that a script starts and removes, and every call goes into it. The one exception is the run of the four install shapes, which needs the dev swarm. The images are builds of this tree. No run is part of CI; [the release checklist](release-checklist.md) asks for the first two.
+TierPlan's update of itself is tried on throwaway engines: each is one privileged `docker:NN-dind` container that a script starts and removes, and every call goes into it. The exceptions are the run of the four install shapes and [the rollout run](#the-rollout-run), which need the dev swarm. The images are builds of this tree. No run is part of CI; [the release checklist](release-checklist.md) asks for the first two.
 
 - **`make self-update-smoke`** (`scripts/self-update-smoke.sh`) puts an old server with settings of a person's own on the engine and runs the update in the good ways and the bad ones: a new version that migrates and ends, never gets ready, turns unhealthy or is slow, and a helper or a whole engine killed after a step. `SELF_UPDATE_ENGINES` (default `29`; `24` to `29` and `29-userns`) and `SELF_UPDATE_SCENARIOS` (default `good`, `all` for every one) say what runs. All 17 scenarios take about 16 minutes on one engine. No registry is used. It needs Docker with buildx, pnpm, curl, jq, openssl and python3. To start from a published release instead of the old server built here, pull it and set `SELF_UPDATE_OLD_IMAGE`, with `SELF_UPDATE_OLD_VERSION` and `SELF_UPDATE_NEW_VERSION` as the two versions call themselves; a published release can run every scenario but those that kill.
 - **`make self-update-route-smoke`** (`scripts/self-update-route-smoke.sh`) updates through the API as a browser does: it downloads the new release from a registry inside the engine, starts it with the password, and then takes a second release that fails. It takes about 5 minutes after the build. It also needs the image `registry:2`, which is pulled when the host lacks it.
@@ -276,6 +276,30 @@ The tests of what only a test build does (the faults, and the releases read from
 The update helper's tests that cut a run off at each of its places (`internal/selfupdate/helper`) cost much CPU, and many times more under the race detector. Under `-race` they take only some of the places, about one in four (`stride_race_test.go`), and `make test-go` then runs the package once more without the detector, where every place is taken. After a change of the helper run `go test ./internal/selfupdate/helper -count=1` too: a run with `-race` alone leaves most places untried.
 
 The pages of an update are tried apart from these, by the `self-update` project of `make e2e`, which runs in CI: it walks the button, the dialog, the waiting screen, the banner, Last update and the bell at 375 px, then the whole way for a good and a rolled back update with a second page beside it. The browser answers every request of an update itself, so no update runs, and the endings other than those two are drawn from made-up data only. `self-update-shapes.spec.ts` does the same at 375 px for what each install that can be updated shows its own way (`docker run`, compose, a swarm stack and a swarm service: the checks, the dialog, the file section and its bell entry, Last update of a service and the late words), with names of 255 characters; the project takes every spec whose name begins with `self-update`.
+
+## The rollout run
+
+`make rollout-smoke` (`scripts/rollout-smoke.sh`) is the update of everything that follows an update of TierPlan, on a real swarm and a real standalone host. The server runs on the first manager of a dev swarm, the swarm is one environment with ingress and a virtual IP, and a throwaway engine with an agent and a proxy is the second. One install is updated up to four times in a row, one click each. It is not part of CI; run it before a release and after a change to the order of a rollout, its gate, its limits or what rolls back.
+
+| Scenario | From, to | What it shows | Took |
+|---|---|---|---|
+| `success` | v0.5.0 to v0.5.1 | The list names both environments, nothing is touched while the new server is on probation, then proxies one environment at a time, the virtual IP, the agents, with the server restarted once in the agent stage. Every image is the new one, a route answers through the virtual IP, the audit log and the bell have the rollout. | 6 min |
+| `proxy` | v0.5.1 to v0.5.2, whose proxy never gets ready | It halts at the first environment, the proxies are back on the version before and answer, no agent was touched. A wrong password is refused. With the good image under the tag, Try again finishes it. | 19 min |
+| `agent` | v0.5.2 to v0.5.3, whose agent never connects | Only the first node is changed, the service rolls back by itself. Skip and continue finishes the rest, and the skipped agents stay on their version over two more rounds of the loop. | 9 min |
+| `end` | v0.5.3 to v0.5.4 with the broken proxy again | It halts, the good image is put under the tag, End, and without a restart the loops bring every proxy and agent to v0.5.4, the skipped ones too. | 15 min |
+
+All four took 51 minutes after the build of the images, most of it waiting for the swarm to give a broken proxy up, which is about 13 minutes each time, so give the run an hour. `ROLLOUT_SCENARIOS` takes scenarios from the front of that list, by default all four, since each needs what the ones before it left: `ROLLOUT_SCENARIOS=success make rollout-smoke`. The last line is `ROLLOUT PASS` or `ROLLOUT FAIL`, each passed scenario has its line `PASS scenario NAME`, and `NOTE:` lines carry the times, among them how long each part of a rollout took, which is what the limits in `internal/rollout/limits.go` are held to. `ROLLOUT_LOG_DIR` keeps the logs of a scenario that failed.
+
+It needs a dev swarm (`scripts/dev-swarm.sh up`), Docker with buildx, pnpm, curl, jq, openssl and the images `registry:2`, `nginx:alpine` and `docker:29-dind`. A swarm of your own that holds agents of yours stays as it is: give the run a second one, with another name and another subnet for both commands, and take it down after:
+
+```sh
+export DEV_SWARM_PREFIX=tierplan-run DEV_SWARM_SUBNET=172.31.251.0/24
+scripts/dev-swarm.sh up
+make rollout-smoke
+scripts/dev-swarm.sh down
+```
+
+It refuses to start, names what is in the way and changes nothing, when a node is not there or not running, or the swarm holds a TierPlan agent, proxy or keepalived, their volumes, networks or secrets, a published port 80, 443, 7480 or 7483, images of TierPlan 0.5, another address for `ghcr.io`, or one of the addresses it needs that is taken. It holds the lock of `make self-update-shapes-smoke` and `make install-shape-smoke`. What it makes it removes, also after an interrupt, and it compares the swarm before and after.
 
 ## The git fixtures
 

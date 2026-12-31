@@ -51,7 +51,7 @@
 # second run builds only what changed. It needs a dev swarm (scripts/dev-swarm.sh up), which
 # DEV_SWARM_PREFIX and DEV_SWARM_SUBNET name when it is not the usual one, Docker with
 # buildx, curl, jq, openssl and the images registry:2, nginx:alpine and docker:29-dind, which are
-# pulled when they are not there. All four scenarios take about an hour and a half after the build.
+# pulled when they are not there. All four scenarios take about 50 minutes after the build.
 # It is not part of CI.
 #
 # Environment: DEV_SWARM_PREFIX (the name in front of the swarm's nodes and network, default

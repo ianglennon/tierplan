@@ -1004,7 +1004,7 @@ self-update-shapes-smoke: web web-sbom
 # image is left as it is while its sources are. Needs a dev swarm (scripts/dev-swarm.sh up; another
 # one than the usual is named by DEV_SWARM_PREFIX and DEV_SWARM_SUBNET, for both),
 # Docker with buildx, pnpm, curl, jq, openssl and the images registry:2, nginx:alpine and
-# docker:29-dind. About an hour and a half after the build. Not part of CI.
+# docker:29-dind. About 50 minutes after the build. Not part of CI.
 ROLLOUT_IMAGES := tierplan-rollout
 ROLLOUT_VERSIONS := v0.5.0 v0.5.1 v0.5.2 v0.5.3 v0.5.4
 rollout-smoke: web web-sbom
