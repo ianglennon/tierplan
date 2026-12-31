@@ -362,3 +362,28 @@ func PinnedImage(image, digest string) string {
 	}
 	return image + "@" + digest
 }
+
+// FleetPort is what the planner asks of the install beside the ports of the drivers.
+type FleetPort interface {
+	// Environments are the environments of the install.
+	Environments(ctx context.Context) ([]FleetEnvironment, error)
+	// ReadOnly says that the host which a write of the environment's services goes to refuses every write. It is false
+	// while no such host can be reached.
+	ReadOnly(ctx context.Context, envID string) (bool, error)
+	// Images are the images that a server of version installs.
+	Images(version string) Images
+}
+
+// FleetEnvironment is one environment as the planner is told of it.
+type FleetEnvironment struct {
+	ID, Name string
+	// Agents says that the environment is one of agents: the local socket has none.
+	Agents bool
+	// ServesTierPlan says that TierPlan's own route runs through the environment.
+	ServesTierPlan bool
+}
+
+// Images are the references of the images of one version, as rows hold them.
+type Images struct {
+	Proxy, Keepalived, Agent string
+}
