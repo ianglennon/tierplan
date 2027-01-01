@@ -26,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingress/ingressstore"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/stacks"
 )
@@ -259,6 +260,7 @@ func (s *Service) ensureSwarm(ctx context.Context, envID string, state ingressst
 		return p.class(), true
 	}
 	held2, err := s.repair(ctx, envID, state, p.l, sp)
+	s.noteWrite(envID, err)
 	if err != nil {
 		s.log().Warn("the ingress ensure loop could not put the ingress objects right", "environment", envID, "error", err)
 		return EnsureWriteFailed, true
@@ -343,7 +345,8 @@ func (s *Service) observePaused(ctx context.Context, envID string, state ingress
 // needsWrite makes the plan from the swarm as read: no secret for the current token, no network, a self network wanted and
 // missing, no service or one that differs from what this server wants, or old token secrets to take away. It writes nothing,
 // so a pass over a swarm that is as wanted never takes the lock. A service whose update to the wanted spec was rolled back is
-// not a thing to write (held), though the old secrets may still be.
+// not a thing to write (held), though the old secrets may still be. What is wanted of a service that the gate of a rollout
+// holds is the spec it has with TierPlan's settings, so a held one that has them is quiet.
 func (s *Service) needsWrite(ctx context.Context, envID string, state ingressstore.DeployState, l live, sp *selfPass) (ensurePlan, error) {
 	p := ensurePlan{l: l}
 	st, err := s.d.Tokens.TokenStatus(ctx, envID)
@@ -372,21 +375,27 @@ func (s *Service) needsWrite(ctx context.Context, envID string, state ingresssto
 		// A disabled token with no secret is an admin's decision, and nothing is left to run the proxy with.
 		return p, nil
 	}
-	if l.service == nil {
-		p.work = true
-		return p, nil
-	}
-	desired := s.desiredService(serviceInput{secretID: cur.ID, secretName: cur.Name, accessLog: state.AccessLogs, selfNetwork: sp.attachWanted(l)})
-	changes, err := serviceChanges(desired, l.service.Spec, l.networks)
+	in := serviceInput{envID: envID, secretID: cur.ID, secretName: cur.Name, accessLog: state.AccessLogs, selfNetwork: sp.attachWanted(l)}
+	w, err := s.wantedProxy(ctx, in, l.service, l.networks)
 	if err != nil {
 		return p, err
 	}
-	if len(changes) > 0 {
-		if !s.updateHeld(envID, l.service, desired) {
-			p.work = true
-			return p, nil
+	if l.service == nil {
+		p.work = !w.leave
+		return p, nil
+	}
+	if !w.leave {
+		changes, err := serviceChanges(w.spec, l.service.Spec, l.networks)
+		if err != nil {
+			return p, err
 		}
-		p.held = true
+		if len(changes) > 0 {
+			if w.claims(l.service.Image) || !s.updateHeld(envID, l.service, w.spec, w.verdict) {
+				p.work = true
+				return p, nil
+			}
+			p.held = true
+		}
 	}
 	p.work = serviceSettled(l.service) && len(staleSecrets(l.secrets, envID, cur.Name, liveSecretNames(l.service)...)) > 0
 	return p, nil
@@ -422,14 +431,10 @@ func (s *Service) repair(ctx context.Context, envID string, state ingressstore.D
 		// A disabled token whose secret is gone: there is nothing to run the proxy with, and the loop does not undo the disable.
 		return false, nil
 	}
-	auth, err := s.authFor(ctx, envID, IngressImage(s.d.ServerVersion))
-	if err != nil {
-		return false, err
-	}
-	in := serviceInput{envID: envID, secretID: secretID, secretName: secretName, accessLog: state.AccessLogs, auth: auth, selfNetwork: sp.net.attach}
+	in := serviceInput{envID: envID, secretID: secretID, secretName: secretName, accessLog: state.AccessLogs, selfNetwork: sp.net.attach}
 	wrote := false
 	if err := s.d.Engine.WriteOnManager(ctx, envID, func(c *dockerx.Client) (err error) {
-		wrote, err = s.ensureService(ctx, c, in)
+		_, wrote, err = s.ensureService(ctx, c, in)
 		return err
 	}); err != nil {
 		if !errors.Is(err, errUpdateHeld) {
@@ -511,6 +516,8 @@ func liveSecretNames(d *dockerx.ServiceDetail) []string {
 type updateMemo struct {
 	hash string
 	at   time.Time
+	// opened says that the write was of a part that a rollout had opened.
+	opened bool
 }
 
 // specHash identifies a wanted proxy spec: the swarm's defaults applied and the force-update counter, which the swarm owns,
@@ -526,20 +533,22 @@ func specHash(spec swarm.ServiceSpec) string {
 }
 
 // noteWritten remembers the spec just written to the environment's proxy service, so a later pass can tell a service the
-// swarm rolled back from one that is simply behind.
-func (s *Service) noteWritten(envID string, spec swarm.ServiceSpec) {
+// swarm rolled back from one that is simply behind. opened says that a rollout had opened the part for the write.
+func (s *Service) noteWritten(envID string, spec swarm.ServiceSpec, opened bool) {
 	s.heldMu.Lock()
 	defer s.heldMu.Unlock()
 	if s.written == nil {
 		s.written = map[string]updateMemo{}
 	}
-	s.written[envID] = updateMemo{hash: specHash(spec), at: s.d.Clock.Now()}
+	s.written[envID] = updateMemo{hash: specHash(spec), at: s.d.Clock.Now(), opened: opened}
 }
 
 // updateHeld is whether writing spec to the service would repeat an update the swarm rolled back: the last update ended
 // rolled back (or paused), the spec is the one the loop wrote last, and UpdateRetryAfter has not passed since. The memory is
-// the process's own, so a restart of the server allows one more try.
-func (s *Service) updateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec) bool {
+// the process's own, so a restart of the server allows one more try. v is the gate's answer for the service: once an admin
+// has ended the rollout, what was written for it holds nothing (D-50). The write that follows is noted as one of no rollout,
+// so one that is rolled back too is waited for as ever.
+func (s *Service) updateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec, v rollout.Verdict) bool {
 	if d == nil || d.UpdateStatus == nil {
 		return false
 	}
@@ -548,6 +557,10 @@ func (s *Service) updateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.
 	}
 	s.heldMu.Lock()
 	memo, ok := s.written[envID]
+	if ok && v.Released && memo.opened {
+		delete(s.written, envID)
+		ok = false
+	}
 	s.heldMu.Unlock()
 	if !ok || memo.hash == "" || memo.hash != specHash(spec) {
 		return false
@@ -684,6 +697,7 @@ func (s *Service) ensureVIPClass(ctx context.Context, envID string) (class strin
 		return p.class(), true
 	}
 	held2, err := s.repairVIP(ctx, envID, cfg, p)
+	s.noteWrite(envID, err)
 	if err != nil {
 		s.log().Warn("the ingress ensure loop could not put the virtual IP right", "environment", envID, "error", err)
 		return EnsureWriteFailed, true
@@ -758,8 +772,17 @@ func (s *Service) vipSurvey(ctx context.Context, envID string, cfg ingressstore.
 		}
 		p.secret = &row
 	}
-	if p.secret == nil || p.service == nil {
+	if p.secret == nil {
 		p.work = true
+		return p, ""
+	}
+	if p.service == nil {
+		w, err := s.wantedKeepalived(ctx, envID, s.desiredKeepalived(cfg, p.secret.ID, name), nil, nil)
+		if err != nil {
+			s.log().Warn("the ingress ensure loop could not tell what a virtual IP wants", "environment", envID, "error", err)
+			return vipPlan{}, EnsureWriteFailed
+		}
+		p.work = !w.leave
 		return p, ""
 	}
 	var nets []dockerx.NetworkRow
@@ -770,14 +793,17 @@ func (s *Service) vipSurvey(ctx context.Context, envID string, cfg ingressstore.
 		s.log().Warn("the ingress ensure loop could not read a swarm's networks for its virtual IP", "environment", envID, "error", err)
 		return vipPlan{}, EnsureUnreachable
 	}
-	desired := s.desiredKeepalived(cfg, p.secret.ID, name)
-	changes, err := serviceChanges(desired, p.service.Spec, nets)
+	w, err := s.wantedKeepalived(ctx, envID, s.desiredKeepalived(cfg, p.secret.ID, name), p.service, nets)
+	var changes []stacks.PathChange
+	if err == nil {
+		changes, err = serviceChanges(w.spec, p.service.Spec, nets)
+	}
 	if err != nil {
 		s.log().Warn("the ingress ensure loop could not compare a swarm with the virtual IP it wants", "environment", envID, "error", err)
 		return vipPlan{}, EnsureWriteFailed
 	}
-	if len(changes) > 0 || vipRollbackStuck(p.service) {
-		if !s.vipUpdateHeld(envID, p.service, desired) {
+	if !w.leave && (len(changes) > 0 || vipRollbackStuck(p.service)) {
+		if w.claims(p.service.Image) || !s.vipUpdateHeld(envID, p.service, w.spec, w.verdict) {
 			p.work = true
 			return p, ""
 		}
@@ -822,13 +848,13 @@ func vipRollbackStuck(d *dockerx.ServiceDetail) bool {
 }
 
 // vipUpdateHeld is updateHeld for the keepalived service, where a rollback that stopped holds the spec it was written for too.
-func (s *Service) vipUpdateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec) bool {
+func (s *Service) vipUpdateHeld(envID string, d *dockerx.ServiceDetail, spec swarm.ServiceSpec, v rollout.Verdict) bool {
 	if vipRollbackStuck(d) {
 		stopped := *d
 		stopped.UpdateStatus = &dockerx.ServiceUpdateStatus{State: updatePaused}
 		d = &stopped
 	}
-	return s.updateHeld(vipHeldKey(envID), d, spec)
+	return s.updateHeld(vipHeldKey(envID), d, spec, v)
 }
 
 // staleVIPSecrets are the key secrets of the environment other than the current one and the ones in keep, which the live service
@@ -855,15 +881,10 @@ func (s *Service) repairVIP(ctx context.Context, envID string, cfg ingressstore.
 	} else if secretID, err = s.makeVIPSecret(ctx, envID, cfg, name); err != nil {
 		return false, err
 	}
-	image := KeepalivedImage(s.d.ServerVersion)
-	auth, err := s.authFor(ctx, envID, image)
-	if err != nil {
-		return false, err
-	}
-	spec := s.desiredKeepalived(cfg, secretID, name)
+	desired := s.desiredKeepalived(cfg, secretID, name)
 	wrote := false
 	if err := s.d.Engine.WriteOnManager(ctx, envID, func(c *dockerx.Client) (err error) {
-		wrote, err = s.ensureKeepalived(ctx, c, envID, spec, auth)
+		wrote, err = s.ensureKeepalived(ctx, c, envID, desired)
 		return err
 	}); err != nil {
 		if !errors.Is(err, errUpdateHeld) {
@@ -914,49 +935,74 @@ func (s *Service) makeVIPSecret(ctx context.Context, envID string, cfg ingressst
 	return id, nil
 }
 
-// ensureKeepalived creates the keepalived service, or, when one that is TierPlan's exists, updates it at the version read, carrying
-// its force-update counter over, and only when the live spec differs from spec or swarm stopped putting it back. It reports whether it wrote. c is a manager's
-// client, inside one write. Nothing waits for the update to converge.
-func (s *Service) ensureKeepalived(ctx context.Context, c *dockerx.Client, envID string, spec swarm.ServiceSpec, auth string) (bool, error) {
+// ensureKeepalived creates the keepalived service, or, when one that is TierPlan's exists, updates it at the version read, to
+// the spec wantedKeepalived answers, and only when the live spec differs from that one or swarm stopped putting it back.
+// Nothing is written while the way back of a failure is under way, and the one write of a part that is open once is claimed
+// before it is made. It reports whether it wrote. c is a manager's client, inside one write. Nothing waits for the update to
+// converge.
+func (s *Service) ensureKeepalived(ctx context.Context, c *dockerx.Client, envID string, desired swarm.ServiceSpec) (bool, error) {
 	cur, _, err := c.ServiceInspect(ctx, ingress.ServiceNameKeepalived)
 	switch {
 	case err == nil:
 		if !ingress.OwnsKeepalivedService(cur.Name, cur.Labels) {
 			return false, errors.New("the swarm holds a service named " + cur.Name + " that is not TierPlan's")
 		}
-		spec.TaskTemplate.ForceUpdate = liveForceUpdate(cur.Spec)
 		nets, err := keepalivedNetworks(ctx, c, cur.Spec)
 		if err != nil {
 			return false, err
 		}
-		changes, err := serviceChanges(spec, cur.Spec, nets)
+		w, err := s.wantedKeepalived(ctx, envID, desired, &cur, nets)
+		if err != nil || w.leave {
+			return false, err
+		}
+		changes, err := serviceChanges(w.spec, cur.Spec, nets)
 		if err != nil {
 			return false, err
 		}
 		if len(changes) == 0 && !vipRollbackStuck(&cur) {
 			return false, nil
 		}
-		if s.vipUpdateHeld(envID, &cur, spec) {
+		// The claim of an attempt's write takes the place of the wait after a rollback.
+		if !w.claims(cur.Image) && s.vipUpdateHeld(envID, &cur, w.spec, w.verdict) {
 			return false, errUpdateHeld
 		}
-		raw, err := json.Marshal(spec)
+		auth, err := s.authFor(ctx, envID, w.image())
 		if err != nil {
 			return false, err
 		}
-		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth); err != nil {
+		raw, err := json.Marshal(w.spec)
+		if err != nil {
 			return false, err
 		}
-		s.noteWritten(vipHeldKey(envID), spec)
+		giveBack, ok, err := s.claimWrite(ctx, w.verdict, cur.Version, cur.Image, w.image())
+		if err != nil || !ok {
+			return false, err
+		}
+		if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth); err != nil {
+			if refusedWrite(err) {
+				giveBack()
+			}
+			return false, err
+		}
+		s.noteWritten(vipHeldKey(envID), w.spec, w.verdict.Once)
 		return true, nil
 	case errors.Is(err, dockerx.ErrServiceNotFound):
-		raw, err := json.Marshal(spec)
+		w, err := s.wantedKeepalived(ctx, envID, desired, nil, nil)
+		if err != nil || w.leave {
+			return false, err
+		}
+		auth, err := s.authFor(ctx, envID, w.image())
+		if err != nil {
+			return false, err
+		}
+		raw, err := json.Marshal(w.spec)
 		if err != nil {
 			return false, err
 		}
 		if _, _, err = c.ServiceCreate(ctx, raw, auth); err != nil {
 			return false, err
 		}
-		s.noteWritten(vipHeldKey(envID), spec)
+		s.noteWritten(vipHeldKey(envID), w.spec, w.verdict.Once)
 		return true, nil
 	default:
 		return false, err

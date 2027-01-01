@@ -125,6 +125,31 @@ func TestStartRouteBody(t *testing.T) {
 	}
 }
 
+// A second update of the whole fleet is not started on top of one that runs, and the page is told why (D-45).
+func TestStartUpdateWhileARollout(t *testing.T) {
+	t.Parallel()
+	f := newUpdateStartFix(t)
+	f.starter.err = &driver.Refusal{Code: driver.CodeRolloutRunning}
+
+	rec := f.start(t, selfUpdateStartBody(goodPassword, "update-abc"))
+
+	var got struct {
+		Type   string `json:"type"`
+		Detail string `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("%v: %s", err, rec.Body)
+	}
+	if rec.Code != http.StatusConflict || got.Type != "rollout_running" ||
+		got.Detail != "An update of the proxies and agents is still running." {
+		t.Errorf("%d %s, want 409 rollout_running with its sentence", rec.Code, rec.Body)
+	}
+	rows := f.ingressAudit(t, audit.ActionUpdateStarted)
+	if len(rows) != 1 || rows[0].Result != string(audit.ResultFailure) || rows[0].Reason != "rollout_running" {
+		t.Errorf("rows = %+v, want one failure with the code as its reason", rows)
+	}
+}
+
 // Every refusal of the start has a status and a type of its own, and leaves a row in the audit log (D-02, D-04).
 func TestStartRouteRefusals(t *testing.T) {
 	t.Parallel()
@@ -147,7 +172,7 @@ func TestStartRouteRefusals(t *testing.T) {
 
 	refusals := []driver.Code{
 		driver.CodeShapeUnsupported, driver.CodeInstallUnreadable, driver.CodeOfferChanged, driver.CodeImageSettingsUnreadable, driver.CodeDataVolumeUnsupported,
-		driver.CodeReleaseNotVerified, driver.CodeBusy, driver.CodeNotReady, driver.CodeUpdateInProgress,
+		driver.CodeReleaseNotVerified, driver.CodeBusy, driver.CodeNotReady, driver.CodeUpdateInProgress, driver.CodeRolloutRunning,
 	}
 	for i, code := range refusals {
 		refusal := &driver.Refusal{Code: code}

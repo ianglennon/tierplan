@@ -79,7 +79,7 @@ var exemptSites = []gateSite{
 	{"internal/swarmops/rotate.go:rotation.service", "a rotation re-writes the service with the image it runs, so no image is switched to; it stays exempt by the maintainer's decision of 2026-12-10 (GATE-05)"},
 	{"internal/ingressdeploy/enable.go:Service.ensureService", "TierPlan's own ingress service, not a compose stack (D-21, Open Question 3)"},
 	{"internal/ingressdeploy/ensure.go:Service.ensureKeepalived", "TierPlan's own keepalived service, not a compose stack (D-21, Open Question 3)"},
-	{"internal/ingressdeploy/ensure_standalone.go:Service.redeployStandalone", "TierPlan's own ingress on a standalone host: DeploySystem sets SkipSystem itself (D-21)"},
+	{"internal/ingressdeploy/ensure_standalone.go:Service.runSystemJob", "TierPlan's own ingress on a standalone host, for the ensure loop's redeploy and the way back of its proxy: DeploySystem sets SkipSystem itself (D-21)"},
 	{"internal/ingressdeploy/standalone_enable.go:standaloneEnable.systemStep", "TierPlan's own ingress on a standalone host: DeploySystem sets SkipSystem itself (D-21)"},
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.replace", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},
 	{"internal/ingressdeploy/vip_change.go:vipChangeRun.roll", "TierPlan's own virtual IP service, not a compose stack (Open Question 3)"},

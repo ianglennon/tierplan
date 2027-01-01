@@ -25,6 +25,7 @@ import {
   type CheckLine,
   type Line,
   readinessStatus,
+  restRuns,
 } from "@/features/settings/readiness-status";
 import { useFocusKeeper } from "@/features/settings/use-focus-keeper";
 import { usePermission } from "@/hooks/use-me";
@@ -133,7 +134,8 @@ export function useCheckAgain(
 export function useUpdateButton(): SelfUpdateInfo["button"] | undefined {
   const state = useQuery(selfUpdateQuery);
   const mayUpdate = usePermission("self_update.manage");
-  return buttonWord(state.isError ? undefined : state.data?.button, mayUpdate);
+  const data = state.isError ? undefined : state.data;
+  return buttonWord(restRuns(data?.progress) ? "hidden" : data?.button, mayUpdate);
 }
 
 // The "Update readiness" section of Settings > About (SELF-02; D-24): what would stop an update right

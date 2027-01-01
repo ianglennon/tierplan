@@ -3,11 +3,12 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Bell, CircleArrowUp, TriangleAlert } from "lucide-react";
+import { Bell, CircleArrowUp, CircleCheck, CircleMinus, TriangleAlert } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 
 import { api } from "@/api/client";
 import { type CredentialAlert, credentialAlertsQuery } from "@/api/registries";
+import { dismissRollout } from "@/api/rollout";
 import type { components } from "@/api/schema";
 import { ENV_WARNINGS_KEY, TOKEN_WARNINGS_KEY, WARNINGS_KEY } from "@/api/warnings";
 import { FileOutdatedItem, hasFileWords } from "@/components/file-outdated-item";
@@ -31,6 +32,7 @@ import { TokensDialog } from "@/features/account/tokens-dialog";
 import { InstallDialog } from "@/features/environments/install-dialog";
 import { ReasonText } from "@/features/environments/reason-text";
 import { errorClassOf, errorCopy } from "@/features/https/copy";
+import { UpdateProgressLink } from "@/features/settings/about-shared";
 import { reasonSentence } from "@/features/stack-git/sync-status";
 import { hasPermission, useAnyEnvironmentPermission, useMe, usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
@@ -69,6 +71,20 @@ const BADGE_CAP = 9;
 
 export type EnvWarning = components["schemas"]["EnvWarningBody"];
 export type TokenWarning = components["schemas"]["TokenWarningBody"];
+
+// What the server says of an update of the proxies, virtual IPs and agents (D-33): that it is stopped at a failure, or
+// that it has finished or was ended. It lists at most one of the three.
+const ROLLOUT_IDS = ["rollout_stopped", "rollout_finished", "rollout_ended"] as const;
+type RolloutKind = (typeof ROLLOUT_IDS)[number];
+type RolloutFacts = NonNullable<Warning["rollout"]>;
+const isRolloutKind = (id: string): id is RolloutKind =>
+  (ROLLOUT_IDS as readonly string[]).includes(id);
+
+// A stopped update, and a finished one that left something for a person to do, are warnings; the rest is information.
+const rolloutSeverity = (kind: RolloutKind, r: RolloutFacts): "warning" | "info" =>
+  kind === "rollout_stopped" || (kind === "rollout_finished" && r.needsAttention === true)
+    ? "warning"
+    : "info";
 
 // useRegistryAlerts reads the credentials that expire within 7 days, have expired or were
 // refused by their registry (D-07). The server lists a credential only to the people who
@@ -194,6 +210,13 @@ type Entry =
       file: NonNullable<Warning["file"]>;
     }
   | { kind: "release"; key: string; severity: "info"; since?: string; version: string }
+  | {
+      kind: RolloutKind;
+      key: string;
+      severity: "warning" | "info";
+      since?: string;
+      rollout: RolloutFacts;
+    }
   | {
       kind: "tokenExpiry";
       key: string;
@@ -321,6 +344,7 @@ export function bellEntries(
     vulnDb?: Warning[];
     tokens?: TokenWarning[];
     updateOutcome?: Warning[];
+    rollout?: Warning[];
     file?: Warning[];
     release?: Warning[];
   },
@@ -590,6 +614,18 @@ export function bellEntries(
       update,
     });
   }
+  // The update of the proxies, virtual IPs and agents, dated by when it stopped or ended.
+  for (const { id, since, rollout } of instance.rollout ?? []) {
+    if (!rollout || !isRolloutKind(id)) continue;
+    entries.push({
+      kind: id,
+      // An entry of its own per update, so that a button never passes to a newer one.
+      key: `${id}:${rollout.runId ?? ""}`,
+      severity: rolloutSeverity(id, rollout),
+      since,
+      rollout,
+    });
+  }
   // A compose or stack file that names an older or another TierPlan (D-30). It has no time, and is
   // pushed after all that has none, so it is the last of the warnings. There is at most one, and one
   // that has no words here is neither listed nor counted.
@@ -695,6 +731,130 @@ function ReleaseEntry({
         >
           {t("bell.release.view")}
         </Link>
+      </ItemContent>
+    </Item>
+  );
+}
+
+// The icon, the title and the body of the entry about an update of the proxies, virtual IPs and agents.
+function rolloutWords(kind: RolloutKind, r: RolloutFacts, t: Translate) {
+  const to = { to: r.to };
+  if (kind === "rollout_stopped") {
+    const names = r.environments ?? [];
+    return {
+      Icon: TriangleAlert,
+      colour: "text-status-warning-text",
+      title: t("bell.rollout.stopped.title"),
+      body: t("bell.rollout.stopped.body", {
+        ...to,
+        count: r.count ?? names.length,
+        environment: names[0] ?? "",
+      }),
+    };
+  }
+  if (kind === "rollout_ended") {
+    return {
+      Icon: CircleMinus,
+      colour: "text-muted-foreground",
+      title: t("bell.rollout.ended.title", to),
+      body: r.endedBy
+        ? t("bell.rollout.ended.body", { name: r.endedBy })
+        : t("bell.rollout.ended.bodyNoName"),
+    };
+  }
+  const left = r.notUpdated ?? 0;
+  if (r.needsAttention) {
+    return {
+      Icon: CircleMinus,
+      colour: "text-status-warning-text",
+      title: t("bell.rollout.finished.title", to),
+      body: t("bell.rollout.finished.body", { count: left }),
+    };
+  }
+  return {
+    Icon: CircleCheck,
+    colour: "text-muted-foreground",
+    title: t(left > 0 ? "bell.rollout.finished.title" : "bell.rollout.updated.title", to),
+    body:
+      left > 0 ? t("bell.rollout.finished.body", { count: left }) : t("bell.rollout.updated.body"),
+  };
+}
+
+// The update of what TierPlan runs beside itself (D-31, D-33): what stands, the way to the progress page and, once it
+// has finished or was ended, Dismiss, which takes the entry away for the whole install. A stopped one stays until it
+// goes on or ends. It says no reason and no node's name.
+function RolloutEntry({
+  kind,
+  rollout,
+  close,
+  onDismissed,
+}: {
+  kind: RolloutKind;
+  rollout: RolloutFacts;
+  // sameTab is false for a click that opens the page in another tab or window.
+  close: (sameTab: boolean) => void;
+  // The entry is about to go: whoever holds it takes the focus.
+  onDismissed: () => void;
+}) {
+  const t = useT();
+  const queryClient = useQueryClient();
+  // Set at the press itself: the state reaches the button one render later, and a double click must
+  // send one request.
+  const sending = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const { Icon, colour, title, body } = rolloutWords(kind, rollout, t);
+  const { runId } = rollout;
+
+  async function dismiss() {
+    if (!runId || sending.current) return;
+    sending.current = true;
+    setBusy(true);
+    const answer = await dismissRollout({ runId });
+    // Another update's end, or a later state of this one: the list is read again and says which.
+    const movedOn = answer.kind === "refused" && answer.type === "rollout_moved_on";
+    if (answer.kind === "done" || movedOn) {
+      onDismissed();
+      // Gone at once, whatever comes of the read that follows.
+      if (!movedOn) {
+        queryClient.setQueryData<Warning[]>(WARNINGS_KEY, (items) =>
+          items?.filter((w) => w.rollout?.runId !== runId),
+        );
+      }
+      await queryClient.invalidateQueries({ queryKey: WARNINGS_KEY });
+    } else {
+      toastError(t("bell.rollout.dismissFailed"));
+    }
+    sending.current = false;
+    setBusy(false);
+  }
+
+  return (
+    <Item variant="outline" size="sm" role="listitem" data-warning={kind}>
+      <ItemMedia variant="icon">
+        <Icon aria-hidden="true" className={colour} />
+      </ItemMedia>
+      <ItemContent className="min-w-0">
+        <ItemTitle className="line-clamp-none block max-w-full wrap-anywhere">{title}</ItemTitle>
+        <ItemDescription className="line-clamp-none wrap-anywhere">{body}</ItemDescription>
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <UpdateProgressLink
+            label={t("bell.rollout.view")}
+            onClick={(e) => close(!(e.ctrlKey || e.metaKey || e.shiftKey))}
+          />
+          {kind === "rollout_stopped" ? null : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="ml-auto max-md:h-11 aria-disabled:opacity-50"
+              aria-label={t("bell.rollout.dismissName")}
+              aria-disabled={busy || undefined}
+              onClick={dismiss}
+            >
+              {t("bell.rollout.dismiss")}
+            </Button>
+          )}
+        </div>
       </ItemContent>
     </Item>
   );
@@ -1969,6 +2129,9 @@ export function HealthBell() {
   const updateOutcome = items.filter((w) => w.id === "update_outcome");
   const fileItems = items.filter((w) => w.id === "file_outdated");
   const releaseItems = items.filter((w) => w.id === "release_available");
+  // The progress page is for who may start an update: nobody else is shown a way to it.
+  const mayFollowUpdate = usePermission("self_update.manage");
+  const rolloutItems = mayFollowUpdate ? items.filter((w) => isRolloutKind(w.id)) : [];
   const now = useNow();
   const entries = bellEntries(
     envItems,
@@ -1984,6 +2147,7 @@ export function HealthBell() {
       vulnDb: vulnDbItems,
       tokens: tokenItems,
       updateOutcome,
+      rollout: rolloutItems,
       file: fileItems,
       release: releaseItems,
     },
@@ -2006,7 +2170,9 @@ export function HealthBell() {
   const count = faults > 0 ? faults : notices;
   const noticesOnly = faults === 0 && notices > 0;
   // The names say which notices there are: a good update of TierPlan, a newer release or both.
-  const updated = listedEntries.some((e) => e.kind === "update_outcome" && e.severity === "info");
+  const updated = listedEntries.some(
+    (e) => e.severity === "info" && (e.kind === "update_outcome" || isRolloutKind(e.kind)),
+  );
   const release = listedEntries.some((e) => e.kind === "release");
   let bellName = t("shell.warnings.bell");
   if (noticesOnly) {
@@ -2049,7 +2215,7 @@ export function HealthBell() {
     setTokensOpen(true);
   }
 
-  // A link to About takes the focus there, unless it opens another tab or window.
+  // A link to About or to the progress page takes the focus there, unless it opens another tab or window.
   const closeForAbout = (sameTab: boolean) => {
     leaving.current = sameTab;
     setOpen(false);
@@ -2144,6 +2310,18 @@ export function HealthBell() {
                         <UpdateOutcomeItem
                           key={entry.key}
                           update={entry.update}
+                          close={closeForAbout}
+                          onDismissed={() => popover.current?.focus()}
+                        />
+                      );
+                    case "rollout_stopped":
+                    case "rollout_finished":
+                    case "rollout_ended":
+                      return (
+                        <RolloutEntry
+                          key={entry.key}
+                          kind={entry.kind}
+                          rollout={entry.rollout}
                           close={closeForAbout}
                           onDismissed={() => popover.current?.focus()}
                         />

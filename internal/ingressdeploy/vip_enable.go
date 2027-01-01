@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strconv"
 
@@ -322,22 +321,14 @@ func (e *vipRun) removeLeftoverService(ctx context.Context) (bool, error) {
 }
 
 // makeService creates the global keepalived service, or, when one that is TierPlan's is there already (the leftover of a
-// failed enable), updates it to the spec.
+// failed enable), updates it to the spec, or, while the gate of a rollout holds it, writes the settings onto the spec it has.
 func (e *vipRun) makeService(ctx context.Context) error {
 	s := e.s
-	auth, err := s.authFor(ctx, e.envID, e.image)
-	if err != nil {
-		return fail(CodeVIPServiceFailed, err)
-	}
-	spec := KeepalivedServiceSpec(KeepalivedSpecInput{
+	desired := KeepalivedServiceSpec(KeepalivedSpecInput{
 		Image: e.image, Address: e.pv.Address, RouterID: e.pv.RouterID, SecretName: e.secretName,
 	})
-	spec.TaskTemplate.ContainerSpec.Secrets[0].SecretID = e.secretID
-	raw, err := json.Marshal(spec)
-	if err != nil {
-		return fail(CodeVIPServiceFailed, err)
-	}
-	err = s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
+	desired.TaskTemplate.ContainerSpec.Secrets[0].SecretID = e.secretID
+	err := s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
 		cur, _, err := c.ServiceInspect(ctx, ingress.ServiceNameKeepalived)
 		switch {
 		case err == nil:
@@ -345,10 +336,21 @@ func (e *vipRun) makeService(ctx context.Context) error {
 				return &stepError{code: CodeVIPServiceFailed, err: errors.New("the swarm holds a service named " + cur.Name + " that is not TierPlan's"),
 					detail: "A service named " + cur.Name + " already exists and is not TierPlan's. Remove or rename it, then switch the virtual IP on again."}
 			}
-			_, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth)
+			w, err := s.prepareKeepalived(ctx, c, CodeVIPServiceFailed, e.envID, desired, &cur)
+			if err != nil {
+				return err
+			}
+			e.image = w.spec.TaskTemplate.ContainerSpec.Image
+			if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, w.raw, w.auth); err != nil && refusedWrite(err) {
+				w.giveBack()
+			}
 			return err
 		case errors.Is(err, dockerx.ErrServiceNotFound):
-			_, _, err = c.ServiceCreate(ctx, raw, auth)
+			w, err := s.prepareKeepalived(ctx, c, CodeVIPServiceFailed, e.envID, desired, nil)
+			if err != nil {
+				return err
+			}
+			_, _, err = c.ServiceCreate(ctx, w.raw, w.auth)
 			return err
 		default:
 			return err

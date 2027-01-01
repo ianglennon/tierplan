@@ -187,6 +187,7 @@ var plainReads = []string{
 	"/api/settings/releases/notes",
 	"/api/settings/self-update",
 	"/api/settings/self-update/log",
+	"/api/settings/self-update/rollout",
 	"/api/settings/shells",
 	"/api/settings/stack-history",
 	"/api/settings/stack-history/preview",

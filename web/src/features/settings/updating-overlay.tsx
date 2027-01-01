@@ -40,6 +40,8 @@ import { usePauseState } from "@/lib/updating";
 const KEY = "settings.about.update.waiting";
 
 const LAST_UPDATE = "/settings/about#last-update";
+// Where a page goes instead when the update goes on with proxies and agents (Phase 54, D-32).
+const PROGRESS = "/settings/about/update-progress#update-progress";
 
 // The late words of the installs where more than a removed container can end the way back (D-07,
 // D-24). Every other shape, and one that is not known, has late.body.
@@ -98,9 +100,10 @@ function useProbes(first: Watch): Watch {
   return watch;
 }
 
-// A new document, on Last update. Nothing of the watch outlives it, so it happens once.
-function reloadOnLastUpdate() {
-  window.history.replaceState(window.history.state, "", withBase(LAST_UPDATE));
+// A new document, on one of two places of this page's own: the answer only chooses between them.
+// Nothing of the watch outlives it, so it happens once.
+function reloadOn(place: typeof LAST_UPDATE | typeof PROGRESS) {
+  window.history.replaceState(window.history.state, "", withBase(place));
   window.location.reload();
 }
 
@@ -214,7 +217,7 @@ function Waiting({ watched }: { watched: WatchedUpdate }) {
     if (!reload) return;
     gone.current = true;
     watchUpdate(null);
-    reloadOnLastUpdate();
+    reloadOn(end.kind === "updated" && end.follow ? PROGRESS : LAST_UPDATE);
   }, [end, watch.version, router]);
 
   const words = useWords(watch);
@@ -224,7 +227,7 @@ function Waiting({ watched }: { watched: WatchedUpdate }) {
   const seeWhatHappened = () => {
     watchUpdate(null);
     if (end && "changed" in end && end.changed) {
-      reloadOnLastUpdate();
+      reloadOn(LAST_UPDATE);
       return;
     }
     void router.navigate({ to: "/settings/about", hash: "last-update" });

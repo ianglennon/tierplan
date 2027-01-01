@@ -90,7 +90,7 @@ interface Server {
   down?: boolean;
   version: typeof OLD;
   held: boolean;
-  state: ReturnType<typeof stateOf> | 401 | 403;
+  state: (ReturnType<typeof stateOf> & { progress?: object }) | 401 | 403;
 }
 const idle: Server = { version: OLD, held: false, state: stateOf(null, null) };
 const down: Server = { ...idle, down: true };
@@ -197,6 +197,9 @@ async function serve(input: Request | string): Promise<Response> {
   if (path === "/api/settings/releases") return json(RELEASES);
   if (path === "/api/settings/releases/notes") return json({ releases: [], olderOmitted: false });
   if (path === "/api/settings/update-readiness") return json(ready);
+  if (path === "/api/settings/self-update/rollout/plan") {
+    return json({ environments: [], skipped: [], manual: [] });
+  }
   if (path === "/api/environments") return json({ items: [] });
   return Response.json({}, { status: 404 });
 }
@@ -419,6 +422,47 @@ describe("the waiting screen", () => {
     await released(router);
   });
 
+  // What the state says of the proxies and agents that follow the server.
+  const followed = (hasRows: boolean) => ({ state: "running", hasRows, to: "v0.5.1" });
+  const withProgress = (last: object, hasRows: boolean, of: typeof OLD = NEW): Server => ({
+    version: of,
+    held: false,
+    state: { ...stateOf(null, last), progress: followed(hasRows) },
+  });
+
+  it.each([
+    [
+      "to the progress page when there are proxies or agents to follow",
+      true,
+      "/tp/settings/about/update-progress#update-progress",
+    ],
+    ["to Last update when there is nothing to follow", false, "/tp/settings/about#last-update"],
+  ])("reloads once after an update, %s", async (_name, hasRows, target) => {
+    const meta = document.createElement("meta");
+    meta.name = "tierplan-base";
+    meta.content = "/tp";
+    document.head.append(meta);
+    resetBasePathForTests();
+    await open();
+    await watch();
+    await then(withProgress(result(), hasRows));
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(replaced.mock.calls.at(-1)?.[2]).toBe(target);
+    expect(askedAtReload).toEqual([false]);
+    expect(card()).toBeNull();
+  });
+
+  it("tells a rollback as before, whatever there would be to follow", async () => {
+    const router = await open();
+    await watch();
+    await then(withProgress(ROLLED_BACK, true, OLD));
+    expect(title()).toBe("TierPlan went back to v0.5.0");
+    await press("See what happened");
+    expect(reload).not.toHaveBeenCalled();
+    expect(router.state.location.pathname).toBe("/settings/about");
+    expect(router.state.location.hash).toBe("last-update");
+  });
+
   it("follows a rollback to its end, tells it, and leaves when it has been read", async () => {
     const router = await open();
     await watch();
@@ -580,6 +624,7 @@ describe("the waiting screen", () => {
     await watch();
     await then({ version: OLD, held: false, state: 403 });
     expect(reload).toHaveBeenCalledTimes(1);
+    expect(replaced.mock.calls.at(-1)?.[2]).toBe("/settings/about#last-update");
     await released(router);
   });
 

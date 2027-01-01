@@ -6,7 +6,6 @@ package ingressdeploy
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/netip"
 	"slices"
@@ -324,11 +323,11 @@ func (e *vipChangeRun) done(item string, result map[string]string) {
 // serviceSpec builds the keepalived service for the new address and router ID with the ID of the key secret of the row's
 // generation, which the same swarm holds already. A secret that is gone cannot be made again here: the key's clear bytes exist
 // only while an enable runs.
-func (e *vipChangeRun) serviceSpec(ctx context.Context, c *dockerx.Client) (swarm.ServiceSpec, json.RawMessage, error) {
+func (e *vipChangeRun) serviceSpec(ctx context.Context, c *dockerx.Client) (swarm.ServiceSpec, error) {
 	name := KeepalivedSecretName(e.envID, e.cur.KeyGeneration)
 	rows, err := c.SecretList(ctx)
 	if err != nil {
-		return swarm.ServiceSpec{}, nil, err
+		return swarm.ServiceSpec{}, err
 	}
 	secretID := ""
 	for _, row := range rows {
@@ -337,12 +336,11 @@ func (e *vipChangeRun) serviceSpec(ctx context.Context, c *dockerx.Client) (swar
 		}
 	}
 	if secretID == "" {
-		return swarm.ServiceSpec{}, nil, &stepError{code: CodeVIPChangeFailed, err: errors.New("the key secret " + name + " is not in the swarm"), detail: vipChangeKeyGoneText}
+		return swarm.ServiceSpec{}, &stepError{code: CodeVIPChangeFailed, err: errors.New("the key secret " + name + " is not in the swarm"), detail: vipChangeKeyGoneText}
 	}
 	spec := KeepalivedServiceSpec(KeepalivedSpecInput{Image: e.image, Address: e.pv.Address, RouterID: e.pv.RouterID, SecretName: name})
 	spec.TaskTemplate.ContainerSpec.Secrets[0].SecretID = secretID
-	raw, err := json.Marshal(spec)
-	return spec, raw, err
+	return spec, nil
 }
 
 // vipNotOursDetail is the detail of a keepalived service name that another service holds.
@@ -357,15 +355,11 @@ func (e *vipChangeRun) service(ctx context.Context) error {
 		e.done(ItemVIPChangeService, map[string]string{"strategy": VIPChangeNone})
 		return nil
 	}
-	s := e.s
-	auth, err := s.authFor(ctx, e.envID, e.image)
-	if err != nil {
-		return fail(CodeVIPChangeFailed, err)
-	}
+	var err error
 	if e.pv.Strategy == VIPChangeReplace {
-		err = e.replace(ctx, auth)
+		err = e.replace(ctx)
 	} else {
-		err = e.roll(ctx, auth)
+		err = e.roll(ctx)
 	}
 	if err != nil {
 		var se *stepError
@@ -379,41 +373,60 @@ func (e *vipChangeRun) service(ctx context.Context) error {
 }
 
 // roll updates the service in one write: swarm moves one node at a time, stopping the old task first, with the update delay S3
-// chose (the spec carries them). A service that is not there is created.
-func (e *vipChangeRun) roll(ctx context.Context, auth string) error {
+// chose (the spec carries them). A service that is not there is created. While the gate of a rollout holds the service, the
+// new settings are written onto the spec it has, so it keeps its image and its update configuration.
+func (e *vipChangeRun) roll(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vipChangeWriteTimeout)
 	defer cancel()
 	return e.s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
-		spec, raw, err := e.serviceSpec(ctx, c)
+		desired, err := e.serviceSpec(ctx, c)
 		if err != nil {
 			return err
 		}
 		cur, _, err := c.ServiceInspect(ctx, ingress.ServiceNameKeepalived)
+		var w keepalivedWrite
 		switch {
 		case err == nil:
 			if !ingress.OwnsKeepalivedService(cur.Name, cur.Labels) {
 				return &stepError{code: CodeVIPChangeFailed, err: errors.New("the swarm holds a service named " + cur.Name + " that is not TierPlan's"), detail: vipNotOursDetail(cur.Name)}
 			}
+			if w, err = e.s.prepareKeepalived(ctx, c, CodeVIPChangeFailed, e.envID, desired, &cur); err != nil {
+				return err
+			}
 			e.serviceID, e.prior = cur.ID, cur.UpdateStatus
-			_, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, raw, auth)
+			if _, err = c.ServiceUpdate(ctx, cur.ID, cur.Version, w.raw, w.auth); err != nil && refusedWrite(err) {
+				w.giveBack()
+			}
 		case errors.Is(err, dockerx.ErrServiceNotFound):
-			e.serviceID, _, err = c.ServiceCreate(ctx, raw, auth)
+			if w, err = e.s.prepareKeepalived(ctx, c, CodeVIPChangeFailed, e.envID, desired, nil); err != nil {
+				return err
+			}
+			e.serviceID, _, err = c.ServiceCreate(ctx, w.raw, w.auth)
 		}
 		if err == nil {
 			// The loop must know the spec, or it would write one again that swarm rolled back after the save.
-			e.s.noteWritten(vipHeldKey(e.envID), spec)
+			e.s.noteWritten(vipHeldKey(e.envID), w.spec, w.opened)
 		}
 		return err
 	})
 }
 
 // replace removes the service, waits for its tasks to end, so every holder has dropped the address, and creates it again with
-// the new configuration. The nodes never run two router IDs at once, and the address is unanswered for a few seconds.
-func (e *vipChangeRun) replace(ctx context.Context, auth string) error {
+// the new configuration. The nodes never run two router IDs at once, and the address is unanswered for a few seconds. The
+// write is made ready from the live service before that service is removed, so that a held one comes back with the image
+// and the template it had, and so that nothing but the engine can stop the create once the address is down.
+func (e *vipChangeRun) replace(ctx context.Context) error {
 	s := e.s
+	var ready *keepalivedWrite
+	// giveUp gives the claim back of a write that was made ready and not made.
+	giveUp := func() {
+		if ready != nil {
+			ready.giveBack()
+		}
+	}
 	err := s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
 		cur, _, err := c.ServiceInspect(ctx, ingress.ServiceNameKeepalived)
 		switch {
@@ -424,37 +437,63 @@ func (e *vipChangeRun) replace(ctx context.Context, auth string) error {
 		case !ingress.OwnsKeepalivedService(cur.Name, cur.Labels):
 			return &stepError{code: CodeVIPChangeFailed, err: errors.New("the swarm holds a service named " + cur.Name + " that is not TierPlan's"), detail: vipNotOursDetail(cur.Name)}
 		}
+		desired, err := e.serviceSpec(ctx, c)
+		if err != nil {
+			return err
+		}
+		w, err := s.prepareKeepalived(ctx, c, CodeVIPChangeFailed, e.envID, desired, &cur)
+		if err != nil {
+			return err
+		}
+		ready = &w
 		if err := c.ServiceRemove(ctx, cur.ID); err != nil && !errors.Is(err, dockerx.ErrServiceNotFound) {
 			return err
 		}
 		return nil
 	})
 	if err != nil {
+		giveUp()
 		return err
 	}
 	left, err := s.waitKeepalivedGone(ctx, e.envID, VIPDisableTaskDeadline, nil)
 	if err != nil {
+		giveUp()
 		return err
 	}
 	if left > 0 {
+		giveUp()
 		return fail(CodeVIPChangeFailed, errors.New("keepalived tasks remain"),
 			strconv.Itoa(left)+" keepalived task(s) were still running "+VIPDisableTaskDeadline.String()+" after the service was removed, so it was not created again.")
 	}
 	if err := ctx.Err(); err != nil {
+		giveUp()
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), vipChangeWriteTimeout)
 	defer cancel()
-	return s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
-		spec, raw, err := e.serviceSpec(ctx, c)
-		if err != nil {
-			return err
+	err = s.d.Engine.WriteOnManager(ctx, e.envID, func(c *dockerx.Client) error {
+		if ready == nil {
+			// There was no service to take the image from, so the new one is made at the server's version.
+			desired, err := e.serviceSpec(ctx, c)
+			if err != nil {
+				return err
+			}
+			w, err := s.prepareKeepalived(ctx, c, CodeVIPChangeFailed, e.envID, desired, nil)
+			if err != nil {
+				return err
+			}
+			ready = &w
 		}
-		if e.serviceID, _, err = c.ServiceCreate(ctx, raw, auth); err == nil {
-			s.noteWritten(vipHeldKey(e.envID), spec)
+		var err error
+		if e.serviceID, _, err = c.ServiceCreate(ctx, ready.raw, ready.auth); err == nil {
+			s.noteWritten(vipHeldKey(e.envID), ready.spec, ready.opened)
 		}
 		return err
 	})
+	if err != nil {
+		giveUp()
+	}
+	return err
 }
 
 // errVIPChangeUndone is an update the swarm stopped, rolled back or is rolling back: the one end of the wait that is a step

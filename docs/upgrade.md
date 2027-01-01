@@ -11,6 +11,151 @@ TierPlan is on 0.x versions, so a minor release can change behaviour. Read the r
 the version you are moving to before you upgrade, and pin an `X.Y` tag (for example `0.4`)
 rather than a floating tag.
 
+## The host route mount: remove it before you reboot
+
+**Who is affected.** TierPlan 0.4.0 and earlier mounted the host's `/proc/1/net/route` in every agent install command and file, and the README's `docker run` and compose file mounted it in the server. (The server's [swarm stack file](install-in-swarm.md) never had it.) Newer Linux kernels refuse that mount ([CVE-2026-99841](https://www.cve.org/CVERecord?id=CVE-2026-99841), [the patch series](https://lwn.net/Articles/1102654/)), so after a reboot into such a kernel a container that has it does not start:
+
+```text
+error mounting "/proc/1/net/route" to rootfs at "/host/route": ... no such file or directory
+```
+
+A host that has installed such a kernel keeps working until it boots into it. `uname -r` is not enough to tell whether a host is affected, because distributions add the change to older kernel versions. If a container has the mount, remove it. These commands show what is mounted:
+
+```sh
+# the server, or a standalone agent (use tierplan-agent for the agent)
+docker inspect -f '{{range .Mounts}}{{or .Name .Source}} -> {{.Destination}}{{println}}{{end}}' tierplan
+# a swarm agent: on a manager, first the service's name, then its mounts
+docker service ls --filter label=tierplan.agent=true
+docker service inspect -f '{{range .Spec.TaskTemplate.ContainerSpec.Mounts}}{{.Source}} -> {{.Target}}{{println}}{{end}}' tierplan-agent
+```
+
+The commands below work the same before a reboot and after a container has stopped starting. Your data, and an agent's identity, are in volumes and are kept. TierPlan works without the mount: only the subnet picker's check of host routes is skipped. [Host routes](agent.md#host-routes) says how to turn that check on again in a way newer kernels accept.
+
+**Swarm agents.** On a manager (a service installed from the stack file is `<stack>_tierplan-agent`):
+
+```sh
+docker service update --mount-rm /host/route tierplan-agent
+```
+
+The agents restart one node at a time and keep their identity. Also delete the `/proc/1/net/route` entry from your stack file, if you use one, or the next `docker stack deploy` puts it back.
+
+**The server, or a standalone agent, started with `docker run`.** A mount cannot be taken off a container, so a new container has to be made. Keep the old one, stopped, until the new one works:
+
+1. Save every setting of the old container. **The two files hold secrets** (an encryption key or a join token, if the container has one): keep them private.
+2. Stop the old container, keep it from starting again, and rename it.
+3. Run a new one with the same image, variables, ports, volumes, networks and labels.
+4. Remove the old one only after the new one has started well.
+
+Step 3 passes every variable from the saved file and takes the image name and the data volume from the old container. Docker uses the copy of that image on the host, so the version and the data stay the same, unless you have pulled the same tag since. A variable whose value spans several lines does not fit the file: give it with its own `-e`. An unnamed volume (a long string of letters and digits in the list) is passed on by that name too. Never run the new container without that `-v`: it would start empty.
+
+**The server.** If it still runs, take a backup first ([Before you upgrade](#before-you-upgrade), step 2). Then save the settings and list what you have to give as flags:
+
+```sh
+(umask 077
+ docker inspect tierplan > tierplan-inspect.json
+ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan > tierplan.env)
+docker inspect -f 'image    {{.Config.Image}}
+restart  {{.HostConfig.RestartPolicy.Name}}
+ports    {{json .HostConfig.PortBindings}}
+{{range .Mounts}}mount    {{or .Name .Source}} -> {{.Destination}}{{if not .RW}} (read-only){{end}}
+{{end}}{{range .HostConfig.GroupAdd}}group    {{.}}
+{{end}}{{range $name, $_ := .NetworkSettings.Networks}}network  {{$name}}
+{{end}}{{range $key, $value := .Config.Labels}}label    {{$key}}={{$value}}
+{{end}}' tierplan
+```
+
+```sh
+docker stop tierplan && docker update --restart no tierplan && docker rename tierplan tierplan-previous
+```
+
+The next command has the flags of the [README](../README.md#install). **Change them to match your list before you run it:**
+
+- one `-p` for each port: `"7480/tcp":[{"HostIp":"127.0.0.1","HostPort":"8443"}]` is `-p 127.0.0.1:8443:7480` (leave the address out when `HostIp` is empty);
+- one `-v name:path` for each mount other than `/data`, the Docker socket and `/host/route` (add `:ro` where the list says read-only). `/host/route` is the one to leave out, and if your socket has another source than `/var/run/docker.sock`, use yours;
+- `--network <name>` for a network other than `bridge` (add a second one afterwards with `docker network connect <name> tierplan`);
+- one `--label` for each label of your own (`org.opencontainers.` labels come with the image);
+- the `restart` line if it is not `unless-stopped`, `--group-add` for each `group` line, and any other flag you started it with: the saved `.json` file has every setting.
+
+```sh
+docker run -d --name tierplan --restart unless-stopped \
+  --env-file tierplan.env \
+  -p 7480:7480 \
+  -v "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{or .Name .Source}}{{end}}{{end}}' tierplan-previous)":/data \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  "$(docker inspect -f '{{.Config.Image}}' tierplan-previous)"
+```
+
+Check `docker ps` and `docker logs tierplan`, and sign in. Then:
+
+```sh
+docker rm tierplan-previous
+rm tierplan-inspect.json tierplan.env
+```
+
+**A standalone agent** is the same, with the agent's own flags. Its variables include what the host's owner set, such as `TIERPLAN_AGENT_READ_ONLY` and `TIERPLAN_AGENT_SELF_UPDATE`, as well as the address and pin:
+
+```sh
+(umask 077
+ docker inspect tierplan-agent > tierplan-agent-inspect.json
+ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan-agent > tierplan-agent.env)
+docker inspect -f 'image    {{.Config.Image}}
+restart  {{.HostConfig.RestartPolicy.Name}}
+ports    {{json .HostConfig.PortBindings}}
+{{range .Mounts}}mount    {{or .Name .Source}} -> {{.Destination}}{{if not .RW}} (read-only){{end}}
+{{end}}{{range .HostConfig.GroupAdd}}group    {{.}}
+{{end}}{{range $name, $_ := .NetworkSettings.Networks}}network  {{$name}}
+{{end}}{{range $key, $value := .Config.Labels}}label    {{$key}}={{$value}}
+{{end}}' tierplan-agent
+```
+
+```sh
+docker stop tierplan-agent && docker update --restart no tierplan-agent && docker rename tierplan-agent tierplan-agent-previous
+```
+
+Change the next command to match your list, as above: a flag for every other mount, network, group and label (never `/host/route`).
+
+```sh
+docker run -d --name tierplan-agent --restart unless-stopped \
+  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  --env-file tierplan-agent.env \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/tierplan-agent"}}{{or .Name .Source}}{{end}}{{end}}' tierplan-agent-previous)":/var/lib/tierplan-agent \
+  --label tierplan.agent=true \
+  "$(docker inspect -f '{{.Config.Image}}' tierplan-agent-previous)"
+```
+
+When `docker logs tierplan-agent` says it is connected and TierPlan shows the agent online:
+
+```sh
+docker rm tierplan-agent-previous
+rm tierplan-agent-inspect.json tierplan-agent.env
+```
+
+An agent and its old copy have one identity, so only one of them may run. `docker update --restart no` keeps the old one stopped, also when Docker restarts.
+
+An agent that never connected (it was installed on a kernel that refuses the mount) is recovered the same way, while its join token is still valid. If you have since made a new token, run `docker rm -f tierplan-agent` and then the install command TierPlan shows, with the mount line deleted and your own settings added.
+
+**If the new container does not start**, the old one still holds every setting. When `docker ps -a` shows both, remove the new one with `docker rm -f tierplan` (or `tierplan-agent`), correct the command and run it again (do not repeat the steps that save the settings: they would read the wrong container). To go back to the old container instead (for the agent, use `tierplan-agent` in each place, and your own restart policy if it was not `unless-stopped`):
+
+```sh
+docker inspect tierplan-previous > /dev/null && docker rm -f tierplan && docker rename tierplan-previous tierplan \
+  && docker update --restart unless-stopped tierplan && docker start tierplan
+```
+
+Going back works only while this host's kernel still accepts the mount, that is before the reboot. On a kernel that refuses it the old container cannot start, and the way forward is to correct the new command. Remove the two saved files when you are done.
+
+**The server, or a standalone agent, with compose.** Delete the `/proc/1/net/route` line from the file, then:
+
+```sh
+docker compose up -d
+```
+
+(for the agent's file, `docker compose -f tierplan-agent.yml up -d`). Compose keeps every other setting of the file.
+
+**Updating from TierPlan is not enough on a swarm.** A swarm agent of 0.4.0 or earlier that updates itself keeps the mount, so run the `docker service update` above. A standalone agent of 0.4.0 or earlier that updates itself to a release after 0.4.0 loses the mount, if it can still run to update itself. **Delete the line from your compose or stack file too**, or the next `docker compose up -d` or `docker stack deploy` puts it back.
+
+**TierPlan 0.4.0 and earlier still show the mount** in the install commands, in the compose and stack files they offer, in the manual standalone update command and in the subnet picker's fix. Delete `-v /proc/1/net/route:/host/route:ro` (or the `--mount type=bind,src=/proc/1/net/route,...` part) before you run them.
+
 ## How TierPlan was installed
 
 The steps depend on how TierPlan was installed. **Settings > About** says which of these is yours,
@@ -133,7 +278,6 @@ stop until the new container starts.
      -p 7480:7480 \
      -v tierplan-data:/data \
      -v /var/run/docker.sock:/var/run/docker.sock \
-     -v /proc/1/net/route:/host/route:ro \
      ghcr.io/ianglennon/tierplan:0.4
    ```
 
@@ -144,6 +288,8 @@ stop until the new container starts.
    you get an empty TierPlan:
    `docker inspect --format '{{json .Mounts}}' tierplan-vX.Y.Z` shows it. An anonymous volume, whose
    name is a long row of letters and digits, carries over when you name it: `-v NAME:/data`.
+   Do not add a mount of `/proc/1/net/route` that the list shows: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
    Where About could not fill in the value of a variable, its command holds
    `"${SET_NAME?type the value of NAME}"` for it, and the shell stops there. Replace that part, its
@@ -233,6 +379,9 @@ options it can read.
    image: ghcr.io/ianglennon/tierplan:0.4
    ```
 
+   If the file has a `/proc/1/net/route` line, delete it too: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
+
 3. Pull the new image:
 
    ```sh
@@ -289,6 +438,9 @@ The names are those of the stack file in [install-in-swarm.md](install-in-swarm.
    image: ghcr.io/ianglennon/tierplan:0.4
    ```
 
+   If the file has a `/proc/1/net/route` entry, delete it too: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
+
 3. Deploy the stack, on a manager, with the path of your stack file in place of `STACK_FILE`.
    Before you run step 3, check that a placement constraint keeps the service on TierPlan's node,
    unless its volume is one that every node can reach. Without one, swarm can start the new TierPlan
@@ -342,7 +494,9 @@ From 0.5.0 on, such a service on a manager can also
 
    `--update-order stop-first` stops the old task before the new one starts, whatever the service is
    set to. Without it two TierPlans could share the database. Add `--with-registry-auth` if the node
-   needs your login to pull.
+   needs your login to pull. If the service mounts `/proc/1/net/route`, also add
+   `--mount-rm /host/route`, with your own target: see
+   [The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
 3. Check that it started, on a manager:
 
@@ -432,6 +586,11 @@ a manager, with 1 replica and a placement constraint that keeps it on its node;
 [What a one-click update needs](#what-a-one-click-update-needs) has the whole list. A TierPlan on a
 swarm worker is updated by hand.
 
+One click updates everything TierPlan runs: TierPlan itself first, then its ingress proxies and
+virtual IPs, then its agents and their scanner. [What else gets updated](#what-else-gets-updated)
+says how the second part goes, and [When an update stops](#when-an-update-stops) what to do when
+one of them fails.
+
 When a newer release is on offer, **Settings > About** shows **Update to** that version to instance
 admins. TierPlan never starts an update on its own, and nothing else starts one for you: an API token
 cannot, and there is no schedule. About says which kind your install is, whether it can be updated in
@@ -475,6 +634,13 @@ What the helper then does depends on the install:
   rest of the stack is not touched. TierPlan is away while swarm replaces the task. At the end the
   helper writes your update settings back.
 
+A one-click update leaves out a mount of `/proc/1/net/route`, which newer kernels refuse (see
+[The host route mount](#the-host-route-mount-remove-it-before-you-reboot)). A compose or stack file
+that still has the line puts it back at the next deploy, so delete it there. Going back with
+`docker run` or compose starts your old container with the mount, as it was; on a swarm the old
+version runs without it. After a reboot into such a kernel that old container no longer starts, and
+you have to make it again without the mount, as that section shows.
+
 And it ends the same way:
 
 3. The new version has 3 minutes, plus 1 second for every 5 MB of database, and at most 30 minutes,
@@ -483,10 +649,78 @@ And it ends the same way:
 4. When it passes, the helper removes the old container, where there is one, and itself. Of the copies
    of the database it made for updates, it keeps the newest three.
 
-Your stacks, containers and proxies keep running all the while. Open shells and log views end, and
-agents reconnect by themselves.
+Your stacks and containers keep running all the while. Until the new TierPlan has passed its checks,
+so do your proxies. Open shells and log views end, and agents reconnect by themselves.
+
+### What else gets updated
+
+Before **Update now** the dialog shows **What else gets updated**:
+
+- the proxies and virtual IPs, by environment;
+- the agents and their scanner, by environment;
+- **Skipped**: what this update leaves out, and why, such as a host that is offline or an
+  environment with automatic agent updates off;
+- **Needs a command from you**: the agents that TierPlan cannot update, each with its command. Run
+  such a command after TierPlan itself has been updated, not before: it brings the agent to the new
+  version, which the old server may refuse.
+
+The list is how things stand now. TierPlan looks again before each step, so a node that has joined
+meanwhile is updated too. With slow hosts the list can take up to 30 seconds to appear.
+
+The order, after the new TierPlan has passed its checks:
+
+1. **Proxies and virtual IPs, one environment at a time.** In each environment the proxy comes first,
+   on a swarm one node at a time, and then the virtual IP. The environments go by name, and the one
+   that serves TierPlan's own route goes last, so that you can watch the page for as long as possible.
+2. **Agents and scanner, up to 2 environments at a time.** On a swarm the agents go one node at a
+   time.
+
+Each part is checked before the next one starts: a proxy has to connect again on the new version and
+be ready, a virtual IP has to settle on one node, and an agent has to connect again.
+
+The proxies restart, and connections that go through them are cut briefly. Where only one node can
+hold a virtual IP, the address is unreachable for a few seconds. Open shells and log views on a node
+end when its agent restarts.
+
+Until a part's turn comes, TierPlan leaves its image alone. A proxy or virtual IP that waits still
+gets new settings, and one that is missing is made at the server's version. **Update agent** by hand
+is refused until the proxies and virtual IPs of every environment are done and the agent's own turn
+has come.
+
+A restart of TierPlan does not matter: the progress is in its database, and it carries on where it
+was. The time it was not running counts against no time limit, and neither does the time in which it
+let no agent or proxy connect because its own update was not over yet.
+
+**Settings > About** has **View update progress**, which opens the progress page. The bell tells
+instance admins when the update stops, is ended or is finished, and the jobs list has a row
+**TierPlan update to X.Y.Z**. Only instance admins see the progress page.
+
+Each part has a time limit. When it has passed, the part has failed, and
+[the update stops](#when-an-update-stops).
+
+| Part | Time limit |
+| --- | --- |
+| Proxies of a swarm | 15 minutes, plus 2 minutes for each node |
+| Proxy of a standalone host | 5 minutes |
+| Virtual IP | 3 minutes, plus 1 minute 15 seconds for each node. Before it starts, up to 5 minutes for another node to be ready to take the address |
+| Agents of a swarm | 15 minutes, plus 45 seconds for each node |
+| Agent of a standalone host | 13 minutes 30 seconds, of which up to 10 minutes for its image |
+
+The time for the proxy of a standalone host starts when TierPlan has got its image and started it. An
+image that takes longer than 30 minutes to arrive has failed too.
+
+An environment that something else is changing is waited for up to 10 minutes and then skipped. A
+host that cannot be reached is waited for 2 minutes and then skipped. A skipped part is not a
+failure: the update goes on.
+
+The step from 0.4.x to 0.5.0 is not ordered, because 0.4.x knows nothing of this: the proxies and
+agents follow by themselves, in no set order. The first update you start with the button from 0.5.0
+on is ordered. An update made by hand is not ordered either.
 
 ### While the update runs
+
+This is about TierPlan's own step. Once the new version has passed its checks, TierPlan accepts
+changes again while it updates the proxies and agents.
 
 TierPlan accepts no change until the update has ended. That includes signing in, scripts, webhooks,
 connections of agents, and scheduled work: a task that falls due meanwhile may wait until its next
@@ -581,6 +815,15 @@ A reboot in the middle of an update of a `docker run` install was tried too: a m
 and Docker Engine 29 lost its power at eight points of an update. Each time TierPlan was back about a
 minute later, on the new version or, where the new one had failed, on the old one with its data.
 
+[What else gets updated](#what-else-gets-updated) was tried too, on Engine 29: a swarm of three
+managers and a worker that ran on one machine, as one environment with ingress and a virtual IP and
+with TierPlan on a manager, and one standalone host beside it. The proxies, the virtual IP and the
+agents followed in their order. A proxy that never gets ready and an agent that never connects each
+stopped the update, and **Try again**, **Skip and continue** and **End the update** were each used.
+No scanner ran in it. It was not tried as a whole on Engine 24, nor on a swarm on several machines,
+on a network that is slow or loses packets, on arm64, or with more than two environments on real
+engines.
+
 ### What a one-click update needs
 
 About lists every reason that applies. On a swarm worker TierPlan cannot read its own service, so
@@ -629,6 +872,114 @@ size free when it [starts on an older database](#what-happens-on-start) and refu
 it, by which time the old one has stopped. `TIERPLAN_SKIP_PRE_MIGRATE_BACKUP` does not change this
 check.
 
+## When an update stops
+
+This is about the proxies, virtual IPs and agents, after TierPlan itself was updated. If TierPlan's
+own new version does not work, see [If the new version does not work](#if-the-new-version-does-not-work).
+
+When a part fails, the update stops. A part is the proxy, the virtual IP or the agents of one
+environment, all its nodes together. Nothing new starts. Work that is already under way finishes.
+Then the update waits for you, for as long as it takes. What was not updated yet stays on its old
+version, so your hosts run mixed versions until you decide.
+
+### What to do first
+
+1. Open the progress page: **View progress** on the bell, or **View update progress** in
+   **Settings > About**. The box **The update stopped** has a block for each failed part: what
+   failed, on which nodes, and whether it was rolled back. The steps below the box show which
+   version each part is on.
+2. Find the cause. The server's log has more. On a swarm, `docker service ps SERVICE --no-trunc` on a
+   manager shows why a task failed, where `SERVICE` is `tierplan-ingress`, `tierplan-keepalived` or
+   `tierplan-agent` (`<stack>_tierplan-agent` for an install from the stack file).
+3. Where the box shows a command, see [Put a part back by hand](#put-a-part-back-by-hand).
+4. Choose what happens next: see [Choose what happens next](#choose-what-happens-next).
+
+### What was rolled back
+
+The box says one of these about each failed part:
+
+| The box says | What it means |
+| --- | --- |
+| It was rolled back and runs X.Y.Z again. | The part is on the version it had. |
+| Nothing was changed. | The part never got the new version. |
+| It wasn't rolled back. | The part may run the new version, or be only partly updated. |
+| TierPlan can't tell whether it was rolled back. Check it on the host. | TierPlan could not read the host. |
+
+Who rolls back depends on the part:
+
+- **Proxies and virtual IPs of a swarm:** swarm does, when a new task does not start, stops or
+  turns unhealthy. TierPlan does not write the old version itself. A proxy that is healthy but cannot
+  connect to TierPlan is therefore not put back.
+- **The proxy of a standalone host:** TierPlan does, onto the image it had. A standalone proxy that
+  never becomes ready is reported as **It didn't finish in time.**
+- **Agents of a swarm:** swarm does, when a new agent has not connected (the agent's
+  [health check](agent.md#the-health-check)). An agent service
+  [that still pauses](agent-updates.md#a-swarm-update-that-paused) is put back by TierPlan, through
+  an agent on a manager. New agents that connected and are healthy stay, also when the part failed
+  for another reason, such as their scanner version.
+- **The agent of a standalone host:** the helper that updates it does, when the new agent does not
+  connect.
+
+### Put a part back by hand
+
+Where a swarm part was not rolled back, the box can show a command for a manager. It names the exact
+image the part had, with its digest, so copy it from the page. It has this form. Run only the line
+for the part that failed:
+
+```sh
+# the proxy
+docker service update --image 'ghcr.io/ianglennon/tierplan-ingress:<version>' 'tierplan-ingress'
+# the virtual IP
+docker service update --image 'ghcr.io/ianglennon/tierplan-keepalived:<version>' 'tierplan-keepalived'
+# the agents, installed with the command
+docker service update --image 'ghcr.io/ianglennon/tierplan-agent:<version>' 'tierplan-agent'
+# the agents, installed from the stack file
+docker service update --image 'ghcr.io/ianglennon/tierplan-agent:<version>' '<stack>_tierplan-agent'
+```
+
+TierPlan leaves what you put back alone while the update is stopped, and after **Skip and continue**.
+After **End the update** it updates the part again.
+
+A standalone host gets no such command. For its proxy, mend the cause and choose **Try again**. For an
+agent that did not come back, see
+[Recovering an interrupted standalone update](agent-updates.md#recovering-an-interrupted-standalone-update).
+
+### Choose what happens next
+
+Only an instance admin can choose, in the browser, with their password. Each failed part has its own
+**Try again** and **Skip and continue**, and the update goes on once each has been decided.
+**End the update** is for the whole update.
+
+- **Try again** updates that part to the new version once more. If it works, the update carries on
+  with the rest. If it fails, the update stops again. Choose it when you have mended the cause.
+- **Skip and continue** leaves that part out. It stays on the version it has until the next TierPlan
+  update, or until you update it by hand. TierPlan goes on with the rest, which starts updates on
+  other hosts. Choose it when the part can wait and the rest cannot. If none of an environment's
+  proxies was updated and you skip them, its virtual IP is skipped too, unless those proxies already
+  answer on the new version.
+- **End the update** releases everything at once, what failed and what you skipped after a failure
+  included. Everything not updated yet then updates by itself, in no set order, and nothing stops if
+  one fails. What failed can fail again. Agents in environments with automatic updates off stay as
+  they are. You cannot pick the update up again. Choose it when you want the rest to move now, and
+  you will look after what fails yourself.
+
+To update a skipped part by hand:
+
+- **Agents:** open the environment's settings and turn off **Update agents automatically**. Only then
+  does its node list offer **Update agent**. Use it, and turn the setting on again once the agents are
+  updated.
+- **A proxy or virtual IP of a swarm:** run the command above with the version that TierPlan now runs.
+- **The proxy of a standalone host** waits for the next TierPlan update.
+
+### A newer update, or another version
+
+While an update is stopped, you can still update TierPlan to a newer release. The dialog says that an
+update is waiting and lists what it did not update. Starting it closes the stopped one. If the new
+TierPlan does not work and TierPlan goes back, the stopped update is back and waits for you again.
+
+If you put another version of TierPlan on by hand, newer or older, an update that is running or
+stopped is closed. Nothing is held any more, and the proxies and agents follow by themselves.
+
 ## When your file names an older version
 
 A one-click update changes the container or the service, never your compose or stack file. So the file
@@ -668,6 +1019,8 @@ or to the exact version that runs with its digest, `X.Y.Z@sha256:DIGEST`, which 
 Keep your own repository if you use a mirror. If the line has a digest after the tag, replace the whole
 reference: a new tag alone doesn't mend it, since Docker runs the digest and ignores the tag. If the
 file takes the version from a variable, such as `${TIERPLAN_VERSION}`, change the variable instead.
+If the file has a `/proc/1/net/route` line, delete it too: see
+[The host route mount](#the-host-route-mount-remove-it-before-you-reboot).
 
 Applying the file makes a new container, or on a swarm a new task. About writes no commands where a
 new container or task would not have the data, or where it could not read the volume that holds it.
@@ -927,7 +1280,8 @@ older image and restore it there.
 
 This part is for an update that seems stuck, or a TierPlan that doesn't come back after one. It is
 written to be read while TierPlan is down. Everything here is done on the host where TierPlan runs,
-with Docker alone. Your stacks, containers and proxies keep running meanwhile.
+with Docker alone. Your stacks and containers keep running meanwhile, and so do your proxies: they
+are updated only after TierPlan itself has passed its checks.
 
 Don't remove or prune containers on this host, and don't remove any volume.
 
@@ -1613,7 +1967,6 @@ docker run -d --name tierplan --restart unless-stopped \
   -p 7480:7480 \
   -v tierplan-data:/data \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /proc/1/net/route:/host/route:ro \
   ghcr.io/ianglennon/tierplan:0.4
 ```
 

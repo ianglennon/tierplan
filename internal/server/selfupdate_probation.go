@@ -14,6 +14,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/engine"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/faults"
 	"github.com/ianglennon/tierplan/internal/selfupdate/launch"
@@ -139,8 +140,8 @@ func (s *Server) sickAfterReady(h http.Handler) http.Handler {
 	})
 }
 
-// updateWatch ends what a start found in the update folder: it tells an outcome, and on a held server waits for one
-// first.
+// updateWatch ends what a start found in the update folder: it tells an outcome and settles the rollout, and on a held
+// server waits for an outcome first.
 type updateWatch struct {
 	starter     starter
 	start       updateStart
@@ -148,6 +149,9 @@ type updateWatch struct {
 	socketPath  string
 	containerID string
 	deps        outcome.Deps
+	// rollout is judged once the outcome is told, and settleStep, when a test set it, is called before and after.
+	rollout    *rollout.Store
+	settleStep func(string)
 	// clock is what a held server waits and counts by.
 	clock stackops.Clock
 	log   *slog.Logger
@@ -193,10 +197,29 @@ func (w *updateWatch) docker() (*dockerx.Client, error) {
 	return w.engine, nil
 }
 
+// conclude is what comes between an update and the first worker, at a normal start and at the end of a held one alike:
+// the outcome is told, then the open rollout is settled by the version that runs (D-06, D-17). Nothing of it stops the
+// server. An outcome that was not told leaves a rollout at the server stage as it is, and what could not be settled stays
+// held by the gate, which reads the database, until the next start.
+func (w *updateWatch) conclude(ctx context.Context, st updateStart) {
+	told := w.tell(ctx, st)
+	w.settleStage("before")
+	if err := w.rollout.Settle(context.WithoutCancel(ctx), w.starter.version, !told); err != nil {
+		w.log.Error("could not settle the update of the proxies and agents; the next start tries again", "error", err)
+	}
+	w.settleStage("after")
+}
+
+func (w *updateWatch) settleStage(step string) {
+	if w.settleStep != nil {
+		w.settleStep(step)
+	}
+}
+
 // await is the loop of a held server: until there is a result it reads the folder every updatePass and looks after the
-// helper every launch.SuperviseEvery. It then tells the result and returns what it found, and is false when the server
-// stops first. It writes nothing to the engine but what brings the helper back and the restart policy of the server's
-// own container.
+// helper every launch.SuperviseEvery. It then tells the result, settles the rollout and returns what it found, and is
+// false when the server stops first. It writes nothing to the engine but what brings the helper back and the restart
+// policy of the server's own container.
 func (w *updateWatch) await(ctx context.Context) (updateStart, bool) {
 	select {
 	case <-ctx.Done():
@@ -224,7 +247,7 @@ func (w *updateWatch) await(ctx context.Context) (updateStart, bool) {
 		}
 	}
 	w.log.Info("the update has ended; TierPlan accepts changes again")
-	w.tell(ctx, st)
+	w.conclude(ctx, st)
 	w.reached("told")
 	return st, ctx.Err() == nil
 }

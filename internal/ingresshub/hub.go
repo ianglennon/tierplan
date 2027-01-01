@@ -103,6 +103,8 @@ type Hub struct {
 	envelopes envelopeCache
 	// onPush, when set, is told the outcome of every look at the current bundle (WithPushObserver).
 	onPush func(PushEvent)
+	// onReport, when set, is called after a node's hello or applied bundle is recorded (OnReport).
+	onReport func()
 	// beforeWrite, when set, is called just before a bundle frame is written (WithBeforeWrite).
 	beforeWrite func(nodeID string)
 }
@@ -224,6 +226,19 @@ func (h *Hub) WithBeforeRegister(f func(nodeID string)) *Hub {
 func (h *Hub) WithPushObserver(f func(PushEvent)) *Hub {
 	h.onPush = f
 	return h
+}
+
+// OnReport calls f after a node's hello or the bundle it applied has been recorded: what it runs or serves has changed.
+// f must return at once. Call it before the hub serves.
+func (h *Hub) OnReport(f func()) *Hub {
+	h.onReport = f
+	return h
+}
+
+func (h *Hub) reported() {
+	if h.onReport != nil {
+		h.onReport()
+	}
 }
 
 // WithBeforeWrite sets a function the hub calls with the node ID just before it writes a bundle frame, after

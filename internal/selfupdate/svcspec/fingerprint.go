@@ -11,11 +11,12 @@ import (
 )
 
 // The fingerprint goes into plan.json on the data volume. A value of the spec in it would let whoever reads that file
-// test guesses of a secret, the encryption key among them, so it is made of names and of what is no secret (D-06, D-51).
-// The recipe may change from one version to the next: only the helper of the plan's own version compares it.
+// test guesses of a secret, the encryption key among them, so it is made of names and of what is no secret (D-06,
+// D-51). The recipe may change from one version to the next: only the helper of the plan's own version compares it.
 
-// Fingerprint is the SHA-256, in hex, of spec without the three things an update changes (the image, the update settings
-// and the replica count), with every value of an environment variable, label and option left out, their names kept, and
+// Fingerprint is the SHA-256, in hex, of spec without the things an update changes (the image, the update settings, the
+// replica count and the mount of the host's route file, which Forward takes away and whose removal by another is
+// therefore not seen), with every value of an environment variable, label and option left out, their names kept, and
 // with only the number of the command's, the arguments' and the health test's words.
 func Fingerprint(spec json.RawMessage) (string, error) {
 	s, err := open(spec)
@@ -25,6 +26,11 @@ func Fingerprint(spec json.RawMessage) (string, error) {
 	delete(s.spec, "UpdateConfig")
 	delete(s.container, "Image")
 	delete(s.replicated, "Replicas")
+	s.dropRouteMount()
+	// Swarm leaves an emptied list out of what it answers.
+	if mounts, ok := s.container["Mounts"].([]any); ok && len(mounts) == 0 {
+		delete(s.container, "Mounts")
+	}
 
 	if env, ok := s.container["Env"].([]any); ok {
 		for i, entry := range env {

@@ -15,6 +15,13 @@ import { NodeTable } from "@/features/environments/node-table";
 import "@/i18n";
 import { makeMe } from "@/test-me";
 import { splitPermissions } from "@/test-permissions";
+import { TestRouter } from "@/test-router";
+
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock("@tanstack/react-router", async (actual) => ({
+  ...(await actual<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => navigate,
+}));
 
 const NOW = new Date("2026-10-03T12:00:00Z");
 const DAY = 86_400_000;
@@ -128,6 +135,7 @@ beforeEach(() => {
   updateAnswer = () => new Response(null, { status: 202 });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
+  navigate.mockClear();
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(NOW);
   writeText = vi.fn<(text: string) => Promise<void>>(async () => {});
@@ -175,10 +183,12 @@ function mount(props: { onRotateToken?: () => void } = {}) {
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider>
-        <EnvHealthStreamProvider>
-          <NodeTable envId="e2" {...props} />
-          <Toaster />
-        </EnvHealthStreamProvider>
+        <TestRouter>
+          <EnvHealthStreamProvider>
+            <NodeTable envId="e2" {...props} />
+            <Toaster />
+          </EnvHealthStreamProvider>
+        </TestRouter>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -837,6 +847,40 @@ describe("NodeTable agent updates", () => {
         "The owner of that host turned agent self-update off. Update it by hand.",
       ),
     ).toBeTruthy();
+  });
+
+  const WAITS = "Agents can't be updated by hand until the TierPlan update reaches them.";
+
+  it.each([
+    { of: "an instance admin", extra: ["self_update.manage"], text: WAITS, link: true },
+    {
+      of: "a person who is no instance admin",
+      extra: [],
+      text: `${WAITS} An instance admin can see how far it is.`,
+      link: false,
+    },
+  ])("tells $of that the update waits for TierPlan's", async ({ extra, text, link }) => {
+    perms = [...perms, ...extra];
+    updateAnswer = () => Response.json({ type: "agent_update_waits" }, { status: 409 });
+    await mountLoaded();
+    await openMenu("old-1");
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Update agent" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe(text);
+    expect(alert.className).toContain("line-clamp-3");
+    const view = screen.queryByRole("button", { name: "View progress" });
+    expect(view !== null).toBe(link);
+    if (view) {
+      fireEvent.click(view);
+      expect(navigate).toHaveBeenCalledWith({
+        to: "/settings/about/update-progress",
+        hash: "update-progress",
+      });
+    }
+    // The server decides: the action is offered again.
+    await openMenu("old-1");
+    const again = await screen.findByRole("menuitem", { name: "Update agent" });
+    expect(again.getAttribute("aria-disabled")).toBeNull();
   });
 
   it("shows Updating… with a spinner while an update runs and no action for that row", async () => {

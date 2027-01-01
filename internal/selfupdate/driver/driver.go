@@ -21,6 +21,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/jobstore"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/exchange"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
@@ -75,13 +76,26 @@ type Install interface {
 	Preflight(ctx context.Context) selfupdate.Preflight
 }
 
-// Options are what a Driver works with. Every field is needed but Git, Clock, Log and the two limits.
+// Rollout is the update of the proxies and agents that follows the server's own: the store of the rollouts, which the
+// record of the update writes it with, and the planner that makes its list.
+type Rollout interface {
+	outcome.Rollout
+	// Running says that a rollout is at the server stage or running, so that no other update can begin.
+	Running(ctx context.Context) (bool, error)
+	// Plan is the list of what an update from one version to another covers, each with its v. It only reads, it does not
+	// wait long for a host, and what a host did not answer is in the list as unreachable.
+	Plan(ctx context.Context, from, to string) ([]rollout.Row, error)
+}
+
+// Options are what a Driver works with. Every field is needed but Git, Rollout, Clock, Log and the two limits.
 type Options struct {
 	Install  Install
 	Releases Releases
 	Gate     Gate
 	Jobs     Jobs
 	Git      Git
+	// Rollout is what follows the server's update. Nil means that nothing does.
+	Rollout Rollout
 	// Store, Audit and JobStore are what the update is recorded with.
 	Store    *store.Store
 	Audit    *audit.Writer
@@ -156,7 +170,7 @@ func New(o Options) *Driver {
 func (d *Driver) records() outcome.Deps {
 	return outcome.Deps{
 		Store: d.o.Store, Audit: d.o.Audit, Jobs: d.o.JobStore, Folder: d.folder,
-		Now: d.clock.Now, Log: d.log,
+		Now: d.clock.Now, Log: d.log, Rollout: d.o.Rollout,
 	}
 }
 
@@ -189,6 +203,8 @@ const (
 	CodeNotReady Code = "not_ready"
 	// CodeUpdateInProgress is that an update runs already.
 	CodeUpdateInProgress Code = "update_in_progress"
+	// CodeRolloutRunning is that an update of the proxies and agents is still running.
+	CodeRolloutRunning Code = "rollout_running"
 )
 
 // Refusal is a start that was refused. Nothing was changed.

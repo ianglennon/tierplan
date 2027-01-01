@@ -18,7 +18,6 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx/dockertest"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/ingressdeploy"
-	"github.com/ianglennon/tierplan/internal/ingressrender/traefiktest"
 	"github.com/ianglennon/tierplan/internal/stacks"
 	"github.com/ianglennon/tierplan/proto/testsupport"
 )
@@ -34,10 +33,6 @@ const (
 	ingressJobWait = 5 * time.Minute
 	// ingressEnrolWait is how long the proxy gets to dial the server, enrol and be counted after the enable job ended.
 	ingressEnrolWait = 3 * time.Minute
-	// releaseRegistry is the registry the proxy image is published to, releaseFixture the host's container that plays it.
-	releaseRegistry = "ghcr.io"
-	releaseFixture  = "tp-release-registry"
-	releaseDir      = "/tmp/tp-release"
 )
 
 // proxyContainer is the name Compose gives the one proxy container of the host's project.
@@ -46,42 +41,16 @@ const proxyContainer = ingress.ProjectName + "-" + ingress.ProxyComposeService +
 // tokenFileHeader is the tar header of the join token file as `tar -tvf` prints it: read-only for everyone, owned by 0:0.
 var tokenFileHeader = regexp.MustCompile(`^-r--r--r--\s+(0/0|root/root|0\s+0)\s`)
 
-// serveReleaseImage makes the host's engine find the proxy image where a real one would: in the release registry. The
-// dind host maps that registry's name to its own loopback, which would send the lookup of the image's digest and the
-// pull nowhere, so the registry here is a container of the host on its default bridge listening on 443 over TLS with
-// a certificate of a test CA the engine is told to trust, and the host's hosts file points the name at it. The
-// development image `make ingress-image` builds is pushed there as the tag a development server installs.
+// serveReleaseImage makes the host's engine find the proxy image where a real one would: in the release registry
+// (startReleaseRegistry). The development image `make ingress-image` builds is pushed there as the tag a development
+// server installs.
 func serveReleaseImage(t *testing.T, host *dockertest.Node) {
 	t.Helper()
 	dockertest.LoadImage(t, "tierplan-ingress:dev", host)
-	dockertest.LoadImage(t, dockertest.RegistryImage, host)
 	image := ingressdeploy.ImageRepository + ":edge"
 	sh(t, host, "docker tag tierplan-ingress:dev "+image)
-	ca := traefiktest.NewCA(t)
-	chain, key := ca.Leaf(t, releaseRegistry)
-	sh(t, host, "mkdir -p "+releaseDir+" /etc/docker/certs.d/"+releaseRegistry)
-	for path, data := range map[string][]byte{
-		releaseDir + "/tls.crt": chain, releaseDir + "/tls.key": key, "/etc/docker/certs.d/" + releaseRegistry + "/ca.crt": ca.PEM(),
-	} {
-		if err := host.WriteFile(testsupport.Context(t), path, data); err != nil {
-			t.Fatalf("write %s on the host: %v", path, err)
-		}
-	}
-	sh(t, host, "docker run -d --name "+releaseFixture+" -e REGISTRY_HTTP_ADDR=0.0.0.0:443 "+
-		"-e REGISTRY_HTTP_TLS_CERTIFICATE=/certs/tls.crt -e REGISTRY_HTTP_TLS_KEY=/certs/tls.key "+
-		"-v "+releaseDir+"/tls.crt:/certs/tls.crt:ro -v "+releaseDir+"/tls.key:/certs/tls.key:ro "+dockertest.RegistryImage)
-	ip := strings.TrimSpace(sh(t, host, "docker inspect -f '{{(index .NetworkSettings.Networks \"bridge\").IPAddress}}' "+releaseFixture))
-	dockertest.Wait(t, 90*time.Second, "the release registry fixture to listen on 443", func() (bool, string) {
-		out, err := host.Sh(testsupport.Context(t), "nc -z "+ip+" 443")
-		return err == nil, strings.TrimSpace(out)
-	})
-	sh(t, host, "grep -v '"+releaseRegistry+"' /etc/hosts > /tmp/hosts.new; echo '"+ip+" "+releaseRegistry+"' >> /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts")
-	// The engine re-reads its hosts file on its own schedule, so the first push may still go to the old address.
-	dockertest.Wait(t, 2*time.Minute, "the engine to push the proxy image to the release registry fixture", func() (bool, string) {
-		out, err := host.Sh(testsupport.Context(t), "docker push "+image)
-		lines := strings.Split(strings.TrimSpace(out), "\n")
-		return err == nil, strings.TrimSpace(lines[len(lines)-1])
-	})
+	startReleaseRegistry(t, host)
+	pushRelease(t, host, image)
 }
 
 func (f *saFix) ingressAPI(suffix string) string { return "/api/env/" + f.env.ID + "/ingress" + suffix }

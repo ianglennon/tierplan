@@ -21,6 +21,7 @@ import (
 	"github.com/moby/moby/api/types/network"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
+	"github.com/ianglennon/tierplan/internal/selfupdate/routemount"
 )
 
 // runStep is the docker run command that makes the server's container again from another image, and what it lacks.
@@ -104,9 +105,10 @@ func (b *runBuilder) option(flag, name, value string) {
 // data directory is mounted from.
 //
 // It writes the name, the restart policy, the published ports, the volumes and bind mounts, the network and the added
-// groups. Everything else that is set is named and not written, and no value of a variable, a label or a log option is
-// read into the answer. While anything is missing the command does not run (D-44, D-54). Every value from Docker passes
-// the quoter (D-13).
+// groups. A bind of the host's route file gets no line, and nothing is missing for it (package routemount). Everything
+// else that is set is named and not written, and no value of a variable, a label or a log option is read into the
+// answer. While anything is missing the command does not run (D-44, D-54). Every value from Docker passes the quoter
+// (D-13).
 func runCommand(document []byte, image dockerx.ImageConfig, data dataMount, ref string) (runStep, error) {
 	var doc container.InspectResponse
 	// The host config is read a second time as a map, so that a field a newer engine adds is named and not dropped.
@@ -121,6 +123,8 @@ func runCommand(document []byte, image dockerx.ImageConfig, data dataMount, ref 
 	if !ok {
 		return runStep{}, errors.New("the image reference cannot be written into a command")
 	}
+	// The mount of the host's route file is left out on purpose, so nothing of it is read below.
+	doc, _ = routemount.Without(doc)
 
 	b := &runBuilder{missing: map[string]bool{}}
 	if name := strings.TrimPrefix(doc.Name, "/"); name == "" {

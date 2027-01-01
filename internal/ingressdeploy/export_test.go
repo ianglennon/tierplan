@@ -16,6 +16,9 @@ func (s *Service) SetJobs(h *jobs.Hub) { s.d.Jobs = h }
 // SetRoundHook sets a function Run calls after every round, so a test waits on a signal instead of a poll.
 func (s *Service) SetRoundHook(fn func()) { s.roundHook = fn }
 
+// SetRollBackTimeout replaces how long a rollout waits for a way back.
+func (s *Service) SetRollBackTimeout(d time.Duration) { s.rollBackTimeout = d }
+
 // Round takes one round over every enabled environment, as Run does, and returns when it is done.
 func (s *Service) Round(ctx context.Context) { s.round(ctx) }
 

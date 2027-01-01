@@ -3,7 +3,8 @@
 
 // The server the specs of the self-update project give the browser in place of TierPlan's: the answers
 // of an install that can update itself, in each of the shapes that can, and one state that a spec
-// moves on. No update is ever started on the server under test. Every request that changes something is answered here or refused here, and one
+// moves on, with the update of the proxies, virtual IPs and agents that follows it. No update is ever
+// started on the server under test. Every request that changes something is answered here or refused here, and one
 // that is refused here fails the spec. The answers are typed by the types generated from
 // openapi.json, so that a change of the API that they do not follow fails the type check.
 
@@ -23,6 +24,12 @@ type Last = Schemas["SelfUpdateLastBody"];
 type Install = Schemas["SelfInstallBody"];
 type FileImage = Schemas["FileImageBody"];
 type Log = Schemas["SelfUpdateLogBody"];
+export type Plan = Schemas["SelfUpdatePlanBody"];
+export type Rollout = Schemas["SelfUpdateRolloutBody"];
+export type Run = Schemas["SelfUpdateRolloutRunBody"];
+export type Row = Schemas["SelfUpdateRolloutRowBody"];
+type PlannedEnvironment = Schemas["SelfUpdatePlanEnvironmentBody"];
+type RolloutFacts = Schemas["WarningRollout"];
 
 // The installs that can be updated in one click.
 export type Shape = "docker_run" | "compose" | "swarm_stack" | "swarm_service";
@@ -51,6 +58,8 @@ export interface Cast {
   path: string;
   // The repository of the image that the file names, without a tag.
   repository: string;
+  // An environment whose proxies and agents are updated after TierPlan.
+  environment: string;
 }
 
 export const PLAIN: Cast = {
@@ -63,6 +72,7 @@ export const PLAIN: Cast = {
   service: "tierplan_tierplan",
   path: "/srv/tierplan/compose.yaml",
   repository: "ghcr.io/ianglennon/tierplan",
+  environment: "production",
 };
 
 // A word of this length, with no place to break it in.
@@ -81,6 +91,7 @@ export const LONG: Cast = {
   service: unbroken("tierplanservice", 255),
   path: `/srv/${unbroken("composefiles", 250)}`,
   repository: unbroken("tierplanmirror", 251),
+  environment: unbroken("productionenvironment", 255),
 };
 
 // A password of no account: it is typed, so it can be in a trace of a failed run.
@@ -95,6 +106,7 @@ const SOURCE = "https://github.com/ianglennon/tierplan";
 const UPDATE_ID = "01950000-0000-7000-8000-000000000001";
 const JOB_ID = "01950000-0000-7000-8000-000000000002";
 const DOWNLOAD_ID = "01950000-0000-7000-8000-000000000003";
+const RUN_ID = "01950000-0000-7000-8000-000000000004";
 // A few minutes ago, as a person would see them. No test asserts a time.
 const STARTED = new Date(Date.now() - 3 * 60_000).toISOString();
 const FINISHED = new Date(Date.now() - 60_000).toISOString();
@@ -319,6 +331,102 @@ function notes(cast: Cast): Schemas["ReleaseNotesListBody"] {
   };
 }
 
+// An environment as the list of what gets updated names it. i makes its ID and name its own.
+export function plannedEnvironment(
+  cast: Cast,
+  i: number,
+  more: Partial<PlannedEnvironment> = {},
+): PlannedEnvironment {
+  return {
+    id: `01950000-0000-7000-8000-0000000000f${i + 1}`,
+    name: `${cast.environment.slice(0, 253)}-${i + 1}`,
+    proxyNodes: 1,
+    agentNodes: 1,
+    vip: false,
+    vipSingleNode: false,
+    servesTierplan: false,
+    ...more,
+  };
+}
+
+// What an install of one environment with a proxy and an agent has to follow TierPlan.
+function planOf(cast: Cast): Plan {
+  return {
+    environments: [plannedEnvironment(cast, 0, { servesTierplan: true })],
+    skipped: [],
+    manual: [],
+  };
+}
+
+export function runOf(cast: Cast, state: string, more: Partial<Run> = {}): Run {
+  return {
+    id: RUN_ID,
+    updateId: UPDATE_ID,
+    state,
+    from: cast.from,
+    to: cast.to,
+    startedBy: cast.startedBy,
+    startedAt: STARTED,
+    endedAt: null,
+    endedBy: null,
+    stoppedAt: state === "halted" ? FINISHED : null,
+    ...more,
+  };
+}
+
+let rows = 0;
+
+// A row of an agent that waits, unless the spec says otherwise. Each has an ID of its own.
+export function rowOf(cast: Cast, more: Partial<Row> = {}): Row {
+  rows += 1;
+  return {
+    id: `row-${rows}`,
+    kind: "agent",
+    environmentId: "01950000-0000-7000-8000-0000000000f1",
+    environment: cast.environment,
+    node: cast.node,
+    state: "queued",
+    reason: "",
+    note: "",
+    rollback: "",
+    command: "",
+    fromVersion: cast.from,
+    toVersion: cast.to,
+    scanner: "",
+    servesTierplan: false,
+    ...more,
+  };
+}
+
+// The rows that the update lists for what a plan names.
+function rowsFor(cast: Cast, plan: Plan): Row[] {
+  return plan.environments.flatMap((e) => {
+    const of = (kind: string) =>
+      rowOf(cast, {
+        kind,
+        environmentId: e.id,
+        environment: e.name,
+        servesTierplan: e.servesTierplan,
+      });
+    return [
+      ...(e.proxyNodes > 0 ? [of("proxy")] : []),
+      ...(e.vip ? [of("keepalived")] : []),
+      ...(e.agentNodes > 0 ? [of("agent")] : []),
+    ];
+  });
+}
+
+// The bell's entry about the proxies and agents. Only an update that has finished or was ended can be
+// dismissed, and names itself for that.
+export function rolloutWarning(
+  cast: Cast,
+  id: "rollout_stopped" | "rollout_finished" | "rollout_ended",
+  facts: Partial<RolloutFacts> = {},
+): Warning {
+  const runId = id === "rollout_stopped" ? {} : { runId: RUN_ID };
+  return { id, since: FINISHED, rollout: { to: cast.to, ...runId, ...facts } };
+}
+
 // The installed version, without its v, and its minor.
 const bare = (cast: Cast) => cast.from.slice(1);
 const minorOf = (version: string) => version.slice(1).split(".").slice(0, 2).join(".");
@@ -526,8 +634,15 @@ export class UpdateServer {
   warnings: Warning[] = [];
   job: Job;
   signedOut = false;
-  // What the request that starts an update gets.
-  start: "accept" | "never" | "drop" = "accept";
+  // What the request that starts an update gets. refused is the answer while the last update is still
+  // running on proxies and agents.
+  start: "accept" | "never" | "drop" | "refused" = "accept";
+  // What an update would cover beside the server, as the dialog asks.
+  plan: Plan | "fault" | "never";
+  // The latest update of the proxies, virtual IPs and agents.
+  rollout: Rollout | "fault" | "never" = { run: null, rows: [] };
+  // What a decision about a stopped update gets.
+  decide: "accept" | "wrong_password" | "moved_on" | "drop" = "accept";
   giveUpAfterSeconds = 600;
   // How TierPlan was installed, and what the file will name after the update.
   shape: Shape = "docker_run";
@@ -548,6 +663,7 @@ export class UpdateServer {
     this.releases = releases(cast.from, cast.to);
     this.job = downloadJob(cast, "running");
     this.install = installOf(cast, "docker_run");
+    this.plan = planOf(cast);
   }
 
   // A server as it is before any update, installed this way. What the readiness answer says of the
@@ -566,6 +682,35 @@ export class UpdateServer {
     const kind = FILE_OF[shape];
     if (kind) this.install.fileImage = filedFor(this.cast, kind, fileAfter);
     this.readiness = this.ready();
+    this.start = "accept";
+    this.plan = planOf(this.cast);
+    this.rollout = { run: null, rows: [] };
+    this.decide = "accept";
+  }
+
+  // The update of the proxies, virtual IPs and agents stands here, and the state of updates says so.
+  roll(state: string, rows: Row[], run: Partial<Run> = {}): void {
+    this.rollout = { run: runOf(this.cast, state, run), rows };
+    const progress = { state, hasRows: rows.length > 0, to: run.to ?? this.cast.to };
+    this.state = { ...this.state, progress };
+  }
+
+  // What the update lists when it is started.
+  private listed(): Row[] {
+    return typeof this.plan === "string" ? [] : rowsFor(this.cast, this.plan);
+  }
+
+  // The proxies and agents have followed too: the bell then says so, in place of the outcome.
+  finish(): void {
+    const { rows } = this.rollout as Rollout;
+    this.roll(
+      "done",
+      rows.map((row) => ({ ...row, state: "done" })),
+      { endedAt: FINISHED },
+    );
+    this.warnings = [
+      rolloutWarning(this.cast, "rollout_finished", { notUpdated: 0, needsAttention: false }),
+    ];
   }
 
   // The readiness answer of this install, with these checks not passed.
@@ -602,6 +747,7 @@ export class UpdateServer {
     this.held = true;
     this.version = this.cast.from;
     this.state = running(this.cast);
+    this.roll("server", this.listed());
   }
 
   // The new version, not proven yet.
@@ -610,15 +756,27 @@ export class UpdateServer {
     this.version = this.cast.to;
   }
 
-  // The update has ended.
+  // The server's update has ended. After a good one the proxies and agents go on, if there are any.
   end(ending: Ending, more: Partial<Last> = {}): void {
     this.away = false;
     this.held = false;
     this.version = ending === "updated" ? this.cast.to : this.cast.from;
     this.state = ended(this.cast, ending, { service: isSwarm(this.shape), ...more });
     this.releases = releases(this.version, ending === "updated" ? null : this.cast.to);
-    this.warnings = [outcomeWarning(this.cast, ending)];
     this.readiness = ending === "updated" ? upToDate(this.cast, this.shape) : this.ready();
+    const rows = this.listed();
+    const follows = ending === "updated" && rows.length > 0;
+    this.roll(
+      ending !== "updated" ? "failed" : follows ? "running" : "done",
+      rows,
+      follows ? {} : { endedAt: FINISHED },
+    );
+    // The outcome is told until the whole update is done, and then the entry about that takes its
+    // place (the server does the same).
+    this.warnings =
+      ending === "updated" && !follows
+        ? [rolloutWarning(this.cast, "rollout_finished", { notUpdated: 0, needsAttention: false })]
+        : [outcomeWarning(this.cast, ending)];
   }
 
   private async answer(route: Route, json: unknown, status = 200): Promise<void> {
@@ -669,6 +827,16 @@ export class UpdateServer {
         return this.answer(route, this.install);
       case "/api/settings/self-update/log":
         return this.answer(route, this.log);
+      // Read from the database alone, so answered also while changes are held.
+      case "/api/settings/self-update/rollout":
+        if (this.rollout === "never") return;
+        if (this.rollout === "fault") return this.problem(route, 500, "internal");
+        return this.answer(route, this.rollout);
+      case "/api/settings/self-update/rollout/plan":
+        if (this.held) return this.problem(route, 503, "updating");
+        if (this.plan === "never") return;
+        if (this.plan === "fault") return this.problem(route, 500, "internal");
+        return this.answer(route, this.plan);
       case `/api/jobs/${DOWNLOAD_ID}`:
         return this.answer(route, this.job);
       case "/api/warnings":
@@ -703,7 +871,8 @@ export class UpdateServer {
     const refusable =
       name === "POST /api/settings/self-update/start" ||
       name === "POST /api/auth/logout" ||
-      name === "POST /api/teams";
+      name === "POST /api/teams" ||
+      DECISION.test(name);
     if (refusable && this.held) {
       this.changes.push(name);
       return this.problem(route, 503, "updating");
@@ -719,6 +888,7 @@ export class UpdateServer {
       this.changes.push(name);
       if (this.start === "never") return;
       if (this.start === "drop") return route.abort("connectionreset");
+      if (this.start === "refused") return this.problem(route, 409, "rollout_running");
       return this.answer(
         route,
         {
@@ -752,6 +922,72 @@ export class UpdateServer {
       this.warnings = [];
       return route.fulfill({ status: 204 });
     }
+    if (name === "POST /api/settings/self-update/rollout/dismiss") {
+      const body = request.postDataJSON() as Schemas["RolloutDismissBody"];
+      const shown = this.warnings.some((w) => w.rollout?.runId === body.runId);
+      if (!shown) return this.refuse(route, method, `${path} with another body`);
+      this.changes.push(name);
+      this.warnings = this.warnings.filter((w) => w.rollout?.runId !== body.runId);
+      return route.fulfill({ status: 204 });
+    }
+    const decision = DECISION.exec(name)?.[1];
+    if (decision) return this.decision(route, decision, method, path);
     return this.refuse(route, method, path);
   }
+
+  // A decision about a stopped update: it names the run and, but for End, a failed row of it.
+  private async decision(
+    route: Route,
+    decision: string,
+    method: string,
+    path: string,
+  ): Promise<void> {
+    const body = route.request().postDataJSON() as Partial<Schemas["RolloutPartBody"]>;
+    const { run, rows } = typeof this.rollout === "string" ? { run: null, rows: [] } : this.rollout;
+    const failed = rows.find((row) => row.id === body.rowId && row.state === "failed");
+    const sent =
+      body.currentPassword === PASSWORD &&
+      run?.state === "halted" &&
+      body.runId === run.id &&
+      (decision === "end" || failed !== undefined);
+    if (!run || !sent) return this.refuse(route, method, `${path} with another body`);
+    this.changes.push(`${method} ${path}`);
+    switch (this.decide) {
+      case "wrong_password": {
+        const errors = [
+          { location: "body.currentPassword", message: "current_password_incorrect" },
+        ];
+        return this.answer(route, { status: 422, title: "Unprocessable Entity", errors }, 422);
+      }
+      case "moved_on":
+        return this.problem(route, 409, "rollout_moved_on");
+      case "drop":
+        return route.abort("connectionreset");
+    }
+    const kept = { from: run.from, to: run.to };
+    if (decision === "end") {
+      this.roll("ended", rows, { ...kept, endedAt: FINISHED, endedBy: this.cast.startedBy });
+    } else {
+      // It stands for every failed row of its part: its environment and its kind.
+      const next = rows.map((row) => {
+        const ofPart =
+          row.state === "failed" &&
+          row.environmentId === failed?.environmentId &&
+          row.kind === failed.kind;
+        if (!ofPart) return row;
+        const now =
+          decision === "retry"
+            ? { state: "updating", reason: "" }
+            : { state: "skipped", reason: "after_failure" };
+        return { ...row, ...now, rollback: "", command: "" };
+      });
+      const state = next.some((row) => row.state === "failed") ? "halted" : "running";
+      this.roll(state, next, kept);
+    }
+    this.warnings = this.warnings.filter((w) => w.id !== "rollout_stopped");
+    return route.fulfill({ status: 204 });
+  }
 }
+
+// The three decisions about a stopped update.
+const DECISION = /^POST \/api\/settings\/self-update\/rollout\/(retry|skip|end)$/;

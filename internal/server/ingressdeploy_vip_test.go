@@ -70,7 +70,7 @@ func TestNewIngressDeployWiresTheVIP(t *testing.T) {
 	}
 	deps.Clusters = srv.clusters
 
-	svc := newIngressDeploy(deps)
+	svc := ingressdeploy.New(ingressDeployOf(deps))
 	var names []string
 	loops := ingressDeployLoops(svc)
 	for _, l := range loops {

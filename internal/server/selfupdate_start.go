@@ -139,8 +139,9 @@ func (s starter) role() updateStart {
 }
 
 // tell writes into the database what a start found, once there is nothing left to wait for. What cannot be written is
-// logged and told at the next start; it never stops the server.
-func (w *updateWatch) tell(ctx context.Context, st updateStart) {
+// logged and told at the next start; it never stops the server. It reports false when how an update ended could not be
+// read or written.
+func (w *updateWatch) tell(ctx context.Context, st updateStart) bool {
 	if res := st.result; res != nil && res.UpdateID != "" {
 		// The helper takes the restart policy before it stops a server. One that it left that way, and that started
 		// again, gives it back to itself.
@@ -150,19 +151,21 @@ func (w *updateWatch) tell(ctx context.Context, st updateStart) {
 		if err := outcome.Deliver(ctx, w.deps, *res); err != nil {
 			w.log.Error("could not record how the update ended; the next start tries again", "update", res.UpdateID, "error", err)
 			// What follows would write over the result that is not told.
-			return
+			return false
 		}
 	}
 	if st.withdrawn != nil {
 		if err := w.withdraw(ctx, st.plan, *st.withdrawn); err != nil {
 			w.log.Error("could not record that no update helper started; the next start tries again",
 				"update", st.withdrawn.UpdateID, "error", err)
-			return
+			return false
 		}
 	}
 	if err := w.settle(ctx, st); err != nil {
 		w.log.Error("could not record an update that was started and never carried out", "error", err)
+		return false
 	}
+	return st.why == nil
 }
 
 // withdraw writes the result of a plan that no helper claimed, and tells it. A result of an earlier update in its place

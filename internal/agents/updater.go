@@ -18,6 +18,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/audit"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
 	"github.com/ianglennon/tierplan/internal/tunnel"
 	"github.com/ianglennon/tierplan/proto/wire"
@@ -29,26 +30,27 @@ const updateActor = "system:agent-update"
 // Update states an agent can be in, as the node list reports them.
 const (
 	// UpdateIdle means no update is running and none failed that is still unresolved.
-	UpdateIdle = "idle"
+	UpdateIdle = rollout.AgentIdle
 	// UpdateUpdating means an update was sent and the agent has not yet come back
 	// with the new version.
-	UpdateUpdating = "updating"
+	UpdateUpdating = rollout.AgentUpdating
 	// UpdateFailed means the last update did not finish; the reason says why.
-	UpdateFailed = "failed"
+	UpdateFailed = rollout.AgentFailed
 )
 
 // Reasons the updater itself gives for a failed update. An agent's own refusal is
-// reported with the code it sent (wire.UpdateErr*).
+// reported with the code it sent (wire.UpdateErr*). A rollout reads them, so it
+// holds the words.
 const (
 	// ReasonNoAnswer means the agent never answered the update. Agents older than
 	// the self-update message ignore it, and so does one that lost its connection.
-	ReasonNoAnswer = "no_answer"
+	ReasonNoAnswer = rollout.AgentNoAnswer
 	// ReasonNoNewVersion means the agent accepted the update and never came back
 	// running the new version in time.
-	ReasonNoNewVersion = "no_new_version"
+	ReasonNoNewVersion = rollout.AgentNoNewVersion
 	// ReasonRolledBack means a standalone agent came back on its old version after it
 	// accepted the update: the helper put it back because the new one did not connect.
-	ReasonRolledBack = "rolled_back"
+	ReasonRolledBack = rollout.AgentRolledBack
 )
 
 // Errors of updating agents by hand.
@@ -77,6 +79,10 @@ const (
 	// defaultSwarmConfirm is how long a swarm has to roll its agent service over.
 	// Swarm replaces one node at a time with the delay the install set.
 	defaultSwarmConfirm = 15 * time.Minute
+	// modeManual is the mode of an update by hand and modeRollback that of a put back
+	// (updater_putback.go), beside auto.
+	modeManual   = "manual"
+	modeRollback = "rollback"
 	// updateIDBytes is the random part of a request ID, which the agent echoes.
 	updateIDBytes = 12
 	// auditTimeout bounds one audit write made off a timer or a callback.
@@ -98,14 +104,20 @@ type Agent struct {
 	Role string
 	// SelfUpdate is whether the host owner lets the agent update itself.
 	SelfUpdate bool
+	// ScannerDigest is the digest of the scanner image the agent says it is pinned to, empty when it says none.
+	ScannerDigest string
 }
 
 // AgentOf describes a live session for the updater.
 func AgentOf(s *tunnel.Session) Agent {
-	return Agent{
+	a := Agent{
 		ID: s.AgentID, EnvID: s.EnvID, Node: s.Facts.Hostname, Version: s.AgentVersion,
 		Role: roleOf(s.Facts), SelfUpdate: s.Facts.Policy.SelfUpdate,
 	}
+	if s.Facts.Scan != nil {
+		a.ScannerDigest = s.Facts.Scan.ScannerDigest
+	}
+	return a
 }
 
 // UpdateHub is the part of the tunnel hub the updater uses.
@@ -160,7 +172,10 @@ type pendingUpdate struct {
 	targetOK       bool
 	swarm          bool
 	mode           string
-	answered       bool
+	// back is the version a put back goes to, which an agent has reached only when it runs exactly that one, without
+	// the v. It is empty for an update forward.
+	back     string
+	answered bool
 	// actor, ip and ua are who started it and from where, for the audit entry of
 	// its failure.
 	actor  audit.Actor
@@ -181,7 +196,9 @@ type pendingUpdate struct {
 // A swarm gets one message through one connected manager agent, because the agent
 // updates its own service and the service rolls every node. A standalone agent is
 // sent its own. A dev or edge server never updates anybody on its own (RESEARCH
-// Pitfall 23). It is safe for concurrent use.
+// Pitfall 23). While a rollout runs, its gate says which agents may be sent one, and
+// when (updater_hold.go); what a rollout takes back goes the same way (updater_putback.go).
+// It is safe for concurrent use.
 type Updater struct {
 	svc     *Service
 	hub     UpdateHub
@@ -189,6 +206,10 @@ type Updater struct {
 	version string
 	now     func() time.Time
 	log     *slog.Logger
+	// hold is the rollout's gate, nil when there is none.
+	hold Hold
+	// engine reads what the agents run for a rollout (rollout_facts.go), nil when there is no way to.
+	engine EngineReader
 
 	answerFor, standaloneFor, swarmFor time.Duration
 
@@ -201,9 +222,9 @@ type Updater struct {
 	// failed is why the last update of each agent failed, until it is resolved: the
 	// agent runs the server's version, or an admin starts another update.
 	failed map[string]string
-	// tried is the image an automatic update was last started for, by key, so that
-	// a release that breaks does not loop: it is not started again by itself.
-	tried map[string]string
+	// tried is the automatic update that was last started, by key, so that a release
+	// that breaks does not loop: it is not started again by itself.
+	tried map[string]attempt
 	// un is the uninstalls that were sent and not yet answered.
 	un map[uninstallKey]*uninstallWait
 }
@@ -224,7 +245,7 @@ func NewUpdater(svc *Service, hub UpdateHub, clusterManager func(envID string) (
 		svc: svc, hub: hub, manager: clusterManager, version: serverVersion, now: now, log: slog.Default(),
 		answerFor: defaultAnswerTimeout, standaloneFor: defaultStandaloneConfirm, swarmFor: defaultSwarmConfirm,
 		pend: map[string]*pendingUpdate{}, member: map[string]*pendingUpdate{},
-		failed: map[string]string{}, tried: map[string]string{}, un: map[uninstallKey]*uninstallWait{},
+		failed: map[string]string{}, tried: map[string]attempt{}, un: map[uninstallKey]*uninstallWait{},
 	}
 }
 
@@ -338,8 +359,12 @@ func versionLess(a, b [3]int) bool {
 
 // reached is whether an agent of version has the version p was sent to bring it to.
 // For a target that is not a release (edge) any reconnect after the agent accepted
-// the update counts, since the agent's version cannot be compared with it.
+// the update counts, since the agent's version cannot be compared with it. A put back
+// is reached on the version it goes back to and on no other, a higher one included.
 func (p *pendingUpdate) reached(version string) bool {
+	if p.back != "" {
+		return strings.TrimPrefix(version, "v") == p.back
+	}
 	if !p.targetOK {
 		return p.answered
 	}
@@ -397,6 +422,15 @@ func (u *Updater) finishLocked(p *pendingUpdate) {
 	}
 }
 
+// dropLocked takes an update out of the tracking without a word about how it went. u.mu is held.
+func (u *Updater) dropLocked(p *pendingUpdate) {
+	u.finishLocked(p)
+	for id := range p.members {
+		delete(u.member, id)
+	}
+	p.members = map[string]string{}
+}
+
 // failLocked ends an update that did not finish and returns the audit write, which
 // the caller runs once u.mu is released. u.mu is held.
 func (u *Updater) failLocked(p *pendingUpdate, reason string) func() {
@@ -442,6 +476,11 @@ func (u *Updater) HandleResult(agentID string, res wire.UpdateResult) {
 	case p == nil:
 	case res.OK:
 		p.answered = true
+		if len(p.members) == 0 {
+			// A put back that no connected agent has to come back from: the answer ends it.
+			u.finishLocked(p)
+			break
+		}
 		u.armLocked(p, u.confirmFor(p), ReasonNoNewVersion)
 	default:
 		job = u.failLocked(p, updateErrorCode(res.Error))
@@ -527,60 +566,78 @@ func newUpdateID() string {
 	return hex.EncodeToString(b)
 }
 
-// start sends an update to via and tracks it. members are the agents whose state
-// becomes updating: via itself for a standalone host, every agent of the swarm that
-// is behind for a swarm. It returns ErrUpdateInProgress when one is already running
-// under the same key, and an error wrapping ErrAgentOffline when the message could
-// not be written, in which case nothing is left behind.
-func (u *Updater) start(actor audit.Actor, ip, ua, mode string, via Agent, members []Agent, swarm bool) error {
-	image, tv, tok := u.target()
+// newPending is an update to image through via, not yet tracked. A swarm's is one for
+// the whole environment, a standalone host's is its own.
+func newPending(actor audit.Actor, ip, ua, mode, image string, via Agent, swarm bool) *pendingUpdate {
 	key := "agent:" + via.ID
 	if swarm {
 		key = "env:" + via.EnvID
 	}
-	p := &pendingUpdate{
-		id: newUpdateID(), key: key, envID: via.EnvID, via: via, image: image, target: tv, targetOK: tok,
+	return &pendingUpdate{
+		id: newUpdateID(), key: key, envID: via.EnvID, via: via, image: image,
 		swarm: swarm, mode: mode, actor: actor, ip: ip, ua: ua, members: map[string]string{},
 	}
+}
+
+// start sends an update to the server's own version through via and tracks it. members
+// are the agents whose state becomes updating: via itself for a standalone host, every
+// agent of the swarm that is behind for a swarm. It returns ErrUpdateInProgress when
+// one is already running under the same key, and an error wrapping ErrAgentOffline
+// when the message could not be written, in which case nothing is left behind.
+func (u *Updater) start(actor audit.Actor, ip, ua, mode string, via Agent, members []Agent, swarm bool) error {
+	image, tv, tok := u.target()
+	p := newPending(actor, ip, ua, mode, image, via, swarm)
+	p.target, p.targetOK = tv, tok
+	return u.send(p, members)
+}
+
+// send tracks p and writes its message. A put back takes the place of an update that
+// is running under its key, because that roll is what it takes back; any other is
+// refused with ErrUpdateInProgress. An error wrapping ErrAgentOffline leaves nothing
+// behind. For a put back it is returned only when certainly nothing was written: else
+// the message may have left, and it stays tracked and on record like a sent one.
+func (u *Updater) send(p *pendingUpdate, members []Agent) error {
+	back := p.mode == modeRollback
 	u.mu.Lock()
 	if u.closed {
 		u.mu.Unlock()
 		return ErrAgentOffline
 	}
-	if u.pend[key] != nil {
-		u.mu.Unlock()
-		return ErrUpdateInProgress
+	if old := u.pend[p.key]; old != nil {
+		if !back {
+			u.mu.Unlock()
+			return ErrUpdateInProgress
+		}
+		u.dropLocked(old)
 	}
 	for _, m := range members {
 		p.members[m.ID] = m.Version
 		u.member[m.ID] = p
 		delete(u.failed, m.ID)
 	}
-	u.pend[key] = p
+	u.pend[p.key] = p
 	u.armLocked(p, u.answerFor, ReasonNoAnswer)
 	u.mu.Unlock()
 
-	if err := u.hub.SendUpdate(via.ID, wire.Update{T: wire.TypeUpdate, ID: p.id, Image: image}); err != nil {
-		u.mu.Lock()
-		if u.pend[key] == p {
-			if p.timer != nil {
-				p.timer.Stop()
+	if err := u.hub.SendUpdate(p.via.ID, wire.Update{T: wire.TypeUpdate, ID: p.id, Image: p.image}); err != nil {
+		if !back || errors.Is(err, tunnel.ErrNotWritten) {
+			u.mu.Lock()
+			if u.pend[p.key] == p {
+				u.dropLocked(p)
 			}
-			delete(u.pend, key)
-			for id := range p.members {
-				delete(u.member, id)
-			}
+			u.mu.Unlock()
+			return fmt.Errorf("%w: %w", ErrAgentOffline, err)
 		}
-		u.mu.Unlock()
-		return fmt.Errorf("%w: %w", ErrAgentOffline, err)
+		u.log.Warn("the message that puts an agent back may not have arrived; it is taken as sent",
+			"environment_id", p.envID, "agent_id", p.via.ID, "error", err)
 	}
-	details := map[string]string{"node": via.Node, "from": via.Version, "image": image, "mode": mode}
-	if swarm {
+	details := map[string]string{"node": p.via.Node, "from": p.via.Version, "image": p.image, "mode": p.mode}
+	if p.swarm {
 		details["agents"] = fmt.Sprint(len(members))
 	}
 	u.record(audit.Entry{
-		Actor: actor, Action: audit.ActionAgentUpdated, TargetType: targetAgent, TargetID: via.ID,
-		EnvID: via.EnvID, Result: audit.ResultSuccess, IP: ip, UserAgent: ua, Details: details,
+		Actor: p.actor, Action: audit.ActionAgentUpdated, TargetType: targetAgent, TargetID: p.via.ID,
+		EnvID: p.envID, Result: audit.ResultSuccess, IP: p.ip, UserAgent: p.ua, Details: details,
 	})
 	return nil
 }
@@ -635,15 +692,23 @@ func isSwarm(connected []Agent) bool {
 // agents eligible without one, such as an admin switching auto-update on.
 func (u *Updater) Sweep(envID string) { u.autoUpdate(envID) }
 
+// attempt is an automatic update that was started: the image it was for, and whether
+// a rollout opened it. The rollout records what it opened in the database, which is
+// what counts while it runs.
+type attempt struct {
+	image  string
+	opened bool
+}
+
 // claim records that an automatic update to image is being started under key, and
 // reports false when one already was: an automatic update is tried once per image.
 func (u *Updater) claim(key, image string) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.tried[key] == image || u.pend[key] != nil {
+	if u.tried[key].image == image || u.pend[key] != nil {
 		return false
 	}
-	u.tried[key] = image
+	u.tried[key] = attempt{image: image}
 	return true
 }
 
@@ -689,28 +754,53 @@ func (u *Updater) autoUpdate(envID string) {
 		if !ok || !via.SelfUpdate {
 			return
 		}
-		key := "env:" + envID
-		if !u.claim(key, image) {
-			return
-		}
-		if err := u.start(actor, "", "", "auto", via, behind, true); err != nil {
-			u.unclaim(key)
-			u.logSkipped(envID, via.ID, err)
-		}
+		u.autoSend(ctx, actor, image, via, behind, true)
 		return
 	}
 	for _, a := range behind {
 		if !a.SelfUpdate {
 			continue
 		}
-		key := "agent:" + a.ID
-		if !u.claim(key, image) {
-			continue
+		u.autoSend(ctx, actor, image, a, []Agent{a}, false)
+	}
+}
+
+// autoSend starts one automatic update, of a swarm's agents or of one standalone
+// host, when the rollout's gate and the memory of earlier tries let it. What the
+// rollout opened is claimed in the database, so that it is sent once per attempt,
+// also across a restart of the server.
+func (u *Updater) autoSend(ctx context.Context, actor audit.Actor, image string, via Agent, members []Agent, swarm bool) {
+	// A swarm's agents are one part of a rollout, and each standalone host is its own.
+	key, node := "agent:"+via.ID, via.ID
+	if swarm {
+		key, node = "env:"+via.EnvID, ""
+	}
+	v := u.held(ctx, via.EnvID, node)
+	if v.Held {
+		u.log.Debug("the rollout holds an automatic agent update", "environment_id", via.EnvID, "key", key)
+		return
+	}
+	if v.Released {
+		u.forgetOpened(key)
+	}
+	if v.Once {
+		if !u.claimOpened(ctx, key, image, v, members) {
+			return
 		}
-		if err := u.start(actor, "", "", "auto", a, []Agent{a}, false); err != nil {
-			u.unclaim(key)
-			u.logSkipped(envID, a.ID, err)
+	} else if !u.claim(key, image) {
+		return
+	}
+	if err := u.start(actor, "", "", "auto", via, members, swarm); err != nil {
+		u.unclaim(key)
+		// A rollout's claim is given back only when certainly nothing was written. A message that may have left is taken
+		// as sent: the agent may act on it, and it is not sent a second time.
+		if v.Once && errors.Is(err, tunnel.ErrAgentGone) && !errors.Is(err, tunnel.ErrNotWritten) {
+			u.log.Warn("the message that updates an agent may not have arrived; it is taken as sent",
+				"environment_id", via.EnvID, "agent_id", via.ID, "error", err)
+			return
 		}
+		u.giveBack(v)
+		u.logSkipped(via.EnvID, via.ID, err)
 	}
 }
 
@@ -728,8 +818,10 @@ func (u *Updater) logSkipped(envID, agentID string, err error) {
 // its own service, which rolls every node, so a request for any agent of a swarm
 // sends one update through a connected manager and every agent that is behind shows
 // updating. It works whatever the environment's auto-update setting is. It returns
-// ErrAgentNotFound, ErrAlreadyRevoked, ErrAgentOffline, ErrAgentUpToDate,
-// ErrSelfUpdateOff, ErrNoManager or ErrUpdateInProgress when it will not.
+// ErrAgentNotFound, ErrAlreadyRevoked, ErrRolloutHolds, ErrAgentOffline,
+// ErrAgentUpToDate, ErrSelfUpdateOff, ErrNoManager or ErrUpdateInProgress when it
+// will not. ErrRolloutHolds comes before the reasons that follow it, so that the
+// person learns the real one.
 func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, agentID, ip, ua string) error {
 	if err := requireAgentEnvironment(ctx, u.svc.st.RQ, envID); err != nil {
 		return err
@@ -742,6 +834,19 @@ func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, age
 		return ErrAlreadyRevoked
 	}
 	connected := u.hub.Connected(envID)
+	if u.hold != nil {
+		swarm, err := u.swarmEnvironment(ctx, envID, connected)
+		if err != nil {
+			return err
+		}
+		node := agentID
+		if swarm {
+			node = ""
+		}
+		if err := u.heldByHand(ctx, envID, node); err != nil {
+			return err
+		}
+	}
 	var a *Agent
 	for i := range connected {
 		if connected[i].ID == agentID {
@@ -758,7 +863,7 @@ func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, age
 		if !a.SelfUpdate {
 			return ErrSelfUpdateOff
 		}
-		return u.start(actor, ip, ua, "manual", *a, []Agent{*a}, false)
+		return u.start(actor, ip, ua, modeManual, *a, []Agent{*a}, false)
 	}
 	via, ok := u.pickManager(envID, connected)
 	if !ok {
@@ -767,7 +872,7 @@ func (u *Updater) UpdateAgent(ctx context.Context, actor audit.Actor, envID, age
 	if !via.SelfUpdate {
 		return ErrSelfUpdateOff
 	}
-	return u.start(actor, ip, ua, "manual", via, u.behind(connected), true)
+	return u.start(actor, ip, ua, modeManual, via, u.behind(connected), true)
 }
 
 // behind are the connected agents an admin's update would bring up to date.
@@ -786,23 +891,28 @@ func (u *Updater) behind(connected []Agent) []Agent {
 // hosts. An agent whose host refuses self-update, one that is up to date and one that
 // is already updating are skipped. It returns ErrAgentOffline when the environment
 // has agents and none is connected, and ErrNoManager when a swarm has no connected
-// manager.
+// manager. While a rollout runs, the standalone hosts that it has not reached are
+// left out, and ErrRolloutHolds is returned when that leaves none, or when the
+// rollout has not reached a swarm's agents.
 func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, ua string) (int, error) {
 	if err := requireAgentEnvironment(ctx, u.svc.st.RQ, envID); err != nil {
 		return 0, err
 	}
 	connected := u.hub.Connected(envID)
+	swarm := isSwarm(connected)
+	if u.hold != nil {
+		var err error
+		if swarm, err = u.swarmEnvironment(ctx, envID, connected); err != nil {
+			return 0, err
+		}
+	}
+	if swarm {
+		if err := u.heldByHand(ctx, envID, ""); err != nil {
+			return 0, err
+		}
+	}
 	if len(connected) == 0 {
-		rows, err := u.svc.st.RQ.ListAgentsByEnv(ctx, envID)
-		if err != nil {
-			return 0, fmt.Errorf("list the agents: %w", err)
-		}
-		for _, r := range rows {
-			if r.Status == "active" {
-				return 0, ErrAgentOffline
-			}
-		}
-		return 0, nil
+		return 0, u.noneConnected(ctx, envID, swarm)
 	}
 	behind := u.behind(connected)
 	if len(behind) == 0 {
@@ -816,7 +926,7 @@ func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, u
 		if !via.SelfUpdate {
 			return 0, nil
 		}
-		if err := u.start(actor, ip, ua, "manual", via, behind, true); err != nil {
+		if err := u.start(actor, ip, ua, modeManual, via, behind, true); err != nil {
 			if errors.Is(err, ErrUpdateInProgress) {
 				return 0, nil
 			}
@@ -824,13 +934,17 @@ func (u *Updater) UpdateAll(ctx context.Context, actor audit.Actor, envID, ip, u
 		}
 		return 1, nil
 	}
+	behind, err := u.allowedByHand(ctx, envID, behind)
+	if err != nil {
+		return 0, err
+	}
 	sort.Slice(behind, func(i, j int) bool { return behind[i].ID < behind[j].ID })
 	started := 0
 	for _, a := range behind {
 		if !a.SelfUpdate {
 			continue
 		}
-		switch err := u.start(actor, ip, ua, "manual", a, []Agent{a}, false); {
+		switch err := u.start(actor, ip, ua, modeManual, a, []Agent{a}, false); {
 		case err == nil:
 			started++
 		case errors.Is(err, ErrUpdateInProgress), errors.Is(err, ErrAgentOffline):

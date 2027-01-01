@@ -55,6 +55,9 @@ type FakeServiceTask struct {
 	// Old puts the task on a spec other than the service's current task template, so its spec hash
 	// differs from the service's.
 	Old bool
+	// Image, when set, is the image of the task's own spec instead of the template's, as a task made before the service
+	// was written with another image carries.
+	Image string
 	// Placement is the task's own placement instead of the template's, as a task the swarm kept through
 	// a placement-only update carries.
 	Placement *swarm.Placement
@@ -248,6 +251,11 @@ func (c FakeConfig) scriptedTasks(fs FakeService, script []FakeServiceTask) []sw
 		spec := fs.Spec.TaskTemplate
 		if st.Old {
 			spec.ForceUpdate++
+		}
+		if st.Image != "" && spec.ContainerSpec != nil {
+			cs := *spec.ContainerSpec // the service's own stays as it is
+			cs.Image = st.Image
+			spec.ContainerSpec = &cs
 		}
 		if st.Placement != nil {
 			spec.Placement = st.Placement

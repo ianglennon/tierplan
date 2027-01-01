@@ -9,10 +9,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setCsrfToken } from "@/api/client";
 import { queryClient } from "@/api/query-client";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { rowOf, runOf } from "@/features/rollout/fixtures";
 import { LastUpdate } from "@/features/settings/last-update";
+import { meQueryOptions } from "@/hooks/use-me";
 import { routeTree } from "@/routeTree.gen";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { TestRouter } from "@/test-router";
 import { settled, waitUnderFakeClock } from "@/test-settle";
 
 // The "Last update" section of Settings > About (SELF-09; D-41, D-43, D-72; the UI spec's screen 6).
@@ -79,6 +82,8 @@ let stateAnswer: () => Response | Promise<Response>;
 let warnings: unknown[];
 // The answer about the install: none unless a test says how TierPlan was installed.
 let installAnswer: () => Response | Promise<Response>;
+// The update's progress on the proxies and agents: no record unless a test has one.
+let rolloutAnswer: () => Response | Promise<Response>;
 
 const answer =
   (body: unknown, status = 200) =>
@@ -117,6 +122,7 @@ async function serve(input: Request | string): Promise<Response> {
   calls.push(`${typeof input === "string" ? "GET" : input.method} ${path}`);
   if (path === "/api/me") return Response.json(me);
   if (path === "/api/settings/self-update") return stateAnswer();
+  if (path === "/api/settings/self-update/rollout") return rolloutAnswer();
   if (path === "/api/settings/install") return installAnswer();
   if (path === "/api/version") {
     return Response.json({
@@ -143,6 +149,7 @@ beforeEach(() => {
   warnings = [];
   stateAnswer = has(null);
   installAnswer = answer({}, 404);
+  rolloutAnswer = answer({ run: null, rows: [] });
   setCsrfToken("csrf");
   queryClient.setDefaultOptions({ queries: { retry: false, refetchOnWindowFocus: false } });
   vi.stubGlobal("fetch", vi.fn(serve));
@@ -165,7 +172,9 @@ function renderSection() {
   return render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
-        <LastUpdate />
+        <TestRouter path="/settings/about">
+          <LastUpdate />
+        </TestRouter>
       </TooltipProvider>
     </QueryClientProvider>,
   );
@@ -693,5 +702,103 @@ describe("Settings > About at #last-update", () => {
     await waitFor(() => expect(document.activeElement).toBe(updates));
     await act(() => settled(queryClient));
     expect(document.activeElement).toBe(updates);
+  });
+});
+
+// How far the last update got on the proxies and agents (D-31; the UI spec's "Links from About").
+describe("LastUpdate, the proxies and agents", () => {
+  const VIEW = "View update progress";
+  const STILL = "Proxies and agents are still updating.";
+  const STOPPED = "The update stopped on a proxy or agent. It's waiting for you.";
+  const TOO = "Proxies and agents were updated too.";
+  const SOME = "Some proxies or agents weren't updated.";
+  const ENDED = "The update of proxies and agents was ended before it finished.";
+  const SUPERSEDED = "The last update was closed by a version change.";
+  const LINES = [STILL, STOPPED, TOO, SOME, ENDED, SUPERSEDED];
+
+  const rolloutOf = (state: string, ...rows: string[]) =>
+    answer({
+      run: runOf({ state }),
+      rows: rows.map((row) => rowOf({ state: row })),
+    });
+  const rolloutReads = () =>
+    calls.filter((c) => c === "GET /api/settings/self-update/rollout").length;
+  const link = () => section().queryByRole("link", { name: VIEW });
+  const lines = () => LINES.filter((line) => section().queryByText(line) !== null);
+
+  // About is drawn with the person known, as in the app, so the progress is asked for when the record is drawn.
+  async function drawn(state = has(result()), asked = 1) {
+    queryClient.setQueryData(meQueryOptions.queryKey, me);
+    await shows(state);
+    await waitFor(() => expect(rolloutReads()).toBe(asked));
+    await act(() => settled(queryClient));
+  }
+
+  it.each([
+    { of: "a running one", run: "running", rows: ["done", "queued"], line: STILL },
+    { of: "a stopped one", run: "halted", rows: ["failed", "queued"], line: STOPPED },
+    { of: "a finished one", run: "done", rows: ["done", "done"], line: TOO },
+    { of: "one with a part skipped", run: "done", rows: ["done", "skipped"], line: SOME },
+    { of: "one with a part left to a command", run: "done", rows: ["manual"], line: SOME },
+    { of: "an ended one", run: "ended", rows: ["done", "failed"], line: ENDED },
+    { of: "a superseded one", run: "superseded", rows: ["queued"], line: SUPERSEDED },
+  ])("says of $of how far it got, and leads to it", async ({ run, rows, line }) => {
+    rolloutAnswer = rolloutOf(run, ...rows);
+    await drawn();
+    expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts", line, VIEW]);
+    expect(link()?.getAttribute("href")).toBe("/settings/about/update-progress#update-progress");
+    expect(section().getByText(line).className).toContain("wrap-anywhere");
+  });
+
+  it("marks a stopped one with a warning sign", async () => {
+    rolloutAnswer = rolloutOf("halted", "failed");
+    await drawn();
+    const said = section().getByText(STOPPED);
+    const paragraph = said.closest("p");
+    expect(paragraph?.className).toContain("font-semibold");
+    const sign = paragraph?.querySelector("svg");
+    expect(sign?.getAttribute("aria-hidden")).toBe("true");
+    expect(sign?.getAttribute("class")).toContain("text-status-warning-text");
+    expect(said.className).toContain("min-w-0");
+  });
+
+  it("stands after what became of the data", async () => {
+    rolloutAnswer = rolloutOf("done", "done");
+    await drawn(
+      has(result({ outcome: "rolled_back", reason: "start_failed", dataRestored: true })),
+    );
+    expect(blocks().slice(3)).toEqual([RESTORED, TOO, VIEW]);
+  });
+
+  it.each([
+    { of: "one that failed at the server's step", run: "failed", rows: ["queued"] },
+    { of: "one still at the server's step", run: "server", rows: ["queued"] },
+    { of: "one with nothing to follow", run: "done", rows: [] },
+    { of: "a state this page does not know", run: "toString", rows: ["done"] },
+  ])("has the link alone for $of", async ({ run, rows }) => {
+    rolloutAnswer = rolloutOf(run, ...rows);
+    await drawn();
+    expect(link()).toBeTruthy();
+    expect(lines()).toEqual([]);
+    expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts", VIEW]);
+  });
+
+  it.each([
+    { of: "without a record", rollout: answer({ run: null, rows: [] }) },
+    { of: "on a failed read", rollout: answer({ status: 500 }, 500) },
+    { of: "on no answer", rollout: () => Promise.reject(new TypeError("offline")) },
+  ])("has neither line nor link $of", async ({ rollout }) => {
+    rolloutAnswer = rollout;
+    await drawn();
+    expect(link()).toBeNull();
+    expect(blocks()).toEqual(["TierPlan was updated to v0.5.1.", "facts"]);
+  });
+
+  it("asks nothing and shows nothing to a person who may not update TierPlan", async () => {
+    me = READER;
+    rolloutAnswer = rolloutOf("halted", "failed");
+    await drawn(has(result()), 0);
+    expect(link()).toBeNull();
+    expect(lines()).toEqual([]);
   });
 });

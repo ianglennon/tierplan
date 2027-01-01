@@ -16,13 +16,19 @@
 # rebuilds the agent, the ingress proxy and the keepalived image and loads and retags them on the running
 # nodes without recreating the swarm; it refuses when a labelled node is absent.
 #
-# `down` removes only the four containers named tierplan-dev-m1..m3 and
-# tierplan-dev-w1 (and only when they carry the label this script put on them),
-# their anonymous volumes, and the network tierplan-dev-swarm. It never prunes:
-# nothing on the machine that this script did not create is touched.
+# `down` removes only the four containers named <prefix>-m1..m3 and <prefix>-w1
+# (and only when they carry the label this script put on them), their anonymous
+# volumes, and the network <prefix>-swarm; the prefix is tierplan-dev unless
+# DEV_SWARM_PREFIX names another. It never prunes: nothing on the machine that
+# this script did not create is touched.
 #
 # Environment (all optional):
 #   DEV_SWARM_ENGINE   dind major version, default 29
+#   DEV_SWARM_PREFIX   the name in front of the nodes and the network, default
+#                      tierplan-dev. With another prefix and another subnet a
+#                      second swarm stands beside the first and leaves it alone,
+#                      as scripts/rollout-smoke.sh takes it. Give every command
+#                      of that swarm the same two settings.
 #   DEV_SWARM_SUBNET   subnet of the swarm's network, default 172.31.250.0/24.
 #                      The first address is the gateway, which is this machine as
 #                      the nodes see it; the nodes are .11 to .14.
@@ -54,7 +60,6 @@ cd "$(dirname "$0")/.."
 
 ENGINE="${DEV_SWARM_ENGINE:-29}"
 SUBNET="${DEV_SWARM_SUBNET:-172.31.250.0/24}"
-NETWORK=tierplan-dev-swarm
 LABEL=tierplan.dev-swarm=true
 AGENT_LOCAL=tierplan-agent:dev
 AGENT_EDGE=ghcr.io/ianglennon/tierplan-agent:edge
@@ -62,8 +67,14 @@ INGRESS_LOCAL=tierplan-ingress:dev
 INGRESS_EDGE=ghcr.io/ianglennon/tierplan-ingress:edge
 KEEPALIVED_LOCAL=tierplan-keepalived:dev
 KEEPALIVED_EDGE=ghcr.io/ianglennon/tierplan-keepalived:edge
-MANAGERS=(tierplan-dev-m1 tierplan-dev-m2 tierplan-dev-m3)
-WORKERS=(tierplan-dev-w1)
+SWARM="${DEV_SWARM_PREFIX:-tierplan-dev}"
+if [[ ! "${SWARM}" =~ ^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$ ]]; then
+  echo "dev-swarm: DEV_SWARM_PREFIX must be lower-case letters, digits and dashes, not '${SWARM}'" >&2
+  exit 2
+fi
+NETWORK="${SWARM}-swarm"
+MANAGERS=("${SWARM}-m1" "${SWARM}-m2" "${SWARM}-m3")
+WORKERS=("${SWARM}-w1")
 NODES=("${MANAGERS[@]}" "${WORKERS[@]}")
 
 # The addresses come from the subnet: only a /24 is supported, so the first three
@@ -173,7 +184,7 @@ exists() { docker container inspect "$1" >/dev/null 2>&1; }
 
 all_nodes_ready() {
   local out
-  out="$(docker exec tierplan-dev-m1 docker node ls --format '{{.Status}}|{{.ManagerStatus}}')" || return 1
+  out="$(docker exec "${MANAGERS[0]}" docker node ls --format '{{.Status}}|{{.ManagerStatus}}')" || return 1
   [[ "$(grep -c '^Ready|' <<<"${out}")" == "${#NODES[@]}" ]] && grep -q '|Leader$' <<<"${out}"
 }
 

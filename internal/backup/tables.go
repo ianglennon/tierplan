@@ -274,6 +274,12 @@ var Tables = map[string]Class{
 	"release_check_state": Excluded,
 	"release_versions":    Excluded,
 
+	// A rollout of an update and its rows (Phase 54, D-30): belongs to this install's own update. A restored server may
+	// be on another version and its hosts in any state, so an old hold would be wrong. The restore also deletes any row
+	// of them that a file carries.
+	"rollout_runs":       Excluded,
+	"rollout_components": Excluded,
+
 	// Bookkeeping written by the export and restore code itself.
 	"app_meta":         Special, // instance identity and the audit-prune anchor; carried by hand
 	"goose_db_version": Special, // the schema version; the backup records it in its header

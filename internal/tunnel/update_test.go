@@ -106,13 +106,13 @@ func TestSendUpdateFillsInTheMessageTypeSoACallerCannotSendAnotherKind(t *testin
 func TestSendUpdateToAnAgentThatIsNotConnectedOrHasNoControlStreamIsErrAgentGone(t *testing.T) {
 	rec := newUpdateRecorder()
 	srv := withUpdates(t, rec)
-	if err := srv.Hub.SendUpdate("no-such-agent", wire.Update{Image: "x"}); !errors.Is(err, tunnel.ErrAgentGone) {
-		t.Fatalf("an unknown agent: err = %v, want ErrAgentGone", err)
+	if err := srv.Hub.SendUpdate("no-such-agent", wire.Update{Image: "x"}); !errors.Is(err, tunnel.ErrAgentGone) || !errors.Is(err, tunnel.ErrNotWritten) {
+		t.Fatalf("an unknown agent: err = %v, want ErrAgentGone and ErrNotWritten", err)
 	}
 	c := srv.Enrol(t, srv.NewEnvironment(t, "NoControl"))
 	srv.Events.WaitLen(t, 1)
-	if err := srv.Hub.SendUpdate(c.Identity.AgentID, wire.Update{Image: "x"}); !errors.Is(err, tunnel.ErrAgentGone) {
-		t.Fatalf("an agent with no control stream: err = %v, want ErrAgentGone", err)
+	if err := srv.Hub.SendUpdate(c.Identity.AgentID, wire.Update{Image: "x"}); !errors.Is(err, tunnel.ErrAgentGone) || !errors.Is(err, tunnel.ErrNotWritten) {
+		t.Fatalf("an agent with no control stream: err = %v, want ErrAgentGone and ErrNotWritten", err)
 	}
 }
 

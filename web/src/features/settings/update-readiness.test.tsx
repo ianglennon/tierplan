@@ -572,6 +572,18 @@ describe("Update readiness: with the state of an update", () => {
   it.each([
     ["the person may not update", () => (permissions = ["settings.read"])],
     ["no button shows", () => (stateAnswer = state("hidden"))],
+    [
+      "proxies and agents are still updating",
+      () =>
+        (stateAnswer = () =>
+          Response.json({
+            button: "show",
+            inProgress: null,
+            download: null,
+            last: null,
+            progress: { state: "running", hasRows: true, to: "v0.5.0" },
+          })),
+    ],
     ["the state could not be read", () => (stateAnswer = failing)],
   ])("names no button when %s", async (_what, given) => {
     given();

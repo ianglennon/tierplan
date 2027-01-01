@@ -283,6 +283,9 @@
       "self_update_disabled": "The owner of that host turned agent self-update off. Update it by hand.",
       "agent_up_to_date": "That agent already runs this server's version.",
       "update_in_progress": "An update is already running.",
+      "agent_update_waits": "Agents can't be updated by hand until the TierPlan update reaches them.",
+      "agent_update_waits_ask": "Agents can't be updated by hand until the TierPlan update reaches them. An instance admin can see how far it is.",
+      "viewProgress": "View progress",
       "failed": "Couldn't start the update. Try again."
     },
     "remove": {

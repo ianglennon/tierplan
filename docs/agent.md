@@ -9,7 +9,7 @@ A remote Docker host or swarm is managed through a small agent that you install 
 - [Install on a standalone host](#install-on-a-standalone-host)
 - [Rotate or disable the join token](#rotate-or-disable-the-join-token)
 - [Host routes](#host-routes)
-- [Settings on the host: read-only and self-update](#settings-on-the-host-read-only-and-self-update)
+- [Settings on the host: read-only, self-update and privileged services](#settings-on-the-host-read-only-self-update-and-privileged-services)
 - [Vulnerability scanning on this host](#vulnerability-scanning-on-this-host)
 - [A proxy with its own certificate: TIERPLAN_AGENT_PIN](#a-proxy-with-its-own-certificate-tierplan_agent_pin)
 - [Troubleshooting](#troubleshooting)
@@ -156,7 +156,7 @@ A standalone stack can hand a container a secret or config that comes from a sta
 
 A read-only host refuses the call before the body is read. The bind mounts of a container are still judged by the container create rule above, so a file written below a bind lands where that bind was allowed to point. The container is checked once, so one that is started between that check and the write is not caught. The rule keeps the route from being a general way to write into live containers; it is not a boundary against a compromised TierPlan, which can stop a compose container and then write to it. What it cannot do is write a link, a device, a setuid file or a second file, or write into a container Compose did not create.
 
-**The read-only flag comes first.** On a host with `TIERPLAN_AGENT_READ_ONLY=true` the agent refuses every request that is not a `GET` or `HEAD` before it looks at the table, so no table entry can reach a change, no shell can be opened (creating an exec is a `POST`), and no image can be pulled or removed. Image inspect, history and the distribution check are reads and still answer. The distribution check is a read for the agent but not for the network: it has the host's Docker engine connect to a registry host that TierPlan names, using the credential TierPlan sends, and the engine treats loopback and its `insecure-registries` hosts as plain HTTP. A read-only host therefore still lets the TierPlan server make that host's network position issue requests to registries, so "read-only" does not mean "makes no outbound connections". If that matters, firewall the host's egress. See [Settings on the host](#settings-on-the-host-read-only-and-self-update).
+**The read-only flag comes first.** On a host with `TIERPLAN_AGENT_READ_ONLY=true` the agent refuses every request that is not a `GET` or `HEAD` before it looks at the table, so no table entry can reach a change, no shell can be opened (creating an exec is a `POST`), and no image can be pulled or removed. Image inspect, history and the distribution check are reads and still answer. The distribution check is a read for the agent but not for the network: it has the host's Docker engine connect to a registry host that TierPlan names, using the credential TierPlan sends, and the engine treats loopback and its `insecure-registries` hosts as plain HTTP. A read-only host therefore still lets the TierPlan server make that host's network position issue requests to registries, so "read-only" does not mean "makes no outbound connections". If that matters, firewall the host's egress. See [Settings on the host](#settings-on-the-host-read-only-self-update-and-privileged-services).
 
 **An older agent refuses a standalone stack deploy.** An agent from before plans 07-02 and 07-04 answers `agent_policy_denied` to the container create, the container rename, the image inspect keys `manifests` and `platform`, and the archive write of a standalone stack deploy, so TierPlan cannot deploy a compose stack to a standalone host through it until it updates; TierPlan then says the agent needs an update (the same notice as below), and updates it itself unless the host set `TIERPLAN_AGENT_SELF_UPDATE=false` (see [Updates](#updates)).
 
@@ -187,9 +187,8 @@ Run the command on **any manager** node. It creates the join token as a Docker s
    --secret source=tierplan-agent-token-g1-<env>,target=tierplan-agent-token,mode=0400 \
    --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
    --mount type=volume,src=tierplan-agent,dst=/var/lib/tierplan-agent \
-   --mount type=bind,src=/proc/1/net/route,dst=/host/route,ro \
    --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID \
-   --update-parallelism 1 --update-delay 10s \
+   --update-parallelism 1 --update-delay 10s --update-failure-action rollback \
    --label tierplan.agent=true --container-label tierplan.agent=true \
    --env 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' \
    [--env 'TIERPLAN_AGENT_PIN=sha256/...'] \
@@ -207,9 +206,9 @@ Run the command on **any manager** node. It creates the join token as a Docker s
 | `--secret source=…,target=tierplan-agent-token,mode=0400` | Mounts the token at `/run/secrets/tierplan-agent-token`, readable by root only. |
 | `--mount …docker.sock` | Gives the agent the Docker socket. This is root-equivalent on the host, which is why the agent is small, read-only and drops its privileges. |
 | `--mount type=volume,src=tierplan-agent` | The agent's key, certificate, pins and the addresses it dials. It is what lets the agent keep its identity across restarts and updates. |
-| `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro` | The host's IPv4 route table, one read-only file, so the subnet picker can warn about a LAN or VPN overlap (see [Host routes](#host-routes)). |
 | `--read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID` | The agent's root file system is read-only and it has no Linux capabilities except the two it needs to drop from root to an unprivileged user at start. |
 | `--update-parallelism 1 --update-delay 10s` | A rolling update changes one node at a time with a ten-second pause. |
+| `--update-failure-action rollback` | When a new agent fails during an update (it stops, or it has not connected to TierPlan on its new version within about three minutes), swarm puts the service back on the image it ran before. Docker's default is to pause the update and leave it half done. |
 | `--label` and `--container-label tierplan.agent=true` | How TierPlan finds the agent's service and containers, whatever the service is called. |
 | `TIERPLAN_AGENT_URL` | Where to dial. |
 | `TIERPLAN_AGENT_PIN` | Present only when TierPlan serves its own self-signed certificate: the pin that certificate is checked against. |
@@ -232,7 +231,6 @@ Run the command on the host:
  docker run -d --name tierplan-agent --restart unless-stopped \
    --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
    -v /var/run/docker.sock:/var/run/docker.sock -v tierplan-agent:/var/lib/tierplan-agent \
-   -v /proc/1/net/route:/host/route:ro \
    --label tierplan.agent=true \
    -e 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' \
    [-e 'TIERPLAN_AGENT_PIN=sha256/...'] \
@@ -244,10 +242,11 @@ The flags mean what they do on a swarm, with these differences:
 
 - `--restart unless-stopped` brings the agent back after a reboot or a Docker restart.
 - `--security-opt no-new-privileges` stops anything inside the container from gaining privileges.
-- `-v /proc/1/net/route:/host/route:ro` is the same route-file mount as on a swarm (see [Host routes](#host-routes)).
 - The join token is an environment variable here, so it stays visible in `docker inspect tierplan-agent` until you rotate the token (see below). Once the agent has enrolled the token is not needed again, so rotating it afterwards removes the exposure.
 
 The **Compose file** view gives the same container for `docker compose -f tierplan-agent.yml up -d`.
+
+TierPlan 0.4.0 and earlier also put `-v /proc/1/net/route:/host/route:ro` (on a swarm, `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro`) in these commands and files. Newer Linux kernels refuse that mount: delete it before you run them. See [An agent that will not start because of the mount](#an-agent-that-will-not-start-because-of-the-mount).
 
 ```sh
 docker logs tierplan-agent
@@ -311,43 +310,130 @@ To put the token back on a swarm, take a new token from **Show install command**
 
 ## Host routes
 
-The subnet picker warns when a subnet you are about to choose overlaps a route on the host, such as your LAN or a VPN. To know the host's routes, every install mounts **one file** into the agent, read-only:
+The subnet picker can warn when a subnet you are about to choose overlaps a route on a host, such as your LAN or a VPN. **This check is off unless you turn it on.** No install command mounts anything for it, and without it the picker says it can't read that host's routes and skips that one check. Everything else works.
 
-- a swarm service: `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro`
-- a standalone container: `-v /proc/1/net/route:/host/route:ro`
+**What you are giving access to.** To turn it on you mount the host's `/proc/1/net` directory read-only. That directory holds more than the route table: the host's TCP, UDP and Unix sockets (the addresses it is talking to and the paths of local sockets), its ARP table (the machines near it) and its interface counters. TierPlan and its agent read only the `route` file in it, but the whole directory is inside the container. Mounting the file alone would be narrower, and newer Linux kernels refuse it (see [below](#an-agent-that-will-not-start-because-of-the-mount)).
 
-The agent reads `/host/route` when TierPlan asks. Set `TIERPLAN_AGENT_HOST_ROUTE_FILE` to read it from another path. It reads only IPv4 routes, at most 512 of them, and nothing else about the host.
+The check needs two things: the mount at `/host/net`, and a variable that names the route file. The agent reads only IPv4 routes, at most 512 of them.
 
-**Why one file and not `/proc`.** Mounting `/proc/1/net` fails, and mounting `/proc` would show the agent every process on the host. The single file is the smallest thing that answers the question. The agent keeps `--read-only`, no capabilities beyond the two it drops privileges with, and no host network.
-
-**An agent you installed before this release has no such mount, and cannot get one by updating itself.** An update changes the image, not the mounts. The subnet picker then skips the check for that host and says it can't read the host's routes. To add the mount, run one of these, on a manager for a swarm and on the host for a standalone agent:
+**Check first.** A host that refuses the mount does not start the container at all, so nothing is left to report it. Try it with a throwaway container on each host (on each node of a swarm):
 
 ```sh
-# swarm (TierPlan shows this as one line: it finds the agent service by its tierplan.agent=true label,
-# falls back to the name tierplan-agent, and changes nothing when none or several match)
-A=$(docker service ls -q --filter label=tierplan.agent=true) || A=
-[ -n "$A" ] || { docker service inspect tierplan-agent >/dev/null 2>&1 && A=tierplan-agent; }
-case "$A" in
-  "") echo 'no agent service found (label tierplan.agent=true, or the name tierplan-agent), so nothing was changed' >&2; false;;
-  *[!A-Za-z0-9_-]*) echo 'more than one service has the label tierplan.agent=true, so nothing was changed. Remove the extra one first' >&2; false;;
-  *) docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro "$A";;
-esac
-
-# standalone: the same recreate as the update command, with the mount (add the TIERPLAN_AGENT_PIN line if your install had one)
-docker pull ghcr.io/ianglennon/tierplan-agent:<version> && docker rm -f tierplan-agent && docker run -d --name tierplan-agent --restart unless-stopped \
-  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
-  -v /var/run/docker.sock:/var/run/docker.sock -v tierplan-agent:/var/lib/tierplan-agent \
-  -v /proc/1/net/route:/host/route:ro --label tierplan.agent=true \
-  -e 'TIERPLAN_AGENT_URL=wss://tierplan.example.com/agent/connect' ghcr.io/ianglennon/tierplan-agent:<version>
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 \
+  -v /proc/1/net:/host/net:ro busybox head -n 3 /host/net/route
 ```
 
-A swarm update rolls through the nodes one at a time, with the ten-second pause the install set (`--update-parallelism 1 --update-delay 10s`), so the agents reconnect one by one. The standalone agent keeps its identity in its state volume, so it needs no join token and reconnects as the same agent.
+A header line and the host's routes mean the host can have the check. An error means it cannot: leave the check off.
 
-**TierPlan's own host has no agent.** It reads the same file from its own container: add `-v /proc/1/net/route:/host/route:ro` to the `docker run` (or the same bind in a compose file) of TierPlan. Set `TIERPLAN_HOST_ROUTE_FILE` to read it from another path. Without the mount the subnet picker says it can't read this host's routes and skips that one check.
+**Swarm agents.** Run this on a manager. It changes the service in one update, one node at a time, and also removes the mount at `/host/route` that TierPlan 0.4.0 and earlier made:
 
-**Hosts that may refuse the mount.** Rootless Docker, a user-namespace remap (`userns-remap`), some SELinux or AppArmor profiles and Docker Desktop can refuse to bind-mount a `/proc` file, or show the agent an empty or different table. The agent then reports the file as unmounted. That is not an error: nothing else about the agent changes, and the picker says "the agent can't read the host's routes" and skips that one check.
+```sh
+docker service update --mount-rm /host/route \
+  --mount-add type=bind,src=/proc/1/net,dst=/host/net,ro \
+  --env-add TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route \
+  tierplan-agent
+```
 
-**An agent that will not start because of the mount.** On some kernels Docker cannot bind-mount this file at all, and the agent's container does not start. A standalone `docker run` fails with `error mounting "/proc/1/net/route" to rootfs at "/host/route": ... no such file or directory`, and on a swarm the agent's task on that node fails with the same error (see `docker service ps --no-trunc tierplan-agent`). This has been seen on a Raspberry Pi running the Raspberry Pi kernel 6.18 (`6.18.65+rpt-rpi-v8`), while kernels 6.8 and 7.0 mount the file with the same Docker and runc versions. A newer kernel may fix it. Otherwise, remove the mount from the install command (`-v /proc/1/net/route:/host/route:ro` on a standalone host, `--mount type=bind,src=/proc/1/net/route,dst=/host/route,ro` on a swarm) and run it again. The agent then works as usual; only the subnet picker skips its route check for that host, as described above.
+A service installed from the stack file is called `<stack>_tierplan-agent`. `docker service ls --filter label=tierplan.agent=true` shows its name. Add the mount and the variable to the stack file as well, or the next `docker stack deploy` takes them away:
+
+```yaml
+    environment:
+      TIERPLAN_AGENT_HOST_ROUTE_FILE: /host/net/route
+    volumes:
+      - /proc/1/net:/host/net:ro
+```
+
+**The way back**, if the agent does not start on a node, or to turn the check off:
+
+```sh
+docker service update --mount-rm /host/net --env-rm TIERPLAN_AGENT_HOST_ROUTE_FILE tierplan-agent
+```
+
+**Standalone agents.** The container has to be made again. Keep the old one, stopped, until the new one works. The first command saves its settings (**the two files hold secrets**) and lists what you have to give as flags, the second sets the old one aside:
+
+```sh
+(umask 077
+ docker inspect tierplan-agent > tierplan-agent-inspect.json
+ docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' tierplan-agent > tierplan-agent.env)
+docker inspect -f 'image    {{.Config.Image}}
+restart  {{.HostConfig.RestartPolicy.Name}}
+ports    {{json .HostConfig.PortBindings}}
+{{range .Mounts}}mount    {{or .Name .Source}} -> {{.Destination}}{{if not .RW}} (read-only){{end}}
+{{end}}{{range .HostConfig.GroupAdd}}group    {{.}}
+{{end}}{{range $name, $_ := .NetworkSettings.Networks}}network  {{$name}}
+{{end}}{{range $key, $value := .Config.Labels}}label    {{$key}}={{$value}}
+{{end}}' tierplan-agent
+```
+
+```sh
+docker stop tierplan-agent && docker update --restart no tierplan-agent && docker rename tierplan-agent tierplan-agent-previous
+```
+
+The new one has the two extra flags. `--env-file` passes every variable the old one had, and the image and the state volume (the agent's identity) come from the old one. Add a flag for every other mount, network, group and label in your list ([as in these steps](upgrade.md#the-host-route-mount-remove-it-before-you-reboot)):
+
+```sh
+docker run -d --name tierplan-agent --restart unless-stopped \
+  --read-only --cap-drop ALL --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+  --env-file tierplan-agent.env \
+  -v /proc/1/net:/host/net:ro -e TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/tierplan-agent"}}{{or .Name .Source}}{{end}}{{end}}' tierplan-agent-previous)":/var/lib/tierplan-agent \
+  --label tierplan.agent=true \
+  "$(docker inspect -f '{{.Config.Image}}' tierplan-agent-previous)"
+```
+
+When `docker logs tierplan-agent` says it is connected:
+
+```sh
+docker rm tierplan-agent-previous
+rm tierplan-agent-inspect.json tierplan-agent.env
+```
+
+**The way back**, if the new one does not start (only one of the two may run, they are one agent):
+
+```sh
+docker inspect tierplan-agent-previous > /dev/null && docker rm -f tierplan-agent && docker rename tierplan-agent-previous tierplan-agent \
+  && docker update --restart unless-stopped tierplan-agent && docker start tierplan-agent
+```
+
+With a compose file, add the same `environment` line and `volumes` entry as above and run `docker compose -f tierplan-agent.yml up -d`; the way back is to remove them and run it again.
+
+The update commands TierPlan shows do not include these two flags: add them again when you recreate a standalone agent by hand. A swarm `docker service update` keeps them, and so does an agent that updates itself.
+
+**TierPlan's own host** has no agent. It reads the file from its own container. Make the container again as in [the server's steps](upgrade.md#the-host-route-mount-remove-it-before-you-reboot), with one more line in the `docker run`:
+
+```sh
+  -v /proc/1/net:/host/net:ro -e TIERPLAN_HOST_ROUTE_FILE=/host/net/route \
+```
+
+or add to its compose file and run `docker compose up -d`:
+
+```yaml
+    environment:
+      TIERPLAN_HOST_ROUTE_FILE: /host/net/route
+    volumes:
+      - /proc/1/net:/host/net:ro
+```
+
+The way back is the same as for an agent: the kept container with `docker run`, or the two entries removed with compose.
+
+**To turn it off later** on a standalone host or on TierPlan's own, make the container again the same way without the new line, and delete the `HOST_ROUTE_FILE` line from the saved `.env` file first. With compose, remove the two entries. On a swarm, use the command under **The way back** above.
+
+**Hosts where it may not work.** Rootless Docker, a user-namespace remap (`userns-remap`), some SELinux or AppArmor profiles and Docker Desktop may refuse the mount or show an empty or different table (on Docker Desktop it is the virtual machine's). We have not tested these. The two differ: if Docker **refuses the mount**, the container does not start (use the check above and the way back); if the container starts and **the file cannot be read**, the agent reports that and the picker skips the check.
+
+### An agent that will not start because of the mount
+
+A container that bind-mounts `/proc/1/net/route` does not start on a newer Linux kernel. `docker run` and `docker start` fail with:
+
+```text
+error mounting "/proc/1/net/route" to rootfs at "/host/route": ... no such file or directory
+```
+
+and on a swarm each agent task on such a node fails with the same error (see `docker service ps --no-trunc tierplan-agent`).
+
+The cause is a kernel change for [CVE-2026-99841](https://www.cve.org/CVERecord?id=CVE-2026-99841): the kernel now refuses a mount of anything below `/proc/<pid>/net`, on purpose ([the patch series](https://lwn.net/Articles/1102654/)). A newer kernel will not fix it, and distributions add the change to older kernel versions, so the version number does not tell you whether a host is affected. We saw it on the Ubuntu kernels 7.0.0-56 and 6.8.0-163, and the same error on a Raspberry Pi kernel, `6.18.65+rpt-rpi-v8`.
+
+The fix is to remove the mount: see [The host route mount](upgrade.md#the-host-route-mount-remove-it-before-you-reboot). Mounting the directory `/proc/1/net`, as above, works on Ubuntu 7.0.0-56.
 
 ## Settings on the host: read-only, self-update and privileged services
 
@@ -364,7 +450,7 @@ These are set by whoever owns the host, in the agent's environment (`-e` on a st
 | `TIERPLAN_AGENT_SCAN_CONCURRENCY` | `1` | How many scans may run at once on this host, `1` to `4`. |
 | `TIERPLAN_AGENT_SCAN_MAX_IMAGE` | `4GiB` (`2GiB` on a host with under 4 GB of RAM) | The largest image the agent will export for a scan, from `64MiB` to `64GiB`. A larger image is refused with `too_large`. |
 
-Smaller settings, rarely needed: `TIERPLAN_AGENT_SOCKET` (default `/var/run/docker.sock`), `TIERPLAN_AGENT_STATE_DIR` (default `/var/lib/tierplan-agent`), `TIERPLAN_AGENT_DOCKER_GID` (the group of the socket, when it cannot be detected), `TIERPLAN_AGENT_BACKOFF_MIN` and `TIERPLAN_AGENT_BACKOFF_MAX` (reconnect delay, 1 s to 60 s by default), `TIERPLAN_AGENT_HOST_ROUTE_FILE` (default `/host/route`, an absolute path to a read-only mount of the host's `/proc/1/net/route`; when the agent can read it, the handshake says so and TierPlan can ask for the host's IPv4 routes to warn about a subnet that collides with a LAN or VPN route; when it cannot, the check is skipped and nothing else changes).
+Smaller settings, rarely needed: `TIERPLAN_AGENT_SOCKET` (default `/var/run/docker.sock`), `TIERPLAN_AGENT_STATE_DIR` (default `/var/lib/tierplan-agent`), `TIERPLAN_AGENT_DOCKER_GID` (the group of the socket, when it cannot be detected), `TIERPLAN_AGENT_BACKOFF_MIN` and `TIERPLAN_AGENT_BACKOFF_MAX` (reconnect delay, 1 s to 60 s by default), `TIERPLAN_AGENT_HOST_ROUTE_FILE` (default `/host/route`, the absolute path of the file the agent reads its host's IPv4 routes from; no install mounts one, see [Host routes](#host-routes)).
 
 ## Vulnerability scanning on this host
 
@@ -665,16 +751,35 @@ Docker refuses to remove a secret a service still uses and prints an error for i
 
 ## Updates
 
-TierPlan updates agents itself after a server upgrade, within a compatibility window (the agent's minor version is the server's or the one before), unless you switch it off for the environment or the host sets `TIERPLAN_AGENT_SELF_UPDATE=false`. A swarm updates one node at a time through a manager; a standalone host updates through a short-lived helper container and keeps its identity. The whole story, including what to do when an update does not finish, is in [Updating and removing agents by hand](agent-updates.md).
+TierPlan updates agents itself after a server upgrade, within a compatibility window (the agent's minor version is the server's or the one before), unless you switch it off for the environment or the host sets `TIERPLAN_AGENT_SELF_UPDATE=false`. A swarm updates one node at a time through a manager; a standalone host updates through a short-lived helper container and keeps its identity. After an update of TierPlan started with the button, the agents follow the proxies and virtual IPs, up to two environments at a time ([What else gets updated](upgrade.md#what-else-gets-updated)). The whole story, including what to do when an update does not finish, is in [Updating and removing agents by hand](agent-updates.md).
 
-Two things to know about a swarm update:
+Good to know about an update:
 
-- A swarm rolls with Docker's own rolling update, and Docker's default when a task fails is to **pause**, not to roll back. If an agent image is broken, the first node's agent stops, the update pauses, and the other nodes keep the old agent. Put the service back with `docker service rollback tierplan-agent` (or `<stack>_tierplan-agent`). TierPlan shows the node as disconnected until you do, and after fifteen minutes lists "the agent never came back on the new version".
+- A swarm rolls with Docker's own rolling update, and the service says what happens when a new agent fails: it stops, or it has not connected to TierPlan on its new version within about three minutes (the image's health check). A new install sets the failure action to `rollback`, and the agent's own update sets it too: swarm then puts the service back on the image it ran before, and there is nothing to type.
+- A service made before 0.5.0 has Docker's default, which is to **pause**, not to roll back. This holds until its first update by a 0.5.0 agent, so the update to 0.5.0 itself can still pause: if that image is broken, the first node's agent stops, the update pauses, and the other nodes keep the old agent. TierPlan shows the node as disconnected, and after fifteen minutes lists "the agent never came back on the new version". [A swarm update that paused](agent-updates.md#a-swarm-update-that-paused) says how to put the service back, and how to give an existing service the failure action of a new install.
 - A standalone update that cannot start the new agent leaves the old one running. The node list says "Docker refused the update" and the agent's log says why.
 
 **Changing the swarm's task history limit needs an up-to-date agent on a manager.** The janitor's Janitor page can read and change how many finished tasks per slot the swarm keeps (its task history limit, [janitor.md](janitor.md#the-swarm-task-history-limit)). Reading it works through any agent. Changing it is a `POST /swarm/update`, a call an agent forwards only from the version that introduced it, so an agent from before that answers that its policy does not allow it, and the page says "Update the agent on a manager to change this limit." Update the agents (above) and try again. The agent still never lets the server rotate a join token or the unlock key, or change anything about the swarm except that one number.
 
 Update and uninstall work only over a verified `wss://` session.
+
+### The health check
+
+The agent image has a health check. An agent is healthy once **this version** of it has connected to TierPlan from this host, and it stays healthy while TierPlan is away. Docker runs the check every 5 seconds. A start has 3 minutes before a failure counts, and 3 failures in a row then make the container unhealthy. It is what lets a swarm stop at the first node when a new agent runs but cannot connect, and put the old one back.
+
+It has two prices:
+
+- **A first install that cannot reach TierPlan is restarted by swarm every few minutes.** The agent never becomes healthy, so swarm replaces it, again and again, until it can connect. Its log says why it cannot. On a standalone host Docker restarts nothing for this: the container reads unhealthy and keeps trying.
+- **If TierPlan is away for longer than 3 minutes while it updates an environment's agents, swarm rolls that environment back.** The new agents cannot connect, so they do not become healthy. Once TierPlan is back, choose **Try again** on the progress page.
+
+To read the state, on the host or on a node:
+
+```sh
+docker ps --filter label=tierplan.agent=true                      # (health: starting), (healthy) or (unhealthy)
+docker inspect -f '{{.State.Health.Status}}' tierplan-agent       # a standalone host
+```
+
+If you give a swarm's agent service `--no-healthcheck`, or a health check of your own, swarm no longer waits for a new agent to connect. You give up the automatic way back: an agent that runs and cannot connect can then be rolled out to every node. A standalone host does not depend on the check for this: the helper that updates the agent waits itself for the new one to connect, and puts the old one back when it does not.
 
 ## Uninstall and manual cleanup
 

@@ -203,6 +203,8 @@ const OTHER_REFUSAL =
   "TierPlan couldn't start the update. Nothing was started. The server log has the error.";
 const RUNNING = "An update is already running. Nothing more was started.";
 const NOT_ALLOWED = "You don't have permission to update TierPlan. Nothing was started.";
+const REST_RUNNING =
+  "The last update is still running on your proxies and agents. Nothing was started. You can update again when it has finished.";
 
 const REFUSALS: [string, string][] = [
   ["password_empty", "Enter your password."],
@@ -214,6 +216,7 @@ const REFUSALS: [string, string][] = [
   ],
   ["update_in_progress", RUNNING],
   ["updating", RUNNING],
+  ["rollout_running", REST_RUNNING],
   ["not_ready", "TierPlan isn't ready to update. Nothing was started."],
   [
     "busy",
@@ -247,7 +250,7 @@ describe("update words: start refusals", () => {
   });
 
   it("has words for every refusal of the server's start", () => {
-    expect(DRIVER_CODES).toHaveLength(9);
+    expect(DRIVER_CODES).toHaveLength(10);
     for (const code of DRIVER_CODES) {
       expect(REFUSALS.map(([type]) => type)).toContain(code);
     }

@@ -11,19 +11,23 @@ import { setCsrfToken } from "@/api/client";
 import { followBulkJob } from "@/api/fleet";
 import { type JanitorJobSummary, janitorJobsKey } from "@/api/janitor";
 import { PULLS_POLL_RUNNING_MS, type PullSummary } from "@/api/pulls";
+import { type Rollout, type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
 import { type StackJobSummary, stackJobsKey } from "@/api/stacks";
 import type { ImageUpdateJobSummary } from "@/api/updates";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { FakeEventSource } from "@/features/dashboard/fake-event-source";
 import { JobsIndicator } from "@/features/jobs/jobs-indicator";
+import { ADMIN, rolloutOf, rowOf, TO } from "@/features/rollout/fixtures";
+import { STOPPED_EVERY_MS } from "@/features/rollout/watch";
+import { PROBE_EVERY_MS } from "@/features/settings/update-watch";
 import { followStackOperation } from "@/features/stacks/follow-operation";
 import "@/i18n";
 import { keyExists } from "@/i18n/use-t";
 import { janitorJob, run } from "@/test-janitor";
 import { makeMe } from "@/test-me";
 import { TestRouter } from "@/test-router";
-import { waitUnderFakeClock } from "@/test-settle";
+import { settled, waitUnderFakeClock } from "@/test-settle";
 
 const REF = "docker.io/library/nginx:1.27";
 
@@ -81,6 +85,9 @@ let listStatus: number;
 let client: QueryClient;
 let calls: string[];
 let cancelAnswer: (id: string) => Response;
+let me: ReturnType<typeof makeMe>;
+let rollout: Rollout;
+let rolloutStatus: number;
 
 beforeEach(() => {
   pulls = [];
@@ -94,6 +101,9 @@ beforeEach(() => {
   listStatus = 200;
   calls = [];
   cancelAnswer = (id) => Response.json({ id, state: "cancelled", items: [] });
+  me = makeMe({ envs: { e1: "operator" }, username: "ada" });
+  rollout = rolloutOf(null);
+  rolloutStatus = 200;
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   setCsrfToken(null);
   FakeEventSource.reset();
@@ -103,8 +113,14 @@ beforeEach(() => {
     vi.fn(async (req: Request) => {
       const path = new URL(req.url).pathname;
       calls.push(`${req.method} ${path}`);
-      if (path === "/api/me") {
-        return Response.json(makeMe({ envs: { e1: "operator" }, username: "ada" }));
+      if (path === "/api/me") return Response.json(me);
+      if (path === "/api/settings/self-update/rollout") {
+        return rolloutStatus === 200
+          ? Response.json(rollout)
+          : Response.json(
+              { type: "", title: "x", status: rolloutStatus, detail: "d" },
+              { status: rolloutStatus },
+            );
       }
       if (path === "/api/stack-jobs") {
         if (stackJobsStatus === "never") return new Promise<Response>(() => {});
@@ -1074,5 +1090,328 @@ describe("JobsIndicator job toasts", () => {
     await finish({ state: "cancelled" });
     await screen.findByRole("button", { name: "Jobs" });
     expect(document.querySelector("[data-sonner-toast]")).toBeNull();
+  });
+});
+
+describe("JobsIndicator update of TierPlan", () => {
+  const PAGE = "/settings/about/update-progress";
+  const TITLE = `TierPlan update to ${TO}`;
+  const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  const MINUTE = 60_000;
+
+  // The latest update as the server tells it to an instance admin.
+  function updating(run: Partial<RolloutRun>, ...rows: RolloutRow[]) {
+    me = ADMIN;
+    rollout = rolloutOf(run, ...rows);
+  }
+  const reads = () => calls.filter((c) => c === "GET /api/settings/self-update/rollout").length;
+  const title = () => screen.getByText(TITLE);
+  const row = () => title().closest("li") as HTMLElement;
+  const open = async (name = "Jobs, 1 in progress") => {
+    const button = await screen.findByRole("button", { name });
+    fireEvent.click(button);
+    await screen.findByRole("list");
+    return button;
+  };
+  // The text of each row of the popover, in their order.
+  const listed = () => screen.getAllByRole("listitem").map((li) => li.textContent ?? "");
+
+  const rowsIn = (...states: RolloutRow["state"][]) => states.map((state) => rowOf({ state }));
+
+  it.each([
+    {
+      case: "at the server's step",
+      run: { state: "server" },
+      rows: [],
+      line: "Updating TierPlan",
+      count: 1,
+      stopped: false,
+      closed: false,
+    },
+    {
+      case: "running",
+      run: { state: "running" },
+      rows: ["done", "updating", "queued"],
+      line: "Updating, 1 of 3 done",
+      count: 1,
+      stopped: false,
+      closed: false,
+    },
+    {
+      case: "stopped",
+      run: { state: "halted", stoppedAt: "2026-12-31T09:00:00Z" },
+      rows: ["done", "failed", "queued"],
+      line: "Stopped, waiting for you",
+      count: 0,
+      stopped: true,
+      closed: false,
+    },
+    {
+      case: "done",
+      run: { state: "done" },
+      rows: ["done", "done"],
+      line: "Done",
+      count: 0,
+      stopped: false,
+      closed: true,
+    },
+    {
+      case: "done with one not updated",
+      run: { state: "done" },
+      rows: ["done", "skipped"],
+      line: "Done, 1 part not updated",
+      count: 0,
+      stopped: false,
+      closed: true,
+    },
+    {
+      // One environment's agents are one part, as the bell counts them.
+      case: "done with several rows of one part not updated",
+      run: { state: "done" },
+      rows: ["done", "skipped", "manual"],
+      line: "Done, 1 part not updated",
+      count: 0,
+      stopped: false,
+      closed: true,
+    },
+    {
+      case: "ended",
+      run: { state: "ended", endedBy: "ada" },
+      rows: ["done", "skipped"],
+      line: "Ended",
+      count: 0,
+      stopped: false,
+      closed: true,
+    },
+    {
+      case: "superseded",
+      run: { state: "superseded" },
+      rows: ["queued"],
+      line: "Closed",
+      count: 0,
+      stopped: false,
+      closed: true,
+    },
+    {
+      case: "failed",
+      run: { state: "failed" },
+      rows: [],
+      line: "Failed",
+      count: 0,
+      stopped: false,
+      closed: true,
+    },
+    {
+      case: "in a state of another version",
+      run: { state: "resting" },
+      rows: [],
+      line: "TierPlan can't describe where this update stands.",
+      count: 0,
+      stopped: false,
+      closed: false,
+    },
+  ])("is one row, alone enough for the button, $case", async (c) => {
+    updating(
+      { ...(c.run as Partial<RolloutRun>), endedAt: c.closed ? ago(MINUTE) : null },
+      ...rowsIn(...(c.rows as RolloutRow["state"][])),
+    );
+    mount();
+    const button = await open(c.count > 0 ? `Jobs, ${c.count} in progress` : "Jobs");
+    expect(within(button).queryByText("1") !== null).toBe(c.count > 0);
+    const item = row();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(within(item).getByText(c.line)).toBeTruthy();
+    expect(within(item).getByText("by ian")).toBeTruthy();
+    expect(item.querySelector("time") !== null).toBe(c.closed);
+    const icon = item.querySelector("svg")?.getAttribute("class") ?? "";
+    expect(icon).toContain(c.stopped ? "lucide-triangle-alert" : "lucide-refresh-cw");
+    expect(icon).toContain(c.stopped ? "text-status-warning-text" : "text-muted-foreground");
+    const link = within(item).getByRole("link", { name: "Open the TierPlan update progress" });
+    expect(link.getAttribute("href")).toBe(`${PAGE}#update-progress`);
+    expect(link.textContent).toBe("Open");
+    expect(screen.queryByText("No jobs running.") !== null).toBe(c.count === 0 && !c.stopped);
+  });
+
+  it("counts the parts that were not updated, one of each environment and kind", async () => {
+    const beta = { environmentId: "env-2", environment: "Beta" };
+    updating(
+      { state: "done", endedAt: ago(MINUTE) },
+      rowOf({ state: "skipped" }),
+      rowOf({ state: "manual" }),
+      rowOf({ kind: "proxy", state: "skipped" }),
+      rowOf({ kind: "proxy", state: "done" }),
+      rowOf({ ...beta, state: "skipped" }),
+      rowOf({ ...beta, kind: "proxy", state: "done" }),
+    );
+    mount();
+    await open("Jobs");
+    expect(within(row()).getByText("Done, 3 parts not updated")).toBeTruthy();
+  });
+
+  it("is no row without a record, and the indicator behaves as before", async () => {
+    me = ADMIN;
+    pulls = [summary()];
+    mount();
+    await waitFor(() => expect(reads()).toBe(1));
+    await settled(client);
+    await open();
+    expect(screen.queryByText(/TierPlan update/)).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it.each([
+    { case: "stopped, first of the rows that do not run", state: "halted", at: 1 },
+    { case: "ended, by when it started like any other", state: "ended", at: 2 },
+    { case: "running, among the running ones", state: "running", at: 1 },
+  ])("sorts $case", async ({ state, at }) => {
+    updating({
+      state: state as RolloutRun["state"],
+      startedAt: "2026-10-11T08:00:00Z",
+      endedAt: state === "ended" ? ago(MINUTE) : null,
+    });
+    pulls = [
+      summary(),
+      summary({
+        id: "j2",
+        ref: "docker.io/library/busybox:1",
+        state: "done",
+        done: 3,
+        createdAt: "2026-10-11T09:00:00Z",
+      }),
+    ];
+    mount();
+    await open(state === "running" ? "Jobs, 2 in progress" : "Jobs, 1 in progress");
+    await screen.findByText(TITLE);
+    expect(listed()[0]).toContain(REF);
+    expect(listed()[at]).toContain(TITLE);
+  });
+
+  it("is gone ten minutes after the end", async () => {
+    updating({ state: "done", endedAt: ago(10 * MINUTE + 1000) });
+    const { container } = mount();
+    await waitFor(() => expect(reads()).toBe(1));
+    await settled(client);
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  it("goes while the page is open, ten minutes after the end", async () => {
+    vi.useFakeTimers();
+    updating({ state: "done", endedAt: ago(9 * MINUTE) });
+    mount();
+    await waitUnderFakeClock(() => screen.getByRole("button", { name: "Jobs" }));
+    await vi.advanceTimersByTimeAsync(90_000);
+    await waitUnderFakeClock(() =>
+      expect(screen.queryByRole("button", { name: "Jobs" })).toBeNull(),
+    );
+  });
+
+  it("asks nothing for a person who is no instance admin, and shows nothing", async () => {
+    rollout = rolloutOf({ state: "running" });
+    const { container } = mount();
+    await waitFor(() => expect(client.getQueryData(["me"])).toBeTruthy());
+    await settled(client);
+    expect(reads()).toBe(0);
+    expect(container.querySelector("button")).toBeNull();
+    expect(document.querySelector(`a[href^="${PAGE}"]`)).toBeNull();
+  });
+
+  it("adds nothing when the first read fails", async () => {
+    me = ADMIN;
+    rolloutStatus = 500;
+    pulls = [summary()];
+    mount();
+    await waitFor(() => expect(reads()).toBe(1));
+    await settled(client);
+    await open();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.queryByText(/TierPlan update/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("keeps the row and says Reconnecting when a later read fails", async () => {
+    vi.useFakeTimers();
+    updating({ state: "server" });
+    mount();
+    await waitUnderFakeClock(() => screen.getByRole("button", { name: "Jobs, 1 in progress" }));
+    fireEvent.click(screen.getByRole("button", { name: "Jobs, 1 in progress" }));
+    await waitUnderFakeClock(() => screen.getByText("Updating TierPlan"));
+    rolloutStatus = 500;
+    await vi.advanceTimersByTimeAsync(PROBE_EVERY_MS);
+    await waitUnderFakeClock(() => screen.getByText("Reconnecting…"));
+    expect(title()).toBeTruthy();
+    // It goes on asking, and says the state again once an answer comes.
+    rolloutStatus = 200;
+    await vi.advanceTimersByTimeAsync(PROBE_EVERY_MS);
+    await waitUnderFakeClock(() => screen.getByText("Updating TierPlan"));
+  });
+
+  it("keeps its word on an update that is over when a later read fails, since nothing asks again", async () => {
+    updating({ state: "done", endedAt: ago(MINUTE) }, rowOf({ state: "done" }));
+    mount();
+    await open("Jobs");
+    rolloutStatus = 500;
+    const before = reads();
+    await act(() => client.refetchQueries({ queryKey: rolloutQuery.queryKey, exact: true }));
+    expect(reads()).toBeGreaterThan(before);
+    await act(() => settled(client));
+    expect(within(row()).getByText("Done")).toBeTruthy();
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
+  });
+
+  it.each([
+    { case: "every 2 s while it runs", state: "running", every: PROBE_EVERY_MS },
+    { case: "every 10 s while it is stopped", state: "halted", every: STOPPED_EVERY_MS },
+  ])("reads again $case", async ({ state, every }) => {
+    vi.useFakeTimers();
+    updating({ state: state as RolloutRun["state"] });
+    mount();
+    await waitUnderFakeClock(() => expect(reads()).toBe(1));
+    await waitUnderFakeClock(() => screen.getByRole("button", { name: /^Jobs/ }));
+    // The clock also moves at each of the waits above, by less than one of its own.
+    await vi.advanceTimersByTimeAsync(3 * every);
+    await waitUnderFakeClock(() => expect(reads()).toBeGreaterThanOrEqual(3));
+    expect(reads()).toBeLessThanOrEqual(5);
+  });
+
+  it.each([
+    { case: "a closed update", state: "done", path: "/" },
+    { case: "on the progress page, which watches it itself", state: "running", path: PAGE },
+  ])("does not ask again of $case", async ({ state, path }) => {
+    vi.useFakeTimers();
+    updating({
+      state: state as RolloutRun["state"],
+      endedAt: state === "done" ? ago(MINUTE) : null,
+    });
+    mount(path);
+    await waitUnderFakeClock(() => screen.getByRole("button", { name: /^Jobs/ }));
+    await vi.advanceTimersByTimeAsync(3 * STOPPED_EVERY_MS);
+    expect(reads()).toBe(1);
+  });
+
+  it("wraps its title and its state line, without a tooltip", async () => {
+    updating({ state: "halted", to: `v0.5.1-${"rc".repeat(120)}`, startedBy: "n".repeat(255) });
+    mount();
+    await open("Jobs");
+    const long = screen.getByText(/^TierPlan update to v0\.5\.1-/);
+    for (const text of [
+      long,
+      screen.getByText("Stopped, waiting for you"),
+      screen.getByText(`by ${"n".repeat(255)}`),
+    ]) {
+      expect(text.className).toContain("wrap-anywhere");
+      expect(text.className).not.toContain("truncate");
+      expect(text.getAttribute("data-slot")).not.toBe("tooltip-trigger");
+    }
+  });
+
+  it("opens the progress page by Open and closes the popover", async () => {
+    updating({ state: "running" });
+    mount();
+    const button = await open("Jobs, 1 in progress");
+    fireEvent.click(screen.getByRole("link", { name: "Open the TierPlan update progress" }));
+    await waitFor(() => expect(screen.getByTestId("where").textContent).toBe(PAGE));
+    await waitFor(() => expect(screen.queryByText(TITLE)).toBeNull());
+    // The page takes the focus on arrival, so the button does not take it back.
+    expect(document.activeElement).not.toBe(button);
   });
 });

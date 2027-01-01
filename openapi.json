@@ -15330,7 +15330,7 @@
             ]
           },
           "kind": {
-            "description": "What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan) or self_update (an update of TierPlan itself)",
+            "description": "What the job is: pull, stack_deploy, stack_remove, stack_stop, stack_start, service_write, image_update, vuln_scan, janitor_run, an ingress_ kind, ingress-cert, acme (a run for TierPlan's own HTTPS certificate), backup_restore (a restore of a backup from Settings), self_update_download (a download of the next release of TierPlan), self_update (an update of TierPlan itself) or fleet.update (the update of the proxies, keepalived and agents that follows it)",
             "type": "string"
           },
           "shortened": {
@@ -20141,6 +20141,64 @@
         ],
         "type": "object"
       },
+      "RolloutDismissBody": {
+        "additionalProperties": false,
+        "properties": {
+          "runId": {
+            "description": "rollout.runId of the rollout_finished or rollout_ended warning that was shown",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId"
+        ],
+        "type": "object"
+      },
+      "RolloutEndBody": {
+        "additionalProperties": false,
+        "properties": {
+          "currentPassword": {
+            "description": "The caller's own password, asked for again. At most 1024 bytes",
+            "type": "string"
+          },
+          "runId": {
+            "description": "run.id of GET /api/settings/self-update/rollout",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "currentPassword"
+        ],
+        "type": "object"
+      },
+      "RolloutPartBody": {
+        "additionalProperties": false,
+        "properties": {
+          "currentPassword": {
+            "description": "The caller's own password, asked for again. At most 1024 bytes",
+            "type": "string"
+          },
+          "rowId": {
+            "description": "The id of a failed row. It stands for every row of its part: its environment and its kind",
+            "maxLength": 64,
+            "type": "string"
+          },
+          "runId": {
+            "description": "run.id of GET /api/settings/self-update/rollout",
+            "maxLength": 64,
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "rowId",
+          "currentPassword"
+        ],
+        "type": "object"
+      },
       "RotateBody": {
         "additionalProperties": false,
         "properties": {
@@ -21418,6 +21476,10 @@
                 "type": "null"
               }
             ]
+          },
+          "progress": {
+            "$ref": "#/components/schemas/SelfUpdateProgressBody",
+            "description": "The update of what TierPlan runs that goes on, or else the latest one on record. Left out when none is on record or it cannot be read, and for everyone who does not hold self_update.manage, an instance admin's permission"
           }
         },
         "required": [
@@ -21569,6 +21631,334 @@
           "text",
           "truncated",
           "taskError"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanBody": {
+        "additionalProperties": false,
+        "properties": {
+          "environments": {
+            "description": "The environments in which something will be updated, in the order of the proxies' work: by name, the one that serves TierPlan last",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdatePlanEnvironmentBody"
+            },
+            "type": "array"
+          },
+          "manual": {
+            "description": "What needs a command by hand; it is no failure",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdatePlanManualBody"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "description": "What will be left out; it is no failure",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdatePlanSkippedBody"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "environments",
+          "skipped",
+          "manual"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanEnvironmentBody": {
+        "additionalProperties": false,
+        "properties": {
+          "agentNodes": {
+            "description": "On how many nodes the agent will be updated",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "description": "The environment's ID",
+            "type": "string"
+          },
+          "name": {
+            "description": "The environment's name",
+            "type": "string"
+          },
+          "proxyNodes": {
+            "description": "On how many nodes the ingress proxy will be updated",
+            "format": "int64",
+            "type": "integer"
+          },
+          "servesTierplan": {
+            "description": "True when the environment serves TierPlan itself, whose proxies are updated last",
+            "type": "boolean"
+          },
+          "vip": {
+            "description": "True when the virtual IP will be updated",
+            "type": "boolean"
+          },
+          "vipSingleNode": {
+            "description": "True when only one node can hold the virtual IP, so that the address is away while it is updated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "servesTierplan",
+          "proxyNodes",
+          "vip",
+          "vipSingleNode",
+          "agentNodes"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanManualBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "A command for a POSIX shell, already quoted, that brings the agent to the release on offer by hand: run it once TierPlan itself is updated. Left out where no command can be built",
+            "type": "string"
+          },
+          "environment": {
+            "description": "The environment's name",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's or host's name; empty when the reason is the whole environment's",
+            "type": "string"
+          },
+          "reason": {
+            "description": "version_window, too_old, self_update_off or not_allowed. A reader must accept words it does not know",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "node",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "SelfUpdatePlanSkippedBody": {
+        "additionalProperties": false,
+        "properties": {
+          "environment": {
+            "description": "The environment's name",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's or host's name; left out when the reason is the whole environment's",
+            "type": "string"
+          },
+          "reason": {
+            "description": "offline, unreachable or auto_off. A reader must accept words it does not know",
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment",
+          "reason"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateProgressBody": {
+        "additionalProperties": false,
+        "properties": {
+          "hasRows": {
+            "description": "True when the update has listed what it works on beside the server, so that there is something to follow",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "server (TierPlan's own update is under way), running, halted (stopped at a failure and waiting for an admin), done, ended (by an admin), failed (at the server step) or superseded (closed because TierPlan moved to another version). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "to": {
+            "description": "The version the update is to, with its v",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "hasRows",
+          "to"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateRolloutBody": {
+        "additionalProperties": false,
+        "properties": {
+          "rows": {
+            "description": "What the update works on, in its order; empty without a run, and until the update has listed it",
+            "items": {
+              "$ref": "#/components/schemas/SelfUpdateRolloutRowBody"
+            },
+            "type": "array"
+          },
+          "run": {
+            "description": "The update that goes on, or else the latest one; null when none is on record",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SelfUpdateRolloutRunBody"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "run",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateRolloutRowBody": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "description": "A command for a POSIX shell, already quoted: it puts the previous image back on a swarm service that was not rolled back, or updates the agent of a manual row by hand. Empty for every other row and where no command can be built",
+            "type": "string"
+          },
+          "environment": {
+            "description": "The environment's name as the update recorded it",
+            "type": "string"
+          },
+          "environmentId": {
+            "description": "The environment's ID; the environment may have been removed since",
+            "type": "string"
+          },
+          "fromVersion": {
+            "description": "The version the row had, with its v; empty when it was not recorded",
+            "type": "string"
+          },
+          "id": {
+            "description": "The row's ID",
+            "type": "string"
+          },
+          "kind": {
+            "description": "proxy, keepalived or agent. A reader must accept words it does not know",
+            "type": "string"
+          },
+          "node": {
+            "description": "The node's or host's name as the update recorded it",
+            "type": "string"
+          },
+          "note": {
+            "description": "More about a row that is under way: waiting_standby, waiting_reconnect or rolling_back. A reader must accept words it does not know",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the row was skipped (offline, unreachable, auto_off, after_failure, busy or removed), needs a command (version_window, too_old, self_update_off or not_allowed) or failed (not_started, not_connected, wrong_version, not_ready, not_finished, no_standby, holder_unsettled, scanner_differs, image_unavailable, write_failed or timeout). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "rollback": {
+            "description": "What came of the way back of a failed row: done, unchanged (nothing had been changed), not_done or unknown; empty while there is no answer. A reader must accept words it does not know",
+            "type": "string"
+          },
+          "scanner": {
+            "description": "The scanner version that the host's updated agent reported; empty when it reported none",
+            "type": "string"
+          },
+          "servesTierplan": {
+            "description": "True when the row is of the environment that serves TierPlan itself",
+            "type": "boolean"
+          },
+          "state": {
+            "description": "queued, updating, verifying, done, failed, skipped or manual (needs a command by hand). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "toVersion": {
+            "description": "The version the row is moved to, with its v; empty when it was not recorded",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "environmentId",
+          "environment",
+          "node",
+          "state",
+          "reason",
+          "note",
+          "rollback",
+          "command",
+          "fromVersion",
+          "toVersion",
+          "scanner",
+          "servesTierplan"
+        ],
+        "type": "object"
+      },
+      "SelfUpdateRolloutRunBody": {
+        "additionalProperties": false,
+        "properties": {
+          "endedAt": {
+            "description": "When it was closed; null while it goes on",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "endedBy": {
+            "description": "The user name of who ended it; null when nobody did",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from": {
+            "description": "The version before the update, with its v",
+            "type": "string"
+          },
+          "id": {
+            "description": "The ID of this record of the update",
+            "type": "string"
+          },
+          "startedAt": {
+            "description": "When the update was started",
+            "format": "date-time",
+            "type": "string"
+          },
+          "startedBy": {
+            "description": "The user name of who started the update; null when it is not recorded",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "server (TierPlan's own update is under way), running, halted (stopped at a failure and waiting for an admin), done, ended (by an admin), failed (at the server step) or superseded (closed because TierPlan moved to another version). A reader must accept words it does not know",
+            "type": "string"
+          },
+          "stoppedAt": {
+            "description": "When it last stopped at a failure; null when it never did",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to": {
+            "description": "The version the update is to, with its v",
+            "type": "string"
+          },
+          "updateId": {
+            "description": "The ID of the server's update that it followed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "updateId",
+          "state",
+          "from",
+          "to",
+          "startedBy",
+          "startedAt",
+          "endedAt",
+          "endedBy",
+          "stoppedAt"
         ],
         "type": "object"
       },
@@ -35733,6 +36123,9 @@
               "ingress_certs_paused",
               "ingress_render_failed",
               "vuln_db_stale",
+              "rollout_stopped",
+              "rollout_finished",
+              "rollout_ended",
               "update_outcome",
               "file_outdated",
               "release_available"
@@ -35763,12 +36156,16 @@
             "$ref": "#/components/schemas/WarningRelease",
             "description": "For release_available: the newer TierPlan release"
           },
+          "rollout": {
+            "$ref": "#/components/schemas/WarningRollout",
+            "description": "For the rollout_ warnings: how the update of the proxies, virtual IPs and agents stands"
+          },
           "scheme": {
             "description": "For proxy_url_mismatch: the scheme the newest request effectively used, http or https",
             "type": "string"
           },
           "since": {
-            "description": "For backup_failed: when the last good scheduled backup finished; absent when there has not been one",
+            "description": "For backup_failed: when the last good scheduled backup finished; absent when there has not been one. For rollout_stopped: when the update stopped. For rollout_finished and rollout_ended: when the update ended",
             "format": "date-time",
             "type": "string"
           },
@@ -36045,6 +36442,48 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "WarningRollout": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "description": "For rollout_stopped: how many environments that is",
+            "format": "int64",
+            "type": "integer"
+          },
+          "endedBy": {
+            "description": "For rollout_ended: the user name of who ended the update",
+            "type": "string"
+          },
+          "environments": {
+            "description": "For rollout_stopped: the names of the environments with a failed part that nobody has decided about, in the order the progress page shows them",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "needsAttention": {
+            "description": "For rollout_finished: true when something needs a command by hand or was skipped after a failure",
+            "type": "boolean"
+          },
+          "notUpdated": {
+            "description": "For rollout_finished: how many parts (the proxy, the virtual IP or the agents of one environment) were not updated, wholly or in part",
+            "format": "int64",
+            "type": "integer"
+          },
+          "runId": {
+            "description": "For rollout_finished and rollout_ended: run.id of GET /api/settings/self-update/rollout, which POST /api/settings/self-update/rollout/dismiss takes",
+            "type": "string"
+          },
+          "to": {
+            "description": "The version the update is to, with its v",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to"
         ],
         "type": "object"
       },
@@ -38378,7 +38817,7 @@
     },
     "/api/env/{envId}/agents/{agentId}/update": {
       "post": {
-        "description": "Tells the agent to replace itself with this server's own agent image, for a development server the edge image. The update is started, not finished: the node list's updateState says updating until the agent reconnects on the new version. In a swarm the agent updates its own service, which rolls every node, so one request through a connected manager updates every agent that is behind. It works whatever the environment's autoUpdate is. 404 environment_not_found or agent_not_found; 409 agent_offline, no_manager_connected, self_update_disabled (the host owner refused), agent_up_to_date or update_in_progress. Needs environments.configure on the environment (env Admin or instance admin). Audited as agent.updated, or agent.update_failed with its reason when the update does not finish.",
+        "description": "Tells the agent to replace itself with this server's own agent image, for a development server the edge image. The update is started, not finished: the node list's updateState says updating until the agent reconnects on the new version. In a swarm the agent updates its own service, which rolls every node, so one request through a connected manager updates every agent that is behind. It works whatever the environment's autoUpdate is. 404 environment_not_found or agent_not_found; 409 agent_offline, no_manager_connected, self_update_disabled (the host owner refused), agent_up_to_date or update_in_progress; 409 agent_update_waits while an update of TierPlan has not reached the agent yet, or waits for an admin's decision about it. Needs environments.configure on the environment (env Admin or instance admin). Audited as agent.updated, or agent.update_failed with its reason when the update does not finish.",
         "operationId": "updateEnvironmentAgent",
         "parameters": [
           {
@@ -55029,7 +55468,7 @@
     },
     "/api/env/{envId}/update-agents": {
       "post": {
-        "description": "Starts an update for each connected agent older than this server: one for a swarm, one per agent for standalone hosts. Agents whose host owner refused self-update, agents that are up to date and agents already updating are skipped, so started can be 0. 404 environment_not_found; 409 agent_offline when the environment has agents and none is connected, or no_manager_connected for a swarm without a connected manager. Needs environments.configure on the environment (env Admin or instance admin). Audited like an update of one agent.",
+        "description": "Starts an update for each connected agent older than this server: one for a swarm, one per agent for standalone hosts. Agents whose host owner refused self-update, agents that are up to date and agents already updating are skipped, so started can be 0. 404 environment_not_found; 409 agent_offline when the environment has agents and none is connected, or no_manager_connected for a swarm without a connected manager. 409 agent_update_waits while an update of TierPlan has not reached the swarm's agents, or none of the standalone hosts that are behind, or waits for an admin's decision about them; hosts that it holds are left out while another may be updated. Needs environments.configure on the environment (env Admin or instance admin). Audited like an update of one agent.",
         "operationId": "updateEnvironmentAgents",
         "parameters": [
           {
@@ -63914,7 +64353,7 @@
     },
     "/api/settings/self-update": {
       "get": {
-        "description": "Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
+        "description": "Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. progress says whether an update of the proxies and agents is on record, how it stands, whether there is anything to follow and which version it is to. It is left out when there is none or it cannot be read, and for everyone who does not hold self_update.manage, an instance admin's permission. The answer holds no line of a log. The request reads only. 409 self_update_unavailable when the server cannot read its own install. Needs settings.read; no API token holds it.",
         "operationId": "getSelfUpdate",
         "responses": {
           "200": {
@@ -64264,9 +64703,263 @@
         "x-tierplan-token": "never"
       }
     },
+    "/api/settings/self-update/rollout": {
+      "get": {
+        "description": "The update that goes on, or else the latest one, with one row for each node of each ingress proxy, virtual IP and agent that it works on, in its order. run is null and rows is empty when no update is on record. The words are codes, and a newer version may add to them: a reader must accept words it does not know. A command is built when it is read. The request reads the database only, asks no host, agent or registry and changes nothing, and a server that holds every change for an update answers it too. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "getSelfUpdateRollout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfUpdateRolloutBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get the progress of an update of TierPlan and of what it runs",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout/dismiss": {
+      "post": {
+        "description": "Takes the rollout_finished or rollout_ended warning out of the bell, for every instance admin and also after a restart. It changes nothing else: GET /api/settings/self-update/rollout, the audit log and the job still say how the update ended. The body names the warning that was shown, by its runId. 409 rollout_moved_on when that is not the latest update, or it is not finished or ended, and nothing is dismissed; so a page that shows an older entry never takes a newer one away, and a halted update cannot be dismissed. Dismissing the same one again answers 204 too. Audited as warning.acknowledged. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "dismissSelfUpdateRollout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloutDismissBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Dismiss the notice of a finished or ended update",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout/end": {
+      "post": {
+        "description": "Ends a halted update, which cannot be taken up again. Everything it held is released, the parts that were skipped after a failure too, and what is not updated yet then updates by itself, in no set order and without stopping at a failure; agents in environments with automatic updates off stay as they are. 409 rollout_moved_on when the run is not halted; nothing is changed. The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 503 updating while changes are held for an update. Every try is audited, a refused one too, except a request that fails validation, which reads nothing and tests no password. 204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key.",
+        "operationId": "endSelfUpdateRollout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloutEndBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "End a halted update",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout/plan": {
+      "get": {
+        "description": "What an update to the release on offer would do beside the server: in which environments the ingress proxy, the virtual IP and the agents will be updated, what will be skipped and what needs a command by hand, each with its reason. The hosts are asked at each request, for at most 30 seconds together; one that does not answer is skipped as unreachable. Nothing is changed on any of them, and the update looks again before each step. The lists are empty without a release on offer and when there is nothing to update beside the server. 409 self_update_unavailable when the server cannot list it. 503 updating while changes are held for an update. Needs self_update.manage, an instance admin; no API token holds it.",
+        "operationId": "getSelfUpdateRolloutPlan",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfUpdatePlanBody"
+                }
+              }
+            },
+            "description": "OK",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Get what an update of TierPlan would cover",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout/retry": {
+      "post": {
+        "description": "Queues the failed rows of a part of a halted update for a new attempt. The update goes on once no failed part is left undecided; rows that are done stay done. A part is the proxy, the virtual IP or the agents of one environment, all its nodes together, and rowId names any failed row of it. 409 rollout_moved_on when the run is not halted or the row is not a failed one of it; nothing is changed. The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 503 updating while changes are held for an update. Every try is audited, a refused one too, except a request that fails validation, which reads nothing and tests no password. 204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key.",
+        "operationId": "retrySelfUpdateRollout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloutPartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Try a failed part of an update again",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
+    "/api/settings/self-update/rollout/skip": {
+      "post": {
+        "description": "Records the failed rows of a part of a halted update as skipped after a failure and lets the update go on once no failed part is left undecided. The part is not tried again in this update: it stays on the version it has until the next update of TierPlan, or until it is updated by hand. A part is the proxy, the virtual IP or the agents of one environment, all its nodes together, and rowId names any failed row of it. 409 rollout_moved_on when the run is not halted or the row is not a failed one of it; nothing is changed. The password is asked for again. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 503 updating while changes are held for an update. Every try is audited, a refused one too, except a request that fails validation, which reads nothing and tests no password. 204 when it is written. Needs self_update.manage, an instance admin's permission, and a browser session: no API token can call it, so it takes no Idempotency-Key.",
+        "operationId": "skipSelfUpdateRollout",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RolloutPartBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Skip a failed part of an update and continue",
+        "tags": [
+          "settings"
+        ],
+        "x-tierplan-token": "never"
+      }
+    },
     "/api/settings/self-update/start": {
       "post": {
-        "description": "Starts the one-click update of this TierPlan to the release on offer. The body is the caller's password and the confirmation value of GET /api/settings/update-readiness, and nothing else: no version, image or registry can be named, and nothing can be forced. Changes are held, the work in progress is waited for and the readiness checks are made again; then TierPlan closes and a helper replaces it. 202 with the update's job; the server closes right after it. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 409 offer_changed, update_in_progress, not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or self_update_unavailable; a start that is refused changes nothing. 503 updating while changes are held for an update. shape_unsupported means that this install cannot be updated in one click, as capability of GET /api/settings/install says, a swarm node demoted meanwhile included. A swarm service on a manager is asked for the check swarm too. Needs self_update.manage, an instance admin's permission. No API token can call it, so it takes no Idempotency-Key: there is no script that would send it again, and a second start is refused while the first one runs. It takes no wait: the server that would answer is the one that is replaced.",
+        "description": "Starts the one-click update of this TierPlan to the release on offer. The body is the caller's password and the confirmation value of GET /api/settings/update-readiness, and nothing else: no version, image or registry can be named, and nothing can be forced. Changes are held, the work in progress is waited for and the readiness checks are made again; then TierPlan closes and a helper replaces it. 202 with the update's job; the server closes right after it. 422 validation_failed with current_password_incorrect on body.currentPassword, and 429 rate_limited after too many tries, counted with every other password question. 409 offer_changed, update_in_progress, rollout_running (an update of the proxies and agents is still running; one that has halted is closed by this start and does not refuse it), not_ready (with the checks), busy, release_not_verified, shape_unsupported, install_unreadable (Docker did not answer; try again), image_settings_unreadable, data_volume_unsupported or self_update_unavailable; a start that is refused changes nothing. 503 updating while changes are held for an update. shape_unsupported means that this install cannot be updated in one click, as capability of GET /api/settings/install says, a swarm node demoted meanwhile included. A swarm service on a manager is asked for the check swarm too. Needs self_update.manage, an instance admin's permission. No API token can call it, so it takes no Idempotency-Key: there is no script that would send it again, and a second start is refused while the first one runs. It takes no wait: the server that would answer is the one that is replaced.",
         "operationId": "startSelfUpdate",
         "requestBody": {
           "content": {
@@ -67777,7 +68470,7 @@
     },
     "/api/warnings": {
       "get": {
-        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. file_outdated is listed, for instance admins only, while the compose or stack file of TierPlan's own install, as it was last applied, named an older version than the one that runs or another image; file says which. It cannot be dismissed and is not stored: it goes once a corrected file has been applied. It is answered from memory, so it may be some minutes behind until GET /api/settings/install is read, and while an update of TierPlan is unfinished it is not listed. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.",
+        "description": "Includes data_not_persisted while the data directory would be lost with the container, and key_backup while the encryption key TierPlan generated into the data directory has not been acknowledged (D-15, D-59). The reverse proxy warnings (the proxy_ ones) are listed while TierPlan has seen that problem in the last hour, one item per kind, naming the newest sighting (D-53). refusal_burst lists, for instance admins only, each user who was refused ten or more times in a minute in the last hour (D-20). backup_failed is listed, for instance admins only, while scheduled backups are on and the newest scheduled run failed; subject is why and since is when the last good backup finished (D-32). unknown_agents is listed, for instance admins only, while agents that were installed after the backup this TierPlan was restored from keep trying; count is how many (D-31). The https_ items are listed for instance admins only, derived from the Let's Encrypt state, the served certificate and the clock on every read, and cannot be acknowledged. vuln_db_stale is listed, for instance admins only and only while some environment has scanning on (an idle mirror is not refreshed on a schedule, so it says nothing), one item per vulnerability DB schema, when the newest mirror build is 72 hours old or more (warning) or 168 hours or more (error), measured from the build time, or when the mirror was never filled (warning, neverFilled, with no builtAt and no ageSeconds); it names the last mirror error as a code and blocks nothing. rollout_stopped is listed, for instance admins only, while an update of the proxies, virtual IPs and agents is halted at a failure; rollout.environments names the environments with a failed part, and the item cannot be dismissed: it stays until the update goes on or is ended. rollout_finished is listed, for instance admins only, once that update has finished, until one of them dismisses it with POST /api/settings/self-update/rollout/dismiss; rollout.notUpdated and rollout.needsAttention say what was left. rollout_ended is listed, for instance admins only, once an admin has ended that update, until it is dismissed the same way; rollout.endedBy says who did. An update that failed at its server step, or that a later one superseded, has no rollout_ item. update_outcome is listed, for instance admins only, once an update of TierPlan itself has ended, until one of them dismisses it with POST /api/settings/self-update/dismiss; the next outcome is listed again, and while an update runs none is. It is read from the database. Where rollout_finished or rollout_ended tells of the same update, or did before it was dismissed, the outcome updated is not listed: one update has one item. file_outdated is listed, for instance admins only, while the compose or stack file of TierPlan's own install, as it was last applied, named an older version than the one that runs or another image; file says which. It cannot be dismissed and is not stored: it goes once a corrected file has been applied. It is answered from memory, so it may be some minutes behind until GET /api/settings/install is read, and while an update of TierPlan is unfinished it is not listed. release_available is listed last, for instance admins only, while the last check for new TierPlan releases offers one that nobody has skipped; release.version is that version. It is information and not a fault, is worked out on each read and starts no check. The plain-HTTP warning is the browser's to compute and is not listed.",
         "operationId": "listWarnings",
         "responses": {
           "200": {

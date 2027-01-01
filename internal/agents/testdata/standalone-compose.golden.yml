@@ -21,7 +21,6 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - tierplan-agent:/var/lib/tierplan-agent
-      - /proc/1/net/route:/host/route:ro
 volumes:
   tierplan-agent:
     name: tierplan-agent

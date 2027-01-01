@@ -27,6 +27,16 @@ The bell lists an agent here when it is older than the server and TierPlan canno
 
 The node list under Settings, Environments shows the one-line command for each such agent.
 
+**After an update of TierPlan.** The update dialog and the progress page name the agents that TierPlan
+cannot update in that update, each with why: "Its agent is too many versions away for TierPlan to
+update it", "Its agent is too old to update itself" or "Self-update is turned off on this host". Run
+their commands after TierPlan itself has been updated, not before.
+
+While an update of TierPlan runs or is stopped, **Update agent** and **Update all agents** wait for
+their turn: they are refused (`409 agent_update_waits`) until the proxies and virtual IPs of every
+environment are done and the turn of those agents has come. See
+[What else gets updated](upgrade.md#what-else-gets-updated).
+
 ## Updating by hand
 
 On a swarm, from a manager:
@@ -45,21 +55,78 @@ The node list shows this as one line. It finds the agent service by its `tierpla
 
 On a standalone host, the node list gives the full command. It pulls the image, removes the
 old container and starts a new one with the same flags. The agent's state volume holds its
-identity, so no join token is needed.
+identity, so no join token is needed. If you turned on the [host route check](agent.md#host-routes), add its mount and variable to that command. TierPlan 0.4.0 and earlier put `-v /proc/1/net/route:/host/route:ro` in the command: [delete it](upgrade.md#the-host-route-mount-remove-it-before-you-reboot).
 
 A standalone self-update pulls the new image anonymously, so an agent image in a private
 registry has to be pulled by hand first.
 
 ## A swarm update that paused
 
-A swarm rolls with Docker's own rolling update, and Docker's default when a task fails to start is to pause the update. With a broken agent image the first node's agent stops, the update pauses, and the other nodes keep the old agent. The node list shows the first node as disconnected, and after fifteen minutes the agent that was asked to start the update shows "the agent never came back on the new version". On a manager:
+A swarm rolls the agent service one node at a time and waits for each new agent to become healthy,
+which it does once it has connected to TierPlan on its new version (the
+[health check](agent.md#the-health-check)). When the first one does not, the service's failure action
+says what happens. Which one you have depends on the install:
+
+- **`rollback`:** swarm puts the service back on the image it ran before, by itself. Every install from
+  0.5.0 on has it, and an older one once an agent of 0.5.0 or newer has updated it, or once you have
+  set it.
+- **`pause`,** Docker's default: swarm stops and leaves the swarm half updated. Services made before
+  0.5.0 have it until then. The update to 0.5.0 itself is made by the old agent, which changes only
+  the image, so it can still pause.
+
+To see which one you have, and how the last update ended, on a manager (`<stack>_tierplan-agent` for
+an install from the stack file, here and below):
 
 ```sh
-docker service ps tierplan-agent --no-trunc      # the failed task says why
-docker service rollback tierplan-agent           # puts the service back on the previous image
+docker service inspect -f '{{.Spec.UpdateConfig.FailureAction}}' tierplan-agent
+docker service inspect -f '{{if .UpdateStatus}}{{.UpdateStatus.State}}{{end}}' tierplan-agent
+docker service ps tierplan-agent --no-trunc      # a failed task says why
 ```
 
-(`<stack>_tierplan-agent` for an install from the stack file.) The agent on the failed node returns within a minute.
+In both cases the node list shows the node as disconnected while its new agent fails, and after
+fifteen minutes the agent that was asked to start the update shows "the agent never came back on the
+new version". During an update of TierPlan, look at the progress page first: TierPlan reports the
+failed part there, and puts a paused service back itself
+([When an update stops](upgrade.md#when-an-update-stops)).
+
+To give an existing service the failure action of a new install, so that the next update rolls back:
+
+```sh
+docker service update --update-failure-action rollback tierplan-agent
+docker service update --update-failure-action rollback <stack>_tierplan-agent
+```
+
+For an install from the stack file, also add `failure_action: rollback` under `update_config` in your
+file, or your next `docker stack deploy` takes it away again.
+
+### A service that rolled back by itself
+
+The state reads `rollback_completed` and every node runs the version it had. There is nothing to put
+back. Find the cause with `docker service ps`. While the update of TierPlan is stopped, choose
+**Try again** on the progress page: **Update agent** is refused until you have decided about the
+part. Otherwise update again with **Update agent** in the node list. Do not run
+`docker service rollback` now: after an automatic rollback there is nothing for it to go back to, and
+Docker answers that the service "does not have a previous spec".
+
+### A service that paused
+
+The state reads `paused`. Put the service back on the version the agents had, with the line for your
+install, on a manager:
+
+```sh
+docker service update --image 'ghcr.io/ianglennon/tierplan-agent:<version>' 'tierplan-agent'
+docker service update --image 'ghcr.io/ianglennon/tierplan-agent:<version>' '<stack>_tierplan-agent'
+```
+
+This works in every state of an update. While the update is paused, and only then, Docker's own
+command does the same without the version:
+
+```sh
+docker service rollback tierplan-agent
+docker service rollback <stack>_tierplan-agent
+```
+
+The agent on the failed node returns within a minute.
 
 ## Recovering an interrupted standalone update
 

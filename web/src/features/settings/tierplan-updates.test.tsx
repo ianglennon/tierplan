@@ -13,6 +13,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TierPlanUpdates } from "@/features/settings/tierplan-updates";
 import "@/i18n";
 import { makeMe } from "@/test-me";
+import { TestRouter } from "@/test-router";
 import { settled, waitUnderFakeClock } from "@/test-settle";
 
 // The "TierPlan updates" section of Settings > About (REL-04; D-01, D-20, D-22 to D-25, D-29).
@@ -60,6 +61,8 @@ let stateAnswer: () => Response | Promise<Response>;
 let checkAnswer: () => Response | Promise<Response>;
 let skipAnswer: () => Response | Promise<Response>;
 let undoAnswer: () => Response | Promise<Response>;
+// The state of one-click updates: not read unless a test has one.
+let selfUpdateAnswer: () => Response | Promise<Response>;
 // The bodies the skip was sent with.
 let skipped: unknown[];
 // The queries the undo was sent with.
@@ -89,6 +92,7 @@ beforeEach(() => {
   checkAnswer = answer({ ...NEVER, checking: true }, 202);
   skipAnswer = answer(SKIPPED);
   undoAnswer = answer(OFFERED);
+  selfUpdateAnswer = answer({}, 404);
   skipped = [];
   undone = [];
   notesAnswer = answer(ONE_NOTE);
@@ -104,6 +108,7 @@ beforeEach(() => {
       calls.push({ method: req.method, path, csrf: req.headers.get("X-CSRF-Token") });
       if (path === "/api/me") return Response.json(me);
       if (path === "/api/settings/releases") return stateAnswer();
+      if (path === "/api/settings/self-update") return selfUpdateAnswer();
       if (path === NOTES_PATH) return notesAnswer();
       if (path === "/api/settings/releases/check") return checkAnswer();
       if (path === "/api/settings/releases/skip") {
@@ -1107,5 +1112,43 @@ describe("Skip this version and Undo", () => {
     await waitFor(() => expect(undoButton().getAttribute("aria-disabled")).toBeNull());
     // It may have gone through after all, and the bell tells of the same release.
     expect(stale()).toEqual(STALE);
+  });
+});
+
+describe("TierPlanUpdates, while proxies and agents update", () => {
+  it("has a line and the way to the progress page instead of the Update button", async () => {
+    me = makeMe({
+      instanceAdmin: true,
+      permissions: {
+        global: ["settings.read", "settings.write", "self_update.manage"],
+        environments: {},
+      },
+    });
+    stateAnswer = answer(OFFERED);
+    selfUpdateAnswer = answer({
+      button: "show",
+      inProgress: null,
+      download: null,
+      last: null,
+      progress: { state: "running", hasRows: true, to: "v0.3.0" },
+    });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider>
+          <TestRouter path="/settings/about">
+            <TierPlanUpdates />
+          </TestRouter>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    await loaded();
+    const said = section().getByText(
+      "TierPlan is still updating proxies and agents. You can update again when that has finished.",
+    );
+    expect(said.textContent).toContain("View update progress");
+    expect(section().getByRole("link", { name: "View update progress" }).getAttribute("href")).toBe(
+      "/settings/about/update-progress#update-progress",
+    );
+    expect(section().queryByRole("button", { name: "Update to v0.4.0" })).toBeNull();
   });
 });

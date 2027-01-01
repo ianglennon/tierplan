@@ -64,6 +64,8 @@ func TestTheTablesThatMustNeverTravelAreExcludedAndTheRestIncluded(t *testing.T)
 		"jobs", "idempotency_keys",
 		// Derived from the registry (Phase 50, D-31): a restored instance checks again.
 		"release_check_state", "release_versions",
+		// A rollout belongs to this install's own update (Phase 54, D-30): no hold of another life of the install.
+		"rollout_runs", "rollout_components",
 		// Rebuilt by scanning (Phase 32 D-19): a restored instance scans again.
 		"vuln_results", "vuln_findings", "vuln_inventories", "vuln_aliases", "vuln_failures",
 	} {

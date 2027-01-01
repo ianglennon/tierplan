@@ -15,6 +15,7 @@ import (
 
 	"github.com/ianglennon/tierplan/internal/httpx"
 	"github.com/ianglennon/tierplan/internal/rbac"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/selfupdate"
 	"github.com/ianglennon/tierplan/internal/selfupdate/driver"
 	"github.com/ianglennon/tierplan/internal/selfupdate/outcome"
@@ -189,6 +190,14 @@ type SelfUpdateDownloadBody struct {
 	State   string `json:"state" enum:"running,done,partial,failed,cancelled,interrupted" doc:"The job's state"`
 }
 
+// SelfUpdateProgressBody is that an update is on record, and how far it has come, in the few words that the button, the
+// dialog and the waiting page go by. GET /api/settings/self-update/rollout has the rest.
+type SelfUpdateProgressBody struct {
+	State   string `json:"state" doc:"server (TierPlan's own update is under way), running, halted (stopped at a failure and waiting for an admin), done, ended (by an admin), failed (at the server step) or superseded (closed because TierPlan moved to another version). A reader must accept words it does not know"`
+	HasRows bool   `json:"hasRows" doc:"True when the update has listed what it works on beside the server, so that there is something to follow"`
+	To      string `json:"to" doc:"The version the update is to, with its v"`
+}
+
 // SelfUpdateBody is the state of updates of TierPlan itself.
 type SelfUpdateBody struct {
 	Button     string                          `json:"button" enum:"show,hidden" doc:"Whether there is a button that starts an update: show; hidden when the install cannot be updated, when that is not known, and while an update runs"`
@@ -196,6 +205,8 @@ type SelfUpdateBody struct {
 	Last       Nullable[SelfUpdateLastBody]    `json:"last" doc:"How the last update ended; null when no update has ended on this server"`
 	// Download is what a page that is loaded again finds the download by.
 	Download Nullable[SelfUpdateDownloadBody] `json:"download" doc:"The download of the release on offer that runs or ran last; null when there is none, and while an update runs"`
+	// Progress is left out, and not null, for whoever may not start an update: that there is one is not told to them.
+	Progress *SelfUpdateProgressBody `json:"progress,omitempty" doc:"The update of what TierPlan runs that goes on, or else the latest one on record. Left out when none is on record or it cannot be read, and for everyone who does not hold self_update.manage, an instance admin's permission"`
 }
 
 // SelfUpdateOutput wraps SelfUpdateBody for huma.
@@ -225,6 +236,30 @@ const (
 	buttonShow   = "show"
 	buttonHidden = "hidden"
 )
+
+// selfUpdateProgress is the field progress for the caller of ctx: nil without a rollout on record, and nil for a caller
+// who may not update TierPlan, who is told nothing of one (D-31). It reads the database alone. A rollout that cannot be read is logged and left out, as
+// in the bell: the state of the server's own update stands without it.
+func selfUpdateProgress(ctx context.Context, d SettingsDeps) (*SelfUpdateProgressBody, error) {
+	if d.Access.Checker == nil {
+		return nil, nil
+	}
+	may := d.Access.Checker.Check(ctx, httpx.PrincipalFrom(ctx), rbac.Requirement{Perm: rbac.PermSelfUpdateManage, Scope: rbac.ScopeGlobal}, "")
+	if may.Err != nil || !may.Allowed {
+		return nil, may.Err
+	}
+	v, err := rollout.NewStore(d.Store).Current(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.Log.Error("could not read the rollout, so the state of updates leaves it out", "error", err)
+		}
+		return nil, nil
+	}
+	if v == nil {
+		return nil, nil
+	}
+	return &SelfUpdateProgressBody{State: string(v.Run.State), HasRows: v.Total > 0, To: v.Run.ToVersion}, nil
+}
 
 // selfUpdateState is what the state route tells: the update that runs, or else the button, and how the last one ended.
 // A file that cannot be read is an error, so that it is never told as "no update".
@@ -383,6 +418,9 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		d.Log = slog.Default()
 	}
 	registerSelfUpdateNotice(r, d)
+	registerSelfUpdateRollout(r, d)
+	registerSelfUpdateRolloutPlan(r, d)
+	registerSelfUpdateRolloutActions(r, d)
 	unavailable := func() error {
 		return httpx.Problem(http.StatusConflict, problemSelfUpdateUnavailable, "This server cannot read how it was installed.")
 	}
@@ -457,6 +495,7 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 		Summary:     "Get the state of updates of TierPlan",
 		Description: "Whether there is a button that starts a one-click update, the update that runs, how the last one ended: the versions, who started it and when, why it did not work and whether anything was changed or the data put back; and the download of the release on offer. " +
 			"inProgress is null when no update runs, last when none has ended here, and download when the release on offer has not been downloaded and is not being downloaded. A server that holds every change for an update answers this too. " +
+			"progress says whether an update of the proxies and agents is on record, how it stands, whether there is anything to follow and which version it is to. It is left out when there is none or it cannot be read, and for everyone who does not hold self_update.manage, an instance admin's permission. " +
 			"The answer holds no line of a log. The request reads only. " +
 			"409 " + problemSelfUpdateUnavailable + " when the server cannot read its own install. Needs settings.read; no API token holds it.",
 		Tags: []string{"settings"},
@@ -465,6 +504,9 @@ func RegisterSelfUpdateSettings(r *httpx.Router, d SettingsDeps) {
 			return nil, unavailable()
 		}
 		body, err := selfUpdateState(ctx, d)
+		if err == nil {
+			body.Progress, err = selfUpdateProgress(ctx, d)
+		}
 		if err != nil {
 			d.Log.Error("settings request failed", "step", "read the state of updates", "error", err)
 			return nil, huma.Error500InternalServerError("internal error")

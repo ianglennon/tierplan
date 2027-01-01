@@ -44,7 +44,20 @@ type recordedPair struct {
 
 var recordedEngines = []string{"24", "29"}
 
+// recorded are the pairs with the new container as the helper makes it today: the documented pair was recorded when the
+// mount of /proc/1/net/route was carried over, and it is taken out of its new container (routemount_test.go).
 func recorded(t *testing.T, engine string) map[string]recordedPair {
+	t.Helper()
+	pairs := recordedAsItWas(t, engine)
+	for name, p := range pairs {
+		withoutRouteBind(&p.Created)
+		pairs[name] = p
+	}
+	return pairs
+}
+
+// recordedAsItWas are the pairs as the engines answered.
+func recordedAsItWas(t *testing.T, engine string) map[string]recordedPair {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/inspect-" + engine + ".json") //nolint:gosec // a file of the repository
 	if err != nil {
@@ -324,8 +337,8 @@ func TestCompareOrder(t *testing.T) {
 		field string
 		do    func(*container.InspectResponse)
 	}{
-		"a mount less": {"Mounts[/host/route]", func(d *container.InspectResponse) {
-			d.Mounts = slices.DeleteFunc(d.Mounts, func(m container.MountPoint) bool { return m.Destination == "/host/route" })
+		"a mount less": {"Mounts[/var/run/docker.sock]", func(d *container.InspectResponse) {
+			d.Mounts = slices.DeleteFunc(d.Mounts, func(m container.MountPoint) bool { return m.Destination == "/var/run/docker.sock" })
 		}},
 		"a network less":    {"Networks[back]", func(d *container.InspectResponse) { delete(d.NetworkSettings.Networks, "back") }},
 		"a network more":    {"Networks[extra]", func(d *container.InspectResponse) { d.NetworkSettings.Networks["extra"] = &network.EndpointSettings{} }},

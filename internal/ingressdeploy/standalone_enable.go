@@ -13,6 +13,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/ingress"
 	"github.com/ianglennon/tierplan/internal/jobs"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 )
 
@@ -55,14 +56,17 @@ func (s *Service) previewStandalone(ctx context.Context, info EnvInfo, req Enabl
 	if l.network != nil && len(l.network.Subnets) > 0 {
 		res.Plan.Network.Subnet = l.network.Subnets[0]
 	}
-	if plan, err := s.planFor(ctx, info.ID, l); err == nil {
+	// The image an enable would bring up now, which for a held proxy is the one its container has.
+	want := s.wantedStandaloneImage(s.ask(ctx, info.ID, rollout.KindProxy, info.Nodes[0].AgentID), l)
+	res.Plan.Service.Image = want.image
+	if plan, err := s.planFor(ctx, info.ID, l, want.image); err == nil {
 		res.Plan.Secret.New = plan.Up && plan.Token
 	}
 	return res, nil
 }
 
-// planFor decides what the host needs from what it holds and what the server knows.
-func (s *Service) planFor(ctx context.Context, envID string, l standaloneLive) (standalonePlan, error) {
+// planFor decides what the host needs from what it holds, what the server knows and the image that is wanted now.
+func (s *Service) planFor(ctx context.Context, envID string, l standaloneLive, image string) (standalonePlan, error) {
 	tok, err := s.d.Tokens.TokenStatus(ctx, envID)
 	if err != nil {
 		return standalonePlan{}, err
@@ -75,7 +79,7 @@ func (s *Service) planFor(ctx context.Context, envID string, l standaloneLive) (
 	if err != nil {
 		return standalonePlan{}, err
 	}
-	return planStandalone(l, IngressImage(s.d.ServerVersion), s.url(), strings.Join(s.pins(), ","), state.AccessLogs, enrolled, tok), nil
+	return planStandalone(l, image, s.url(), strings.Join(s.pins(), ","), state.AccessLogs, enrolled, tok), nil
 }
 
 // enableStandalone is Enable for a standalone host: the lock, the preflight and a job of the token, the proxy's project
@@ -100,6 +104,9 @@ type standaloneEnable struct {
 	info EnvInfo
 	node string
 	plan standalonePlan
+	// live is the host as the token step read it, and want the image the gate and that read say the proxy should run.
+	live standaloneLive
+	want standaloneWant
 	// tok is the join token made for the up. Its clear text lives in this field and in the project built from it, and
 	// in no item, line, log or audit detail (D-08).
 	tok *StandaloneToken
@@ -109,7 +116,7 @@ type standaloneEnable struct {
 // as not run; nothing is retried and nothing is rolled back.
 func (s *Service) runStandaloneEnable(ctx context.Context, r *jobs.Reporter, release func(), actor audit.Actor, info EnvInfo, req EnableRequest) {
 	run := &standaloneEnable{
-		enableRun: &enableRun{s: s, actor: actor, envID: info.ID, req: req, r: r, release: release, image: IngressImage(s.d.ServerVersion)},
+		enableRun: &enableRun{s: s, actor: actor, envID: info.ID, req: req, r: r, release: release},
 		info:      info, node: info.Nodes[0].AgentID,
 	}
 	system := make([]string, 0, 6)
@@ -180,7 +187,8 @@ func (s *Service) runStandaloneEnable(ctx context.Context, r *jobs.Reporter, rel
 	}
 }
 
-// tokenStep reads the host, decides what it needs (planStandalone) and makes the join token when the up that follows
+// tokenStep reads the host, asks which image its proxy should run (wantedStandaloneImage), decides what it needs
+// (planStandalone) and makes the join token when the up that follows
 // has to carry one. The token is kept in a field of the run and nowhere else: the item says whether one was made and
 // which generation it is, never the value (D-08).
 func (e *standaloneEnable) tokenStep(ctx context.Context) error {
@@ -189,7 +197,11 @@ func (e *standaloneEnable) tokenStep(ctx context.Context) error {
 	if err != nil {
 		return fail(CodeEnableHostFailed, err)
 	}
-	e.plan, err = s.planFor(ctx, e.envID, l)
+	// The gate is asked once, at the start of the job. An enable made by hand brings the project up also while the way back
+	// of a failure is under way (D-04), on the image a held proxy has.
+	e.live, e.want = l, s.wantedStandaloneImage(s.ask(ctx, e.envID, rollout.KindProxy, e.node), l)
+	e.image = e.want.image
+	e.plan, err = s.planFor(ctx, e.envID, l, e.image)
 	if err != nil {
 		return fail(CodeEnableTokenFailed, err)
 	}
@@ -225,13 +237,37 @@ func (e *standaloneEnable) systemStep(ctx context.Context) error {
 	if err != nil {
 		return fail(CodeEnableHostFailed, err)
 	}
+	// A write of the new image of an opened part takes the attempt's one claim, which stays when the deploy fails, as the
+	// loop's does. Where it is not given the image stays and the rest is put right all the same (D-04).
+	giveBack, ok, err := s.claimStandalone(ctx, e.want, e.live)
+	keep := e.want.kept
+	switch {
+	case err != nil || !ok:
+		if err != nil {
+			s.log().Warn("could not claim the write of a new image, so the image stays", "environment", e.envID, "error", err)
+		}
+		if kept := keptImage(e.live); kept != "" {
+			e.image, keep = kept, true
+		}
+	case ctx.Err() != nil:
+		giveBack() // told to stop before the deploy began
+	}
 	project := StandaloneProject(StandaloneInput{
 		Image: e.image, URL: s.url(), Pin: strings.Join(s.pins(), ","), AccessLog: state.AccessLogs, Subnet: e.subnet, Token: e.tok,
 	})
+	// A kept image is the very one the container has, as in the loop. No claim was taken where it is kept.
+	var pins map[string]string
+	if keep {
+		if pins, err = s.keptPins(ctx, e.envID, e.node); err != nil {
+			return fail(CodeEnableHostFailed, err)
+		}
+	}
+	ended := s.deploying(e.envID)
 	res := s.d.System.DeploySystem(ctx, stackops.SystemDeployInput{
 		EnvID: e.envID, NodeID: e.node, Project: project, Network: standaloneNetworkKey, Prefix: StandaloneNetworkPrefix,
-		Subnet: e.req.Subnet, NoWait: true,
+		Subnet: e.req.Subnet, NoWait: true, Pins: pins,
 	}, e.r)
+	ended()
 	if !res.OK() {
 		return errSystemFailed
 	}

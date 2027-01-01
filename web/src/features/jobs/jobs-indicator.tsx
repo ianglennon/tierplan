@@ -9,7 +9,9 @@ import {
   Download,
   GitBranch,
   ListRestart,
+  RefreshCw,
   Rocket,
+  TriangleAlert,
   Undo2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -23,6 +25,8 @@ import {
   useJanitorJobs,
 } from "@/api/janitor";
 import { type PullSummary, pullsListQuery } from "@/api/pulls";
+import { type Rollout, type RolloutRow, type RolloutRun, rolloutQuery } from "@/api/rollout";
+import { selfUpdateQuery } from "@/api/selfupdate";
 import { type StackJobSummary, stackJobsListQuery } from "@/api/stacks";
 import { FLEET_KEY } from "@/api/update-keys";
 import {
@@ -31,7 +35,8 @@ import {
   isBulkJob,
   useImageUpdateJobs,
 } from "@/api/updates";
-import { RelativeTime } from "@/components/relative-time";
+import { WARNINGS_KEY } from "@/api/warnings";
+import { RelativeTime, useNow } from "@/components/relative-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -41,8 +46,10 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PullDialog } from "@/features/pulls/pull-dialog";
 import { useCancelPullAction } from "@/features/pulls/pull-progress";
+import { everyOf } from "@/features/rollout/watch";
+import { runKey } from "@/features/rollout/words";
 import { isFollowed } from "@/features/stacks/follow-operation";
-import { useMe } from "@/hooks/use-me";
+import { useMe, usePermission } from "@/hooks/use-me";
 import { keyExists, useT } from "@/i18n/use-t";
 import { toastErrorWithAction, toastSuccessWithAction } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -50,28 +57,55 @@ import { cn } from "@/lib/utils";
 // The badge reads "9+" past this many running jobs.
 const BADGE_CAP = 9;
 
-// A job of any of the four kinds, as one row of the list. An image update is the job kind image_update
-// (an update of one service, container or stack by the Update button).
+// The progress page of an update of TierPlan. Its hash is what makes the page give the focus to its heading on
+// arrival. The page itself is not imported: it is loaded when its route is.
+const PROGRESS_PATH = "/settings/about/update-progress";
+const PROGRESS_HASH = "update-progress";
+
+// How long an update of TierPlan stays listed after its end, as the jobs of the other lists do.
+const ROLLOUT_LISTED_MS = 10 * 60_000;
+
+// The latest update of TierPlan and of what it runs, with its rows.
+interface RolloutJob {
+  run: RolloutRun;
+  rows: RolloutRow[];
+}
+
+// A job of any of the five kinds, as one row of the list. An image update is the job kind image_update
+// (an update of one service, container or stack by the Update button), and a rollout the update of TierPlan itself.
 type Job =
+  | ({ type: "rollout" } & RolloutJob)
   | { type: "pull"; pull: PullSummary }
   | { type: "stack"; job: StackJobSummary }
   | { type: "janitor"; job: JanitorJobSummary }
   | { type: "image_update"; job: ImageUpdateJobSummary };
 
-const startedOf = (j: Job): string => (j.type === "pull" ? j.pull.createdAt : j.job.startedAt);
+const startedOf = (j: Job): string =>
+  j.type === "pull"
+    ? j.pull.createdAt
+    : j.type === "rollout"
+      ? (j.run.startedAt ?? "")
+      : j.job.startedAt;
+// An update of TierPlan runs while the server is updated and while the rest follows. A stopped one waits.
 const runningOf = (j: Job): boolean =>
-  j.type === "pull" ? j.pull.state === "running" : j.job.state === "running";
-const idOf = (j: Job): string =>
-  j.type === "pull" ? j.pull.id : j.type === "janitor" ? j.job.jobId : j.job.id;
+  j.type === "pull"
+    ? j.pull.state === "running"
+    : j.type === "rollout"
+      ? j.run.state === "server" || j.run.state === "running"
+      : j.job.state === "running";
+const stoppedOf = (j: Job): boolean => j.type === "rollout" && j.run.state === "halted";
 
-// jobsOf merges the four lists: running jobs first, then the newest first within each group.
+// jobsOf merges the five lists: running jobs first, then a stopped update, which waits for the person, then the
+// newest first.
 function jobsOf(
   pulls: PullSummary[],
   stack: StackJobSummary[],
   janitor: JanitorJobSummary[],
   updates: ImageUpdateJobSummary[],
+  rollout: RolloutJob | undefined,
 ): Job[] {
   const all: Job[] = [
+    ...(rollout ? [{ type: "rollout", ...rollout } as const] : []),
     ...pulls.map((pull): Job => ({ type: "pull", pull })),
     ...stack.map((job): Job => ({ type: "stack", job })),
     ...janitor.map((job): Job => ({ type: "janitor", job })),
@@ -79,6 +113,7 @@ function jobsOf(
   ];
   return all.sort((a, b) => {
     if (runningOf(a) !== runningOf(b)) return runningOf(a) ? -1 : 1;
+    if (stoppedOf(a) !== stoppedOf(b)) return stoppedOf(a) ? -1 : 1;
     return Date.parse(startedOf(b)) - Date.parse(startedOf(a));
   });
 }
@@ -236,30 +271,77 @@ function useBulkJobToasts(jobs: ImageUpdateJobSummary[] | undefined) {
   }, [jobs, navigate, queryClient, t]);
 }
 
+// useRolloutTurns reads again what else tells of an update when it moves on: About, whose button waits for its end, and
+// the bell. The header is on every page, so it sees each turn, whichever page or timer read it. rollout is undefined
+// until the first read, which is no turn; a first update after none is one.
+function useRolloutTurns(rollout: Rollout | undefined) {
+  const client = useQueryClient();
+  const turn = rollout && `${rollout.run?.id}:${rollout.run?.state}`;
+  const seen = useRef(turn);
+  useEffect(() => {
+    const before = seen.current;
+    if (turn === undefined || turn === before) return;
+    seen.current = turn;
+    if (before === undefined) return;
+    void client.invalidateQueries({ queryKey: selfUpdateQuery.queryKey, exact: true });
+    void client.invalidateQueries({ queryKey: WARNINGS_KEY });
+  }, [turn, client]);
+}
+
+// useRolloutJob is the latest update of TierPlan as the indicator lists it: while it is open and for ten minutes after
+// its end. It is read for those who may start an update, and for nobody else. It shares its read with the progress page
+// and is asked again as that page asks, but not on that page, which watches it itself.
+function useRolloutJob() {
+  const mayFollow = usePermission("self_update.manage");
+  const onPage = useRouterState({
+    select: (s) => s.location.pathname === PROGRESS_PATH,
+  });
+  const query = useQuery({
+    ...rolloutQuery,
+    enabled: mayFollow,
+    refetchInterval: (q) => (onPage ? false : everyOf(q.state.data?.run?.state)),
+  });
+  useRolloutTurns(mayFollow ? query.data : undefined);
+  const now = useNow();
+  const run = mayFollow ? query.data?.run : undefined;
+  const listed = run && (!run.endedAt || now - Date.parse(run.endedAt) < ROLLOUT_LISTED_MS);
+  return {
+    job: listed ? { run, rows: query.data?.rows ?? [] } : undefined,
+    // It was read, and cannot be now. Of one that is over nothing asks again, and what is known of it holds.
+    stale: query.isRefetchError && everyOf(run?.state) !== false,
+  };
+}
+
 // JobsIndicator (the Pulls indicator of Phase 5, now for every kind of job) is the header button for
-// the work the person can follow (D-26): pulls, the deploys, updates and roll backs of stacks, and
-// the clean-ups of the janitor, a scheduled one included. It lists the jobs running and those that
-// ended in the last ten minutes, running ones first and the newest first, and a click on a pull
-// reopens its progress panel while a click on a stack job opens its console and on a clean-up its
-// run. A clean-up has no Cancel (UI-SPEC interpretation 6). Both open on the job as it stands: they reconnect to its stream. It is hidden while
-// there is nothing to list, and it never changes colour: the count badge is neutral.
+// the work the person can follow (D-26): pulls, the deploys, updates and roll backs of stacks, the
+// update of TierPlan and of what it runs (Phase 54, D-31), and the clean-ups of the janitor, a
+// scheduled one included. It lists the jobs running and those that ended in the last ten minutes,
+// running ones first and the newest first, and a click on a pull reopens its progress panel while a
+// click on a stack job opens its console and on a clean-up its run. A clean-up has no Cancel (UI-SPEC
+// interpretation 6). Both open on the job as it stands: they reconnect to its stream. It is hidden
+// while there is nothing to list, and it never changes colour: the count badge is neutral.
 export function JobsIndicator() {
   const t = useT();
   const pullsQuery = useQuery(pullsListQuery);
   const stackQuery = useQuery(stackJobsListQuery);
   const janitorQuery = useJanitorJobs();
   const updateQuery = useImageUpdateJobs();
+  const rollout = useRolloutJob();
   const me = useMe();
   useStackJobToasts(stackQuery.data, me.data?.user.username);
   useBulkJobToasts(updateQuery.data);
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState<PullSummary | null>(null);
+  // Set while a link is followed to the progress page, which takes the focus itself: the closing popover must not
+  // hand the focus back to the button after it.
+  const leaving = useRef(false);
 
   const jobs = jobsOf(
     pullsQuery.data ?? [],
     stackQuery.data ?? [],
     janitorQuery.data ?? [],
     updateQuery.data ?? [],
+    rollout.job,
   );
   const running = jobs.filter(runningOf).length;
 
@@ -300,22 +382,38 @@ export function JobsIndicator() {
           </PopoverTrigger>
           <PopoverContent
             align="end"
-            className="w-96"
+            className="w-96 max-w-[calc(100vw-2rem)]"
+            onCloseAutoFocus={(event) => {
+              if (leaving.current) event.preventDefault();
+              leaving.current = false;
+            }}
             onOpenAutoFocus={(event) => {
               event.preventDefault();
               if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus();
             }}
           >
             <PopoverTitle>{t("jobs.indicator.title")}</PopoverTitle>
-            {running === 0 ? (
+            {/* A stopped update is no running job, but it waits for a person, so the list is not told as idle. */}
+            {running === 0 && !jobs.some(stoppedOf) ? (
               <p className="text-sm text-muted-foreground">{t("jobs.indicator.empty")}</p>
             ) : null}
             <ScrollArea className="[&_[data-slot=scroll-area-viewport]]:max-h-80 [&_[data-slot=scroll-area-viewport]>div]:block!">
               <ul className="flex flex-col gap-1">
                 {jobs.map((j) =>
-                  j.type === "pull" ? (
+                  j.type === "rollout" ? (
+                    <RolloutJobRow
+                      key={`rollout:${j.run.id}`}
+                      run={j.run}
+                      rows={j.rows}
+                      stale={rollout.stale}
+                      onOpen={(sameTab) => {
+                        leaving.current = sameTab;
+                        setOpen(false);
+                      }}
+                    />
+                  ) : j.type === "pull" ? (
                     <PullRow
-                      key={`pull:${idOf(j)}`}
+                      key={`pull:${j.pull.id}`}
                       pull={j.pull}
                       stale={pullsStale}
                       onOpen={() => {
@@ -325,21 +423,21 @@ export function JobsIndicator() {
                     />
                   ) : j.type === "stack" ? (
                     <StackJobRow
-                      key={`stack:${idOf(j)}`}
+                      key={`stack:${j.job.id}`}
                       job={j.job}
                       stale={stackStale}
                       onOpen={() => setOpen(false)}
                     />
                   ) : j.type === "image_update" ? (
                     <UpdateJobRow
-                      key={`update:${idOf(j)}`}
+                      key={`update:${j.job.id}`}
                       job={j.job}
                       stale={updateStale}
                       onOpen={() => setOpen(false)}
                     />
                   ) : (
                     <JanitorJobRow
-                      key={`janitor:${idOf(j)}`}
+                      key={`janitor:${j.job.jobId}`}
                       job={j.job}
                       stale={janitorStale}
                       onOpen={() => setOpen(false)}
@@ -710,6 +808,101 @@ function JanitorJobRow({
           params={{ envId: job.envId, runId: job.runId }}
           aria-label={t("jobs.indicator.janitor.open", { name })}
           onClick={onOpen}
+        >
+          {t("jobs.indicator.open.action")}
+        </Link>
+      </Button>
+    </li>
+  );
+}
+
+// rolloutLine is where an update of TierPlan stands, in one line. While it runs it counts rows, as the progress page
+// does, and at the end the parts that were not updated, as the bell does: the rows of one environment and kind are one
+// part. A state that this version has no words for gets the page's sentence for it.
+function rolloutLine(
+  run: RolloutRun,
+  rows: RolloutRow[],
+): { key: string; values?: Record<string, unknown> } {
+  const key = "jobs.indicator.rollout";
+  const left = rows.filter((r) => r.state !== "done");
+  const done = rows.length - left.length;
+  switch (run.state) {
+    case "server":
+      return { key: `${key}.server` };
+    case "running":
+      return { key: `${key}.running`, values: { done, total: rows.length } };
+    case "halted":
+      return { key: `${key}.stopped` };
+    case "done":
+      return left.length === 0
+        ? { key: `${key}.done` }
+        : {
+            key: `${key}.doneSome`,
+            values: { count: new Set(left.map((r) => `${r.environmentId}:${r.kind}`)).size },
+          };
+    case "ended":
+      return { key: `${key}.ended` };
+    case "superseded":
+      return { key: `${key}.superseded` };
+    case "failed":
+      return { key: `${key}.failed` };
+    default:
+      return { key: runKey(run.state), values: { to: run.to } };
+  }
+}
+
+// RolloutJobRow is the update of TierPlan and of what it runs: the version, where it stands, who started it, when it
+// ended and Open, which goes to the progress page. Its title and line wrap and have no tooltip.
+function RolloutJobRow({
+  run,
+  rows,
+  stale,
+  onOpen,
+}: {
+  run: RolloutRun;
+  rows: RolloutRow[];
+  stale: boolean;
+  // sameTab is false for a click that opens the page in another tab or window.
+  onOpen: (sameTab: boolean) => void;
+}) {
+  const t = useT();
+  const line = rolloutLine(run, rows);
+  return (
+    <li className="flex min-w-0 items-center gap-2 rounded-md hover:bg-muted/50">
+      {run.state === "halted" ? (
+        <TriangleAlert
+          aria-hidden="true"
+          className="ms-2 size-4 shrink-0 text-status-warning-text"
+        />
+      ) : (
+        <RefreshCw aria-hidden="true" className="ms-2 size-4 shrink-0 text-muted-foreground" />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-2 py-1.5">
+        <span className="text-sm wrap-anywhere">
+          {t("jobs.indicator.rollout.title", { to: run.to })}
+        </span>
+        <span className="flex flex-wrap items-center gap-x-2 text-xs">
+          <span className="min-w-0 wrap-anywhere">
+            {stale ? t("jobs.indicator.reconnecting") : t(line.key, line.values)}
+          </span>
+          {run.startedBy ? (
+            <span className="min-w-0 text-muted-foreground wrap-anywhere">
+              {t("jobs.indicator.by", { name: run.startedBy })}
+            </span>
+          ) : null}
+          {run.endedAt ? (
+            <span className="text-muted-foreground">
+              <RelativeTime value={run.endedAt} />
+            </span>
+          ) : null}
+        </span>
+      </div>
+      <Button asChild variant="ghost" size="sm" className="shrink-0 max-md:h-11">
+        <Link
+          to={PROGRESS_PATH}
+          hash={PROGRESS_HASH}
+          aria-label={t("jobs.indicator.rollout.open")}
+          onClick={(e) => onOpen(!(e.ctrlKey || e.metaKey || e.shiftKey))}
         >
           {t("jobs.indicator.open.action")}
         </Link>

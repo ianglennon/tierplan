@@ -38,6 +38,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/envs"
 	"github.com/ianglennon/tierplan/internal/rbac"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/server"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -47,6 +48,10 @@ import (
 )
 
 const adminPassword = "correct horse battery"
+
+// AdminPassword is the password of the admin Start signs in, for a test that calls a route that asks for it again. It is
+// a throwaway for a server that lives as long as its test.
+const AdminPassword = adminPassword
 
 // Options configure Start.
 type Options struct {
@@ -124,6 +129,9 @@ type Options struct {
 	// FreeBytes says how much is free on the volume of a folder when the readiness of an update is asked
 	// (server.WithFreeBytes), for a test that needs a full volume. Nil asks the volume. It is kept across Restart.
 	FreeBytes func(string) (uint64, error)
+	// RolloutLimits replaces how long a rollout waits (server.WithRolloutLimits), for a test that tries a proxy that never
+	// gets ready. A zero field keeps the product's constant. It is kept across Restart.
+	RolloutLimits rollout.Limits
 }
 
 // Server is a running TierPlan with an admin signed in.
@@ -203,6 +211,9 @@ func Start(t testing.TB, o Options) *Server {
 	}
 	if o.FreeBytes != nil {
 		s.opts = append(s.opts, server.WithFreeBytes(o.FreeBytes))
+	}
+	if o.RolloutLimits != (rollout.Limits{}) {
+		s.opts = append(s.opts, server.WithRolloutLimits(o.RolloutLimits))
 	}
 	s.opts = append(s.opts, server.WithReleaseCheck(s.releaseOptions(o.Release)))
 	if !o.JanitorSchedule {

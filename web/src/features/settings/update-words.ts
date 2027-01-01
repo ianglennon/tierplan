@@ -60,6 +60,7 @@ const REFUSALS = new Map([
   ["offer_changed", "offer_changed"],
   ["update_in_progress", "already_running"],
   ["updating", "already_running"],
+  ["rollout_running", "rollout_running"],
   ["not_ready", "not_ready"],
   ["busy", "busy"],
   // Its sentence names {{version}}.

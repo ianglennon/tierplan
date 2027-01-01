@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -33,6 +34,10 @@ const (
 	CertFile      = "cert.der"
 	IdentityFile  = "identity.json"
 	ConnectedFile = "connected"
+	// ConnectedVersionFile holds the version of the agent that last completed a
+	// handshake on this host. The image's health check compares it with the version
+	// of its own binary (D-41).
+	ConnectedVersionFile = "connected-version"
 	// PinsFile holds the server certificate pins the agent keeps (D-06).
 	PinsFile = "pins.json"
 	// URLsFile holds the addresses the agent dials, newest first (D-19).
@@ -54,6 +59,9 @@ const (
 	// a join token after TierPlan rejected the identity (Stash). It is empty, or
 	// absent, at every other time.
 	StashDir = "previous"
+
+	// maxVersionFile bounds what ConnectedVersion takes from its file.
+	maxVersionFile = 256
 
 	fileMode  = 0o600
 	dirMode   = 0o700
@@ -343,6 +351,40 @@ func MarkConnected(dir string) error {
 		return fmt.Errorf("mark connected: %w", err)
 	}
 	return nil
+}
+
+// MarkConnectedVersion records that this version of the agent completed a
+// handshake. It is a file of its own: the self-update helper reads the time of the
+// connected marker, and the health check reads this one (D-41).
+func MarkConnectedVersion(dir, version string) error {
+	tmp := filepath.Join(dir, ConnectedVersionFile+tmpSuffix)
+	if err := writeFile(tmp, []byte(version+"\n")); err != nil {
+		return fmt.Errorf("mark the connected version: %w", err)
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, ConnectedVersionFile)); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("mark the connected version: %w", err)
+	}
+	return nil
+}
+
+// ConnectedVersion is the version MarkConnectedVersion recorded in dir, without
+// its newline. A missing or unreadable file is an error, and so is one of more than
+// 256 bytes, which no version is.
+func ConnectedVersion(dir string) (string, error) {
+	f, err := os.Open(filepath.Join(dir, ConnectedVersionFile)) //nolint:gosec // a constant name joined to the agent state directory
+	if err != nil {
+		return "", fmt.Errorf("read the connected version: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxVersionFile+1))
+	if err != nil {
+		return "", fmt.Errorf("read the connected version: %w", err)
+	}
+	if len(b) > maxVersionFile {
+		return "", fmt.Errorf("read the connected version: %s is longer than %d bytes", ConnectedVersionFile, maxVersionFile)
+	}
+	return strings.TrimSuffix(string(b), "\n"), nil
 }
 
 // writeFile creates a file that did not exist, with mode 0600 from the first

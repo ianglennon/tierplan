@@ -43,6 +43,7 @@ const (
 	problemSelfUpdateDisabled     = "self_update_disabled"
 	problemAgentUpToDate          = "agent_up_to_date"
 	problemUpdateInProgress       = "update_in_progress"
+	problemAgentUpdateWaits       = "agent_update_waits"
 	problemNothingToChange        = "nothing_to_change"
 	problemFoldNotOffered         = "fold_not_offered"
 	problemFoldNodeNotListed      = "fold_node_not_listed"

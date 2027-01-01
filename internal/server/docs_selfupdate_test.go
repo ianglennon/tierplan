@@ -317,12 +317,31 @@ var goingBackRun = []string{
 	"docker start tierplan",
 }
 
+// upgradeRouteSection replaces a container by hand to take a mount off it.
+const upgradeRouteSection = "The host route mount: remove it before you reboot"
+
+// routeSectionAllows are the lines of upgradeRouteSection that checkKeepsTheOldContainer lets be, word for word and in
+// that section only: the error the mount gives, which is shortened, the removal of the old container once the new one
+// works, and the way back before that, which removes the new one and starts the old one.
+var routeSectionAllows = []string{
+	`error mounting "/proc/1/net/route" to rootfs at "/host/route": ... no such file or directory`,
+	"docker rm tierplan-previous",
+	"docker rm tierplan-agent-previous",
+	"docker inspect tierplan-previous > /dev/null && docker rm -f tierplan && docker rename tierplan-previous tierplan " +
+		"&& docker update --restart unless-stopped tierplan && docker start tierplan",
+}
+
 // checkKeepsTheOldContainer reports each command of the page that removes something or is not complete, and a way
 // back of docker run that is not the one of goingBackRun.
 func checkKeepsTheOldContainer(doc string) []string {
 	var bad []string
 	// The part for an update that did not finish removes containers by their names; TestDocsUnfinishedUpdate holds it.
-	for _, command := range docCommands(strings.Replace(doc, guideSection(doc, upgradeUnfinishedSection), "", 1)) {
+	route := guideSection(doc, upgradeRouteSection)
+	rest := strings.Replace(strings.Replace(doc, guideSection(doc, upgradeUnfinishedSection), "", 1), route, "", 1)
+	commands := append(docCommands(rest), slices.DeleteFunc(docCommands(route), func(c string) bool {
+		return slices.Contains(routeSectionAllows, c)
+	})...)
+	for _, command := range commands {
 		// The --rm of a second container that works on the files of a stopped one removes that second container
 		// alone: the volume stays with the one that has it.
 		checked := command
@@ -359,7 +378,11 @@ func TestDocsUpgradeKeepsTheOldContainer(t *testing.T) {
 		"the old removal put back": block("docker rm -f tierplan"),
 		"the old run line put back": block("docker run -d --name tierplan ... -v tierplan:/data " +
 			"ghcr.io/ianglennon/tierplan:0.4"),
-		"a compose down":                  block("docker compose down"),
+		"a compose down":               block("docker compose down"),
+		"an allowed removal elsewhere": block("docker rm tierplan-previous"),
+		"another removal where the route mount is taken off": inSection(t, doc, upgradeRouteSection, func(sec string) string {
+			return sec + "\n```sh\ndocker rm -f tierplan\n```\n"
+		}),
 		"a container that removes itself": block("docker run --rm -v tierplan-data:/data alpine true"),
 		"the new container left to start again": inSection(t, doc, upgradeRunSection, func(sec string) string {
 			before, back, _ := strings.Cut(sec, goingBackHeading)

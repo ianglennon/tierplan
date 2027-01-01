@@ -405,6 +405,10 @@ func RegisterAgents(r *httpx.Router, d AgentsDeps) {
 	}
 	fail := func(what string, err error) error {
 		switch {
+		// First: a gate that could not be read holds too, with its own error inside (D-44). The answer says nothing of
+		// the update itself, which is for instance admins (D-07).
+		case errors.Is(err, agents.ErrRolloutHolds):
+			return httpx.Problem(http.StatusConflict, problemAgentUpdateWaits, "Agents can't be updated by hand until the TierPlan update reaches them.")
 		case errors.Is(err, agents.ErrEnvironmentNotFound):
 			return httpx.Problem(http.StatusNotFound, problemEnvironmentNotFound, "environment not found")
 		case errors.Is(err, agents.ErrAgentNotFound):
@@ -673,7 +677,8 @@ func RegisterAgents(r *httpx.Router, d AgentsDeps) {
 			"started, not finished: the node list's updateState says updating until the agent reconnects on the new version. In a swarm the agent updates " +
 			"its own service, which rolls every node, so one request through a connected manager updates every agent that is behind. It works whatever " +
 			"the environment's autoUpdate is. 404 environment_not_found or agent_not_found; 409 agent_offline, no_manager_connected, self_update_disabled " +
-			"(the host owner refused), agent_up_to_date or update_in_progress. Needs environments.configure on the environment (env Admin or instance admin). Audited as agent.updated, or agent.update_failed with " +
+			"(the host owner refused), agent_up_to_date or update_in_progress; 409 agent_update_waits while an update of TierPlan has not reached the agent yet, " +
+			"or waits for an admin's decision about it. Needs environments.configure on the environment (env Admin or instance admin). Audited as agent.updated, or agent.update_failed with " +
 			"its reason when the update does not finish.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermEnvironmentsConfigure, Scope: rbac.ScopeEnvironment}, func(ctx context.Context, in *UpdateAgentInput) (*struct{}, error) {
@@ -699,6 +704,8 @@ func RegisterAgents(r *httpx.Router, d AgentsDeps) {
 		Description: "Starts an update for each connected agent older than this server: one for a swarm, one per agent for standalone hosts. Agents whose " +
 			"host owner refused self-update, agents that are up to date and agents already updating are skipped, so started can be 0. 404 environment_not_found; " +
 			"409 agent_offline when the environment has agents and none is connected, or no_manager_connected for a swarm without a connected manager. " +
+			"409 agent_update_waits while an update of TierPlan has not reached the swarm's agents, or none of the standalone hosts that are behind, " +
+			"or waits for an admin's decision about them; hosts that it holds are left out while another may be updated. " +
 			"Needs environments.configure on the environment (env Admin or instance admin). Audited like an update of one agent.",
 		Tags: []string{"environments"},
 	}, rbac.Requirement{Perm: rbac.PermEnvironmentsConfigure, Scope: rbac.ScopeEnvironment}, func(ctx context.Context, in *UpdateAgentsInput) (*UpdateAgentsOutput, error) {

@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/compose-spec/compose-go/v2/types"
+	"github.com/distribution/reference"
 
 	"github.com/ianglennon/tierplan/internal/dockerx"
 	"github.com/ianglennon/tierplan/internal/envs"
@@ -36,6 +37,10 @@ type SystemDeployInput struct {
 	Subnet string
 	// NoWait has the up return once the containers are started: the proxy cannot be healthy before it has enrolled.
 	NoWait bool
+	// Pins, when not nil, is the image to send for each service that has one, by the service's name, and no image is
+	// looked up: a reference with a digest, or an image ID. It is for going back to a known image and for keeping one, so
+	// that a tag that has moved is not followed. The container's image label still holds the text the project has.
+	Pins map[string]string
 	// OnDone, when set, is called once with the result before the job's last item is finished.
 	OnDone func(DeployResult)
 }
@@ -174,6 +179,32 @@ func pinSystem(p *types.Project, pins map[string]string) error {
 	return nil
 }
 
+// givenPins are the pins a caller gave, as the outcome of a lookup that asked nothing. ok is false unless they name
+// exactly the services that have an image, each with a reference with a digest or with an image ID.
+func givenPins(items []pinItem, pins map[string]string) (PinOutcome, bool) {
+	if len(pins) != len(items) {
+		return PinOutcome{}, false
+	}
+	out := PinOutcome{Pins: make(map[string]Pin, len(items))}
+	for _, it := range items {
+		ref, action := pins[it.Name], stacks.PinKeep
+		switch {
+		case digestRe.MatchString(ref):
+			action = stacks.PinLocal
+		case !isDigestReference(ref):
+			return PinOutcome{}, false
+		}
+		out.Pins[it.Name] = Pin{Service: it.Name, AsWritten: it.AsWritten, Ref: ref, Action: action}
+	}
+	return out, true
+}
+
+// isDigestReference reports whether ref is an image reference that names a sha256 digest.
+func isDigestReference(ref string) bool {
+	_, err := reference.ParseNormalizedNamed(ref)
+	return err == nil && pinRefTag.MatchString(ref)
+}
+
 // defaultSystemPrefix is the size of the block the proxy's network is given when nothing asks for another.
 const defaultSystemPrefix = 24
 
@@ -254,6 +285,15 @@ func (d Deps) DeploySystem(ctx context.Context, in SystemDeployInput, r *jobs.Re
 		return fail(ItemCheck, CodeStackInvalid, "")
 	}
 	project := in.Project
+	items := standaloneItems(project)
+	var given PinOutcome
+	if in.Pins != nil {
+		var ok bool
+		if given, ok = givenPins(items, in.Pins); !ok {
+			d.log().Warn("the images given for the proxy project do not fit it", "environment", in.EnvID)
+			return fail(ItemCheck, CodeStackInvalid, "")
+		}
+	}
 	if err := d.writable(ctx, in.EnvID, in.NodeID); err != nil {
 		if errors.Is(err, envs.ErrHostReadOnly) {
 			return fail(ItemCheck, CodeHostReadOnly, "")
@@ -292,9 +332,12 @@ func (d Deps) DeploySystem(ctx context.Context, in SystemDeployInput, r *jobs.Re
 	r.Finish(ItemCheck, jobs.ItemDone, "", "", nil)
 
 	// 2. Look up the image: what a container runs and was deployed from is kept, a new or changed text is looked up.
+	// Pins the caller gave are taken as they are.
 	r.Update(ItemLookup, func(it *jobs.Item) { it.State = jobs.ItemRunning })
-	items := standaloneItems(project)
-	pinned := d.resolvePins(ctx, in.EnvID, items, standaloneLivePins(live.Containers), nil, nil, d.nodeReader(in.EnvID, in.NodeID))
+	pinned := given
+	if in.Pins == nil {
+		pinned = d.resolvePins(ctx, in.EnvID, items, standaloneLivePins(live.Containers), nil, nil, d.nodeReader(in.EnvID, in.NodeID))
+	}
 	res.Pins, res.Problems = pinned.Pins, pinned.Problems
 	if pinned.Blocked() {
 		msg := ""

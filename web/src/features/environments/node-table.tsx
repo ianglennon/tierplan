@@ -10,7 +10,6 @@ import {
   agentsQuery,
   isUpdating,
   refreshAfterAgentUpdate,
-  UpdateActionError,
   updateAgent,
 } from "@/api/agents";
 import { type EnvironmentItem, environmentsQuery } from "@/api/environments";
@@ -33,7 +32,7 @@ import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/compon
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useEnvHealthEvents } from "@/features/environments/health-stream";
 import { RevokeDialog, UnblockDialog } from "@/features/environments/revoke-dialog";
-import { updateProblemKey } from "@/features/environments/update-problem";
+import { useRefusedUpdate } from "@/features/environments/update-problem";
 import { usePermission } from "@/hooks/use-me";
 import { useT } from "@/i18n/use-t";
 import { formatClockOffset } from "@/lib/format";
@@ -557,11 +556,12 @@ export function NodeTable({ envId, onRotateToken }: NodeTableProps) {
   // on, TierPlan updates the agents by itself (D-28).
   const canUpdate = canConfigure && env?.kind === "agent" && env.autoUpdate === false;
 
+  const refused = useRefusedUpdate();
   const update = useMutation({
     mutationFn: (target: AgentItem) => updateAgent(envId, target.id),
     onSuccess: () => refreshAfterAgentUpdate(queryClient, envId),
     onError: (error) => {
-      toastError(t(updateProblemKey(error instanceof UpdateActionError ? error.type : undefined)));
+      refused.tell(error);
       // The row is stale: the agent may have gone, or been updated, meanwhile.
       void refreshAfterAgentUpdate(queryClient, envId);
     },

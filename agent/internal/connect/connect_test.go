@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -576,6 +577,120 @@ func TestFirstStartEnrolsWithTheTokenAndKeepsItsIdentityOnTheVolume(t *testing.T
 	// The marker is written after the identity is saved, and before the first heartbeat.
 	if _, err := os.Stat(filepath.Join(dir, state.ConnectedFile)); err != nil {
 		t.Errorf("the connected marker is missing after the first heartbeat: %v", err)
+	}
+}
+
+// The image's health check passes for the version on record, so the record is
+// written by the welcome and by nothing earlier (D-41): for a first enrolment and
+// for an agent that reconnects after its image was changed.
+func TestTheConnectedVersionIsWrittenAfterTheWelcome(t *testing.T) {
+	for name, tc := range map[string]struct {
+		token    string
+		previous string
+	}{
+		"first enrolment":                     {token: "tpjt_tok"},
+		"another version than the one before": {previous: "v1.4.0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.previous != "" {
+				enrolledState(t, dir)
+				if err := state.MarkConnectedVersion(dir, tc.previous); err != nil {
+					t.Fatal(err)
+				}
+			}
+			beforeWelcome := make(chan string, 1)
+			srv := newFakeServer(t, func(int, wire.Auth) reply {
+				got, _ := state.ConnectedVersion(dir)
+				select {
+				case beforeWelcome <- got:
+				default:
+				}
+				return reply{}
+			})
+			startAgent(t, Config{URL: srv.url(), JoinToken: tc.token, Version: "v1.5.0", StateDir: dir, SocketPath: filepath.Join(dir, "none.sock")}, fastEnv())
+
+			srv.heartbeatsAfterWelcome(t, 1)
+			if got := testsupport.Await(t, "the handshake", beforeWelcome); got != tc.previous {
+				t.Errorf("before the welcome the version on record was %q, want %q", got, tc.previous)
+			}
+			if got, err := state.ConnectedVersion(dir); err != nil || got != "v1.5.0" {
+				t.Errorf("the version on record after the welcome = %q, %v; want v1.5.0", got, err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, state.ConnectedFile)); err != nil {
+				t.Errorf("the connected marker is missing: %v", err)
+			}
+		})
+	}
+}
+
+// Only a welcome the agent accepts puts its version on record (D-41): not a
+// refusal, and not a welcome meant for another agent. A record an earlier version
+// left stays as it was.
+func TestARefusedHandshakeProvesNothing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		rep reply
+		// agentID is the identity on the volume; the stand-in welcomes "agent-7".
+		agentID string
+		token   string
+	}{
+		"a refused hello":                          {rep: reply{refuse: wire.RefuseTokenDisabled}, agentID: "agent-7"},
+		"a welcome for another agent ID":           {agentID: "agent-9"},
+		"a refused enrolment":                      {rep: reply{refuse: wire.RefuseRateLimited}, token: "tpjt_tok"},
+		"an enrolment welcome with no certificate": {rep: reply{cert: []byte{}}, token: "tpjt_tok"},
+	} {
+		for _, previous := range []string{"", "v1.4.0"} {
+			t.Run(name+", on record before: "+previous, func(t *testing.T) {
+				dir := t.TempDir()
+				if tc.agentID != "" {
+					s := enrolledState(t, dir)
+					s.AgentID = tc.agentID
+					if err := state.Save(dir, s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if previous != "" {
+					if err := state.MarkConnectedVersion(dir, previous); err != nil {
+						t.Fatal(err)
+					}
+				}
+				srv := newFakeServer(t, func(int, wire.Auth) reply { return tc.rep })
+				env, rounds := countingEnv()
+				startAgent(t, Config{URL: srv.url(), JoinToken: tc.token, Version: "v1.5.0", StateDir: dir, SocketPath: filepath.Join(dir, "none.sock")}, env)
+
+				srv.authN(t, 1)
+				// The agent waits only once it has finished with an attempt's answer.
+				testsupport.Await(t, "the end of the first attempt", rounds)
+
+				got, err := state.ConnectedVersion(dir)
+				if previous == "" {
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Errorf("a version is on record: %q, %v", got, err)
+					}
+				} else if err != nil || got != previous {
+					t.Errorf("the version on record = %q, %v; want %s left as it was", got, err, previous)
+				}
+			})
+		}
+	}
+}
+
+// A record that cannot be written costs a warning and nothing else.
+func TestAConnectedVersionThatCannotBeWrittenDoesNotStopTheAgent(t *testing.T) {
+	dir := t.TempDir()
+	// A directory with something in it where the file belongs: the rename fails.
+	if err := os.MkdirAll(filepath.Join(dir, state.ConnectedVersionFile, "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	srv := newFakeServer(t, func(int, wire.Auth) reply { return reply{} })
+	startAgent(t, Config{URL: srv.url(), JoinToken: "tpjt_tok", Version: "v1.5.0", StateDir: dir, SocketPath: filepath.Join(dir, "none.sock")}, fastEnv())
+
+	srv.heartbeatsAfterWelcome(t, 2)
+	if srv.attempts() != 1 {
+		t.Errorf("the agent connected %d times, want the one connection to hold", srv.attempts())
+	}
+	if _, err := os.Stat(filepath.Join(dir, state.ConnectedFile)); err != nil {
+		t.Errorf("the connected marker is missing: %v", err)
 	}
 }
 
@@ -1491,6 +1606,44 @@ func TestHandshakeReportsHostNet(t *testing.T) {
 		a, _ := srv.authN(t, 1)
 		if a.Facts.HostNet != tc.want {
 			t.Errorf("%s: facts.hostNet = %q, want %q", name, a.Facts.HostNet, tc.want)
+		}
+	}
+}
+
+// The route check is off by default, and a self-update may have taken the mount out in a helper container whose
+// log is gone with it. So the agent that cannot read the file says why, in its own log: the cause and the doc
+// section.
+func TestAnAgentWithoutTheRouteFileNamesTheCauseAndTheDocSection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path   string
+		logged bool
+	}{
+		"the route file is missing": {filepath.Join(t.TempDir(), "absent"), true},
+		"the route file reads":      {hostRouteFixture(t), false},
+	} {
+		srv := newFakeServer(t, func(int, wire.Auth) reply { return reply{} })
+		var logs lockedBuffer
+		startAgent(t, Config{URL: srv.url(), JoinToken: "tpjt_tok", HostRouteFile: tc.path, Log: slog.New(slog.NewTextHandler(&logs, nil))}, fastEnv())
+		srv.authN(t, 1) // the line is logged before the first hello is sent
+		var lines []string
+		for _, line := range strings.Split(logs.String(), "\n") {
+			if strings.Contains(line, "route check") {
+				lines = append(lines, line)
+			}
+		}
+		if !tc.logged {
+			if len(lines) != 0 {
+				t.Errorf("%s: the agent says the check is skipped: %v", name, lines)
+			}
+			continue
+		}
+		if len(lines) == 0 {
+			t.Fatalf("%s: nothing says the route check is skipped:\n%s", name, logs.String())
+		}
+		for _, want := range []string{"/proc/1/net/route", "newer kernels refuse", "docs/agent.md, Host routes"} {
+			if !strings.Contains(lines[0], want) {
+				t.Errorf("%s: the line does not name %q: %s", name, want, lines[0])
+			}
 		}
 	}
 }

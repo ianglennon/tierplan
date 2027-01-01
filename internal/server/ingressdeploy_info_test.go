@@ -183,7 +183,7 @@ func TestNewIngressDeployWiresTheSystemDeployer(t *testing.T) {
 	}
 
 	// Through the deployer the server builds, a standalone environment is answered by the standalone plan.
-	res, err := newIngressDeploy(deps).Preview(ctx, "env-sys", ingressdeploy.EnableRequest{})
+	res, err := ingressdeploy.New(ingressDeployOf(deps)).Preview(ctx, "env-sys", ingressdeploy.EnableRequest{})
 	if err != nil {
 		t.Fatal(err)
 	}

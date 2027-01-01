@@ -88,8 +88,8 @@ type Config struct {
 	// Maint answers the server's update and uninstall messages (D-24, D-26). Nil
 	// answers every such message self_update_disabled.
 	Maint selfmaint.Service
-	// HostRouteFile is the read-only mount of the host's /proc/1/net/route, which
-	// the agent reads when the server asks for the host's routes. Empty means
+	// HostRouteFile is the file of the host's route table, from a read-only mount the
+	// host's owner made, which the agent reads when the server asks for the host's routes. Empty means
 	// hostnet.DefaultRouteFile.
 	HostRouteFile string
 	// Scan answers the server's scan streams (kind 0x04) and reports the agent's scan
@@ -822,8 +822,12 @@ func (r *runner) once(ctx context.Context) (welcomed bool, err error) {
 	if r.cfg.Scan != nil {
 		reported.Scan = r.cfg.Scan.Facts()
 	}
+	// The check is off unless the host's owner turns it on, and a self-update may have left
+	// the old mount out in a helper whose log is gone, so this log names the cause.
 	if reported.HostNet == wire.HostNetUnmounted {
-		r.log.Info("the host's route file is not mounted; the subnet picker skips this host's route check", "path", r.routeFile())
+		r.log.Info("the host's route file cannot be read, so the subnet picker skips this host's route check. "+
+			"No install mounts it: newer kernels refuse the mount of /proc/1/net/route that installs up to 0.4.0 made, "+
+			"and a self-update leaves that mount out. To turn the check on see docs/agent.md, Host routes", "path", r.routeFile())
 	}
 
 	cr, err := r.credentials()
@@ -1065,7 +1069,7 @@ func (r *runner) credentials() (credentials, error) {
 
 // accept records the outcome of a welcome: an enrolment's identity is kept in
 // memory and saved, the server's pins are merged in, and every welcome marks the
-// agent as connected. verified says the session ran over TLS that was verified;
+// agent, and the version it announced, as connected. verified says the session ran over TLS that was verified;
 // pins from any other session are not taken, so a spoofed server cannot plant one
 // (T-02-33).
 func (r *runner) accept(cr credentials, w wire.Welcome, verified bool, tg target) error {
@@ -1133,6 +1137,10 @@ func (r *runner) accept(cr credentials, w wire.Welcome, verified bool, tg target
 	if r.cfg.StateDir != "" {
 		if err := state.MarkConnected(r.cfg.StateDir); err != nil {
 			r.log.Warn("the agent could not write its connected marker", "error", err)
+		}
+		// The image's health check passes once this version is on record (D-41).
+		if err := state.MarkConnectedVersion(r.cfg.StateDir, r.cfg.Version); err != nil {
+			r.log.Warn("the agent could not record the version that connected; the container's health check does not see it", "error", err)
 		}
 	}
 	return nil

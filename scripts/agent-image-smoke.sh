@@ -11,6 +11,9 @@
 # It also checks that the image carries LICENSE and NOTICE at /licenses/tierplan/
 # and the label org.opencontainers.image.licenses Apache-2.0
 # (scripts/image-licence-files.sh).
+# In each run it asks the image's health check (D-41), which must work under those
+# flags: it fails until the state volume records this image's own version, never on
+# the record of another, and then the engine reports the container healthy.
 #
 # Two runs:
 #   standalone  token in the environment, --security-opt no-new-privileges
@@ -47,7 +50,9 @@ CONTAINERS=()
 
 cleanup() {
   local c v
-  for c in "${CONTAINERS[@]}"; do docker rm -f "${c}" >/dev/null 2>&1 || true; done
+  # -v: the image declares a volume, so a box that mounts nothing there gets an
+  # anonymous one.
+  for c in "${CONTAINERS[@]}"; do docker rm -f -v "${c}" >/dev/null 2>&1 || true; done
   for v in "${VOLUMES[@]}"; do docker volume rm -f "${v}" >/dev/null 2>&1 || true; done
   [ -z "${HOLDER_PID}" ] || kill "${HOLDER_PID}" >/dev/null 2>&1 || true
   rm -rf "${WORK}"
@@ -88,6 +93,56 @@ URL="wss://127.0.0.1:${PORT}/agent/connect"
 
 # status_field PID FIELD prints the whole value line of /proc/PID/status.
 status_field() { awk -v f="$2:" '$1 == f { $1 = ""; sub(/^ /, ""); print }' "/proc/$1/status"; }
+
+# health CONTAINER prints what the engine says of its health check.
+health() { docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1"; }
+
+# prove LABEL VOLUME VERSION writes VERSION into the state volume as the agent
+# records a version that connected: owned by UID 1000, mode 0600. The image has no
+# shell, so a throw-away container that is never started takes the file: docker
+# cp -a gives it to that container's user.
+prove() {
+  local box="${NAME}-$1-proofbox" vol="$2" listing
+  CONTAINERS+=("${box}")
+  docker create --name "${box}" --label "${OWNER_LABEL}" --user 1000:1000 -v "${vol}:/var/lib/tierplan-agent" "${IMAGE}" >/dev/null
+  printf '%s\n' "$3" >"${WORK}/connected-version"
+  tar -C "${WORK}" --owner=1000 --group=1000 --numeric-owner --mode=0600 -cf - connected-version \
+    | docker cp -a - "${box}:/var/lib/tierplan-agent/" || fail "$1: could not write the version into the state volume"
+  listing="$(docker cp "${box}:/var/lib/tierplan-agent" - | tar --numeric-owner -tvf -)"
+  printf '%s\n' "${listing}" | awk '$6 ~ /\/connected-version$/ { found = 1; if ($2 != "1000/1000" || $1 != "-rw-------") bad = 1 } END { exit !(found && !bad) }' \
+    || fail "$1: the version file is not owned by 1000/1000 with mode 0600:
+${listing}"
+  docker rm -f "${box}" >/dev/null
+}
+
+# The line the health check prints when the version is not on record.
+UNPROVEN="tierplan-agent: this version has not connected to TierPlan from this host yet"
+
+# check_health LABEL CONTAINER VOLUME runs the health check in the running agent's
+# container, so under its flags, as the engine does.
+check_health() {
+  local label="$1" cname="$2" vol="$3" version out status
+  local check=(docker exec "${cname}" /usr/local/bin/tierplan-agent healthcheck)
+  version="$(docker exec "${cname}" /usr/local/bin/tierplan-agent --version)"
+
+  status=0; out="$("${check[@]}" 2>&1)" || status=$?
+  [ "${status}" = 1 ] && [ "${out}" = "${UNPROVEN}" ] \
+    || fail "${label}: with no version on record the health check exited ${status} and said '${out}'"
+  [ "$(health "${cname}")" != healthy ] || fail "${label}: healthy before any version had connected"
+
+  prove "${label}" "${vol}" "${version}-another"
+  status=0; out="$("${check[@]}" 2>&1)" || status=$?
+  [ "${status}" = 1 ] && [ "${out}" = "${UNPROVEN}" ] \
+    || fail "${label}: with another version on record the health check exited ${status} and said '${out}'"
+
+  prove "${label}" "${vol}" "${version}"
+  out="$("${check[@]}" 2>&1)" || fail "${label}: with its own version on record the health check failed: ${out}"
+  for _ in $(seq 1 150); do
+    [ "$(health "${cname}")" = healthy ] && return
+    sleep 0.2
+  done
+  fail "${label}: the engine reports '$(health "${cname}")', not healthy, 30s after the version was on record: $(docker inspect -f '{{json .State.Health}}' "${cname}")"
+}
 
 # run_case LABEL TOKEN EXTRA_DOCKER_ARGS... starts the agent, waits until it has
 # dialled the listener, checks it and removes it. The state volume is new each
@@ -154,7 +209,10 @@ ${listing}"
   if printf '%s' "${logs}" | grep -qF -- "${token}"; then fail "${label}: the token is in the log"; fi
   if printf '%s' "${logs}" | grep -q 'did not answer GET /info'; then fail "${label}: the dropped user cannot reach the Docker socket"; fi
 
-  echo "agent runs as UID 1000 (${label}): groups ${SOCKET_GID}, no capabilities, no-new-privileges, state volume writable, token not logged"
+  # 6. The image's health check, under the same flags.
+  check_health "${label}" "${cname}" "${vol}"
+
+  echo "agent runs as UID 1000 (${label}): groups ${SOCKET_GID}, no capabilities, no-new-privileges, state volume writable, token not logged, health check passes only for its own version"
   docker rm -f "${cname}" >/dev/null
   CURRENT=""
 }
@@ -179,7 +237,7 @@ tar -C "${WORK}" --owner=0 --group=0 --mode=0400 -cf - tierplan-agent-token | do
   || fail "could not place the secret file"
 docker cp "${SECBOX}:/run/secrets" - | tar -tvf - | awk '$6 ~ /tierplan-agent-token$/ { found = 1; if ($2 != "0/0" || $1 != "-r--------") bad = 1 } END { exit !(found && !bad) }' \
   || fail "the secret file is not root-owned 0400"
-docker rm -f "${SECBOX}" >/dev/null
+docker rm -f -v "${SECBOX}" >/dev/null
 
 run_case swarm-like "${TOKEN_FILE}" \
   -v "${SECVOL}:/run/secrets:ro" \

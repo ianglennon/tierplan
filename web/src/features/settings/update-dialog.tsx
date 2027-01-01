@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Spinner } from "@/components/ui/spinner";
+import { UpdateProgressLink } from "@/features/settings/about-shared";
 import { CHECK_IDS, readinessStatus } from "@/features/settings/readiness-status";
 import { ReleaseNotes } from "@/features/settings/release-notes";
 import { UpdateConsequences, Warning } from "@/features/settings/update-consequences";
@@ -37,19 +38,22 @@ import {
   useCheckAgain,
   useUpdateButton,
 } from "@/features/settings/update-readiness";
+import { useRestPlan, WhatElseGetsUpdated } from "@/features/settings/update-rest";
 import { UpdateStart, useUpdateStart } from "@/features/settings/update-start";
 import { reasonKey, refusalKey } from "@/features/settings/update-words";
 import { focusUpdatingCard } from "@/features/settings/updating-overlay";
 import { useT } from "@/i18n/use-t";
 import { formatAbsolute } from "@/lib/format";
 
-// The dialog of a one-click update: what will happen, what is lost if it goes wrong, the checks, the
-// download and the password (SELF-03, SELF-09; D-09, D-42, D-46). Opening it reads readiness and the
-// state again and sends nothing else: no download and no update starts by itself.
+// The dialog of a one-click update: what will happen, what else is updated, what is lost if it goes
+// wrong, the checks, the download and the password (SELF-03, SELF-09, FLEET-01; D-09, D-42, D-46;
+// Phase 54 D-08, D-45). Opening it reads readiness, the state and the list of what else is updated,
+// and sends nothing else: no download and no update starts by itself.
 
 const KEY = "settings.about.update.dialog";
 const DOWNLOAD = "settings.about.update.download";
 const READINESS = "settings.about.readiness";
+const VIEW_PROGRESS = "settings.about.update.button.viewProgress";
 
 // Buttons are 44px high under 768px.
 const TOUCH = "h-11 md:h-8";
@@ -64,6 +68,8 @@ export type Stage =
   | "unavailable" // row 7
   | "download" // row 8
   | "blocked" // row 9
+  | "listLoading" // row 9a
+  | "listFailed" // row 9b
   | "password"; // row 10
 
 export interface StageInput {
@@ -74,6 +80,8 @@ export interface StageInput {
   // Its last read was refused because TierPlan is being updated.
   held: boolean;
   state: SelfUpdateInfo | undefined;
+  // The list of what else gets updated, of the release on offer.
+  list: "loading" | "failed" | "ready";
   // The request that starts the update is out.
   starting?: boolean;
   // What a refused start says that no read does: an update runs, or there is no way to start one
@@ -84,7 +92,15 @@ export interface StageInput {
 // The stage of the dialog, after the UI spec's table: the first row that holds wins. Two things stand
 // before it: a start that is out keeps the dialog as it was pressed, whatever a read says meanwhile,
 // and a read that was refused for an update tells of that update, not of a failure.
-export function stageOf({ readiness, failed, held, state, starting, refused }: StageInput): Stage {
+export function stageOf({
+  readiness,
+  failed,
+  held,
+  state,
+  list,
+  starting,
+  refused,
+}: StageInput): Stage {
   if (starting) return "starting";
   if (held || refused === "running") return "running";
   if (failed) return "failed";
@@ -105,22 +121,30 @@ export function stageOf({ readiness, failed, held, state, starting, refused }: S
   const pulled = check("pulled");
   if (pulled?.state === "failed" && pulled.reason === "not_pulled") return "download";
   const clear = CHECK_IDS.every(passed) && readiness.checks.every((c) => c.state === "passed");
-  return clear ? "password" : "blocked";
+  if (!clear) return "blocked";
+  // Nothing starts before a person has seen what the start covers.
+  if (list === "failed") return "listFailed";
+  return list === "ready" ? "password" : "listLoading";
 }
 
 // The two shapes in which TierPlan is a swarm service.
 const SWARM_SHAPES: ReadonlySet<string> = new Set(["swarm_stack", "swarm_service"]);
 
-// The stages in which the checks are drawn. In the others there is nothing to check for.
-const WITH_CHECKS: ReadonlySet<Stage> = new Set([
+// The stages in which an update can still be started from here, at once or after something: what
+// else gets updated is drawn in them.
+const WITH_REST: ReadonlySet<Stage> = new Set([
   "loading",
   "starting",
   "downloading",
-  "unavailable",
   "download",
   "blocked",
+  "listLoading",
+  "listFailed",
   "password",
 ]);
+
+// The stages in which the checks are drawn. In the others there is nothing to check for.
+const WITH_CHECKS: ReadonlySet<Stage> = new Set([...WITH_REST, "unavailable"]);
 
 function Fact({ name, mono, children }: { name: string; mono?: boolean; children: ReactNode }) {
   const t = useT();
@@ -202,13 +226,18 @@ function Checks({
 }
 
 // The release the dialog shows. It begins as the version of the button that was pressed. changed
-// stays until the person presses the start again.
+// stays until the person presses the start again, and turn counts each change.
 function useShownTarget(
   pressed: string,
   readiness: ReadinessInfo | undefined,
   onChange: () => void,
 ) {
-  const [shown, setShown] = useState({ version: pressed, confirmation: "", changed: false });
+  const [shown, setShown] = useState({
+    version: pressed,
+    confirmation: "",
+    changed: false,
+    turn: 0,
+  });
   const target = readiness?.target;
   if (target) {
     const another = target.version !== shown.version;
@@ -216,7 +245,12 @@ function useShownTarget(
     if (another || (confirmation !== "" && confirmation !== shown.confirmation)) {
       // The same version under another digest is another release too.
       const changed = another || shown.confirmation !== "";
-      setShown({ version: target.version, confirmation, changed: shown.changed || changed });
+      setShown({
+        version: target.version,
+        confirmation,
+        changed: shown.changed || changed,
+        turn: shown.turn + (changed ? 1 : 0),
+      });
       if (changed) onChange();
     }
   }
@@ -263,7 +297,14 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
   const confirmation = answer?.confirmation ?? "";
   const start = useUpdateStart({ confirmation, shape: answer?.shape, sending, onStarted: onClose });
   const { refusal, pending } = start;
-  const { version, changed, seen } = useShownTarget(pressed, answer, start.forget);
+  const { version, changed, turn, seen } = useShownTarget(pressed, answer, start.forget);
+  const rest = useRestPlan(turn);
+  // As of readiness: what was read before the dialog was opened is not drawn.
+  const restRead = rest.isFetchedAfterMount;
+  const restHeld = restRead && rest.error instanceof HeldByUpdate;
+  const restFailed =
+    restRead && !restHeld && (rest.isError || (!rest.data && rest.errorUpdateCount > 0));
+  const plan = restRead && !restHeld && !restFailed ? rest.data : undefined;
   const download = useUpdateDownload({ state: state.data, version });
 
   // The checks that a refused start carries are the ones shown, until a person asks again.
@@ -271,8 +312,9 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
   const stage = stageOf({
     readiness: checked,
     failed,
-    held,
+    held: held || restHeld,
     state: download.state,
+    list: restFailed ? "failed" : plan ? "ready" : "loading",
     starting: pending,
     refused: refusal?.closes,
   });
@@ -290,12 +332,17 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
     checked !== undefined &&
     readinessStatus(checked, "hidden").checks.every((c) => c.state === "passed");
   const askAgain = stage === "failed" || (unread && noneListed);
+  const progress = state.data?.progress;
+  // The version of an update that is stopped, which a start would close (D-45).
+  const stopped = progress?.state === "halted" ? progress.to : undefined;
   const rolledBack = answer?.target?.rolledBack;
   const image = answer?.target?.image;
   const form = useId();
   const withPassword = stage === "password" || stage === "starting";
   const downloading = stage === "downloading";
   const downloads = downloading || stage === "download";
+  // Where the person still decides whether to leave the running version.
+  const keeps = withPassword || ["download", "listLoading", "listFailed"].includes(stage);
 
   const close = useRef<HTMLButtonElement>(null);
   const update = useRef<HTMLButtonElement>(null);
@@ -405,6 +452,18 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
           <p>{t(`${KEY}.noTarget`)}</p>
         ) : (
           <>
+            {stopped ? (
+              <Warning>
+                <p>{t(`${KEY}.stopped.stopped`, { previous: stopped })}</p>
+                <p>{t(`${KEY}.stopped.closes`)}</p>
+                <p>{t(`${KEY}.stopped.back`, { version })}</p>
+                <UpdateProgressLink
+                  label={t(`${KEY}.stopped.view`)}
+                  // Nothing is left while the start is out.
+                  onClick={(event) => (sending.current ? event.preventDefault() : onClose())}
+                />
+              </Warning>
+            ) : null}
             {rolledBack ? (
               <Warning>
                 <p>
@@ -433,6 +492,14 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
               separator={false}
               regionClassName="max-h-48"
             />
+            {WITH_REST.has(stage) ? (
+              <WhatElseGetsUpdated
+                plan={plan}
+                failed={restFailed}
+                reading={reading || rest.isFetching}
+                onAgain={again}
+              />
+            ) : null}
             <UpdateConsequences
               version={version}
               from={from}
@@ -451,7 +518,12 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
         )}
         {alertKey ? (
           <Alert ref={alert} tabIndex={-1} variant="destructive">
-            <AlertDescription>{t(alertKey, { version })}</AlertDescription>
+            <AlertDescription>
+              {t(alertKey, { version })}
+              {alertKey === refusalKey("rollout_running") ? (
+                <UpdateProgressLink label={t(VIEW_PROGRESS)} onClick={onClose} />
+              ) : null}
+            </AlertDescription>
           </Alert>
         ) : null}
         {block}
@@ -469,7 +541,7 @@ function Flow({ pressed, from, checking, notStarted, onClose, sending, content }
           disabled={pending}
           onClick={onClose}
         >
-          {withPassword || stage === "download" ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
+          {keeps ? t(`${KEY}.keep`, { from }) : t(`${KEY}.close`)}
         </Button>
         {downloads ? (
           <DownloadButton download={download} running={downloading} version={version} />

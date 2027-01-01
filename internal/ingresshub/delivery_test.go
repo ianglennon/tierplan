@@ -370,3 +370,26 @@ func TestDeliveryHelloOfTheCurrentBundleIsRecordedApplied(t *testing.T) {
 		t.Errorf("a hello of an unknown ID reached the row: applied %q at %d", row.AppliedBundleID, row.AppliedAt)
 	}
 }
+
+// Whoever waits for a node to come back, or for what it serves to change, is told once the report is on record (D-29).
+func TestDeliveryReportsAreTold(t *testing.T) {
+	reports := make(chan struct{}, 8)
+	srv := ingresstest.Start(t, ingresstest.Options{Configure: func(h *ingresshub.Hub) *ingresshub.Hub {
+		return h.OnReport(func() { reports <- struct{}{} })
+	}})
+	env := srv.NewEnvironment(t, "swarm")
+	srv.Nodes.Set(env.ID, "n1")
+	x := ingresstest.MakeBundle(t, 1, "a.example.com")
+	srv.Bundles.Set(env.ID, x)
+
+	id, c := dvNode(t, srv, env, "n1", "")
+	testsupport.Await(t, "the hello to be reported", reports)
+	if got := c.NextBundle(t); got.ID != x.ID {
+		t.Fatalf("bundle = %s, want %s", got.ID, x.ID)
+	}
+	c.Applied(t, x.ID)
+	testsupport.Await(t, "the applied bundle to be reported", reports)
+	if row := roRow(t, srv, id.NodeID); row.AppliedBundleID != x.ID {
+		t.Errorf("when the report was told the row held %q, want %q", row.AppliedBundleID, x.ID)
+	}
+}

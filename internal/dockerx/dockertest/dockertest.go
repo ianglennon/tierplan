@@ -805,6 +805,8 @@ type Fake struct {
 	svcUpdates []FakeServiceUpdate
 	// svcRefuse are the messages RefuseServiceUpdates gave services, by ID.
 	svcRefuse map[string]string
+	// svcLost are the services whose updates get no answer (LoseServiceUpdateAnswers), by ID: true for one that takes them.
+	svcLost map[string]bool
 	// svcCreated are the services created through the fake, listed after the configured ones, and
 	// svcCreates the creates themselves (fake_services.go).
 	svcCreated []FakeService

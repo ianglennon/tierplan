@@ -1017,7 +1017,7 @@ expect_out "test runs the web suite" "vitest run"
 expect pass "test-go-gotestsum" mk test-go
 expect_out "test-go uses the pinned gotestsum" "gotest.tools/gotestsum@v1.13.0"
 expect_out "test-go keeps race, shuffle and a timeout from the budget" "-race -count=1 -shuffle=on -timeout \${left}s"
-expect_out "test-go shows its one budget" "TEST_BUDGET=120m"
+expect_out "test-go shows its one budget" "TEST_BUDGET=150m"
 # 23-review WR-C-02: the ingress no-new-privileges test skips under -race (cgo), so make test-go runs it once with cgo off.
 expect_out "test-go runs the ingress no-new-privileges test without cgo" "CGO_ENABLED=0 go test ./internal/traefikproc -run '^TestSetNoNewPrivs\$' -count=1 -v"
 # 06.1-46: the modules share one budget; a module with no time left fails, it is not skipped.
@@ -1368,6 +1368,48 @@ expect fail "dev-swarm-load-unlabelled-refused" env DEV_SWARM_DOCKER="${scratch}
 expect_out "dev-swarm-load-unlabelled says it is not ours" "does not carry the tierplan.dev-swarm=true label"
 dev_swarm_loads_ingress() { grep -qF 'ghcr.io/ianglennon/tierplan-ingress:edge' scripts/dev-swarm.sh && grep -qF 'make agent-image ingress-image' scripts/dev-swarm.sh; }
 expect pass "dev-swarm-loads-the-ingress-image" dev_swarm_loads_ingress
+
+# A swarm of another name beside the usual one: `down` removes the containers and the network of the
+# prefix it is given, and of those only the ones with the label. The stub has all four, the third
+# without the label.
+swarm_stub="${scratch}/swarm-docker"
+cat >"${swarm_stub}" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >>"${STUB_CALLS}"
+case "$*" in
+  "container inspect -f "*-m3) echo "" ;;
+  "container inspect -f "* | "network inspect -f "*) echo true ;;
+  "container inspect "*) ;;
+  "network inspect "*) exit "${STUB_NETWORK_RC:-0}" ;;
+  "network create "*) exit 1 ;;
+esac
+exit 0
+STUB
+chmod +x "${swarm_stub}"
+swarm_removes() { # PREFIX [VARIABLE=VALUE...]
+  local prefix="$1" want got
+  shift
+  : >"${scratch}/swarm-calls"
+  env -u DEV_SWARM_PREFIX DEV_SWARM_DOCKER="${swarm_stub}" STUB_CALLS="${scratch}/swarm-calls" "$@" scripts/dev-swarm.sh down \
+    >/dev/null 2>&1 || return 1
+  want="$(printf 'rm -f -v %s-m1\nrm -f -v %s-m2\nrm -f -v %s-w1\nnetwork rm %s-swarm' "${prefix}" "${prefix}" "${prefix}" "${prefix}")"
+  got="$(grep -E '^(rm|rmi|network rm|volume rm|system) ' "${scratch}/swarm-calls")"
+  [ "${got}" = "${want}" ] && ! grep -oE 'tierplan-[a-z0-9]+-([mw][0-9]|swarm)' "${scratch}/swarm-calls" | grep -v "^${prefix}-"
+}
+expect pass "dev-swarm-down without a setting removes the usual swarm" swarm_removes tierplan-dev
+expect pass "dev-swarm-down with a prefix removes that swarm and no other" swarm_removes tierplan-p54 DEV_SWARM_PREFIX=tierplan-p54
+swarm_creates_network() { # no node is there, no network, and the creation is refused by the stub
+  : >"${scratch}/swarm-calls"
+  printf '#!/bin/sh\necho "$*" >>"${STUB_CALLS}"\nexit 1\n' >"${scratch}/swarm-empty"
+  chmod +x "${scratch}/swarm-empty"
+  ! env DEV_SWARM_DOCKER="${scratch}/swarm-empty" STUB_CALLS="${scratch}/swarm-calls" DEV_SWARM_DNS=192.168.2.251 \
+    DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24 scripts/dev-swarm.sh up >/dev/null 2>&1 || return 1
+  grep -qxF 'network create --subnet 172.31.251.0/24 --gateway 172.31.251.1 --label tierplan.dev-swarm=true tierplan-p54-swarm' \
+    "${scratch}/swarm-calls" && ! grep -qF 'tierplan-dev' "${scratch}/swarm-calls"
+}
+expect pass "dev-swarm-up with a prefix and a subnet makes a network of its own" swarm_creates_network
+expect fail "dev-swarm-bad-prefix-refused" env DEV_SWARM_PREFIX='Not A Name' DEV_SWARM_DOCKER="${scratch}/swarm-none" scripts/dev-swarm.sh down
+expect_out "dev-swarm-bad-prefix says why" "DEV_SWARM_PREFIX must be lower-case letters, digits and dashes"
 
 # --- Upgrade smoke (D-34): the script parses, refuses to run without its images,
 # and the make target builds the base from a worktree of the ref it is given. The
@@ -2298,6 +2340,221 @@ dev_swarm_only() {
 expect pass "self-update-shapes-smoke reaches the dev swarm only" dev_swarm_only scripts/self-update-shapes-smoke.sh
 printf 'ssh root@192.0.2.1 docker ps\n' >"${scratch}/elsewhere.sh"
 expect fail "self-update-shapes-smoke-other-host-is-caught" dev_swarm_only "${scratch}/elsewhere.sh"
+
+# --- rollout-smoke: what it refuses on the dev swarm, and what it removes (54-30) ---
+# The run itself is `make rollout-smoke`. The stub stands in for docker, so no engine is touched. It
+# answers the script's reads as four healthy and empty nodes would, unless a STUB_ variable says
+# otherwise. A query without any filter names things that are not the script's, so that a removal by
+# such a list would show.
+rollout_stub="${scratch}/rollout-docker"
+cat >"${rollout_stub}" <<'STUB'
+#!/usr/bin/env bash
+all="$*"
+echo "${all//$'\n'/ }" >>"${STUB_CALLS}"
+node=""
+if [ "$1" = exec ]; then
+  shift
+  if [ "$1" = -i ]; then
+    cat >/dev/null
+    shift
+  fi
+  node="$1"
+  shift
+  case "$1" in
+    sh)
+      case "$3" in *"getent hosts ghcr.io"*) echo "${STUB_NET:-172.31.250}.200 ghcr.io" ;; esac
+      exit 0
+      ;;
+    ping) exit 1 ;;
+    docker) shift ;;
+    *) exit 0 ;;
+  esac
+fi
+q=" $* "
+case "${q}" in
+  " container inspect "*.State.Running*)
+    if [ "${q%-m2 }" != "${q}" ]; then
+      case "${STUB_NODE:-}" in
+        missing) exit 1 ;;
+        stopped) echo "true false" && exit 0 ;;
+        unlabelled) echo " true" && exit 0 ;;
+      esac
+    fi
+    echo "true true"
+    ;;
+  " container inspect "*) echo 172.31.250.11 ;;
+  " image inspect "*) exit "${STUB_IMAGE_RC:-0}" ;;
+  " buildx build "*)
+    cat >/dev/null
+    [ -z "${STUB_BUILD_FAILS:-}" ] || exit 1
+    ;;
+  " create "*)
+    name="${q#* --name }"
+    echo "${name%% *}" >>"${STUB_CALLS}.made"
+    [ -z "${STUB_INTERRUPT:-}" ] || kill -TERM "${PPID}"
+    ;;
+  " ps "*"--filter name=^"*)
+    name="${q#*--filter name=^}"
+    name="${name%%\$*}"
+    ! grep -qxF "${name}" "${STUB_CALLS}.made" 2>/dev/null || echo "own-${name}"
+    ;;
+  " service ls "*"--filter name=${STUB_FOREIGN:-none} ") echo "f0f0f0f0f0f0 ${STUB_FOREIGN}" ;;
+  " ps "*"--filter name=tierplan-p54-rollout- ") [ -z "${STUB_UNLABELLED:-}" ] || echo tierplan-p54-rollout-stray ;;
+  " ps "*"--filter label=tierplan.agent=true ") [ -z "${STUB_AGENT_CONTAINER:-}" ] || [ "${node}" != tierplan-dev-w1 ] || echo "hand-made-agent||" ;;
+  " images "*"--filter label=tierplan.p54 --filter label="*) echo tierplan-p54-rollout-img:web-1 ;;
+  " images -q "*"--filter label=tierplan.p54 ") [ -z "${node}" ] || echo own-image ;;
+  *"--filter "*) ;;
+  " network inspect "*) [ -z "${STUB_TAKEN:-}" ] || echo "${STUB_TAKEN}" ;;
+  " ps "* | " images "* | " volume ls "* | " network ls "*) echo foreign-thing ;;
+  " service ls "* | " secret ls "*) echo "feedfeedfeed foreign-thing" ;;
+esac
+exit 0
+STUB
+chmod +x "${rollout_stub}"
+rollout_smoke() { # [VARIABLE=VALUE...]
+  : >"${scratch}/rollout-calls"
+  : >"${scratch}/rollout-calls.made"
+  env SELF_UPDATE_DOCKER="${rollout_stub}" INSTALL_SHAPE_LOCK="${scratch}/rollout-lock" STUB_CALLS="${scratch}/rollout-calls" \
+    SERVER_IMAGES=stub-server AGENT_IMAGES=stub-agent INGRESS_IMAGES=stub-ingress KEEPALIVED_IMAGES=stub-keepalived "$@" \
+    scripts/rollout-smoke.sh
+}
+# rollout_only_reads: docker was asked, and nothing it was asked for makes, changes or removes.
+rollout_only_reads() {
+  [ -s "${scratch}/rollout-calls" ] &&
+    ! grep -nE '(^| )(create|run|cp|start|stop|restart|save|load|buildx|pull|push|tag|rm|rmi|mkdir)( |$)|>/etc/|>>' "${scratch}/rollout-calls"
+}
+rollout_refuses() { # NAME SAYS [VARIABLE=VALUE...]
+  local name="$1" says="$2"
+  shift 2
+  expect fail "rollout-smoke-${name}" rollout_smoke "$@"
+  expect_out "rollout-smoke-${name} says so" "${says}"
+  expect_out "rollout-smoke-${name} fails as a run" "ROLLOUT FAIL"
+  expect pass "rollout-smoke-${name} changes nothing" rollout_only_reads
+}
+expect pass "rollout-smoke-syntax" bash -n scripts/rollout-smoke.sh
+expect fail "rollout-smoke-unknown-scenario" rollout_smoke ROLLOUT_SCENARIOS="success nonsense"
+expect_out "rollout-smoke-unknown-scenario says so" 'there is no scenario "nonsense"'
+expect pass "rollout-smoke-unknown-scenario asks docker nothing" test ! -s "${scratch}/rollout-calls"
+expect fail "rollout-smoke-scenario-out-of-order" rollout_smoke ROLLOUT_SCENARIOS=proxy
+expect_out "rollout-smoke-scenario-out-of-order says so" "scenarios are taken from the front of"
+expect fail "rollout-smoke-missing-image-variable" rollout_smoke INGRESS_IMAGES=
+expect_out "rollout-smoke-missing-image-variable says so" "FAIL: set INGRESS_IMAGES"
+expect pass "rollout-smoke-missing-image-variable asks docker nothing" test ! -s "${scratch}/rollout-calls"
+rollout_refuses missing-image "the image stub-server:v0.5.0 is not built" STUB_IMAGE_RC=1
+rollout_refuses node-missing "the dev swarm node tierplan-dev-m2 is not there" STUB_NODE=missing
+rollout_refuses node-stopped "the dev swarm node tierplan-dev-m2 is not running" STUB_NODE=stopped
+rollout_refuses node-without-label "the container tierplan-dev-m2 does not carry the dev swarm's label" STUB_NODE=unlabelled
+for foreign in tierplan-agent tierplan-ingress tierplan-keepalived; do
+  rollout_refuses "foreign-${foreign}" "not this script's: the service ${foreign}; nothing was changed" STUB_FOREIGN="${foreign}"
+done
+expect fail "rollout-smoke-bad-prefix" rollout_smoke DEV_SWARM_PREFIX="Not A Name"
+expect_out "rollout-smoke-bad-prefix says so" "DEV_SWARM_PREFIX must be lower-case letters, digits and dashes"
+expect pass "rollout-smoke-bad-prefix asks docker nothing" test ! -s "${scratch}/rollout-calls"
+expect fail "rollout-smoke-bad-subnet" rollout_smoke DEV_SWARM_SUBNET=172.31.0.0/16
+expect_out "rollout-smoke-bad-subnet says so" "DEV_SWARM_SUBNET must be a /24"
+expect pass "rollout-smoke-bad-subnet asks docker nothing" test ! -s "${scratch}/rollout-calls"
+rollout_refuses other-swarm-address-taken "an address of tierplan-p54-swarm that the run needs is taken: stranger has 172.31.251.200" \
+  DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24 STUB_TAKEN="stranger 172.31.251.200/24"
+rollout_refuses foreign-agent-container "the container hand-made-agent on tierplan-dev-w1" STUB_AGENT_CONTAINER=1
+rollout_refuses prefix-without-label "something with the prefix tierplan-p54-rollout- is not this script's: tierplan-p54-rollout-stray" \
+  STUB_UNLABELLED=1
+second_rollout_smoke() {
+  flock -n "${scratch}/rollout-lock" bash -c "$(declare -f rollout_smoke); scratch='${scratch}' rollout_stub='${rollout_stub}' rollout_smoke"
+}
+expect fail "rollout-smoke-second-run" second_rollout_smoke
+expect_out "rollout-smoke-second-run says so" "FAIL: another run of rollout-smoke, self-update-shapes-smoke or install-shape-smoke holds"
+expect pass "rollout-smoke-second-run asks docker nothing" test ! -s "${scratch}/rollout-calls"
+# An interrupt right after the first container: what is removed afterwards is the script's, by its
+# label or its own name, and every node gets its hosts file and certificate folder back.
+expect fail "rollout-smoke-interrupted" rollout_smoke STUB_INTERRUPT=1
+rollout_removes_its_own() {
+  local removals
+  removals="$(grep -E '(^| )(rm|rmi) ' "${scratch}/rollout-calls" | grep -v ' sh -c ')"
+  grep -qE '^rm -f -v own-tierplan-p54-rollout-registry-nodes$' <<<"${removals}" || return 1
+  local node
+  for node in m1 m2 m3 w1; do
+    grep -qxF "exec tierplan-dev-${node} docker rmi -f own-image" <<<"${removals}" || return 1
+  done
+  ! grep -vE '(own-tierplan-p54-rollout-[a-z-]+|own-image|tierplan-p54-rollout-(app|data|img:web-1))$' <<<"${removals}"
+}
+expect pass "rollout-smoke-interrupted removes its own things only" rollout_removes_its_own
+rollout_puts_back() {
+  local node
+  for node in m1 m2 m3 w1; do
+    grep -qF "exec tierplan-dev-${node} sh -c [ -e '/root/tierplan-p54-rollout-hosts' ] || exit 0;" "${scratch}/rollout-calls" || return 1
+    grep -E "^exec tierplan-dev-${node} sh -c " "${scratch}/rollout-calls" | grep -qF "rm -rf '/etc/docker/certs.d/ghcr.io'" || return 1
+  done
+}
+expect pass "rollout-smoke-interrupted puts the hosts files and certificate folders back" rollout_puts_back
+expect pass "rollout-smoke-interrupted stops at the first container" test "$(grep -c '^create ' "${scratch}/rollout-calls")" = 1
+# A check that fails makes the run fail, after it has looked whether anything is left.
+expect fail "rollout-smoke-failing-check" rollout_smoke STUB_BUILD_FAILS=1
+expect_out "rollout-smoke-failing-check names it" "FAIL rollout: the images of the run could not be made and loaded"
+expect_out "rollout-smoke-failing-check still looks for leftovers" "PASS: rollout no container of the script's is left on this machine"
+expect_out "rollout-smoke-failing-check ends with the verdict" "ROLLOUT FAIL"
+# Its look for a secret in the output finds one.
+rollout_output_is_clean() { # OUTPUT CANARIES
+  bash -c 'eval "$(grep "^no_secret_in() " scripts/rollout-smoke.sh)"; no_secret_in "$1" "$2"' sh "$1" "$2"
+}
+printf 'stub-secret\n\nnull\n' >"${scratch}/rollout-canaries"
+printf 'PASS: nothing here\nnull\n' >"${scratch}/rollout-clean"
+printf 'status 422 stub-secret\n' >"${scratch}/rollout-leak"
+expect pass "rollout-smoke-output-without-a-secret" rollout_output_is_clean "${scratch}/rollout-clean" "${scratch}/rollout-canaries"
+expect fail "rollout-smoke-secret-in-the-output-is-found" rollout_output_is_clean "${scratch}/rollout-leak" "${scratch}/rollout-canaries"
+# It reaches its dev swarm only: no other host, no address outside the default network, and no node
+# that is not named by the swarm's prefix.
+rollout_dev_swarm_only() {
+  ! grep -nwE 'ssh|scp|rsync' "$1" || return 1
+  ! grep -noE '\b([0-9]{1,3}\.){3}[0-9]{1,3}\b' "$1" | grep -vE ':(127\.0\.0\.1|0\.0\.0\.0|172\.31\.250\.[0-9]{1,3})$' || return 1
+  ! grep -nE 'DOCKER_HOST=|DOCKER_CONTEXT=[^d]|docker +(-H|--host|--context)' "$1" || return 1
+  ! grep -nE 'tierplan-dev-[a-z][0-9]' "$1" || return 1
+  grep -qF '${DEV_SWARM_PREFIX:-tierplan-dev}' "$1"
+}
+# rollout_addresses_of NET CALLS: every address of a dev swarm that the calls name is of NET.
+rollout_addresses_of() {
+  ! grep -oE '172\.31\.[0-9]+\.[0-9]+' "$2" | grep -vE "^${1//./\\.}\."
+}
+# rollout_asks PREFIX NET [VARIABLE=VALUE...]: an interrupted run execs into the four nodes named by
+# PREFIX and into nothing else of a swarm, and every address it names is of NET.
+rollout_asks() {
+  local prefix="$1" net="$2" nodes
+  shift 2
+  rollout_smoke STUB_INTERRUPT=1 STUB_NET="${net}" "$@" >/dev/null 2>&1
+  nodes="$(sed -nE "s/^exec (-i )?(${prefix}-[mw][0-9]) .*/\2/p" "${scratch}/rollout-calls" | sort -u | tr '\n' ' ')"
+  [ "${nodes}" = "${prefix}-m1 ${prefix}-m2 ${prefix}-m3 ${prefix}-w1 " ] || return 1
+  ! grep -oE 'tierplan-[a-z0-9]+-[mw][0-9]' "${scratch}/rollout-calls" | grep -v "^${prefix}-" || return 1
+  grep -qE "^create --name tierplan-p54-rollout-registry-nodes .*--network ${prefix}-swarm --ip ${net//./\\.}\.200 " \
+    "${scratch}/rollout-calls" || return 1
+  rollout_addresses_of "${net}" "${scratch}/rollout-calls"
+}
+expect pass "rollout-smoke without a setting takes the usual dev swarm" rollout_asks tierplan-dev 172.31.250
+expect pass "rollout-smoke takes the swarm that the settings name, and no other" rollout_asks tierplan-p54 172.31.251 \
+  DEV_SWARM_PREFIX=tierplan-p54 DEV_SWARM_SUBNET=172.31.251.0/24
+printf 'exec tierplan-p54-m1 docker login 172.31.251.200:5000\nexec tierplan-p54-m1 ping 172.31.250.200\n' >"${scratch}/rollout-foreign"
+expect fail "rollout-smoke-address-of-another-swarm-is-caught" rollout_addresses_of 172.31.251 "${scratch}/rollout-foreign"
+expect pass "rollout-smoke reaches the dev swarm only" rollout_dev_swarm_only scripts/rollout-smoke.sh
+expect fail "rollout-smoke-other-host-is-caught" rollout_dev_swarm_only "${scratch}/elsewhere.sh"
+
+# What the product made carries no label of the run, so the run records it, and only what is recorded
+# is removed: every service of an environment has to be among it, the virtual IP's keepalived too.
+# shellcheck disable=SC2016
+rollout_records_services() {
+  bash -c '
+    eval "$(sed -n "/^record_product() {/,/^}/p" scripts/rollout-smoke.sh)"
+    M1=m1
+    ndocker() {
+      case "$*" in
+        *"service ls"*component=ingress*) echo of-ingress ;;
+        *"service ls"*component=keepalived*) echo of-keepalived ;;
+        *"service ls"*agent=true*) echo of-agent ;;
+      esac
+    }
+    record() { echo "$1"; }
+    record_product' >"${scratch}/recorded"
+  [ "$(sort "${scratch}/recorded" | tr '\n' ' ')" = "service of-agent service of-ingress service of-keepalived " ]
+}
+
+expect pass "rollout-smoke records every service the product made" rollout_records_services
 
 # --- self-update-reboot: what it refuses before it asks docker for anything it would have to remove (52-32) ---
 # The run itself needs a virtual machine: make self-update-reboot.

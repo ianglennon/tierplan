@@ -26,6 +26,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/backup"
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/release"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/vault"
 )
@@ -994,5 +995,60 @@ func TestPrepareDropsReleaseRows(t *testing.T) {
 	}
 	if users != 1 || envs != 1 {
 		t.Fatalf("user u-b: %d, environment env-b: %d; want both kept", users, envs)
+	}
+}
+
+// TestRestoreClearsTheRollout: no hold of an earlier life of the install survives a restore (Phase 54, D-30). Export
+// leaves both tables out, so the file is one built by hand that holds a rollout which would hold a proxy.
+func TestRestoreClearsTheRollout(t *testing.T) {
+	ctx := context.Background()
+	dir, target, _ := liveInstall(t)
+	insertRollout := func(exec func(string, ...any), id, state string, open int) {
+		exec(`INSERT INTO rollout_runs (id, update_id, from_version, to_version, state, open, created_at, updated_at)
+			VALUES (?, ?, 'v9.9.8', 'v9.9.9', ?, ?, 1, 1)`, id, "update-"+id, state, open)
+		exec(`INSERT INTO rollout_components (id, run_id, ordinal, env_id, kind, node_id, state)
+			VALUES (?, ?, 1, 'env-b', 'proxy', 'node-1', 'failed')`, "row-"+id, id)
+	}
+
+	// The live install is in the middle of one rollout and remembers a finished one.
+	live, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := live.Write.ExecContext(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertRollout(exec, "live-done", "done", 0)
+	insertRollout(exec, "live-halted", "halted", 1)
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	file := buildBackup(t, buildOpts{afterRows: func(exec func(string, ...any)) {
+		insertRollout(exec, "file-halted", "halted", 1)
+	}})
+	if _, err := restoreInto(t, file, dir, target); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+
+	st, err := store.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	var runs, rows int
+	if err := st.Read.QueryRow(`SELECT (SELECT COUNT(*) FROM rollout_runs), (SELECT COUNT(*) FROM rollout_components)`).Scan(&runs, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 || rows != 0 {
+		t.Errorf("the restored database holds %d rollouts and %d rows, want none", runs, rows)
+	}
+	gate := rollout.NewHolds(st, "v9.9.9", slog.New(slog.DiscardHandler))
+	v, err := gate.Held(ctx, "env-b", rollout.KindProxy, "")
+	if err != nil || v != (rollout.Verdict{}) {
+		t.Errorf("the gate answers %+v, %v after the restore; want open", v, err)
 	}
 }

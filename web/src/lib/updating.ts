@@ -155,6 +155,16 @@ export async function reportAnswer(
   }
 }
 
+// reportVersion is for a page that read the version that answers by itself, and waits on what TierPlan runs. Another
+// version than the one the page was loaded with says that TierPlan was updated, also where no answer of the pause was
+// ever seen: that counts as one, so that the banner offers the reload.
+export function reportVersion(version: Version): void {
+  const loaded = state.loaded ?? version;
+  const unseen = version.display !== loaded.display && !state.paused && state.answers === 0;
+  if (state.loaded && state.current?.display === version.display && !unseen) return;
+  set({ ...state, loaded, current: version, answers: unseen ? 1 : state.answers });
+}
+
 export function resetUpdatingForTests(): void {
   set(START);
 }

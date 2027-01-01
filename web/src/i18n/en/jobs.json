@@ -27,6 +27,19 @@
       },
       "cancel": "Cancel",
       "cancelLabel": "Cancel pull of {{ref}}",
+      "rollout": {
+        "title": "TierPlan update to {{to}}",
+        "server": "Updating TierPlan",
+        "running": "Updating, {{done}} of {{total}} done",
+        "stopped": "Stopped, waiting for you",
+        "done": "Done",
+        "doneSome_one": "Done, {{count}} part not updated",
+        "doneSome_other": "Done, {{count}} parts not updated",
+        "ended": "Ended",
+        "superseded": "Closed",
+        "failed": "Failed",
+        "open": "Open the TierPlan update progress"
+      },
       "open": {
         "action": "Open",
         "label": "Open console of {{name}}"

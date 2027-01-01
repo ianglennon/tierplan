@@ -294,6 +294,15 @@ export const KNOWN_ACTIONS: readonly string[] = [
   "update.completed",
   "update.rolled_back",
   "update.failed",
+  // The rollout that follows it: the proxies, keepalived and the agents (Phase 54).
+  "rollout.started",
+  "rollout.part_failed",
+  "rollout.retried",
+  "rollout.skipped",
+  "rollout.ended",
+  "rollout.completed",
+  "rollout.superseded",
+  "rollout.reopened",
 ];
 
 // The actions that can carry an environment, which is all an env Admin's scoped
@@ -400,6 +409,16 @@ export interface AuditSearch {
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
 
+// The entries of an update of proxies and agents whose label names the release it was to. A part tried again or skipped
+// has a label of its own that needs none.
+const ROLLOUT_WITH_VERSION: readonly string[] = [
+  "rollout.started",
+  "rollout.part_failed",
+  "rollout.ended",
+  "rollout.completed",
+  "rollout.superseded",
+  "rollout.reopened",
+];
 // The kinds of item a person keeps out of cleanup, and what a run reports removing. Both come from the details of an
 // entry, so only these words ever become part of a copy key.
 const KEPT_KINDS: readonly string[] = ["container", "image", "network"];
@@ -587,6 +606,10 @@ export function actionLabel(key: string, t: Translate, details?: Record<string, 
   if (key.startsWith("update.") && KNOWN_ACTIONS.includes(key)) {
     const version = key === "update.rolled_back" ? details?.from : details?.to;
     if (version) return t(`audit.actions.${key}_named`, { version });
+  }
+  // What followed on proxies and agents names it the same way. A refused decision that names no run has no version.
+  if (ROLLOUT_WITH_VERSION.includes(key) && details?.to) {
+    return t(`audit.actions.${key}_named`, { version: details.to });
   }
   if (key === "settings.updated" && details?.release_check_to === "on") {
     return t("audit.actions.settings.release_check_on");

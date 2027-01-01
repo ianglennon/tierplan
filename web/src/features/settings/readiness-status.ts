@@ -330,6 +330,12 @@ function counts(failedChecks: number, unknownChecks: number): Line {
 
 // The state's word on the button as it is true for this person: the button is drawn only for one who
 // may update TierPlan.
+// Whether the last update still goes on on the proxies and agents, so that no other can be started
+// (D-45). A stopped one does not: the next update closes it.
+export function restRuns(progress: SelfUpdateInfo["progress"]): boolean {
+  return progress?.state === "running" || progress?.state === "server";
+}
+
 export function buttonWord(
   button: SelfUpdateInfo["button"] | undefined,
   mayUpdate: boolean,

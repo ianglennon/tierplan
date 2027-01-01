@@ -104,7 +104,7 @@ describe("RouteCheckNotes", () => {
           check({
             node: "node-2",
             state: "unmounted",
-            fix: "docker service update --mount-add type=bind,src=/proc/1/net/route,dst=/host/route,ro tierplan_agent",
+            fix: "docker service update --mount-add type=bind,src=/proc/1/net,dst=/host/net,ro tierplan_agent",
           }),
           check({ node: "node-3", state: "offline" }),
           check({ node: "node-4", state: "failed" }),
@@ -117,17 +117,17 @@ describe("RouteCheckNotes", () => {
       "Note: Route check skipped on node-1: update the agent to check host routes.",
     );
     expect(text).toContain(
-      "Route check skipped on node-2: the agent can't read the host's routes. Mount the route file (see the agent install).",
+      "Route check skipped on node-2: the agent can't read the host's routes. The check is optional: turning it on also shows the agent the host's connections (see Host routes in the agent documentation).",
     );
     expect(text).toContain("Route check skipped on node-3: the agent isn't connected.");
     expect(text).toContain("Route check skipped on node-4: the agent's answer couldn't be read.");
     expect(text).not.toContain("node-5");
     const block = screen.getByRole("region", { name: "the command that adds the route mount" });
     expect(within(block).getByText(/docker service update --mount-add/)).toBeTruthy();
-    expect(screen.queryByText(/Re-run the agent install command/)).toBeNull();
+    expect(screen.queryByText(/recreate the agent with/)).toBeNull();
   });
 
-  it("tells a standalone host to re-run the agent install command", () => {
+  it("tells a standalone host what to recreate the agent with", () => {
     render(
       <RouteCheckNotes
         envType="standalone"
@@ -135,11 +135,11 @@ describe("RouteCheckNotes", () => {
       />,
     );
     expect(document.body.textContent).toContain(
-      "Route check skipped on box: the agent can't read the host's routes. Mount the route file (see the agent install).",
+      "Route check skipped on box: the agent can't read the host's routes. The check is optional: turning it on also shows the agent the host's connections (see Host routes in the agent documentation).",
     );
     expect(
       screen.getByText(
-        "Re-run the agent install command from this environment's settings to add the mount.",
+        "To turn it on, recreate the agent with -v /proc/1/net:/host/net:ro and -e TIERPLAN_AGENT_HOST_ROUTE_FILE=/host/net/route (with compose, add both to its file).",
       ),
     ).toBeTruthy();
     expect(screen.queryByRole("region")).toBeNull();
@@ -168,9 +168,9 @@ describe("RouteCheckNotes", () => {
       />,
     );
     expect(document.body.textContent).toContain(
-      "Route check skipped on dev: TierPlan's container can't read this host's routes. Add -v /proc/1/net/route:/host/route:ro to TierPlan's docker run.",
+      "Route check skipped on dev: TierPlan's container can't read this host's routes. To turn the check on, recreate TierPlan with -v /proc/1/net:/host/net:ro and -e TIERPLAN_HOST_ROUTE_FILE=/host/net/route (with compose, add both to its file). That also shows TierPlan the host's connections.",
     );
-    expect(screen.queryByText(/Re-run the agent/)).toBeNull();
+    expect(screen.queryByText(/recreate the agent with/)).toBeNull();
   });
 
   it("shows nothing when every node was read", () => {

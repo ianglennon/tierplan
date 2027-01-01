@@ -25,6 +25,7 @@ import (
 	"github.com/ianglennon/tierplan/internal/instance"
 	"github.com/ianglennon/tierplan/internal/jobs"
 	"github.com/ianglennon/tierplan/internal/registry"
+	"github.com/ianglennon/tierplan/internal/rollout"
 	"github.com/ianglennon/tierplan/internal/stackops"
 	"github.com/ianglennon/tierplan/internal/store"
 	"github.com/ianglennon/tierplan/internal/store/sqlc"
@@ -72,6 +73,8 @@ type ingressDeployDeps struct {
 	// IngressCerts is the ingress certificate store, read for one hostname's certificate state (D-09); nil answers unknown.
 	IngressCerts hostCertReader
 	Clock        stackops.Clock
+	// Gate is the rollout's gate; nil holds nothing.
+	Gate *rollout.Holds
 }
 
 // hubLive is the hub's Live, or nil (no check) without a hub.
@@ -80,12 +83,6 @@ func hubLive(h *ingresshub.Hub) func(nodeID string) bool {
 		return nil
 	}
 	return h.Live
-}
-
-// newIngressDeploy builds the deployer from the server's parts. A nil Stacks leaves the deployer listing no stacks to
-// redeploy.
-func newIngressDeploy(d ingressDeployDeps) *ingressdeploy.Service {
-	return ingressdeploy.New(ingressDeployOf(d))
 }
 
 // ingressLoop is one loop the deployer runs for as long as the server does.
@@ -106,7 +103,7 @@ func ingressDeployLoops(svc *ingressdeploy.Service) []ingressLoop {
 }
 
 // ingressDeployOf maps the server's parts to the deployer's dependencies. Its Managers is the cluster reader, whose manager
-// table the virtual IP's gate and status read (D-19).
+// table the virtual IP's gate and status read (D-19). A nil Stacks leaves the deployer listing no stacks to redeploy.
 func ingressDeployOf(d ingressDeployDeps) ingressdeploy.Deps {
 	var events func(ctx context.Context) (<-chan envs.HealthEvent, func())
 	if d.Broker != nil {
@@ -121,11 +118,17 @@ func ingressDeployOf(d ingressDeployDeps) ingressdeploy.Deps {
 	if d.Clusters != nil {
 		managers = d.Clusters
 	}
+	// The same for the gate: a nil one must not become an interface that is not nil.
+	var hold ingressdeploy.Hold
+	if d.Gate != nil {
+		hold = d.Gate
+	}
 	connect, disconnect := selfConnector(d.SocketPath, d.SelfID)
 	return ingressdeploy.Deps{
 		Engine:         ingressEngine{agg: d.Aggregator, clusters: d.Clusters},
 		Envs:           ingressEnvReader{st: d.Store, svc: d.Envs},
 		Store:          d.Ingress,
+		Hold:           hold,
 		Notifier:       d.Notifier,
 		Tokens:         d.Tokens,
 		NodeRows:       d.Tokens,

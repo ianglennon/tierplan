@@ -182,6 +182,20 @@ func TestJobKindTableCoversEveryStartedKind(t *testing.T) {
 		"an environment admin":      pullPrincipal("envadmin", nil),
 		"another user's read token": pullPrincipal("viewer", readToken("t-viewer", rbac.TokenEnvsAll)),
 	})
+
+	// The job of a rollout is written the same way and is a view of the rollout's own tables (54 D-26): the same rule.
+	rollout := jobs.Job{ID: "job-rollout", Kind: jobstore.RolloutJobKind, Owner: "user:root"}
+	checkVisibility(t, jobsVisibilityFixture(t), rollout, map[string][2]bool{
+		"the admin who started it": {true, true},
+		"that admin's token":       {false, false},
+		"an environment admin":     {false, false},
+		"another user":             {false, false},
+	}, map[string]*rbac.Principal{
+		"the admin who started it": pullPrincipal("root", nil),
+		"that admin's token":       pullPrincipal("root", readToken("t-root-r", rbac.TokenEnvsAll)),
+		"an environment admin":     pullPrincipal("envadmin", nil),
+		"another user":             pullPrincipal("outsider", nil),
+	})
 }
 
 // isJobsSpec reports whether typ is jobs.Spec, or Spec inside package jobs.
